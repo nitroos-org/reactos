@@ -24,6 +24,7 @@ add_library(nitroupd_core STATIC
     nu_crypto.c
     nu_verify.c
     nu_plan.c
+    nu_state.c
     nu_txn.c
     ${NU_MBEDTLS_SOURCE})
 target_include_directories(nitroupd_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -47,7 +48,8 @@ add_library(nitroupd_win32 STATIC
     nu_cache.c
     nu_sysview.c
     nu_fs_win32.c
-    nu_lock.c)
+    nu_lock.c
+    nu_cmd.c)
 target_link_libraries(nitroupd_win32 nitroupd_core)
 add_dependencies(nitroupd_win32 psdk)
 
@@ -58,7 +60,8 @@ add_library(nitroupd_win32_test STATIC
     nu_cache.c
     nu_sysview.c
     nu_fs_win32.c
-    nu_lock.c)
+    nu_lock.c
+    nu_cmd.c)
 target_compile_definitions(nitroupd_win32_test PRIVATE NU_TEST_HOOKS)
 target_link_libraries(nitroupd_win32_test nitroupd_core)
 add_dependencies(nitroupd_win32_test psdk)
@@ -75,11 +78,31 @@ if(NOT SYSWOW64_GUEST)
     add_executable(nitro-update nitro-update.c)
     set_module_type(nitro-update win32cui UNICODE)
     target_link_libraries(nitro-update nitroupd_win32)
-    add_importlibs(nitro-update ntdll advapi32 msvcrt kernel32)
+    add_importlibs(nitro-update wininet ntdll advapi32 msvcrt kernel32)
     if(NITRO_UPDATE_ROOT)
         if(NOT EXISTS "${NITRO_UPDATE_ROOT}")
             message(FATAL_ERROR "NITRO_UPDATE_ROOT is set to '${NITRO_UPDATE_ROOT}', which is not a file")
         endif()
+        # The root is built into the program (the bytes of the file, as a C array): the program trusts that root and no other, and nothing on the
+        # disk can change it. The header is written only when its text changes. The default build has no root: the program then refuses every
+        # command that needs a mirror.
+        file(READ "${NITRO_UPDATE_ROOT}" _nu_root_hex HEX)
+        if("${_nu_root_hex}" STREQUAL "")
+            message(FATAL_ERROR "NITRO_UPDATE_ROOT '${NITRO_UPDATE_ROOT}' is an empty file")
+        endif()
+        string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _nu_root_c "${_nu_root_hex}")
+        set(_nu_root_h "static const unsigned char nu_pinned_root[] = { ${_nu_root_c} };\n")
+        set(_nu_root_hf "${CMAKE_CURRENT_BINARY_DIR}/nu_pinned_root.h")
+        set(_nu_root_old "")
+        if(EXISTS "${_nu_root_hf}")
+            file(READ "${_nu_root_hf}" _nu_root_old)
+        endif()
+        if(NOT "${_nu_root_old}" STREQUAL "${_nu_root_h}")
+            file(WRITE "${_nu_root_hf}" "${_nu_root_h}")
+        endif()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NITRO_UPDATE_ROOT}")
+        target_include_directories(nitro-update PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+        target_compile_definitions(nitro-update PRIVATE NU_HAVE_PINNED_ROOT)
         add_cd_file(TARGET nitro-update DESTINATION reactos/system32 FOR all)
     endif()
 

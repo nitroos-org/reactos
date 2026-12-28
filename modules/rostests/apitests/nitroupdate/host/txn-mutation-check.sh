@@ -102,8 +102,11 @@ run rights-not-read '    if (!e->has_o)
     if (!env->fs->get_sd)'
 run rights-read-failure-ignored '    if (r || !hex_text_ok(buf))=>>    if (r) { free(e->so); e->so = NULL; return NU_OK; }
     if (!hex_text_ok(buf))'
-run rights-not-given-back-to-a-made-file '        if (f->has_n && absent[i] && f->sn)=>>        if (0)'
-run rights-not-given-back-by-restore '        if (!r && !ex && f->so)=>>        if (0)'
+run rights-not-given-back-to-a-made-file '            if (absent[i] && f->sn)  =>>            if (0)  '
+run rights-not-given-back-by-restore '        if (!ex && f->so)  =>>        if (0)  '
+run rights-set-after-the-rename-in-a-made-file '                r = env->fs->rename_sd(env->fs->ctx, sp, f->d, f->sn);=>>                { r = env->fs->rename(env->fs->ctx, sp, f->d); if (!r) r = env->fs->set_sd(env->fs->ctx, f->d, f->sn); }'
+run rights-set-after-the-rename-in-restore '            r = env->fs->rename_sd(env->fs->ctx, sp, f->d, f->so);=>>            { r = env->fs->rename(env->fs->ctx, sp, f->d); if (!r) r = env->fs->set_sd(env->fs->ctx, f->d, f->so); }'
+run no-rename-sd-method-check ' || !env->fs->rename_sd)=>>)'
 run rights-not-carried-into-the-rollback-record '        if (e->so && f->has_n)=>>        if (0)'
 run block-size-not-checked '        if (env->fs->block_size(env->fs->ctx, &bs) != NU_FS_OK || !bs || (JNL_BLOCK % bs))=>>        if (env->fs->block_size(env->fs->ctx, &bs) != NU_FS_OK)'
 run block-size-larger-than-padding-passes ' || (JNL_BLOCK % bs))=>>)'

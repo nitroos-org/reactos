@@ -17,6 +17,7 @@
 #include <winbase.h>
 #include <winnls.h>
 #include "nu_win.h"
+#include "nu_fs_win32.h"
 
 static uint8_t *slurp(const char *path, size_t *len)
 {
@@ -184,8 +185,20 @@ int main(int argc, char **argv)
         printf("RESULT FAIL:%s %s\n%s", nu_code_name(rc), offender ? offender : "", log);
         return 1;
     }
-    for (size_t i = 0; i < plan.nchange && !rc; i++)
-        rc = nu_cache_fetch_blob(net, plan.change[i], cache, log, sizeof(log));
+    {
+        /* the cache is a directory of the file system backend (rooted at the directory given on the command line) */
+        nu_w32fs *cw = NULL;
+        nu_fs *cf = NULL;
+
+        CreateDirectoryW(cache, NULL);
+        rc = nu_fs_win32_open(cache, &cw, &cf);
+        if (rc)
+            printf("NOTICE: the cache directory cannot be opened by the file system backend (%s)\n", nu_code_name(rc));
+        for (size_t i = 0; i < plan.nchange && !rc; i++)
+            rc = nu_cache_fetch_blob(net, plan.change[i], cf, "", log, sizeof(log));
+        if (cw)
+            nu_fs_win32_close(cw);
+    }
     if (rc)
         printf("RESULT FAIL:%s\n%s", nu_code_name(rc), log);
     else

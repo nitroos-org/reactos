@@ -38,6 +38,8 @@
 #include "nu_txn.h"
 #include "nu_fs_win32.h"
 #include "nu_lock.h"
+#include "nu_win.h"
+#include "nu_cmd.h"
 
 /* the tree's msvcrt has the old swprintf (no size argument): the sized one is _snwprintf */
 #undef swprintf
@@ -203,6 +205,7 @@ static int c_trusted(void *c, const char *d) { return CF(c)->real.dir_trusted(CF
 static int c_block(void *c, uint32_t *b) { return CF(c)->real.block_size(CF(c)->real.ctx, b); }
 static int c_get_sd(void *c, const char *p, char *h, size_t cap) { return CF(c)->real.get_sd(CF(c)->real.ctx, p, h, cap); }
 static int c_set_sd(void *c, const char *p, const char *h) { int r = CF(c)->real.set_sd(CF(c)->real.ctx, p, h); tick(CF(c), "set_sd", p, r); return r; }
+static int c_rename_sd(void *c, const char *a, const char *b, const char *h) { int r = CF(c)->real.rename_sd(CF(c)->real.ctx, a, b, h); tick(CF(c), "rename", b, r); return r; }
 
 static void cfs_init(cfs *c, nu_fs *real)
 {
@@ -213,7 +216,7 @@ static void cfs_init(cfs *c, nu_fs *real)
     c->iface.flush_dir = c_flush_dir; c->iface.rename = c_rename; c->iface.remove = c_remove; c->iface.hash = c_hash;
     c->iface.mkdirs = c_mkdirs; c->iface.list = c_list; c->iface.free_space = c_free; c->iface.dir_trusted = c_trusted;
     c->iface.block_size = c_block;
-    c->iface.get_sd = c_get_sd; c->iface.set_sd = c_set_sd;
+    c->iface.get_sd = c_get_sd; c->iface.set_sd = c_set_sd; c->iface.rename_sd = c_rename_sd;
 }
 
 static void on_record(void *ctx, const char *line)
@@ -876,6 +879,22 @@ out:
     return ok;
 }
 
+/* 1 when the restore privilege is enabled in the token, 0 when it is held and off, -1 when it is not held or cannot be told */
+static int restore_priv_state(HANDLE tk)
+{
+    BYTE buf[2048];
+    DWORD len = 0;
+    LUID l;
+    TOKEN_PRIVILEGES *tp = (TOKEN_PRIVILEGES *)buf;
+
+    if (!LookupPrivilegeValueW(NULL, L"SeRestorePrivilege", &l) || !GetTokenInformation(tk, TokenPrivileges, buf, sizeof(buf), &len))
+        return -1;
+    for (DWORD i = 0; i < tp->PrivilegeCount; i++)
+        if (tp->Privileges[i].Luid.LowPart == l.LowPart && tp->Privileges[i].Luid.HighPart == l.HighPart)
+            return (tp->Privileges[i].Attributes & SE_PRIVILEGE_ENABLED) ? 1 : 0;
+    return -1;
+}
+
 /* what the trust check says about inheritable aces, and which access rights the files and directories this backend creates carry */
 static void row_acl_inherit(wenv *e, const WCHAR *root)
 {
@@ -997,10 +1016,176 @@ static void row_acl_inherit(wenv *e, const WCHAR *root)
                   "owner, group and the unprotected list are those of the replaced file (rc %d)\n", r);
         r = e->c.iface.get_sd(&e->c, "bin/tgt2", hex, sizeof(hex));
         NUT_CHECK(r == NU_FS_OK && strlen(hex) > 20, "get_sd of the file (rc %d, %u characters)\n", r, (unsigned)strlen(hex));
+        /* rename with the rights given first: the file appears under its new name with exactly the descriptor of the text, replaces nothing, and a
+         * text that is not a valid descriptor leaves the file where it was */
+        {
+            WCHAR t4[MAX_PATH];
+            char got[700];
+
+            swprintf(t4, L"%ls\\bin\\rs", root);
+            r = e->c.iface.write_new(&e->c, "bin/rs.new", (const uint8_t *)"rs", 2);
+            r = r ? r : e->c.iface.rename_sd(&e->c, "bin/rs.new", "bin/rs", hex);
+            file_sddl_text(t4, got, sizeof(got));
+            NUT_CHECK(r == NU_FS_OK && file_is(e, "bin/rs", "rs") && !strcmp(got, after), "rename_sd: the file has the owner, group and list of the text (rc %d)\n", r);
+            r = e->c.iface.write_new(&e->c, "bin/rs2.new", (const uint8_t *)"r2", 2);
+            r = r ? r : e->c.iface.rename_sd(&e->c, "bin/rs2.new", "bin/rs", hex);
+            NUT_CHECK(r == NU_FS_EXISTS && file_is(e, "bin/rs", "rs") && file_is(e, "bin/rs2.new", "r2"), "rename_sd onto a name that is taken: refused, nothing replaced (rc %d)\n", r);
+            r = e->c.iface.rename_sd(&e->c, "bin/rs2.new", "bin/rs3", "zz");
+            NUT_CHECK(r == NU_FS_ERR && file_is(e, "bin/rs2.new", "r2"), "rename_sd with text that is not a descriptor: refused, the file stays (rc %d)\n", r);
+            r = e->c.iface.rename_sd(&e->c, "bin/rs2.new", "bin/rs3", "0102030405060708090a0b0c0d0e0f10");
+            NUT_CHECK(r == NU_FS_ERR && file_is(e, "bin/rs2.new", "r2"), "rename_sd with a block that is not valid: refused, the file stays (rc %d)\n", r);
+            r = e->c.iface.rename_sd(&e->c, "bin/no-such.new", "bin/rs4", hex);
+            NUT_CHECK(r == NU_FS_NOENT, "rename_sd of a file that is not there: not found (rc %d)\n", r);
+        }
+        /* the restore privilege is on only around the call that sets rights: its state after a replace, a set_sd and a rename_sd is what it was before,
+         * whether it was off or on */
+        for (int want = 0; want < 2; want++)
+        {
+            HANDLE tk2 = NULL;
+            TOKEN_PRIVILEGES tq;
+            int before_state = -1, after_state = -1;
+
+            if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tk2))
+            {
+                tq.PrivilegeCount = 1;
+                tq.Privileges[0].Attributes = want ? SE_PRIVILEGE_ENABLED : 0;
+                if (LookupPrivilegeValueW(NULL, L"SeRestorePrivilege", &tq.Privileges[0].Luid)
+                    && AdjustTokenPrivileges(tk2, FALSE, &tq, 0, NULL, NULL) && GetLastError() == ERROR_SUCCESS)
+                    before_state = restore_priv_state(tk2);
+            }
+            if (before_state < 0)
+            {
+                printf("MEAS restore privilege: cannot be set to %d here, row not applicable\n", want);
+                if (tk2) CloseHandle(tk2);
+                continue;
+            }
+            r = e->c.iface.write_new(&e->c, "bin/pv.new", (const uint8_t *)"pv", 2);
+            r = r ? r : e->c.iface.rename(&e->c, "bin/pv.new", "bin/tgt2");
+            r = r ? r : e->c.iface.set_sd(&e->c, "bin/tgt2", hex);
+            r = r ? r : e->c.iface.write_new(&e->c, "bin/pv2.new", (const uint8_t *)"pv", 2);
+            r = r ? r : e->c.iface.rename_sd(&e->c, "bin/pv2.new", want ? "bin/pv2" : "bin/pv3", hex);
+            after_state = restore_priv_state(tk2);
+            printf("MEAS restore privilege: before %d, after replace, set and rename_sd %d\n", before_state, after_state);
+            NUT_CHECK(r == NU_FS_OK && before_state == want && after_state == want, "restore privilege back to %d after the calls (rc %d, now %d)\n", want, r, after_state);
+            CloseHandle(tk2);
+        }
+        /* a staged file whose owner may not be changed by this program is not renamed with the rights it happens to have: the rename is refused */
+        {
+            PSECURITY_DESCRIPTOR psd2 = NULL;
+            WCHAR t5[MAX_PATH];
+            HANDLE probe;
+            BOOL ok;
+
+            swprintf(t5, L"%ls\\bin\\nw.new", root);
+            r = e->c.iface.write_new(&e->c, "bin/nw", (const uint8_t *)"old", 3);
+            r = r ? r : e->c.iface.write_new(&e->c, "bin/nw.new", (const uint8_t *)"new", 3);
+            ok = ConvertStringSecurityDescriptorToSecurityDescriptorA("D:P(A;;0x1701ff;;;BA)", SDDL_REVISION_1, &psd2, NULL)
+                 && SetFileSecurityW(t5, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, psd2);
+            if (psd2) LocalFree(psd2);
+            NUT_CHECK(r == NU_FS_OK && ok, "a staged file that allows write of the list but not of the owner (error %lu)\n", (unsigned long)GetLastError());
+            probe = CreateFileW(t5, WRITE_OWNER, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+            if (probe != INVALID_HANDLE_VALUE)
+            {
+                CloseHandle(probe);
+                printf("MEAS the token can open the file for owner write by a privilege: row not applicable\n");
+            }
+            else
+            {
+                r = e->c.iface.rename(&e->c, "bin/nw.new", "bin/nw");
+                NUT_CHECK(r != NU_FS_OK && file_is(e, "bin/nw", "old") && file_is(e, "bin/nw.new", "new"), "such a staged file is not renamed (rc %d)\n", r);
+            }
+        }
         e->c.iface.write_new(&e->c, "bin/rt3", (const uint8_t *)"x", 1);
         r = e->c.iface.set_sd(&e->c, "bin/rt3", hex);
         file_sddl_text(t3, rt, sizeof(rt));
         NUT_CHECK(r == NU_FS_OK && !strcmp(rt, after), "set_sd gives another file the same owner, group and list (rc %d)\n", r);
+        /* the text comes from a journal: a block that is not exactly one valid self-relative descriptor is refused before any file is opened (a path that
+         * does not exist answers "not found" only for a block that passed, "error" for one that did not) */
+        {
+            BYTE raw[NU_SD_HEXMAX / 2 + 8];
+            size_t n = strlen(hex) / 2, nacc = 0, nrej = 0, bad_short = 0, bad_cut = 0;
+            char tx[NU_SD_HEXMAX + 8];
+            ULONG off_dacl;
+            int r2, seen_bad = 0;
+
+            for (size_t i = 0; i < n; i++)
+            {
+                unsigned v = 0;
+                sscanf(hex + 2 * i, "%2x", &v);
+                raw[i] = (BYTE)v;
+            }
+#define SETTEXT(buf, len) do { for (size_t q_ = 0; q_ < (len); q_++) sprintf((buf) + 2 * q_, "%02x", raw2[q_]); } while (0)
+            for (size_t cut = 0; cut < n; cut++)                              /* every shorter block */
+            {
+                BYTE raw2[NU_SD_HEXMAX / 2 + 8];
+                memcpy(raw2, raw, n);
+                SETTEXT(tx, cut);
+                if (cut == 0) { tx[0] = 0; }
+                r2 = e->c.real.set_sd(e->c.real.ctx, "bin/no-such-file", tx);
+                if (r2 != NU_FS_ERR) bad_cut++;
+            }
+            NUT_CHECK(bad_cut == 0, "every block shorter than the descriptor is refused (%u accepted of %u)\n", (unsigned)bad_cut, (unsigned)n);
+            {
+                BYTE raw2[NU_SD_HEXMAX / 2 + 8];
+                memcpy(raw2, raw, n);
+                raw2[n] = 0;
+                SETTEXT(tx, n + 1);
+                NUT_CHECK(e->c.real.set_sd(e->c.real.ctx, "bin/no-such-file", tx) == NU_FS_ERR, "a byte after the descriptor: refused\n");
+            }
+            for (int pass = 0; pass < 2; pass++)                              /* every byte changed, once with all bits and once with the lowest bit */
+                for (size_t i = 0; i < n; i++)
+                {
+                    BYTE raw2[NU_SD_HEXMAX / 2 + 8];
+                    memcpy(raw2, raw, n);
+                    raw2[i] ^= pass ? 0x01 : 0xff;
+                    SETTEXT(tx, n);
+                    r2 = e->c.real.set_sd(e->c.real.ctx, "bin/no-such-file", tx);
+                    if (r2 == NU_FS_NOENT) nacc++; else if (r2 == NU_FS_ERR) nrej++; else seen_bad++;
+                }
+            printf("MEAS descriptor text with one byte changed: %u accepted by the check, %u refused, %d other answers\n", (unsigned)nacc, (unsigned)nrej, seen_bad);
+            NUT_CHECK(seen_bad == 0 && nrej > 0 && nrej + nacc == 2 * n, "every changed block gets an answer, and the structural changes are refused\n");
+            memcpy(&off_dacl, raw + 16, 4);
+            {   /* named cases */
+                struct { const char *what; size_t at; BYTE v; } c[] = {
+                    { "revision 2", 0, 2 }, { "not self-relative", 3, 0 }, { "owner offset 0", 4, 0 }, { "owner offset beyond the block", 5, 0x7f },
+                    { "group offset 0", 8, 0 }, { "dacl offset beyond the block", 17, 0x7f }, { "dacl present flag cleared", 2, 0 }
+                };
+                for (size_t k = 0; k < sizeof(c) / sizeof(c[0]); k++)
+                {
+                    BYTE raw2[NU_SD_HEXMAX / 2 + 8];
+                    memcpy(raw2, raw, n);
+                    raw2[c[k].at] = c[k].v;
+                    SETTEXT(tx, n);
+                    NUT_CHECK(e->c.real.set_sd(e->c.real.ctx, "bin/no-such-file", tx) == NU_FS_ERR, "descriptor with %s: refused\n", c[k].what);
+                }
+                {   /* an audit list that points at the access list */
+                    BYTE raw2[NU_SD_HEXMAX / 2 + 8];
+                    memcpy(raw2, raw, n);
+                    raw2[2] |= 0x10;
+                    memcpy(raw2 + 12, raw + 16, 4);
+                    SETTEXT(tx, n);
+                    NUT_CHECK(e->c.real.set_sd(e->c.real.ctx, "bin/no-such-file", tx) == NU_FS_ERR, "descriptor with an audit list: refused\n");
+                }
+                {   /* an owner SID that claims 255 sub-authorities */
+                    BYTE raw2[NU_SD_HEXMAX / 2 + 8];
+                    ULONG oo;
+                    memcpy(raw2, raw, n);
+                    memcpy(&oo, raw + 4, 4);
+                    raw2[oo + 1] = 0xff;
+                    SETTEXT(tx, n);
+                    NUT_CHECK(e->c.real.set_sd(e->c.real.ctx, "bin/no-such-file", tx) == NU_FS_ERR, "owner SID with 255 sub-authorities: refused\n");
+                }
+                {   /* an access list that claims 65535 entries */
+                    BYTE raw2[NU_SD_HEXMAX / 2 + 8];
+                    memcpy(raw2, raw, n);
+                    raw2[off_dacl + 4] = 0xff; raw2[off_dacl + 5] = 0xff;
+                    SETTEXT(tx, n);
+                    NUT_CHECK(e->c.real.set_sd(e->c.real.ctx, "bin/no-such-file", tx) == NU_FS_ERR, "access list with 65535 entries: refused\n");
+                }
+            }
+#undef SETTEXT
+            seen_bad = (int)bad_short;
+        }
         NUT_CHECK(e->c.iface.set_sd(&e->c, "bin/no-such-file", hex) == NU_FS_NOENT, "set_sd of a file that is not there: not found\n");
         NUT_CHECK(e->c.iface.set_sd(&e->c, "bin/rt3", "zz") == NU_FS_ERR && e->c.iface.set_sd(&e->c, "bin/rt3", "0102") == NU_FS_ERR, "set_sd refuses text that is not a valid block\n");
         NUT_CHECK(e->c.iface.get_sd(&e->c, "bin/no-such-file", hex, sizeof(hex)) == NU_FS_NOENT, "get_sd of a file that is not there: not found\n");
@@ -1244,6 +1429,372 @@ static void row_rights2(void)
         print_rights(v ? "ReplaceFile: file under the target name after" : "MoveFileEx: file under the target name after", p);
     }
     wenv_close(&e);
+}
+
+/* what Windows keeps of a mandatory label and an audit entry (SACL) of the file that is replaced (reads and writes in the scratch directory only) */
+static void print_label(const char *label, const WCHAR *path)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    LPSTR str = NULL;
+    DWORD err = GetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION, NULL, NULL, NULL, NULL, &sd);
+
+    if (err)
+    {
+        printf("MEAS label %s: cannot be read (error %lu)\n", label, (unsigned long)err);
+        return;
+    }
+    if (ConvertSecurityDescriptorToStringSecurityDescriptorA(sd, SDDL_REVISION_1, LABEL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION, &str, NULL))
+    {
+        printf("MEAS label %s: %s\n", label, str[0] ? str : "(empty)");
+        LocalFree(str);
+    }
+    LocalFree(sd);
+}
+
+static int set_sacl_sddl(const WCHAR *path, const WCHAR *sddl)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PACL sacl = NULL;
+    BOOL present = FALSE, def = FALSE;
+    DWORD er = 1;
+
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL) && GetSecurityDescriptorSacl(sd, &present, &sacl, &def) && present)
+        er = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, LABEL_SECURITY_INFORMATION | SACL_SECURITY_INFORMATION, NULL, NULL, NULL, sacl);
+    if (sd) LocalFree(sd);
+    printf("MEAS label set error %lu\n", (unsigned long)er);
+    return er == ERROR_SUCCESS;
+}
+
+static void row_label(void)
+{
+    const WCHAR *root = layout_root('p');
+    WCHAR p[MAX_PATH], q[MAX_PATH];
+    wenv e;
+    int rc;
+    HANDLE tk = NULL;
+    TOKEN_PRIVILEGES tp;
+
+    printf("== label (scratch below the system directory: %ls)\n", root);
+    rc = layout_fresh('p', &e);
+    NUT_CHECK(rc == NU_OK, "fresh scratch root below the system directory (%s)\n", nu_code_name(rc));
+    if (rc)
+        return;
+    /* the audit list can be read and written only with the security privilege, which an elevated administrator holds and has switched off: this program
+     * switches it on in its own token for the rest of its run (no policy, right or setting of the system changes) */
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &tk))
+    {
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+        LookupPrivilegeValueW(NULL, L"SeSecurityPrivilege", &tp.Privileges[0].Luid);
+        AdjustTokenPrivileges(tk, FALSE, &tp, 0, NULL, NULL);
+        printf("MEAS label security privilege enable: error %lu (0 = on)\n", (unsigned long)GetLastError());
+        CloseHandle(tk);
+    }
+    for (int v = 0; v < 2; v++)
+    {
+        HANDLE h;
+        swprintf(p, L"%ls\\bin\\target%d", root, v);
+        swprintf(q, L"%ls\\bin\\source%d", root, v);
+        h = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        h = CreateFileW(q, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        printf("MEAS label give the target a High mandatory label (no write up) and an audit entry for failed and successful access by Everyone: %s\n",
+               set_sacl_sddl(p, L"S:(ML;;NW;;;HI)(AU;SAFA;FA;;;WD)") ? "done" : "failed");
+        print_label(v ? "ReplaceFile: target before" : "MoveFileEx: target before", p);
+        print_label(v ? "ReplaceFile: source before" : "MoveFileEx: source before", q);
+        if (v)
+            printf("MEAS label ReplaceFile %s\n", ReplaceFileW(p, q, NULL, 0, NULL, NULL) ? "succeeded" : "failed");
+        else
+            printf("MEAS label MoveFileEx(replace) %s\n", MoveFileExW(q, p, MOVEFILE_REPLACE_EXISTING) ? "succeeded" : "failed");
+        print_label(v ? "ReplaceFile: file under the target name after" : "MoveFileEx: file under the target name after", p);
+    }
+    wenv_close(&e);
+}
+
+
+/* ---- the download cache: a directory only administrators can write in, a blob read into memory and verified there ---- */
+static void row_cache(void)
+{
+    wenv e;
+    trel r;
+    nu_fs *fs;
+    const nu_file *f;
+    uint8_t *blob = NULL, *got = NULL, *bad;
+    size_t bl = 0, gl = 0;
+    char path[300], hex[65];
+    WCHAR wp[MAX_PATH];
+    int rc;
+
+    rc = layout_fresh('h', &e);
+    NUT_CHECK(rc == NU_OK, "fresh scratch root (%s)\n", nu_code_name(rc));
+    if (rc)
+        return;
+    fs = &e.c.iface;
+    trel_init(&r, 1);
+    trel_add(&r, "system32/nutest-a.dll", "A1" PAD, 0);
+    f = &r.files[0];
+    blob_get(&r, f, &blob, &bl);
+    nu_hex(f->blob_sha256, 32, hex);
+    snprintf(path, sizeof(path), "cache/blobs/%s", hex);
+
+    rc = nu_cache_read_blob(f, fs, "cache", &got, &gl);
+    NUT_CHECK(rc == NU_E_MISSING, "a blob that is not in the cache: not there (%s)\n", nu_code_name(rc));
+    NUT_CHECK(fs->dir_trusted(fs->ctx, "cache") == NU_FS_OK && fs->dir_trusted(fs->ctx, "cache/blobs") == NU_FS_OK, "the cache directories were made and only administrators can write in them\n");
+    swprintf(wp, L"%ls\\cache\\blobs", layout_root('h'));
+    {
+        char sd[700];
+        file_sddl_text(wp, sd, sizeof(sd));
+        printf("MEAS cache blobs directory security: %s\n", sd);
+        NUT_CHECK(strstr(sd, "D:P") && strstr(sd, ";;;SY)") && strstr(sd, ";;;BA)") && !strstr(sd, ";;;WD)") && !strstr(sd, "FA;;;BU)") && !strstr(sd, "0x1201bf;;;BU)"),
+                  "the blobs directory has an explicit protected list: Users can read it, not write in it, and Everyone has no entry\n");
+    }
+    NUT_CHECK(fs->write_new(fs->ctx, path, blob, bl) == NU_FS_OK, "put the blob into the cache\n");
+    rc = nu_cache_read_blob(f, fs, "cache", &got, &gl);
+    NUT_CHECK(rc == NU_OK && gl == bl && !memcmp(got, blob, bl), "the blob is read back and verified (%s)\n", nu_code_name(rc));
+    free(got); got = NULL;
+    rc = nu_cache_verify_blob(f, fs, "cache");
+    NUT_CHECK(rc == NU_OK, "verify (%s)\n", nu_code_name(rc));
+
+    bad = malloc(bl + 200);
+    memcpy(bad, blob, bl);
+    bad[bl / 2] ^= 0x40;                                           /* one byte of the same size */
+    fs->remove(fs->ctx, path);
+    fs->write_new(fs->ctx, path, bad, bl);
+    rc = nu_cache_read_blob(f, fs, "cache", &got, &gl);
+    NUT_CHECK(rc == NU_E_BLOB_HASH && !got, "a changed byte: refused (%s)\n", nu_code_name(rc));
+    memcpy(bad, blob, bl);
+    fs->remove(fs->ctx, path);
+    fs->write_new(fs->ctx, path, bad, bl - 1);
+    rc = nu_cache_read_blob(f, fs, "cache", &got, &gl);
+    NUT_CHECK(rc == NU_E_BLOB_SIZE && !got, "one byte short: refused (%s)\n", nu_code_name(rc));
+    memset(bad + bl, 0x41, 200);
+    fs->remove(fs->ctx, path);
+    fs->write_new(fs->ctx, path, bad, bl + 1);
+    rc = nu_cache_read_blob(f, fs, "cache", &got, &gl);
+    NUT_CHECK(rc == NU_E_BLOB_SIZE && !got, "one byte more: refused (%s)\n", nu_code_name(rc));
+    fs->remove(fs->ctx, path);
+    fs->write_new(fs->ctx, path, bad, bl + 200);
+    rc = nu_cache_read_blob(f, fs, "cache", &got, &gl);
+    NUT_CHECK(rc == NU_E_BLOB_SIZE && !got, "much larger: refused without reading all of it (%s)\n", nu_code_name(rc));
+    fs->remove(fs->ctx, path);
+    fs->write_new(fs->ctx, path, (const uint8_t *)"", 0);
+    rc = nu_cache_read_blob(f, fs, "cache", &got, &gl);
+    NUT_CHECK(rc == NU_E_BLOB_SIZE && !got, "an empty file: refused (%s)\n", nu_code_name(rc));
+    free(bad);
+
+    /* a bytes copy stays what it was verified as, whatever happens to the file afterwards */
+    fs->remove(fs->ctx, path);
+    fs->write_new(fs->ctx, path, blob, bl);
+    rc = nu_cache_read_blob(f, fs, "cache", &got, &gl);
+    fs->remove(fs->ctx, path);
+    fs->write_new(fs->ctx, path, (const uint8_t *)"changed afterwards", 18);
+    NUT_CHECK(rc == NU_OK && nu_verify_blob(f, got, gl, NULL, NULL) == NU_OK, "the bytes that were read still verify after the file was changed\n");
+    free(got); got = NULL;
+
+    /* a cache directory that others can write in is refused, and nothing is made in it */
+    swprintf(wp, L"%ls\\squat", layout_root('h'));
+    NUT_CHECK(make_dir_sddl(wp, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;WD)") != 0, "a directory that Everyone can write in\n");
+    rc = nu_cache_read_blob(f, fs, "squat", &got, &gl);
+    NUT_CHECK(rc == NU_E_DIR_REFUSED && !got, "it is refused as the cache (%s)\n", nu_code_name(rc));
+    NUT_CHECK(fs->dir_trusted(fs->ctx, "squat/blobs") == NU_FS_NOENT, "and nothing was made in it\n");
+    /* a blobs directory that others can write in, below a cache directory that is fine */
+    swprintf(wp, L"%ls\\c2", layout_root('h'));
+    NUT_CHECK(make_dir_sddl(wp, SDDL_ADMIN_ONLY) != 0, "a cache directory that is fine\n");
+    swprintf(wp, L"%ls\\c2\\blobs", layout_root('h'));
+    NUT_CHECK(make_dir_sddl(wp, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x100002;;;BU)") != 0, "its blobs directory that Users can add files to\n");
+    rc = nu_cache_read_blob(f, fs, "c2", &got, &gl);
+    NUT_CHECK(rc == NU_E_DIR_REFUSED && !got, "refused (%s)\n", nu_code_name(rc));
+    /* a junction in place of the blobs directory */
+    {
+        DWORD err;
+        swprintf(wp, L"%ls\\c3", layout_root('h'));
+        make_dir_sddl(wp, SDDL_ADMIN_ONLY);
+        swprintf(wp, L"%ls\\c3\\blobs", layout_root('h'));
+        err = make_junction(wp, layout_root('h'));
+        if (err)
+            printf("MEAS cache: a junction cannot be made here (%lu); that row is not run\n", (unsigned long)err);
+        else
+        {
+            rc = nu_cache_read_blob(f, fs, "c3", &got, &gl);
+            NUT_CHECK(rc != NU_OK && rc != NU_E_BLOB_HASH && !got, "a junction in place of the blobs directory: not used (%s)\n", nu_code_name(rc));
+        }
+    }
+    free(blob);
+    trel_free(&r);
+    wenv_close(&e);
+}
+
+/* ---- the commands of the update program, on a scratch root (the ones that need a mirror are only refused here: there is no mirror) ---- */
+static char g_cmd_out[8192];
+
+static void cmd_collect(void *ctx, const char *line)
+{
+    (void)ctx;
+    if (strlen(g_cmd_out) + strlen(line) + 2 < sizeof(g_cmd_out))
+    {
+        strcat(g_cmd_out, line);
+        strcat(g_cmd_out, "\n");
+    }
+}
+
+static int cmd_run(const nu_cmd_cfg *base, int which, int arg)
+{
+    int rc = -1;
+
+    g_cmd_out[0] = 0;
+    switch (which)
+    {
+        case 0: rc = nu_cmd_check(base, NULL); break;
+        case 1: rc = nu_cmd_download(base, NULL); break;
+        case 2: rc = nu_cmd_apply(base, NULL); break;
+        case 3: rc = nu_cmd_repair(base, NULL); break;
+        case 4: rc = nu_cmd_verify(base); break;
+        case 5: rc = nu_cmd_hold(base, arg); break;
+        case 6: rc = nu_cmd_rollback(base); break;
+    }
+    return rc;
+}
+
+static void row_cmd(void)
+{
+    const WCHAR *root = layout_root('h');
+    WCHAR p[MAX_PATH];
+    nu_cmd_cfg cfg;
+    wenv e;
+    nu_txn_result res;
+    nu_state st, back;
+    char txt[512];
+    int rc;
+
+    printf("== cmd (scratch root %ls)\n", root);
+    rc = layout_fresh('h', &e);
+    NUT_CHECK(rc == NU_OK, "fresh scratch root (%s)\n", nu_code_name(rc));
+    if (rc)
+        return;
+    wenv_close(&e);
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.sysdir = root;
+    cfg.say = cmd_collect;
+    swprintf(p, L"%ls\\system32\\nitro", root);
+    rm_tree(p);
+
+    /* a build without a root: every command that needs a mirror refuses, and nothing is made */
+    for (int k = 0; k < 4; k++)
+    {
+        rc = cmd_run(&cfg, k, 0);
+        NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "no pinned root"), "command %d without a pinned root: refused (exit %d: %s)\n", k, rc, g_cmd_out);
+    }
+    NUT_CHECK(GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES, "...and no engine directory was made by them\n");
+    rc = cmd_run(&cfg, 5, -1);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "not set") && GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES, "hold status on a system that never had an update: not set, nothing made (%s)\n", g_cmd_out);
+    rc = cmd_run(&cfg, 4, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "nothing is installed"), "verify on a system that never had an update (%s)\n", g_cmd_out);
+
+    /* a pinned root that cannot be parsed or names no mirror: refused, with the state untouched */
+    {
+        static const uint8_t junk[] = "not a root";
+        nu_cmd_cfg c2 = cfg;
+
+        c2.root = junk;
+        c2.root_len = sizeof(junk) - 1;
+        rc = cmd_run(&c2, 0, 0);
+        NUT_CHECK(rc == NU_CMD_FAILED, "a pinned root that is not a root file: refused (exit %d: %s)\n", rc, g_cmd_out);
+    }
+
+    /* an engine directory with nothing installed in it (the service made it): the same answers, as sentences */
+    {
+        nu_cmd_cfg c2 = cfg;
+        wenv e2;
+        int rc2 = layout_fresh('h', &e2);
+
+        if (!rc2)
+        {
+            e2.c.iface.mkdirs(&e2.c, "system32/nitro");
+            wenv_close(&e2);
+        }
+        rc = cmd_run(&c2, 4, 0);
+        NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "nothing is installed"), "verify with an engine directory and nothing installed (exit %d: %s)\n", rc, g_cmd_out);
+        rc = cmd_run(&c2, 6, 0);
+        NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "nothing to roll back"), "rollback with nothing installed: refused in words (exit %d: %s)\n", rc, g_cmd_out);
+    }
+
+    /* install through the library, then the commands that look at it and change it locally */
+    rc = layout_fresh('h', &e);
+    rc = rc ? rc : nu_txn_apply(&e.env, &R1.rel, &B1, &res);
+    nu_txn_result_free(&res);
+    rc = rc ? rc : nu_txn_apply(&e.env, &R2.rel, &B2, &res);
+    nu_txn_result_free(&res);
+    NUT_CHECK(rc == NU_OK, "two releases installed for the commands (%s)\n", nu_code_name(rc));
+    wenv_close(&e);
+    rc = cmd_run(&cfg, 4, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "release 2") && strstr(g_cmd_out, "0 missing, 0 changed"), "verify: release 2, everything as recorded (exit %d: %s)\n", rc, g_cmd_out);
+    swprintf(p, L"%ls\\system32\\a.dll", root);
+    {
+        HANDLE h = CreateFileW(p, GENERIC_WRITE, 0, NULL, TRUNCATE_EXISTING, 0, NULL);
+        DWORD n;
+
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            WriteFile(h, "damaged", 7, &n, NULL);
+            CloseHandle(h);
+        }
+        NUT_CHECK(h != INVALID_HANDLE_VALUE, "a file is damaged (error %lu)\n", (unsigned long)GetLastError());
+    }
+    rc = cmd_run(&cfg, 4, 0);
+    NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "1 changed") && strstr(g_cmd_out, "differs: system32/a.dll"), "verify names the damaged file (exit %d: %s)\n", rc, g_cmd_out);
+    rc = cmd_run(&cfg, 5, -1);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "not set"), "hold: not set (%s)\n", g_cmd_out);
+    rc = cmd_run(&cfg, 5, 1);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "hold: set"), "hold on (%s)\n", g_cmd_out);
+    rc = cmd_run(&cfg, 5, -1);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "hold: set"), "hold stays set (%s)\n", g_cmd_out);
+    rc = cmd_run(&cfg, 5, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "not set"), "hold off (%s)\n", g_cmd_out);
+    rc = cmd_run(&cfg, 6, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "rolled back"), "rollback (exit %d: %s)\n", rc, g_cmd_out);
+    rc = cmd_run(&cfg, 4, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "release 1") && strstr(g_cmd_out, "0 missing, 0 changed"), "after the rollback verify says release 1, all as recorded (exit %d: %s)\n", rc, g_cmd_out);
+    /* the engine lock is held by another run: a command does not wait for ever and does not change anything */
+    {
+        HANDLE lk = INVALID_HANDLE_VALUE;
+        nu_w32fs *w = NULL;
+        nu_fs *f = NULL;
+        void *lh = NULL;
+        nu_cmd_cfg c3 = cfg;
+
+        if (nu_fs_win32_open(root, &w, &f) == NU_OK)
+        {
+            if (nu_fs_win32_lock_try(w, 0, &lh) == NU_FS_OK)
+            {
+                c3.lock_wait_ms = 0;
+                rc = cmd_run(&c3, 6, 0);
+                NUT_CHECK(rc == NU_CMD_BUSY && strstr(g_cmd_out, "another run"), "rollback while another run holds the lock: busy (exit %d: %s)\n", rc, g_cmd_out);
+                rc = cmd_run(&c3, 5, 1);
+                NUT_CHECK(rc == NU_CMD_BUSY, "hold on while another run holds the lock: busy (exit %d)\n", rc);
+                CloseHandle((HANDLE)lh);
+            }
+            else
+                NUT_CHECK(0, "the lock of the engine could not be taken for the row\n");
+            nu_fs_win32_close(w);
+        }
+        (void)lk;
+    }
+
+    /* the persisted state: what is written is what is read back, and a text that does not fit is refused */
+    memset(&st, 0, sizeof(st));
+    st.last_root_version = 3;
+    st.last_channel_seq = 41;
+    st.installed_seq = 40;
+    NUT_CHECK(nu_state_format(&st, txt, sizeof(txt)) == NU_OK && nu_state_parse((const uint8_t *)txt, strlen(txt), &back) == NU_OK && back.last_root_version == 3 &&
+              back.last_channel_seq == 41 && back.installed_seq == 40 && !back.has_last_signed_at, "state without a time: written and read back\n");
+    st.has_last_signed_at = 1;
+    NUT_CHECK(nu_parse_ts("2026-12-27T03:04:05Z", &st.last_signed_at), "a time\n");
+    NUT_CHECK(nu_state_format(&st, txt, sizeof(txt)) == NU_OK && strstr(txt, "2026-12-27T03:04:05Z") && nu_state_parse((const uint8_t *)txt, strlen(txt), &back) == NU_OK &&
+              back.has_last_signed_at && back.last_signed_at == st.last_signed_at, "state with a time: the text has it and it reads back (%s)\n", txt);
+    NUT_CHECK(nu_parse_ts("2024-02-29T23:59:59Z", &st.last_signed_at) && nu_state_format(&st, txt, sizeof(txt)) == NU_OK && strstr(txt, "2024-02-29T23:59:59Z"), "a leap day\n");
+    NUT_CHECK(nu_parse_ts("1970-01-01T00:00:00Z", &st.last_signed_at) && nu_state_format(&st, txt, sizeof(txt)) == NU_OK && strstr(txt, "1970-01-01T00:00:00Z"), "the epoch\n");
+    NUT_CHECK(nu_state_format(&st, txt, 20) == NU_E_TOO_BIG, "a buffer that is too small: refused\n");
 }
 
 /* the backend refuses to run where the system rewrites the system directory */
@@ -3729,8 +4280,14 @@ int main(int argc, char **argv)
         row_jcorpus();
     else if (!strcmp(argv[1], "bootbound"))
         row_bootbound();
+    else if (!strcmp(argv[1], "cache"))
+        row_cache();
+    else if (!strcmp(argv[1], "cmd"))
+        row_cmd();
     else if (!strcmp(argv[1], "rights2"))
         row_rights2();
+    else if (!strcmp(argv[1], "label"))
+        row_label();
     else if (!strcmp(argv[1], "rights"))
         row_rights();
     else if (!strcmp(argv[1], "func"))

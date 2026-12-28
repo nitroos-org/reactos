@@ -1,0 +1,534 @@
+/*
+ * PROJECT:     NitroOS update engine
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     The commands of the update program, see nu_cmd.h
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+#include <stdio.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windef.h>
+#include <winbase.h>
+#include "nu_win.h"
+#include "nu_cmd.h"
+#include "nu_fs_win32.h"
+#include "nu_lock.h"
+
+#define STATE_MAX   4096
+#define LOG_CAP     3072
+#define NET_TIMEOUT 20000
+#define SPACE_RESERVE ((uint64_t)256 << 20)
+
+typedef struct sess
+{
+    const nu_cmd_cfg *cfg;
+    WCHAR       sysdir[MAX_PATH];
+    nu_w32fs   *w;
+    nu_fs      *fs;
+    nu_lock    *lock;
+    int         locked;
+    nu_sysview *sv;
+    nu_txn_env  env;
+    nu_state    st;
+    nu_net     *net;
+    nu_verified ver;
+    int         have_ver;
+    nu_plan     plan;
+    int         have_plan;
+    char      **mir;
+    size_t      nmir;
+    char        log[LOG_CAP];
+} sess;
+
+static void say(const nu_cmd_cfg *cfg, const char *fmt, ...)
+{
+    char buf[400];
+    va_list ap;
+
+    va_start(ap, fmt);
+    _vsnprintf(buf, sizeof(buf) - 1, fmt, ap);
+    buf[sizeof(buf) - 1] = 0;
+    va_end(ap);
+    if (cfg->say)
+        cfg->say(cfg->say_ctx, buf);
+}
+
+static int64_t clock_now(void)
+{
+    FILETIME ft;
+    ULARGE_INTEGER u;
+
+    GetSystemTimeAsFileTime(&ft);
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    return (int64_t)(u.QuadPart / 10000000ULL) - 11644473600LL;
+}
+
+static void close_session(sess *s)
+{
+    if (s->have_plan)
+        nu_plan_free(&s->plan);
+    if (s->have_ver)
+        nu_verified_free(&s->ver);
+    if (s->net)
+        nu_net_free(s->net);
+    for (size_t i = 0; i < s->nmir; i++)
+        free(s->mir[i]);
+    free(s->mir);
+    if (s->sv)
+        nu_sysview_close(s->sv);
+    if (s->lock)
+        nu_lock_release(s->lock);
+    if (s->w)
+        nu_fs_win32_close(s->w);
+    memset(s, 0, sizeof(*s));
+}
+
+/* create: 1 for a command that writes (the engine directory is made when it is not there), 0 for one that only reads.
+ * Returns NU_CMD_OK, or the exit code of the refusal (said already). NU_CMD_OK with s->fs set and s->lock NULL: a read-only command on a system
+ * that has no engine directory. */
+static int open_session(const nu_cmd_cfg *cfg, int create, sess *s)
+{
+    int rc, lk;
+
+    memset(s, 0, sizeof(*s));
+    s->cfg = cfg;
+    if (cfg->sysdir)
+        wcsncpy(s->sysdir, cfg->sysdir, MAX_PATH - 1);
+    else if (!GetSystemWindowsDirectoryW(s->sysdir, MAX_PATH))
+    {
+        say(cfg, "refused: no system directory");
+        return NU_CMD_FAILED;
+    }
+    rc = nu_fs_win32_open(s->sysdir, &s->w, &s->fs);
+    if (rc)
+    {
+        say(cfg, "refused: the system directory cannot be opened (%s)", nu_code_name(rc));
+        s->w = NULL;
+        return NU_CMD_FAILED;
+    }
+    lk = nu_lock_acquire(s->w, &s->lock, cfg->lock_wait_ms, create);
+    if (lk == NU_LOCK_BUSY)
+    {
+        say(cfg, "another run of the update program is working: try again later");
+        close_session(s);
+        return NU_CMD_BUSY;
+    }
+    if (lk == NU_LOCK_ERROR)
+    {
+        say(cfg, "refused: the engine lock cannot be taken (the engine directory is not trusted or not readable)");
+        close_session(s);
+        return NU_CMD_FAILED;
+    }
+    memset(&s->env, 0, sizeof(s->env));
+    s->env.fs = s->fs;
+    s->env.reserve = SPACE_RESERVE;
+    if (create)
+    {
+        s->sv = nu_sysview_open(cfg->sysdir ? s->sysdir : NULL);
+        if (!s->sv)
+        {
+            say(cfg, "refused: the installed system cannot be read");
+            close_session(s);
+            return NU_CMD_FAILED;
+        }
+        s->env.is_boot_critical = nu_sysview_host(s->sv)->is_boot_critical;
+        s->env.boot_ctx = nu_sysview_host(s->sv)->ctx;
+    }
+    return NU_CMD_OK;
+}
+
+/* a failure of the engine, said with its offender */
+static int failed(const nu_cmd_cfg *cfg, const char *what, int rc, const char *offender)
+{
+    say(cfg, "%s: %s%s%s (status 0x%08lx)", what, nu_code_name(rc), offender && offender[0] ? " " : "", offender ? offender : "",
+        (unsigned long)nu_fs_win32_last_status());
+    return NU_CMD_FAILED;
+}
+
+static int load_state(sess *s)
+{
+    uint8_t *d = NULL;
+    size_t n = 0;
+    int r = s->fs->read(s->fs->ctx, NU_P_STATE, &d, &n, STATE_MAX), rc;
+
+    memset(&s->st, 0, sizeof(s->st));
+    if (r == NU_FS_NOENT)
+        return NU_OK;                           /* never checked */
+    if (r)
+        return NU_E_FS;
+    rc = nu_state_parse(d, n, &s->st);
+    free(d);
+    return rc;                                  /* a state that cannot be read is not replaced by an empty one: that would forget the rollback floor */
+}
+
+static int save_state(sess *s)
+{
+    char text[STATE_MAX];
+    int rc = nu_state_format(&s->st, text, sizeof(text));
+
+    if (rc)
+        return rc;
+    return nu_txn_save_file(&s->env, NU_P_STATE, (const uint8_t *)text, strlen(text));
+}
+
+/* the metadata of the mirrors named by the pinned root, verified; the state moves forward (never back) */
+static int remote_check(sess *s, const char *channel, int *exit_code)
+{
+    const nu_cmd_cfg *cfg = s->cfg;
+    size_t used = 0;
+    int rc, http;
+    int64_t seq = 0;
+
+    if (!cfg->root || !cfg->root_len)
+    {
+        say(cfg, "refused: this build has no pinned root, so there is nothing to trust a mirror with");
+        return *exit_code = NU_CMD_FAILED, NU_E_ROOT_VERSION;
+    }
+    rc = load_state(s);
+    if (rc)
+    {
+        *exit_code = failed(cfg, "the saved state cannot be read", rc, "");
+        return rc;
+    }
+    rc = nu_txn_installed_seq(&s->env, &seq);
+    if (rc)
+    {
+        *exit_code = failed(cfg, "the installed release cannot be read", rc, "");
+        return rc;
+    }
+    s->st.installed_seq = seq;
+    rc = nu_root_file_mirrors(cfg->root, cfg->root_len, &s->mir, &s->nmir);
+    if (rc || !s->nmir)
+    {
+        say(cfg, "refused: the pinned root names no mirror");
+        *exit_code = NU_CMD_FAILED;
+        return rc ? rc : NU_E_MISSING;
+    }
+    http = nu_root_allows_http(cfg->root, cfg->root_len, cfg->test_ids, cfg->ntest_ids);
+    s->net = nu_net_new((const char *const *)s->mir, s->nmir, http, NET_TIMEOUT);
+    if (!s->net)
+    {
+        *exit_code = failed(cfg, "no memory", NU_E_NOMEM, "");
+        return NU_E_NOMEM;
+    }
+    rc = nu_net_check(s->net, cfg->root, cfg->root_len, &s->st, channel ? channel : "test", cfg->now ? cfg->now : clock_now(), &s->ver, &used, s->log,
+                      sizeof(s->log));
+    if (rc)
+    {
+        say(cfg, "the mirrors' metadata did not verify: %s", nu_code_name(rc));
+        if (s->log[0])
+            say(cfg, "%s", s->log);
+        *exit_code = NU_CMD_FAILED;
+        return rc;
+    }
+    s->have_ver = 1;
+    if (s->ver.root_version > s->st.last_root_version)
+        s->st.last_root_version = s->ver.root_version;
+    if (s->ver.channel_seq > s->st.last_channel_seq)
+        s->st.last_channel_seq = s->ver.channel_seq;
+    if (!s->st.has_last_signed_at || s->ver.signed_at > s->st.last_signed_at)
+    {
+        s->st.has_last_signed_at = 1;
+        s->st.last_signed_at = s->ver.signed_at;
+    }
+    rc = save_state(s);
+    if (rc)
+    {
+        *exit_code = failed(cfg, "the state cannot be saved", rc, "");
+        return rc;
+    }
+    say(cfg, "release %lld (channel %lld, root %lld) verified by mirror %u", (long long)s->ver.release->seq, (long long)s->ver.channel_seq,
+        (long long)s->ver.root_version, (unsigned)used);
+    return NU_OK;
+}
+
+static int make_plan(sess *s, int *exit_code)
+{
+    const char *offender = NULL;
+    int rc = nu_plan_delta(s->ver.release, nu_sysview_host(s->sv), &s->plan, &offender);
+
+    if (rc)
+    {
+        *exit_code = failed(s->cfg, "the update cannot be planned", rc, offender);
+        return rc;
+    }
+    s->have_plan = 1;
+    say(s->cfg, "%u file(s) of %u differ from the installed ones, %u are as they should be, %u config file(s) kept as edited",
+        (unsigned)s->plan.nchange, (unsigned)s->ver.release->nfiles, (unsigned)s->plan.nsame, (unsigned)s->plan.nkept);
+    return NU_OK;
+}
+
+static int fetch_blobs(sess *s, int *exit_code)
+{
+    for (size_t i = 0; i < s->plan.nchange; i++)
+    {
+        int rc;
+
+        s->log[0] = 0;
+        rc = nu_cache_fetch_blob(s->net, s->plan.change[i], s->fs, NU_CACHE_REL, s->log, sizeof(s->log));
+        if (rc)
+        {
+            *exit_code = failed(s->cfg, "a file cannot be downloaded", rc, s->plan.change[i]->dest);
+            if (s->log[0])
+                say(s->cfg, "%s", s->log);
+            return rc;
+        }
+    }
+    return NU_OK;
+}
+
+static int cache_get(void *ctx, const nu_file *f, uint8_t **blob, size_t *len)
+{
+    return nu_cache_read_blob(f, ((sess *)ctx)->fs, NU_CACHE_REL, blob, len);
+}
+
+static int report_result(sess *s, const char *what, int rc, const nu_txn_result *res)
+{
+    if (rc == NU_E_PENDING || (rc == NU_OK && res->state == NU_TX_PENDING))
+    {
+        say(s->cfg, "%s: %u file(s) in use; the rest is finished by the next run (restart the computer, or run: nitro-update recover)", what,
+            (unsigned)res->npending);
+        return NU_CMD_PENDING;
+    }
+    if (rc)
+        return failed(s->cfg, what, rc, res->offender);
+    return NU_CMD_OK;
+}
+
+/* the commands that talk to a mirror refuse before anything is opened or made when the build has no root */
+static int need_root(const nu_cmd_cfg *cfg)
+{
+    if (cfg->root && cfg->root_len)
+        return NU_CMD_OK;
+    say(cfg, "refused: this build has no pinned root, so there is nothing to trust a mirror with");
+    return NU_CMD_FAILED;
+}
+
+int nu_cmd_check(const nu_cmd_cfg *cfg, const char *channel)
+{
+    sess s;
+    int ec = NU_CMD_OK, rc;
+
+    if ((ec = need_root(cfg)) || (ec = open_session(cfg, 1, &s)))
+        return ec;
+    ec = NU_CMD_OK;
+    rc = remote_check(&s, channel, &ec);
+    if (!rc)
+        rc = make_plan(&s, &ec);
+    if (!rc)
+    {
+        say(cfg, s.plan.nchange ? "an update is available: %lld" : "this system is up to date: %lld", (long long)s.ver.release->seq);
+    }
+    close_session(&s);
+    return ec;
+}
+
+int nu_cmd_download(const nu_cmd_cfg *cfg, const char *channel)
+{
+    sess s;
+    int ec, rc;
+
+    if ((ec = need_root(cfg)) || (ec = open_session(cfg, 1, &s)))
+        return ec;
+    ec = NU_CMD_OK;
+    rc = remote_check(&s, channel, &ec);
+    if (!rc)
+        rc = make_plan(&s, &ec);
+    if (!rc)
+        rc = fetch_blobs(&s, &ec);
+    if (!rc)
+        say(cfg, "%u file(s) are in the cache and verified", (unsigned)s.plan.nchange);
+    close_session(&s);
+    return ec;
+}
+
+int nu_cmd_apply(const nu_cmd_cfg *cfg, const char *channel)
+{
+    sess s;
+    nu_txn_blobs blobs;
+    nu_txn_result res;
+    int ec, rc;
+
+    if ((ec = need_root(cfg)) || (ec = open_session(cfg, 1, &s)))
+        return ec;
+    ec = NU_CMD_OK;
+    rc = remote_check(&s, channel, &ec);
+    if (!rc)
+        rc = make_plan(&s, &ec);
+    if (!rc && !s.plan.nchange)
+    {
+        say(cfg, "nothing to do: this system is release %lld", (long long)s.ver.release->seq);
+        close_session(&s);
+        return NU_CMD_OK;
+    }
+    if (!rc)
+        rc = fetch_blobs(&s, &ec);
+    if (!rc)
+    {
+        blobs.get = cache_get;
+        blobs.ctx = &s;
+        memset(&res, 0, sizeof(res));
+        rc = nu_txn_apply(&s.env, s.ver.release, &blobs, &res);
+        ec = report_result(&s, "the update", rc, &res);
+        if (!rc && res.state == NU_TX_COMMITTED)
+            say(cfg, "updated to release %lld: %u file(s) changed, %u new, %u removed", (long long)s.ver.release->seq, (unsigned)res.nchanged,
+                (unsigned)res.nnew, (unsigned)res.nremoved);
+        nu_txn_result_free(&res);
+    }
+    close_session(&s);
+    return ec;
+}
+
+int nu_cmd_verify(const nu_cmd_cfg *cfg)
+{
+    sess s;
+    nu_txn_report rep;
+    int ec, rc;
+
+    if ((ec = open_session(cfg, 0, &s)))
+        return ec;
+    if (!s.lock)
+    {
+        say(cfg, "nothing is installed by the update program on this system");
+        close_session(&s);
+        return NU_CMD_OK;
+    }
+    memset(&rep, 0, sizeof(rep));
+    rc = nu_txn_verify(&s.env, &rep);
+    if (rc == NU_E_NOTHING)
+    {
+        say(cfg, "nothing is installed by the update program on this system");
+        ec = NU_CMD_OK;
+    }
+    else if (rc)
+        ec = failed(cfg, "verify", rc, "");
+    else
+    {
+        say(cfg, "release %lld: %u file(s), %u as recorded, %u missing, %u changed, %u config file(s) edited (allowed)", (long long)rep.seq,
+            (unsigned)rep.nfiles, (unsigned)rep.nok, (unsigned)rep.nmissing, (unsigned)rep.nchanged, (unsigned)rep.nconfig_changed);
+        for (size_t i = 0; i < rep.nbad && i < 20; i++)
+            say(cfg, "  differs: %s", rep.bad[i]);
+        ec = rep.nbad ? NU_CMD_FAILED : NU_CMD_OK;
+    }
+    nu_txn_report_free(&rep);
+    close_session(&s);
+    return ec;
+}
+
+int nu_cmd_repair(const nu_cmd_cfg *cfg, const char *channel)
+{
+    sess s;
+    nu_txn_report rep;
+    nu_txn_blobs blobs;
+    nu_txn_result res;
+    int ec, rc;
+
+    if ((ec = need_root(cfg)) || (ec = open_session(cfg, 1, &s)))
+        return ec;
+    ec = NU_CMD_OK;
+    memset(&rep, 0, sizeof(rep));
+    rc = remote_check(&s, channel, &ec);
+    if (!rc && s.ver.release->seq != s.st.installed_seq)
+    {
+        /* the mirror offers the newest release only; the files of the installed one are put back from the store, and from a mirror only when it
+         * serves the same release */
+        say(cfg, "refused: the mirror's release is %lld and this system is %lld; the installed release cannot be fetched again (use: nitro-update apply)",
+            (long long)s.ver.release->seq, (long long)s.st.installed_seq);
+        rc = NU_E_SEQ_MISMATCH;
+        ec = NU_CMD_FAILED;
+    }
+    if (!rc)
+    {
+        rc = nu_txn_verify(&s.env, &rep);
+        if (rc)
+            ec = failed(cfg, "verify", rc, "");
+    }
+    if (!rc && !rep.nbad)
+    {
+        say(cfg, "nothing to repair");
+        nu_txn_report_free(&rep);
+        close_session(&s);
+        return NU_CMD_OK;
+    }
+    for (size_t i = 0; !rc && i < rep.nbad; i++)
+        for (size_t k = 0; !rc && k < s.ver.release->nfiles; k++)
+            if (!strcmp(s.ver.release->files[k].dest, rep.bad[i]))
+            {
+                s.log[0] = 0;
+                rc = nu_cache_fetch_blob(s.net, &s.ver.release->files[k], s.fs, NU_CACHE_REL, s.log, sizeof(s.log));
+                if (rc)
+                    ec = failed(cfg, "a file cannot be downloaded", rc, rep.bad[i]);
+            }
+    if (!rc)
+    {
+        blobs.get = cache_get;
+        blobs.ctx = &s;
+        memset(&res, 0, sizeof(res));
+        rc = nu_txn_repair(&s.env, s.ver.release, &blobs, &res);
+        ec = report_result(&s, "the repair", rc, &res);
+        if (!rc && res.state == NU_TX_COMMITTED)
+            say(cfg, "repaired %u file(s)", (unsigned)res.nrepaired);
+        nu_txn_result_free(&res);
+    }
+    nu_txn_report_free(&rep);
+    close_session(&s);
+    return ec;
+}
+
+int nu_cmd_hold(const nu_cmd_cfg *cfg, int mode)
+{
+    sess s;
+    int ec, rc, held = 0;
+
+    if ((ec = open_session(cfg, mode >= 0, &s)))
+        return ec;
+    if (!s.lock)
+    {
+        say(cfg, "hold: not set (no engine directory)");
+        close_session(&s);
+        return NU_CMD_OK;
+    }
+    if (mode == 1)
+        rc = nu_hold_set(&s.env);
+    else if (mode == 0)
+        rc = nu_hold_clear(&s.env);
+    else
+        rc = NU_OK;
+    if (!rc)
+        rc = nu_hold_get(&s.env, &held);
+    if (rc)
+        ec = failed(cfg, "hold", rc, "");
+    else
+    {
+        say(cfg, "hold: %s", held ? "set (updates are refused until it is cleared)" : "not set");
+        ec = NU_CMD_OK;
+    }
+    close_session(&s);
+    return ec;
+}
+
+int nu_cmd_rollback(const nu_cmd_cfg *cfg)
+{
+    sess s;
+    nu_txn_result res;
+    int ec, rc;
+
+    if ((ec = open_session(cfg, 1, &s)))
+        return ec;
+    memset(&res, 0, sizeof(res));
+    rc = nu_txn_rollback(&s.env, &res);
+    if (rc == NU_E_NOTHING)
+    {
+        say(cfg, "refused: no update was installed by this program, so there is nothing to roll back");
+        ec = NU_CMD_FAILED;
+    }
+    else
+        ec = report_result(&s, "the roll-back", rc, &res);
+    if (!rc && ec == NU_CMD_OK)
+        say(cfg, "rolled back: the files of the last update are back as they were");
+    nu_txn_result_free(&res);
+    close_session(&s);
+    return ec;
+}

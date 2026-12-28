@@ -79,11 +79,29 @@ typedef struct sink
 {
     uint8_t  *buf;          /* memory target, or */
     size_t    len, cap;
-    HANDLE    file;         /* file target */
+    nu_fs    *fs;           /* file target: the part file of the cache, appended to through the backend */
+    const char *part;
+    uint8_t  *wbuf;         /* what is written to the part file in large pieces */
+    size_t    wlen;
+    int       werr;
     nu_sha256 sha;
     uint64_t  total, limit;
     int       hashing;
 } sink;
+
+#define SINK_WBUF (1u << 20)
+
+static int sink_flush(sink *s)
+{
+    int r = 0;
+
+    if (s->wlen)
+        r = s->fs->append(s->fs->ctx, s->part, s->wbuf, s->wlen);
+    s->wlen = 0;
+    if (r)
+        s->werr = 1;
+    return r;
+}
 
 static int sink_put(sink *s, const uint8_t *d, DWORD n)
 {
@@ -92,11 +110,19 @@ static int sink_put(sink *s, const uint8_t *d, DWORD n)
         return NU_E_TOO_BIG;
     if (s->hashing)
         nu_sha256_update(&s->sha, d, n);
-    if (s->file)
+    if (s->fs)
     {
-        DWORD w;
-        if (!WriteFile(s->file, d, n, &w, NULL) || w != n)
-            return NU_E_MISSING;
+        while (n)
+        {
+            size_t take = SINK_WBUF - s->wlen < n ? SINK_WBUF - s->wlen : n;
+
+            memcpy(s->wbuf + s->wlen, d, take);
+            s->wlen += take;
+            d += take;
+            n -= (DWORD)take;
+            if (s->wlen == SINK_WBUF && sink_flush(s))
+                return NU_E_MISSING;
+        }
     }
     else
     {
@@ -313,40 +339,19 @@ int nu_net_check(nu_net *n, const uint8_t *pinned_root, size_t pinned_len, const
 }
 
 /* ---- blobs into the cache ---- */
-static int cache_blob_path(const nu_file *f, const WCHAR *cache_dir, WCHAR *out, size_t cap, int part)
+int nu_cache_fetch_blob(nu_net *n, const nu_file *f, nu_fs *fs, const char *cache_rel, char *log, size_t logcap)
 {
-    char hex[65];
-    size_t dl = wcslen(cache_dir);
-    if (dl + 12 + 64 + 6 >= cap)
-        return 0;
-    nu_hex(f->blob_sha256, 32, hex);
-    wcscpy(out, cache_dir);
-    if (dl && out[dl - 1] != L'\\')
-        out[dl++] = L'\\';
-    wcscpy(out + dl, L"blobs\\");
-    dl += 6;
-    for (int i = 0; i < 64; i++)
-        out[dl + i] = (WCHAR)hex[i];
-    out[dl + 64] = 0;
-    if (part)
-        wcscat(out, L".part");
-    return 1;
-}
+    char final[360], part[360], blobs[300], hex[65], rel[160];
+    int last = NU_E_MISSING, rc0;
 
-int nu_cache_fetch_blob(nu_net *n, const nu_file *f, const WCHAR *cache_dir, char *log, size_t logcap)
-{
-    WCHAR final[MAX_PATH], part[MAX_PATH], dir[MAX_PATH];
-    char hex[65], rel[160];
-    int last = NU_E_MISSING;
-
-    if (!cache_blob_path(f, cache_dir, final, MAX_PATH, 0) || !cache_blob_path(f, cache_dir, part, MAX_PATH, 1))
+    rc0 = nu_cache_prepare(fs, cache_rel);
+    if (rc0)
+        return rc0;
+    if (!nu_cache_path(final, sizeof(final), cache_rel, "blobs", f, NULL) || !nu_cache_path(part, sizeof(part), cache_rel, "blobs", f, ".part") ||
+        !nu_cache_path(blobs, sizeof(blobs), cache_rel, "blobs", NULL, NULL))
         return NU_E_MISSING;
-    if (GetFileAttributesW(final) != INVALID_FILE_ATTRIBUTES && nu_cache_verify_blob(f, cache_dir) == NU_OK)
+    if (nu_cache_verify_blob(f, fs, cache_rel) == NU_OK)
         return NU_OK;
-    wcscpy(dir, final);
-    *wcsrchr(dir, L'\\') = 0;
-    CreateDirectoryW(cache_dir, NULL);
-    CreateDirectoryW(dir, NULL);
     nu_hex(f->blob_sha256, 32, hex);
     strcpy(rel, "blobs/sha256/");
     memcpy(rel + 13, hex, 2);
@@ -357,7 +362,7 @@ int nu_cache_fetch_blob(nu_net *n, const nu_file *f, const WCHAR *cache_dir, cha
     {
         char url[1200];
         sink s;
-        int rc, tf;
+        int rc, tf, r;
         uint8_t digest[32];
         DWORD deadline;
 
@@ -366,38 +371,45 @@ int nu_cache_fetch_blob(nu_net *n, const nu_file *f, const WCHAR *cache_dir, cha
             logf_(log, logcap, i, "refused by the transport policy");
             continue;
         }
+        r = fs->remove(fs->ctx, part);                  /* what an earlier try left (the directory is administrators' only) */
+        if (r && r != NU_FS_NOENT)
+            return NU_E_FS;
+        if (fs->write_new(fs->ctx, part, (const uint8_t *)"", 0))   /* an exclusive create: nothing is written into a file that was already there */
+            return NU_E_FS;
         memset(&s, 0, sizeof(s));
         s.limit = f->blob_size;
         s.hashing = 1;
-        nu_sha256_init(&s.sha);
-        s.file = CreateFileW(part, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-        if (s.file == INVALID_HANDLE_VALUE)
+        s.fs = fs;
+        s.part = part;
+        s.wbuf = malloc(SINK_WBUF);
+        if (!s.wbuf)
         {
-            nu_sha256_final(&s.sha, digest);
-            return NU_E_MISSING;
+            fs->remove(fs->ctx, part);
+            return NU_E_NOMEM;
         }
+        nu_sha256_init(&s.sha);
         deadline = 60000 + n->timeout_ms + (DWORD)(f->blob_size / 10240) * 1000;   /* at least 10 KB/s overall */
         rc = http_get(n, url, deadline, &s, &tf);
+        if (rc == NU_OK && sink_flush(&s))
+            rc = NU_E_MISSING;
         nu_sha256_final(&s.sha, digest);
+        free(s.wbuf);
         if (rc == NU_OK && s.total != f->blob_size)
             rc = NU_E_BLOB_SIZE;
         if (rc == NU_OK && memcmp(digest, f->blob_sha256, 32))
             rc = NU_E_BLOB_HASH;
-        if (rc == NU_OK)
-            FlushFileBuffers(s.file);
-        CloseHandle(s.file);
-        if (rc == NU_OK && !MoveFileExW(part, final, MOVEFILE_REPLACE_EXISTING))
+        if (rc == NU_OK && (fs->flush(fs->ctx, part) || fs->rename(fs->ctx, part, final) || fs->flush_dir(fs->ctx, blobs)))
             rc = NU_E_MISSING;
         if (rc == NU_OK)
-            rc = nu_cache_verify_blob(f, cache_dir);
+            rc = nu_cache_verify_blob(f, fs, cache_rel);
         if (rc == NU_OK)
         {
             logf_(log, logcap, i, "blob verified");
             return NU_OK;
         }
-        DeleteFileW(part);
-        if (GetFileAttributesW(final) != INVALID_FILE_ATTRIBUTES && rc != NU_E_MISSING)
-            DeleteFileW(final);
+        fs->remove(fs->ctx, part);
+        if (rc != NU_E_MISSING)
+            fs->remove(fs->ctx, final);
         logf_(log, logcap, i, nu_code_name(rc));
         if (rc != NU_E_MISSING || last == NU_E_MISSING)
             last = rc;

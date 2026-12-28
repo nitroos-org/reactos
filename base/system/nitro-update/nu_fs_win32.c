@@ -597,12 +597,33 @@ static SECURITY_INFORMATION sd_apply_info(PSECURITY_DESCRIPTOR sd)
     return SD_PARTS | ((ctl & SE_DACL_PROTECTED) ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
 }
 
-/* Setting an owner other than the caller needs the restore privilege; the update program runs as the system, which has it. */
-static void enable_restore_privilege(void)
+/* Setting an owner other than the caller needs the restore privilege; the update program runs as the system, which has it. The privilege is on only
+ * for the one call that sets the rights (priv_on before, priv_off after, on the failure path too): nothing else this program does runs with it. A
+ * token that does not hold it makes priv_on answer 0; the set is still tried (it works when the owner is one the caller may give) and its own answer
+ * is the one that counts. */
+static int priv_on(BOOLEAN *was)
+{
+    *was = FALSE;
+    return NT_SUCCESS(RtlAdjustPrivilege(SE_RESTORE_PRIVILEGE, TRUE, FALSE, was));
+}
+
+static void priv_off(int on, BOOLEAN was)
+{
+    BOOLEAN dummy;
+
+    if (on)
+        RtlAdjustPrivilege(SE_RESTORE_PRIVILEGE, was, FALSE, &dummy);
+}
+
+/* the owner, group and list of sd onto the open file h, with the restore privilege on only around the call */
+static NTSTATUS apply_sd(HANDLE h, PSECURITY_DESCRIPTOR sd)
 {
     BOOLEAN was;
+    int on = priv_on(&was);
+    NTSTATUS st = NtSetSecurityObject(h, sd_apply_info(sd), sd);
 
-    RtlAdjustPrivilege(SE_RESTORE_PRIVILEGE, TRUE, FALSE, &was);
+    priv_off(on, was);
+    return st;
 }
 
 /* The file that takes the place of another one gets the owner, the group and the access list (with its protected flag) of the one it replaces, read
@@ -638,8 +659,7 @@ static int give_rights(struct nu_w32fs *fs, HANDLE h, HANDLE td, const char *tl,
             g_last_status = st;
             return 0;
         }
-        enable_restore_privilege();
-        st = NtSetSecurityObject(h, sd_apply_info(sd), sd);
+        st = apply_sd(h, sd);
         free(sd);
         if (!NT_SUCCESS(st))
             g_last_status = st;
@@ -699,27 +719,58 @@ static int unhex_block(const char *hex, BYTE *out, size_t cap, ULONG *len)
     return 1;
 }
 
+/* The text comes from a journal, so it is not believed: before anything is set it must be exactly one self-relative descriptor of the revision this
+ * system knows, with every offset and length inside the block and no bytes after it, an owner and a group that are valid SIDs, a list that is a valid
+ * ACL, and no audit list. What the block then does is what its owner and list say, to the one file the caller named. */
+static int sd_block_ok(PSECURITY_DESCRIPTOR sd, ULONG len)
+{
+    SECURITY_DESCRIPTOR_CONTROL ctl = 0;
+    ULONG rev = 0;
+    PSID o = NULL, g = NULL;
+    PACL acl = NULL;
+    BOOLEAN present = FALSE, def = FALSE;
+
+    if (len < sizeof(SECURITY_DESCRIPTOR_RELATIVE) || !RtlValidRelativeSecurityDescriptor(sd, len, SD_PARTS))
+        return 0;
+    if (!NT_SUCCESS(RtlGetControlSecurityDescriptor(sd, &ctl, &rev)) || rev != SECURITY_DESCRIPTOR_REVISION || !(ctl & SE_SELF_RELATIVE))
+        return 0;
+    if (!NT_SUCCESS(RtlGetOwnerSecurityDescriptor(sd, &o, &def)) || !o || !RtlValidSid(o))
+        return 0;
+    if (!NT_SUCCESS(RtlGetGroupSecurityDescriptor(sd, &g, &def)) || !g || !RtlValidSid(g))
+        return 0;
+    if (!NT_SUCCESS(RtlGetDaclSecurityDescriptor(sd, &present, &acl, &def)) || !present || !acl || !RtlValidAcl(acl))
+        return 0;
+    present = FALSE;
+    if (!NT_SUCCESS(RtlGetSaclSecurityDescriptor(sd, &present, &acl, &def)) || present)
+        return 0;
+    return RtlLengthSecurityDescriptor(sd) == len;
+}
+
 static int w_set_sd(void *ctx, const char *path, const char *hex)
 {
     struct nu_w32fs *fs = ctx;
-    BYTE blk[1100];
+    ULONG blkw[(1100 + 3) / 4];
+    BYTE *blk = (BYTE *)blkw;
     ULONG len = 0;
     HANDLE h;
     NTSTATUS st;
     int r;
 
-    if (!unhex_block(hex, blk, sizeof(blk), &len) || !RtlValidRelativeSecurityDescriptor((PSECURITY_DESCRIPTOR)blk, len, SD_PARTS))
+    if (!unhex_block(hex, blk, 1100, &len) || !sd_block_ok((PSECURITY_DESCRIPTOR)blk, len))
         return NU_FS_ERR;
     r = open_file(fs, path, WRITE_OWNER | WRITE_DAC | FILE_READ_ATTRIBUTES, FILE_OPEN, SHARE_ALL, NULL, &h);
     if (r)
         return r;
-    enable_restore_privilege();
-    st = NtSetSecurityObject(h, sd_apply_info((PSECURITY_DESCRIPTOR)blk), (PSECURITY_DESCRIPTOR)blk);
+    st = apply_sd(h, (PSECURITY_DESCRIPTOR)blk);
     CloseHandle(h);
     return NT_SUCCESS(st) ? NU_FS_OK : map_status(st);
 }
 
-static int w_rename(void *ctx, const char *from, const char *to)
+/* The file that is renamed is always one this program made (a staged file or one of its own records), so its owner can be given the rights that go
+ * with it: the source is opened with write access to its owner and list, and when that is refused the rename is refused, never done with the rights
+ * the file happens to have. With hex the file gets exactly that descriptor first (checked as a whole before anything is opened) and takes the place
+ * of nothing: a name that is taken is an answer, not a replace. */
+static int rename_core(void *ctx, const char *from, const char *to, const char *hex)
 {
     struct nu_w32fs *fs = ctx;
     char fb[600], tb[600], *fl, *tl;
@@ -730,26 +781,39 @@ static int w_rename(void *ctx, const char *from, const char *to)
     WCHAR wl[300];
     ULONG rlen;
     IO_STATUS_BLOCK iosb;
-    int have_dac = 0;
+    ULONG blkw[(1100 + 3) / 4];
+    BYTE *blk = (BYTE *)blkw;
+    ULONG blen = 0;
 
+    if (hex && (!unhex_block(hex, blk, 1100, &blen) || !sd_block_ok((PSECURITY_DESCRIPTOR)blk, blen)))
+        return NU_FS_ERR;
     r = walk(fs, from, fb, sizeof(fb), &fl, &fd);
     if (r) return r;
     r = walk(fs, to, tb, sizeof(tb), &tl, &td);
     if (r) { CloseHandle(fd); return r; }
     st = open_rel(fd, fl, DELETE | FILE_READ_ATTRIBUTES | WRITE_DAC | WRITE_OWNER, FILE_OPEN, FILE_NON_DIRECTORY_FILE, SHARE_ALL, NULL, NULL, &h);
-    if (st == STATUS_ACCESS_DENIED)         /* a file this backend did not create: it keeps the rights it has */
-        st = open_rel(fd, fl, DELETE | FILE_READ_ATTRIBUTES, FILE_OPEN, FILE_NON_DIRECTORY_FILE, SHARE_ALL, NULL, NULL, &h);
-    else if (NT_SUCCESS(st))
-        have_dac = 1;
     CloseHandle(fd);
     if (!NT_SUCCESS(st)) { CloseHandle(td); return map_status(st); }
-    if (is_reparse(fs, h) || !to_wide(tl, wl, 300) || (have_dac && !give_rights(fs, h, td, tl, to_in_engine(to))))
+    if (is_reparse(fs, h) || !to_wide(tl, wl, 300))
+    {
+        CloseHandle(h); CloseHandle(td);
+        return NU_FS_ERR;
+    }
+    if (hex)
+    {
+        st = apply_sd(h, (PSECURITY_DESCRIPTOR)blk);
+        if (!NT_SUCCESS(st))
+            g_last_status = st;
+    }
+    else
+        st = give_rights(fs, h, td, tl, to_in_engine(to)) ? STATUS_SUCCESS : STATUS_ACCESS_DENIED;
+    if (!NT_SUCCESS(st))
     {
         CloseHandle(h); CloseHandle(td);
         return NU_FS_ERR;
     }
     memset(&u, 0, sizeof(u));
-    u.ri.ReplaceIfExists = TRUE;
+    u.ri.ReplaceIfExists = hex ? FALSE : TRUE;
     u.ri.RootDirectory = td;
     u.ri.FileNameLength = (ULONG)(wcslen(wl) * sizeof(WCHAR));
     memcpy(u.ri.FileName, wl, u.ri.FileNameLength);
@@ -757,7 +821,7 @@ static int w_rename(void *ctx, const char *from, const char *to)
     if (rlen < sizeof(FILE_RENAME_INFORMATION))
         rlen = sizeof(FILE_RENAME_INFORMATION);   /* a one character name is shorter than the structure, which the system refuses */
     st = NtSetInformationFile(h, &iosb, &u.ri, rlen, FileRenameInformation);
-    if ((st == STATUS_ACCESS_DENIED || st == STATUS_CANNOT_DELETE) && clear_readonly(fs, to))
+    if (!hex && (st == STATUS_ACCESS_DENIED || st == STATUS_CANNOT_DELETE) && clear_readonly(fs, to))
     {
         st = NtSetInformationFile(h, &iosb, &u.ri, rlen, FileRenameInformation);
         if (!NT_SUCCESS(st))
@@ -782,6 +846,16 @@ static int w_rename(void *ctx, const char *from, const char *to)
     if (st == STATUS_SHARING_VIOLATION || st == STATUS_USER_MAPPED_FILE)
         return NU_FS_BUSY;
     return map_status(st);
+}
+
+static int w_rename(void *ctx, const char *from, const char *to)
+{
+    return rename_core(ctx, from, to, NULL);
+}
+
+static int w_rename_sd(void *ctx, const char *from, const char *to, const char *hex)
+{
+    return rename_core(ctx, from, to, hex);
 }
 
 static int w_remove(void *ctx, const char *path)
@@ -1187,6 +1261,7 @@ static int open_impl(const WCHAR *ntpath, const WCHAR *drive, nu_w32fs **out, nu
     fs->iface.flush = w_flush;
     fs->iface.flush_dir = w_flush_dir;
     fs->iface.rename = w_rename;
+    fs->iface.rename_sd = w_rename_sd;
     fs->iface.get_sd = w_get_sd;
     fs->iface.set_sd = w_set_sd;
     fs->iface.remove = w_remove;

@@ -20,14 +20,14 @@ add_executable(nitroupdate_tool nitroupdate_tool.c)
 target_link_libraries(nitroupdate_tool nitroupd_win32_test)
 target_compile_definitions(nitroupdate_tool PRIVATE NU_TEST_HOOKS)
 set_module_type(nitroupdate_tool win32cui)
-add_importlibs(nitroupdate_tool wininet advapi32 msvcrt kernel32)
+add_importlibs(nitroupdate_tool wininet ntdll advapi32 msvcrt kernel32)
 add_rostests_file(TARGET nitroupdate_tool)
 
 # The update engine through its Windows backend on a real volume (scratch roots only; run from the harness, see the header of nitroupdate_w32test.c)
 add_executable(nitroupdate_w32test nitroupdate_w32test.c)
 target_link_libraries(nitroupdate_w32test nitroupd_win32_test)
 set_module_type(nitroupdate_w32test win32cui)
-add_importlibs(nitroupdate_w32test ntdll advapi32 msvcrt kernel32)
+add_importlibs(nitroupdate_w32test wininet ntdll advapi32 msvcrt kernel32)
 add_rostests_file(TARGET nitroupdate_w32test)
 
 # The boot-time step of the update program with a hang built in (only where it has work), to show that its own time bound ends it. Test material:
