@@ -533,6 +533,42 @@ static void test_dir_allow_list(void)
     ok(rows >= 20, "the allow-list has %u rows\n", (unsigned)rows);
 }
 
+/* what a signed release may not say: values the engine would write on unescaped, work it cannot do, sizes it cannot hold */
+static void test_release_limits(void)
+{
+    static const char tmpl[] =
+        "{\"type\":\"release\",\"seq\":7,\"os_version\":\"%s\",\"build_id\":\"%s\",\"registry_ops\":[%s],\"engine\":{\"version\":\"0\"},"
+        "\"files\":[{\"dest\":\"system32/a.dll\",\"sha256\":\"%064d\",\"blob_sha256\":\"%064d\",\"blob\":\"sha256/00/%064d\",\"size\":%lld,"
+        "\"blob_size\":%lld,\"class\":\"user\",\"attrs\":\"\"}]}";
+    static const struct { const char *os, *build, *regops; long long size, bsize; int accept; const char *what; } c[] =
+    {
+        { "2027.01-1", "abc123", "", 10, 10, 1, "a plain release" },
+        { "2027.01-1", "abc123", "", 536870912, 537919488, 1, "the largest sizes" },
+        { "2027\\\"x", "abc123", "", 10, 10, 0, "a quote in os_version" },
+        { "2027\\\\x", "abc123", "", 10, 10, 0, "a backslash in os_version" },
+        { "2027\\nx", "abc123", "", 10, 10, 0, "a control character in os_version" },
+        { "", "abc123", "", 10, 10, 0, "an empty os_version" },
+        { "2027.01-1", "a\\\"b", "", 10, 10, 0, "a quote in build_id" },
+        { "2027.01-1", "abc123", "{}", 10, 10, 0, "a registry operation" },
+        { "2027.01-1", "abc123", "", 536870913, 10, 0, "a file too large" },
+        { "2027.01-1", "abc123", "", 10, 537919489, 0, "a blob too large" },
+    };
+    char buf[1024];
+    size_t i;
+
+    for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+    {
+        nu_release *r = NULL;
+        int rc;
+
+        sprintf(buf, tmpl, c[i].os, c[i].build, c[i].regops, 0, 0, 0, c[i].size, c[i].bsize);
+        rc = nu_release_parse((const uint8_t *)buf, strlen(buf), &r);
+        ok((rc == NU_OK) == c[i].accept, "%s: %s\n", c[i].what, nu_code_name(rc));
+        if (rc == NU_OK)
+            nu_release_free(r);
+    }
+}
+
 static void test_state(void)
 {
     nu_state st;
@@ -980,6 +1016,7 @@ START_TEST(nitroupdate)
     test_plan_config();
     test_dir_allow_list();
     test_dir_before_hash();
+    test_release_limits();
     test_state();
     test_state_channels();
     test_vectors();

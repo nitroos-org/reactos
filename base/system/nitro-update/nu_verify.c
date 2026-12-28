@@ -549,7 +549,7 @@ int nu_url_check(const char *url, int allow_http)
 }
 
 /* ---- release ---- */
-static void release_free(nu_release *rel)
+void nu_release_free(nu_release *rel)
 {
     if (!rel)
         return;
@@ -575,7 +575,18 @@ static int dest_sort_cmp(const void *a, const void *b)
     return ci_cmp(*(const char *const *)a, *(const char *const *)b);
 }
 
-static int release_parse(const uint8_t *buf, size_t len, nu_release **out)
+/* os_version and build_id are written again into files of the system: printable ASCII without quote and backslash only */
+static int plain_name(const char *s)
+{
+    size_t n = 0;
+
+    for (; s[n]; n++)
+        if (s[n] < 0x20 || s[n] > 0x7e || s[n] == '"' || s[n] == '\\' || n >= 128)
+            return 0;
+    return n > 0;
+}
+
+int nu_release_parse(const uint8_t *buf, size_t len, nu_release **out)
 {
     nu_release *r = calloc(1, sizeof(*r));
     const nu_jv *j, *files, *v;
@@ -601,6 +612,8 @@ static int release_parse(const uint8_t *buf, size_t len, nu_release **out)
         goto bad;
     r->os_version = (char *)nu_jstr(nu_jget(j, "os_version"));
     r->build_id = (char *)nu_jstr(nu_jget(j, "build_id"));
+    if (!plain_name(r->os_version) || !plain_name(r->build_id))
+        goto bad;
     v = nu_jget(j, "requires_reinstall");
     if (v)
     {
@@ -612,6 +625,8 @@ static int release_parse(const uint8_t *buf, size_t len, nu_release **out)
     if (!v || v->type != NU_J_ARR)
         goto bad;
     r->nregops = v->count;
+    if (r->nregops)                                 /* this engine applies no registry operations: a release that needs one is not installed in part */
+        goto bad;
     v = nu_jget(nu_jget(j, "engine"), "version");
     if (!nu_jstr(v))
         goto bad;
@@ -637,7 +652,7 @@ static int release_parse(const uint8_t *buf, size_t len, nu_release **out)
 
         if (f->type != NU_J_OBJ || !dest || !sh || !bh || !cl || !at || !bp || !get_int(f, "size", &size) || !get_int(f, "blob_size", &bsize))
             goto bad;
-        if (size < 0 || bsize < 0 || strlen(sh) != 64 || strlen(bh) != 64 || !nu_unhex(sh, o->sha256, 32) || !nu_unhex(bh, o->blob_sha256, 32))
+        if (size < 0 || size > NU_MAX_FILE || bsize < 0 || bsize > NU_MAX_BLOB || strlen(sh) != 64 || strlen(bh) != 64 || !nu_unhex(sh, o->sha256, 32) || !nu_unhex(bh, o->blob_sha256, 32))
             goto bad;
         if (!strcmp(cl, "boot-critical")) o->boot_critical = 1;
         else if (!strcmp(cl, "config")) o->is_config = 1;
@@ -681,7 +696,7 @@ static int release_parse(const uint8_t *buf, size_t len, nu_release **out)
     return NU_OK;
 bad:
     free(names);
-    release_free(r);
+    nu_release_free(r);
     return rc;
 }
 
@@ -692,7 +707,7 @@ void nu_verified_free(nu_verified *v)
 {
     if (!v)
         return;
-    release_free(v->release);
+    nu_release_free(v->release);
     free(v->release_bytes);
     root_free(v->root);
     for (size_t i = 0; i < v->nroots; i++)
@@ -914,7 +929,7 @@ int nu_verify_metadata(const nu_source *src, const uint8_t *pinned, size_t pinne
         rc = NU_E_BAD_SIG;
         goto done;
     }
-    rc = release_parse(rb, rbl, &rel);
+    rc = nu_release_parse(rb, rbl, &rel);
     if (rc)
         goto done;
     if (rel->seq != rseq)
@@ -964,7 +979,7 @@ done:
     nu_json_free(cd);
     root_free(nr);
     root_free(cur);
-    release_free(rel);
+    nu_release_free(rel);
     if (rc)
         nu_verified_free(out);
     return rc;

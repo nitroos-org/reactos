@@ -68,6 +68,8 @@ const char *nu_code_name(int code);
 #define NU_MAX_META_SMALL   (1u << 20)      /* root.json, channel.json, signature files */
 #define NU_MAX_DEST         400                     /* longest destination path (the system view builds paths of this length) */
 #define NU_MAX_META_RELEASE (16u << 20)     /* release.json */
+#define NU_MAX_FILE         (512u << 20)    /* largest file a release may install */
+#define NU_MAX_BLOB         (NU_MAX_FILE + (1u << 20))  /* its compressed form, which can be a little larger */
 
 /* ---- JSON (strict: no duplicate keys, no BOM, no comments, integers only, depth and node limits) ---- */
 typedef struct nu_jv nu_jv;
@@ -239,6 +241,9 @@ void nu_chainsrc_free(nu_chainsrc *s);
 int nu_verify_metadata(const nu_source *src, const uint8_t *pinned_root, size_t pinned_len,
                        const nu_state *st, const char *channel, int64_t now, nu_verified *out);
 void nu_verified_free(nu_verified *v);
+/* release.json as text: NU_OK and the parsed release (nu_release_free), or what is wrong with it. The signature is not looked at. */
+int nu_release_parse(const uint8_t *buf, size_t len, nu_release **out);
+void nu_release_free(nu_release *rel);
 
 /* Verify one blob in memory against its signed entry: size, SHA-256 of the compressed bytes, bounded inflate
  * (never more than f->size bytes), size and SHA-256 of the file. If sink is not NULL it receives the file bytes in order
