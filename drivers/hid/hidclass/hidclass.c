@@ -1207,8 +1207,28 @@ HidClass_DeviceControl(
             //
             // copy result
             //
-            ASSERT(Irp->UserBuffer);
-            RtlCopyMemory(Irp->UserBuffer, CollectionDescription->PreparsedData, CollectionDescription->PreparsedDataLength);
+            {
+                NTSTATUS CopyStatus = STATUS_SUCCESS;
+
+                _SEH2_TRY
+                {
+                    if (Irp->RequestorMode != KernelMode)
+                        ProbeForWrite(Irp->UserBuffer, CollectionDescription->PreparsedDataLength, 1);
+                    RtlCopyMemory(Irp->UserBuffer, CollectionDescription->PreparsedData, CollectionDescription->PreparsedDataLength);
+                }
+                _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+                {
+                    CopyStatus = STATUS_INVALID_USER_BUFFER;
+                }
+                _SEH2_END;
+
+                if (!NT_SUCCESS(CopyStatus))
+                {
+                    Irp->IoStatus.Status = CopyStatus;
+                    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+                    return CopyStatus;
+                }
+            }
 
             //
             // complete request
