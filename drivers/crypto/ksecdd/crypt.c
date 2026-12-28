@@ -26,18 +26,6 @@ typedef struct _KSEC_LOGON_DATA
     LUID LogonId;
 } KSEC_LOGON_DATA, *PKSEC_LOGON_DATA;
 
-#if 0
-void PrintKeyData(PUCHAR KeyData)
-{
-    ULONG i;
-    for (i = 0; i < 32; i++)
-    {
-        DbgPrint("%02X", KeyData[i]);
-    }
-    DbgPrint("\n");
-}
-#endif
-
 VOID
 NTAPI
 KsecInitializeEncryptionSupport (
@@ -145,6 +133,8 @@ KsecGetKeyData (
 
     /* Erase the temp data */
     RtlSecureZeroMemory(&Md5Contexts, sizeof(Md5Contexts));
+    RtlSecureZeroMemory(&ProcessData, sizeof(ProcessData));
+    RtlSecureZeroMemory(&LogonData, sizeof(LogonData));
 }
 
 static
