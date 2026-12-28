@@ -205,6 +205,7 @@ AtaPdoQueryStorageDeviceSeekPenaltyProperty(
         return STATUS_UNSUCCESSFUL; // Undetermined
 
     PenaltyDescriptor = Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(PenaltyDescriptor, sizeof(*PenaltyDescriptor));
     PenaltyDescriptor->Version = sizeof(*PenaltyDescriptor);
     PenaltyDescriptor->Size = sizeof(*PenaltyDescriptor);
     PenaltyDescriptor->IncursSeekPenalty = IncursSeekPenalty;
@@ -232,6 +233,7 @@ AtaPdoQueryStorageDeviceTrimProperty(
         return Status;
 
     TrimDescriptor = Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(TrimDescriptor, sizeof(*TrimDescriptor));
     TrimDescriptor->Version = sizeof(*TrimDescriptor);
     TrimDescriptor->Size = sizeof(*TrimDescriptor);
     TrimDescriptor->TrimEnabled = AtaDevHasTrimFunction(&DevExt->IdentifyDeviceData);
@@ -683,6 +685,7 @@ AtaFdoHandleGetScsiCapabilities(
     }
 
     Capabilities = Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(Capabilities, sizeof(*Capabilities));
     Capabilities->Length = sizeof(*Capabilities);
     Capabilities->MaximumTransferLength = ChanExt->PortData.MaximumTransferLength;
     Capabilities->MaximumPhysicalPages = ChanExt->PortData.MaximumPhysicalPages;
@@ -735,6 +738,7 @@ AtaFdoHandleGetScsiInquiryData(
     Irp->IoStatus.Information = TotalSize;
 
     ScsiAdapterBusInfo = Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(ScsiAdapterBusInfo, TotalSize);
     ScsiAdapterBusInfo->NumberOfBuses = 1;
     ScsiAdapterBusInfo->BusData[0].NumberOfLogicalUnits = 0;
     ScsiAdapterBusInfo->BusData[0].InitiatorBusId = 0xFF;
