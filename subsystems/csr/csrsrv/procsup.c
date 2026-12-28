@@ -417,7 +417,8 @@ CsrInsertProcess(IN PCSR_PROCESS ParentProcess OPTIONAL,
  *
  * @return STATUS_SUCCESS in case of success, STATUS_UNSUCCESSFUL otherwise.
  *
- * @remarks None.
+ * @remarks The CSR Process takes hProcess and hThread over. On failure they
+ *          are closed.
  *
  *--*/
 NTSTATUS
@@ -452,7 +453,7 @@ CsrCreateProcessWithHandleList(IN HANDLE hProcess,
     PCSR_SERVER_DLL ServerDll;
     PVOID ProcessData;
     ULONG i;
-    PCSR_PROCESS CsrProcess;
+    PCSR_PROCESS CsrProcess = NULL;
     NTSTATUS Status;
     PCSR_THREAD CsrThread;
     KERNEL_USER_TIMES KernelTimes;
@@ -466,8 +467,8 @@ CsrCreateProcessWithHandleList(IN HANDLE hProcess,
     if (!CurrentThread)
     {
         /* We've failed to locate the thread */
-        CsrReleaseProcessLock();
-        return STATUS_THREAD_IS_TERMINATING;
+        Status = STATUS_THREAD_IS_TERMINATING;
+        goto Failed;
     }
 
     /* Allocate a new Process Object */
@@ -475,8 +476,8 @@ CsrCreateProcessWithHandleList(IN HANDLE hProcess,
     if (!CsrProcess)
     {
         /* Couldn't allocate Process */
-        CsrReleaseProcessLock();
-        return STATUS_NO_MEMORY;
+        Status = STATUS_NO_MEMORY;
+        goto Failed;
     }
 
     /* Inherit the Process Data */
@@ -517,9 +518,8 @@ CsrCreateProcessWithHandleList(IN HANDLE hProcess,
     if (!NT_SUCCESS(Status))
     {
         /* Failed */
-        CsrDeallocateProcess(CsrProcess);
-        CsrReleaseProcessLock();
-        return STATUS_NO_MEMORY;
+        Status = STATUS_NO_MEMORY;
+        goto Failed;
     }
 
     /* Check if CreateProcess got CREATE_NEW_PROCESS_GROUP */
@@ -575,9 +575,8 @@ CsrCreateProcessWithHandleList(IN HANDLE hProcess,
         if (!NT_SUCCESS(Status))
         {
             /* Failed */
-            CsrDeallocateProcess(CsrProcess);
-            CsrReleaseProcessLock();
-            return STATUS_NO_MEMORY;
+            Status = STATUS_NO_MEMORY;
+            goto Failed;
         }
     }
 
@@ -590,9 +589,8 @@ CsrCreateProcessWithHandleList(IN HANDLE hProcess,
     if (!NT_SUCCESS(Status))
     {
         /* Failed */
-        CsrDeallocateProcess(CsrProcess);
-        CsrReleaseProcessLock();
-        return STATUS_NO_MEMORY;
+        Status = STATUS_NO_MEMORY;
+        goto Failed;
     }
 
     /* Allocate a CSR Thread Structure */
@@ -600,16 +598,14 @@ CsrCreateProcessWithHandleList(IN HANDLE hProcess,
     if (!CsrThread)
     {
         /* Failed */
-        CsrDeallocateProcess(CsrProcess);
-        CsrReleaseProcessLock();
-        return STATUS_NO_MEMORY;
+        Status = STATUS_NO_MEMORY;
+        goto Failed;
     }
 
     /* Save the data we have */
     CsrThread->CreateTime = KernelTimes.CreateTime;
     CsrThread->ClientId = *ClientId;
     CsrThread->ThreadHandle = hThread;
-    ProtectHandle(hThread);
     CsrThread->Flags = 0;
 
     /* Insert the Thread into the Process */
@@ -617,11 +613,12 @@ CsrCreateProcessWithHandleList(IN HANDLE hProcess,
     if (!NT_SUCCESS(Status))
     {
         /* Bail out */
-        CsrDeallocateProcess(CsrProcess);
         CsrDeallocateThread(CsrThread);
-        CsrReleaseProcessLock();
-        return Status;
+        goto Failed;
     }
+
+    /* The thread owns its handle now */
+    ProtectHandle(hThread);
 
     /* Reference the session */
     CsrReferenceNtSession(NtSession);
@@ -651,6 +648,15 @@ CsrCreateProcessWithHandleList(IN HANDLE hProcess,
     /* Release lock and return */
     CsrReleaseProcessLock();
     if (!NT_SUCCESS(Status)) CsrDestroyProcess(ClientId, Status);
+    return Status;
+
+Failed:
+    if (CsrProcess) CsrDeallocateProcess(CsrProcess);
+    CsrReleaseProcessLock();
+
+    /* No CSR Process and no CSR Thread took the handles */
+    NtClose(hThread);
+    NtClose(hProcess);
     return Status;
 }
 
