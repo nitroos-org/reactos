@@ -103,6 +103,9 @@ NTSTATUS get_reparse_point(PFILE_OBJECT FileObject, void* buffer, DWORD buflen, 
 
             reqlen = offsetof(REPARSE_DATA_BUFFER, SymbolicLinkReparseBuffer.PathBuffer) + subnamelen + printnamelen;
 
+            if (buflen > 0)
+                RtlZeroMemory(rdb, min(buflen, offsetof(REPARSE_DATA_BUFFER, SymbolicLinkReparseBuffer.SubstituteNameOffset)));
+
             if (buflen >= offsetof(REPARSE_DATA_BUFFER, ReparseDataLength))
                 rdb->ReparseTag = IO_REPARSE_TAG_SYMLINK;
 

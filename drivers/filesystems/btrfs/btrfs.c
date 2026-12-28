@@ -1128,6 +1128,9 @@ static NTSTATUS __stdcall drv_query_volume_information(_In_ PDEVICE_OBJECT Devic
 
     Status = STATUS_NOT_IMPLEMENTED;
 
+    if (Irp->AssociatedIrp.SystemBuffer)
+        RtlZeroMemory(Irp->AssociatedIrp.SystemBuffer, IrpSp->Parameters.QueryVolume.Length);
+
     switch (IrpSp->Parameters.QueryVolume.FsInformationClass) {
         case FileFsAttributeInformation:
         {

@@ -25,12 +25,12 @@ extern LIST_ENTRY VcbList;
 extern ERESOURCE global_loading_lock;
 
 static NTSTATUS mountdev_query_stable_guid(device_extension* Vcb, PIRP Irp) {
-    MOUNTDEV_STABLE_GUID* msg = Irp->UserBuffer;
+    MOUNTDEV_STABLE_GUID* msg = Irp->AssociatedIrp.SystemBuffer;
     PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
 
     TRACE("IOCTL_MOUNTDEV_QUERY_STABLE_GUID\n");
 
-    if (IrpSp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(MOUNTDEV_STABLE_GUID))
+    if (!msg || IrpSp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(MOUNTDEV_STABLE_GUID))
         return STATUS_INVALID_PARAMETER;
 
     RtlCopyMemory(&msg->StableGuid, &Vcb->superblock.fsid, sizeof(GUID));
