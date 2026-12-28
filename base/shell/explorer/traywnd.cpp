@@ -1659,6 +1659,17 @@ ChangePos:
         }
     }
 
+    /* The task bar is positioned again for many reasons. The other windows are only told of a work area
+       that is different: it also happens while they are told of another change */
+    static VOID SetWorkArea(RECT &rcWorkArea)
+    {
+        MONITORINFO mi = { sizeof(mi) };
+        HMONITOR hMonitor = MonitorFromRect(&rcWorkArea, MONITOR_DEFAULTTONEAREST);
+        BOOL bSame = GetMonitorInfoW(hMonitor, &mi) && EqualRect(&mi.rcWork, &rcWorkArea);
+
+        SystemParametersInfoW(SPI_SETWORKAREA, 1, &rcWorkArea, bSame ? 0 : SPIF_SENDCHANGE);
+    }
+
     VOID ResizeWorkArea()
     {
 #if !WIN7_DEBUG_MODE
@@ -1668,10 +1679,7 @@ ChangePos:
         if (m_PreviousMonitor != m_Monitor)
         {
             GetScreenRect(m_PreviousMonitor, &rcWorkArea);
-            SystemParametersInfoW(SPI_SETWORKAREA,
-                                  1,
-                                  &rcWorkArea,
-                                  SPIF_SENDCHANGE);
+            SetWorkArea(rcWorkArea);
         }
 
         rcTray = m_TrayRects[m_Position];
@@ -1704,10 +1712,7 @@ ChangePos:
          * Resize the current monitor work area. Win32k will also send
          * a WM_SIZE message to automatically resize the desktop.
          */
-        SystemParametersInfoW(SPI_SETWORKAREA,
-                              1,
-                              &rcWorkArea,
-                              SPIF_SENDCHANGE);
+        SetWorkArea(rcWorkArea);
 #endif
     }
 
