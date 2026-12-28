@@ -271,6 +271,8 @@ extern void func_ServiceProcess(void);
 extern void func_ServiceInheritOnlyGeneric(void);
 extern void func_ServiceSharedToken(void);
 extern void func_ServiceProcessIdentity(void);
+extern void func_ServiceQuickStop(void);
+extern void func_ServiceStartPending(void);
 extern void func_ServiceTokenSd(void);
 extern void func_SystemVolumeRootControl(void);
 extern void func_ProcessSecurityImpersonating(void);
@@ -557,6 +559,8 @@ const struct test winetest_testlist[] =
     { "ServiceInheritOnlyGeneric", func_ServiceInheritOnlyGeneric },
     { "ServiceSharedToken", func_ServiceSharedToken },
     { "ServiceProcessIdentity", func_ServiceProcessIdentity },
+    { "ServiceQuickStop", func_ServiceQuickStop },
+    { "ServiceStartPending", func_ServiceStartPending },
     { "ServiceTokenSd", func_ServiceTokenSd },
     { "SystemVolumeRootControl", func_SystemVolumeRootControl },
     { "ProcessSecurityImpersonating", func_ProcessSecurityImpersonating },
