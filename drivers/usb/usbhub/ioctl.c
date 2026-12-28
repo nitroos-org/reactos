@@ -601,6 +601,9 @@ USBH_IoctlGetNodeName(IN PUSBHUB_FDO_EXTENSION HubExtension,
         goto Exit;
     }
 
+    RtlZeroMemory(ConnectionName->NodeName,
+                  sizeof(USB_NODE_CONNECTION_NAME) - FIELD_OFFSET(USB_NODE_CONNECTION_NAME, NodeName));
+
     PortDevice = HubExtension->PortData[ConnectionName->ConnectionIndex - 1].DeviceObject;
 
     if (!PortDevice)
@@ -741,6 +744,7 @@ USBH_IoctlGetHubCapabilities(IN PUSBHUB_FDO_EXTENSION HubExtension,
 
     Capabilities = Irp->AssociatedIrp.SystemBuffer;
 
+    RtlZeroMemory(&HubCaps, sizeof(HubCaps));
     HubCaps.HubIs2xCapable = (HubExtension->HubFlags & USBHUB_FDO_FLAG_USB20_HUB) ==
                               USBHUB_FDO_FLAG_USB20_HUB;
 
@@ -970,6 +974,8 @@ USBH_IoctlGetNodeConnectionDriverKeyName(IN PUSBHUB_FDO_EXTENSION HubExtension,
     }
 
     KeyName = Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(KeyName->DriverKeyName,
+                  BufferLength - FIELD_OFFSET(USB_NODE_CONNECTION_DRIVERKEY_NAME, DriverKeyName));
     Status = STATUS_INVALID_PARAMETER;
 
     PortData = &HubExtension->PortData[KeyName->ConnectionIndex - 1];
@@ -1148,6 +1154,18 @@ USBH_DeviceControl(IN PUSBHUB_FDO_EXTENSION HubExtension,
     IoStack = IoGetCurrentIrpStackLocation(Irp);
     ControlCode = IoStack->Parameters.DeviceIoControl.IoControlCode;
     DPRINT("USBH_DeviceControl: ControlCode - %lX\n", ControlCode);
+
+    /* The system buffer behind the caller's input holds nothing of the caller's: zero it */
+    if (METHOD_FROM_CTL_CODE(ControlCode) == METHOD_BUFFERED &&
+        Irp->AssociatedIrp.SystemBuffer != NULL &&
+        IoStack->Parameters.DeviceIoControl.InputBufferLength <
+        IoStack->Parameters.DeviceIoControl.OutputBufferLength)
+    {
+        RtlZeroMemory((PUCHAR)Irp->AssociatedIrp.SystemBuffer +
+                      IoStack->Parameters.DeviceIoControl.InputBufferLength,
+                      IoStack->Parameters.DeviceIoControl.OutputBufferLength -
+                      IoStack->Parameters.DeviceIoControl.InputBufferLength);
+    }
 
     if ((HubExtension->CurrentPowerState.DeviceState != PowerDeviceD0) &&
         (HubExtension->HubFlags & USBHUB_FDO_FLAG_DEVICE_STARTED))
