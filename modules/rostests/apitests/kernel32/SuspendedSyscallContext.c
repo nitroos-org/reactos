@@ -445,7 +445,9 @@ static void RunRounds(ULONG Kind, ULONG Rounds, SYSCTX_HOOK Hook, SYSCTX_RESULT 
             MemoryBarrier();
             Context.Ebx = Next;
             Context.Edi = ~Next;
-            if (CheckXmm) XMM7_LOW(&Context) = Next;
+            /* XMM7 too in the callback loop, which reloads it from EBX after its call: a write between the
+             * reload and the check must change both */
+            XMM7_LOW(&Context) = Next;
             if (SetThreadContext(Thread, &Context))
             {
                 Expected = Next;
@@ -687,7 +689,12 @@ static HANDLE StartHelper(PCSTR Mode, ULONG64 Value, ULONG64 Other)
     _snprintf(CommandLine, sizeof(CommandLine), "\"%s\" SuspendedSyscallContext %s %lu %lu %I64x %lx %I64x", Path, Mode,
               GetCurrentProcessId(), SysCtxVictimId, Value, (ULONG)(ULONG_PTR)&SysCtxOld, Other);
     CommandLine[sizeof(CommandLine) - 1] = 0;
-    if (!CreateProcessA(Path, CommandLine, NULL, NULL, FALSE, 0, NULL, NULL, &Startup, &Process)) return NULL;
+    /* The helper that writes without pause runs below the test's threads: the context requests are served by the
+     * thread they ask about, which else can wait for the end of one of the helper's time slices before it runs. The
+     * helper still runs while the test waits for a request, on the processor the thread does not use. */
+    if (!CreateProcessA(Path, CommandLine, NULL, NULL, FALSE,
+                        strcmp(Mode, "flip") ? 0 : BELOW_NORMAL_PRIORITY_CLASS, NULL, NULL, &Startup, &Process))
+        return NULL;
     CloseHandle(Process.hThread);
     return Process.hProcess;
 }
@@ -911,8 +918,12 @@ static void TestLayerTable(ULONG Rounds)
             ok(0, "%s: CreateProcess failed %lu\n", SysCtxVariants[Variant], GetLastError());
             continue;
         }
-        ok(WaitForSingleObject(Process.hProcess, 300000) == WAIT_OBJECT_0, "%s: the child did not end\n",
-           SysCtxVariants[Variant]);
+        if (WaitForSingleObject(Process.hProcess, 300000) != WAIT_OBJECT_0)
+        {
+            ok(0, "%s: the child did not end\n", SysCtxVariants[Variant]);
+            /* Its threads and its helper would run on beside what follows */
+            TerminateProcess(Process.hProcess, 0xdead);
+        }
         ExitCode = 0xdead;
         GetExitCodeProcess(Process.hProcess, &ExitCode);
         ok(ExitCode == 0, "%s: %lu failures in the child\n", SysCtxVariants[Variant], ExitCode);
@@ -1076,6 +1087,10 @@ START_TEST(SuspendedSyscallContext)
         ChildLoop();
         return;
     }
+    /* The thread that asks for the contexts runs above the threads it asks about and the helper, which never wait:
+     * it is mostly waiting itself, and at their priority it can wait for the end of a time slice each time it is
+     * woken, which makes a run with all processors busy take many times as long */
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     if (Argc >= 5 && !strcmp(Argv[2], "tablechild"))
     {
         TestLayerVariant(strtoul(Argv[3], NULL, 0), strtoul(Argv[4], NULL, 0));
@@ -1216,8 +1231,10 @@ static int LayerHelper(char **Argv)
         if (!Stop) return 8;
         while (WaitForSingleObject(Stop, 0) == WAIT_TIMEOUT)
         {
-            WriteProcessMemory(Process, (PVOID)(ULONG_PTR)(Cpu + 624), &Value, sizeof(Value), NULL);
-            WriteProcessMemory(Process, (PVOID)(ULONG_PTR)(Cpu + 624), &Other, sizeof(Other), NULL);
+            /* The writes fail once the test's process is gone: then there is no one to write for */
+            if (!WriteProcessMemory(Process, (PVOID)(ULONG_PTR)(Cpu + 624), &Value, sizeof(Value), NULL) ||
+                !WriteProcessMemory(Process, (PVOID)(ULONG_PTR)(Cpu + 624), &Other, sizeof(Other), NULL))
+                return 9;
         }
         if (!WriteProcessMemory(Process, (PVOID)(ULONG_PTR)(Cpu + 624), &Other, sizeof(Other), NULL)) return 9;
         CloseHandle(Stop);

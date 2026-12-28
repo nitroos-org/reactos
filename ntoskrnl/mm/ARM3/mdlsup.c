@@ -1089,8 +1089,12 @@ MmProbeAndLockPages(IN PMDL Mdl,
     TotalPages = LockPages;
     StartAddress = Address;
 
-    /* Large pages not supported */
-    ASSERT(!MI_IS_PHYSICAL_ADDRESS(Address));
+    /*
+     * Large pages not supported. Only system addresses are checked: the page
+     * directory of a user address that is not mapped yet has no page table, and
+     * reading its PDE would fault and build an empty one that nothing frees.
+     */
+    ASSERT((CurrentProcess != NULL) || !MI_IS_PHYSICAL_ADDRESS(Address));
 
     /*
      * Pages of a user process are charged before anything is touched, so that a

@@ -91,5 +91,11 @@ run no-flush-of-files-final-at-the-start-nor-before-waiting '            dset_ad
         rc = dset_flush(env, &ds);                      /* what was done so far=>>        rc = 0; dset_free(&ds);                      /* what was done so far'
 run dir-trusted-missing-passes-in-both-places '        return NU_E_FS;                                  /* no answer about who can write=>>        return NU_OK;                                  /* no answer about who can write
 @@@@
-    if (!env->fs->flush_dir || !env->fs->dir_trusted)=>>    if (!env->fs->flush_dir)'
+    if (!env->fs->flush_dir || !env->fs->dir_trusted || !env->fs->block_size)=>>    if (!env->fs->flush_dir || !env->fs->block_size)'
+run block-size-not-checked '        if (env->fs->block_size(env->fs->ctx, &bs) != NU_FS_OK || !bs || (JNL_BLOCK % bs))=>>        if (env->fs->block_size(env->fs->ctx, &bs) != NU_FS_OK)'
+run block-size-larger-than-padding-passes ' || (JNL_BLOCK % bs))=>>)'
+run recovery-does-not-check-directories '    rc = check_dirs(env, &m, res);
+    if (rc) { mani_free(&m); return rc; }=>>'
+run recovery-leaves-the-result-alone '    memset(res, 0, sizeof(*res));                       /* every path answers a whole result, also the ones that find nothing to do */
+    rc = jnl_load(env, &j);=>>    rc = jnl_load(env, &j);'
 echo "mutations killed $dead, survived $live"
