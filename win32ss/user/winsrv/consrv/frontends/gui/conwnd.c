@@ -636,6 +636,8 @@ InitFonts(
     HDC hDC;
     HFONT hFont;
     FONT_DATA FontData;
+    HFONT hOldFont;
+    TEXTMETRICW tm;
     UINT OldCharWidth  = GuiData->CharWidth;
     UINT OldCharHeight = GuiData->CharHeight;
     COORD OldFontSize  = GuiData->GuiInfo.FontSize;
@@ -678,6 +680,16 @@ InitFonts(
         ReleaseDC(GuiData->hWindow, hDC);
         DeleteObject(hFont);
         return FALSE;
+    }
+
+    /* A TrueType font is reported with the family it has, whatever was asked for */
+    GuiData->FontFamily = FontData.Family;
+    hOldFont = SelectObject(hDC, hFont);
+    if (hOldFont)
+    {
+        if (GetTextMetricsW(hDC, &tm) && (tm.tmPitchAndFamily & TMPF_TRUETYPE))
+            GuiData->FontFamily = tm.tmPitchAndFamily;
+        SelectObject(hDC, hOldFont);
     }
     ReleaseDC(GuiData->hWindow, hDC);
 

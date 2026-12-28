@@ -2011,11 +2011,11 @@ GuiGetFont(IN OUT PFRONTEND This,
 
     if (!GuiData->IsWindowVisible) return FALSE;
 
-    Font->Size   = GuiData->GuiInfo.FontSize;
-    /* A font given by height only is drawn with the cell the window measured */
-    if (Font->Size.X == 0) Font->Size.X = (SHORT)GuiData->CharWidth;
+    /* The height is the one asked for, the width the one the window measured: it follows from the face */
+    Font->Size.X = (SHORT)GuiData->CharWidth;
+    Font->Size.Y = GuiData->GuiInfo.FontSize.Y;
     if (Font->Size.Y == 0) Font->Size.Y = (SHORT)GuiData->CharHeight;
-    Font->Family = GuiData->GuiInfo.FontFamily;
+    Font->Family = GuiData->FontFamily;
     Font->Weight = GuiData->GuiInfo.FontWeight;
     StringCchCopyNW(Font->FaceName, ARRAYSIZE(Font->FaceName),
                     GuiData->GuiInfo.FaceName, ARRAYSIZE(GuiData->GuiInfo.FaceName));
@@ -2026,18 +2026,35 @@ GuiGetFont(IN OUT PFRONTEND This,
  * The window draws with another font from now on. A face that is not installed is
  * replaced by one that is, as consoles do for the faces of their properties; a console
  * whose window is not shown has no font to change and accepts the call.
+ * No size or weight is refused: without a height the font is 12 pixels high, without a
+ * weight it is normal, and with one above the range of weights it is bold.
  */
+#define DEFAULT_SET_FONT_HEIGHT 12
+#define MAX_FONT_WEIGHT         1000
+
 static BOOL NTAPI
 GuiSetFont(IN OUT PFRONTEND This,
            IN PTERMINAL_FONT Font)
 {
     PGUI_CONSOLE_DATA GuiData = This->Context;
     WCHAR FaceName[LF_FACESIZE];
+    COORD Size = Font->Size;
+    ULONG Weight = Font->Weight;
 
     if (!GuiData->IsWindowVisible || !GuiData->hWindow) return TRUE;
 
+    if (Size.Y == 0)
+    {
+        Size.X = 0;
+        Size.Y = DEFAULT_SET_FONT_HEIGHT;
+    }
+    if (Weight == FW_DONTCARE)
+        Weight = FW_NORMAL;
+    else if (Weight > MAX_FONT_WEIGHT)
+        Weight = FW_BOLD;
+
     StringCchCopyNW(FaceName, ARRAYSIZE(FaceName), Font->FaceName, ARRAYSIZE(Font->FaceName));
-    return InitFonts(GuiData, FaceName, Font->Weight, Font->Family, Font->Size, 0, TRUE);
+    return InitFonts(GuiData, FaceName, Weight, Font->Family, Size, 0, TRUE);
 }
 
 static INT NTAPI
