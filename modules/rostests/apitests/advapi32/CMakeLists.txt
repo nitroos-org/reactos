@@ -256,6 +256,7 @@ list(APPEND SOURCE
     ServiceProcessIdentity.c
     ServiceTokenSd.c
     SystemVolumeRootControl.c
+    ProcessSecurityImpersonating.c
     TokenAdminQuery.c
     ServiceSidToken.c
     PerfCounterValues.c
