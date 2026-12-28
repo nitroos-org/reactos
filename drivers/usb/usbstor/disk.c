@@ -251,7 +251,7 @@ USBSTOR_HandleQueryProperty(
     DPRINT("USBSTOR_HandleQueryProperty\n");
 
     IoStack = IoGetCurrentIrpStackLocation(Irp);
-    if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(STORAGE_PROPERTY_QUERY))
+    if (IoStack->Parameters.DeviceIoControl.InputBufferLength < FIELD_OFFSET(STORAGE_PROPERTY_QUERY, AdditionalParameters))
     {
         return STATUS_INFO_LENGTH_MISMATCH;
     }
