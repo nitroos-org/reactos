@@ -369,6 +369,7 @@ MEMBERS(GetCurrentFont) = { H(CONSOLE_GETCURRENTFONT, ConsoleHandle), H(CONSOLE_
 MEMBERS(SetActiveScreenBuffer) = { H(CONSOLE_SETACTIVESCREENBUFFER, ConsoleHandle),
     H(CONSOLE_SETACTIVESCREENBUFFER, OutputHandle) };
 MEMBERS(FlushInputBuffer) = { H(CONSOLE_FLUSHINPUTBUFFER, ConsoleHandle), H(CONSOLE_FLUSHINPUTBUFFER, InputHandle) };
+MEMBERS(CancelIo) = { H(CONSOLE_CANCELIO, ConsoleHandle), H(CONSOLE_CANCELIO, InputHandle) };
 MEMBERS(GetLargestWindowSize) = { H(CONSOLE_GETLARGESTWINDOWSIZE, ConsoleHandle),
     H(CONSOLE_GETLARGESTWINDOWSIZE, OutputHandle), V(CONSOLE_GETLARGESTWINDOWSIZE, Size) };
 MEMBERS(SetScreenBufferSize) = { H(CONSOLE_SETSCREENBUFFERSIZE, ConsoleHandle),
@@ -476,6 +477,7 @@ static const WOW64_CSR_REQUEST MemberRequests[] =
     REQUEST(GetCurrentFont, CONSOLE_GETCURRENTFONT, GetCurrentFont),
     REQUEST(SetActiveScreenBuffer, CONSOLE_SETACTIVESCREENBUFFER, SetActiveScreenBuffer),
     REQUEST(FlushInputBuffer, CONSOLE_FLUSHINPUTBUFFER, FlushInputBuffer),
+    REQUEST(CancelIo, CONSOLE_CANCELIO, CancelIo),
     REQUEST(GetLargestWindowSize, CONSOLE_GETLARGESTWINDOWSIZE, GetLargestWindowSize),
     REQUEST(SetScreenBufferSize, CONSOLE_SETSCREENBUFFERSIZE, SetScreenBufferSize),
     REQUEST(SetCursorPosition, CONSOLE_SETCURSORPOSITION, SetCursorPosition),
