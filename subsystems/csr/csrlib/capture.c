@@ -112,7 +112,7 @@ CsrAllocateCaptureBuffer(
     if (BufferSize >= MaximumSize)
         return NULL;
     MaximumSize -= BufferSize;
-    if ((ArgumentCount * 3) + 3 >= MaximumSize)
+    if ((ArgumentCount * 3) + 3 + sizeof(PVOID) >= MaximumSize)
         return NULL;
 
     /* Add the size of the header and of the pointer-offset array */
@@ -121,6 +121,14 @@ CsrAllocateCaptureBuffer(
 
     /* Add the size of the alignment padding for each argument */
     BufferSize += ArgumentCount * 3;
+
+    /*
+     * Keep at least a pointer's width behind the start of the last piece:
+     * the server accepts a captured pointer only if that much of the
+     * buffer follows it, and a last piece of 1 to 4 bytes that fills the
+     * buffer exactly would otherwise start closer to the end.
+     */
+    BufferSize += sizeof(PVOID);
 
     /* Align it to a 4-byte boundary */
     BufferSize = (BufferSize + 3) & ~3;
