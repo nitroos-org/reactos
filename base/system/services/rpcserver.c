@@ -2482,6 +2482,11 @@ ScmSetServiceStatus(
     /* Restore the previous service type */
     lpService->Status.dwServiceType = dwPreviousType;
 
+    /* Measured on Windows 10 for a service with a process of its own: a stopped service accepts no controls, whatever it
+       reported */
+    if (lpService->Status.dwCurrentState == SERVICE_STOPPED && (dwPreviousType & SERVICE_WIN32_OWN_PROCESS))
+        lpService->Status.dwControlsAccepted = 0;
+
     DPRINT("Service %S changed state %d to %d\n", lpService->lpServiceName, dwPreviousState, lpServiceStatus->dwCurrentState);
 
     /* A state that lasts less than the poll interval of a client is still in the log of NotifyServiceStatusChange */
