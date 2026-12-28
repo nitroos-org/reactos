@@ -1780,6 +1780,7 @@ RhelScsiGetInquiryData(IN PVOID DeviceExtension, IN OUT PSRB_TYPE Srb)
         USHORT pageLen = 0x10;
 
         LimitsPage = (PVPD_BLOCK_LIMITS_PAGE)SRB_DATA_BUFFER(Srb);
+        RtlZeroMemory(LimitsPage, dataLen);
         LimitsPage->DeviceType = DIRECT_ACCESS_DEVICE;
         LimitsPage->DeviceTypeQualifier = DEVICE_CONNECTED;
         LimitsPage->PageCode = VPD_BLOCK_LIMITS;
@@ -1810,6 +1811,7 @@ RhelScsiGetInquiryData(IN PVOID DeviceExtension, IN OUT PSRB_TYPE Srb)
         PVPD_BLOCK_DEVICE_CHARACTERISTICS_PAGE CharacteristicsPage;
 
         CharacteristicsPage = (PVPD_BLOCK_DEVICE_CHARACTERISTICS_PAGE)SRB_DATA_BUFFER(Srb);
+        RtlZeroMemory(CharacteristicsPage, dataLen);
         CharacteristicsPage->DeviceType = DIRECT_ACCESS_DEVICE;
         CharacteristicsPage->DeviceTypeQualifier = DEVICE_CONNECTED;
         CharacteristicsPage->PageCode = VPD_BLOCK_DEVICE_CHARACTERISTICS;
@@ -1826,6 +1828,7 @@ RhelScsiGetInquiryData(IN PVOID DeviceExtension, IN OUT PSRB_TYPE Srb)
         USHORT pageLen = 0x04;
 
         ProvisioningPage = (PVPD_LOGICAL_BLOCK_PROVISIONING_PAGE)SRB_DATA_BUFFER(Srb);
+        RtlZeroMemory(ProvisioningPage, dataLen);
         ProvisioningPage->DeviceType = DIRECT_ACCESS_DEVICE;
         ProvisioningPage->DeviceTypeQualifier = DEVICE_CONNECTED;
         ProvisioningPage->PageCode = VPD_LOGICAL_BLOCK_PROVISIONING;
@@ -2109,6 +2112,7 @@ RhelScsiGetCapacity(IN PVOID DeviceExtension, IN OUT PSRB_TYPE Srb)
     }
     else
     {
+        RtlZeroMemory(readCapEx, srbdatalen);
         REVERSE_BYTES_QUAD(&readCapEx->LogicalBlockAddress.QuadPart, &lastLBA);
         REVERSE_BYTES(&readCapEx->BytesPerBlock, &blocksize);
 
