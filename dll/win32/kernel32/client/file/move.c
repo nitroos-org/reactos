@@ -1082,6 +1082,63 @@ MoveFileExW(IN LPCWSTR lpExistingFileName,
                                  dwFlags);
 }
 
+/* The security descriptor of a file reduced to the parts asked for, in allocated memory; NULL when it cannot be read */
+static PSECURITY_DESCRIPTOR
+BasepReadFileSecurity(HANDLE hFile, SECURITY_INFORMATION Info)
+{
+    PSECURITY_DESCRIPTOR Sd;
+    ULONG Needed = 0;
+    NTSTATUS Status;
+
+    Status = NtQuerySecurityObject(hFile, Info, NULL, 0, &Needed);
+    if (Status != STATUS_BUFFER_TOO_SMALL || !Needed)
+        return NULL;
+    Sd = RtlAllocateHeap(RtlGetProcessHeap(), 0, Needed);
+    if (Sd && !NT_SUCCESS(NtQuerySecurityObject(hFile, Info, Sd, Needed, &Needed)))
+    {
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Sd);
+        Sd = NULL;
+    }
+    return Sd;
+}
+
+/* The descriptor, if it holds entries of its SACL (the label for LABEL_SECURITY_INFORMATION, the audit entries for
+   SACL_SECURITY_INFORMATION); otherwise it is freed and NULL is returned */
+static PSECURITY_DESCRIPTOR
+BasepKeepIfSaclEntries(PSECURITY_DESCRIPTOR Sd)
+{
+    BOOLEAN Present, Defaulted;
+    PACL Sacl;
+
+    if (Sd &&
+        (!NT_SUCCESS(RtlGetSaclSecurityDescriptor(Sd, &Present, &Sacl, &Defaulted)) ||
+         !Present || Sacl == NULL || Sacl->AceCount == 0))
+    {
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Sd);
+        Sd = NULL;
+    }
+    return Sd;
+}
+
+/* Write the parts of a descriptor that Info names; the protection of the access list or audit list comes with it */
+static VOID
+BasepWriteFileSecurity(HANDLE hFile, PSECURITY_DESCRIPTOR Sd, SECURITY_INFORMATION Info)
+{
+    SECURITY_DESCRIPTOR_CONTROL Control;
+    ULONG Revision;
+
+    if (NT_SUCCESS(RtlGetControlSecurityDescriptor(Sd, &Control, &Revision)))
+    {
+        if (Info & DACL_SECURITY_INFORMATION)
+            Info |= (Control & SE_DACL_PROTECTED) ? PROTECTED_DACL_SECURITY_INFORMATION
+                                                  : UNPROTECTED_DACL_SECURITY_INFORMATION;
+        if (Info & SACL_SECURITY_INFORMATION)
+            Info |= (Control & SE_SACL_PROTECTED) ? PROTECTED_SACL_SECURITY_INFORMATION
+                                                  : UNPROTECTED_SACL_SECURITY_INFORMATION;
+    }
+    NtSetSecurityObject(hFile, Info, Sd);
+}
+
 /*
  * @unimplemented
  */
@@ -1102,8 +1159,10 @@ ReplaceFileW(
     IO_STATUS_BLOCK IoStatusBlock;
     OBJECT_ATTRIBUTES ObjectAttributes;
     FILE_BASIC_INFORMATION OldBasic;
-    PSECURITY_DESCRIPTOR OldSd = NULL;
-    ULONG SdLength = 0, Needed = 0;
+    PSECURITY_DESCRIPTOR OldSd = NULL, OldSacl = NULL;
+    SECURITY_INFORMATION SaclInfo;
+    BOOLEAN AuditAllowed = FALSE;
+    BOOL Result = FALSE;
     WCHAR TempFile[MAX_PATH];
 
     /* REPLACEFILE_IGNORE_ACL_ERRORS (4) is not in the headers of this tree */
@@ -1126,12 +1185,52 @@ ReplaceFileW(
         return FALSE;
     }
     InitializeObjectAttributes(&ObjectAttributes, &NtName, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    /* A replaced name that is a symbolic link is refused, as on Windows (10, measured) with a backup name or
+       without, whether or not the file it points to is open: nothing is changed. Other kinds of reparse point
+       are followed as before. */
     Status = NtOpenFile(&hReplaced,
-                        FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+                        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                        &ObjectAttributes,
+                        &IoStatusBlock,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT);
+    if (NT_SUCCESS(Status))
+    {
+        FILE_ATTRIBUTE_TAG_INFORMATION TagInfo;
+
+        Status = NtQueryInformationFile(hReplaced, &IoStatusBlock, &TagInfo, sizeof(TagInfo), FileAttributeTagInformation);
+        NtClose(hReplaced);
+        hReplaced = NULL;
+        if (NT_SUCCESS(Status) &&
+            (TagInfo.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+            TagInfo.ReparseTag == IO_REPARSE_TAG_SYMLINK)
+        {
+            RtlFreeHeap(RtlGetProcessHeap(), 0, NtName.Buffer);
+            SetLastError(ERROR_SYMLINK_NOT_SUPPORTED);
+            return FALSE;
+        }
+    }
+    /* The audit list can be read only with ACCESS_SYSTEM_SECURITY, which needs SeSecurityPrivilege switched
+       on: without it the replaced file is opened as before and its audit list is not carried over */
+    Status = NtOpenFile(&hReplaced,
+                        FILE_READ_ATTRIBUTES | READ_CONTROL | ACCESS_SYSTEM_SECURITY | DELETE | SYNCHRONIZE,
                         &ObjectAttributes,
                         &IoStatusBlock,
                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                         FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+    if (Status == STATUS_PRIVILEGE_NOT_HELD)
+    {
+        Status = NtOpenFile(&hReplaced,
+                            FILE_READ_ATTRIBUTES | READ_CONTROL | DELETE | SYNCHRONIZE,
+                            &ObjectAttributes,
+                            &IoStatusBlock,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+    }
+    else if (NT_SUCCESS(Status))
+    {
+        AuditAllowed = TRUE;
+    }
     RtlFreeHeap(RtlGetProcessHeap(), 0, NtName.Buffer);
     if (!NT_SUCCESS(Status))
     {
@@ -1147,44 +1246,58 @@ ReplaceFileW(
         BaseSetLastNTError(Status);
         return FALSE;
     }
-    Status = NtQuerySecurityObject(hReplaced, DACL_SECURITY_INFORMATION, NULL, 0, &Needed);
-    if (Status == STATUS_BUFFER_TOO_SMALL && Needed)
-    {
-        OldSd = RtlAllocateHeap(RtlGetProcessHeap(), 0, Needed);
-        if (OldSd)
-        {
-            SdLength = Needed;
-            if (!NT_SUCCESS(NtQuerySecurityObject(hReplaced, DACL_SECURITY_INFORMATION, OldSd, SdLength, &Needed)))
-            {
-                RtlFreeHeap(RtlGetProcessHeap(), 0, OldSd);
-                OldSd = NULL;
-            }
-        }
-    }
-    NtClose(hReplaced);
+    OldSd = BasepReadFileSecurity(hReplaced, DACL_SECURITY_INFORMATION);
+    /* The mandatory label and, when it could be opened, the audit list: Windows leaves the replacement with the
+       whole SACL of the replaced file (measured), not with its own; a replaced file without any such entry leaves
+       the replacement as it is. Without the privilege the label alone is carried. */
+    SaclInfo = LABEL_SECURITY_INFORMATION | (AuditAllowed ? SACL_SECURITY_INFORMATION : 0);
+    OldSacl = BasepKeepIfSaclEntries(BasepReadFileSecurity(hReplaced, SaclInfo));
+    /* hReplaced stays open until the replacement is open: two names of one file, or one name given twice, then
+       fail on the replacement's exclusive open with a sharing violation, as on Windows (measured) */
 
     /* Open the replacement exclusively with the access that moving it into place and giving it the
        old attributes and access control list needs: another open handle makes this fail with a
        sharing violation, a read-only replacement with access denied. */
     if (!RtlDosPathNameToNtPathName_U(lpReplacementFileName, &NtName, NULL, NULL))
     {
-        if (OldSd) RtlFreeHeap(RtlGetProcessHeap(), 0, OldSd);
         SetLastError(ERROR_PATH_NOT_FOUND);
-        return FALSE;
+        goto Done;
     }
     InitializeObjectAttributes(&ObjectAttributes, &NtName, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    Status = NtOpenFile(&hReplacement,
-                        GENERIC_READ | GENERIC_WRITE | DELETE | WRITE_DAC | SYNCHRONIZE,
-                        &ObjectAttributes,
-                        &IoStatusBlock,
-                        0,
-                        FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+    Status = STATUS_ACCESS_DENIED;
+    if (OldSacl)
+    {
+        /* The label is written with WRITE_OWNER and the audit list with ACCESS_SYSTEM_SECURITY; a caller
+           that cannot have them gets the replacement with its own label and audit list, as before */
+        Status = NtOpenFile(&hReplacement,
+                            GENERIC_READ | GENERIC_WRITE | DELETE | WRITE_DAC | SYNCHRONIZE | WRITE_OWNER |
+                            ((SaclInfo & SACL_SECURITY_INFORMATION) ? ACCESS_SYSTEM_SECURITY : 0),
+                            &ObjectAttributes,
+                            &IoStatusBlock,
+                            0,
+                            FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+        if (!NT_SUCCESS(Status))
+        {
+            RtlFreeHeap(RtlGetProcessHeap(), 0, OldSacl);
+            OldSacl = NULL;
+        }
+    }
+    if (!NT_SUCCESS(Status) && Status != STATUS_SHARING_VIOLATION)
+    {
+        Status = NtOpenFile(&hReplacement,
+                            GENERIC_READ | GENERIC_WRITE | DELETE | WRITE_DAC | SYNCHRONIZE,
+                            &ObjectAttributes,
+                            &IoStatusBlock,
+                            0,
+                            FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
+    }
     RtlFreeHeap(RtlGetProcessHeap(), 0, NtName.Buffer);
+    NtClose(hReplaced);
+    hReplaced = NULL;
     if (!NT_SUCCESS(Status))
     {
-        if (OldSd) RtlFreeHeap(RtlGetProcessHeap(), 0, OldSd);
         BaseSetLastNTError(Status);
-        return FALSE;
+        goto Done;
     }
 
     /* The result keeps the attributes and the access control list of the replaced file; those of
@@ -1201,18 +1314,11 @@ ReplaceFileW(
         NtSetInformationFile(hReplacement, &IoStatusBlock, &NewBasic, sizeof(NewBasic), FileBasicInformation);
     }
     if (OldSd)
-    {
-        SECURITY_INFORMATION Info = DACL_SECURITY_INFORMATION;
-        SECURITY_DESCRIPTOR_CONTROL Control;
-        ULONG Revision;
-
-        if (NT_SUCCESS(RtlGetControlSecurityDescriptor(OldSd, &Control, &Revision)))
-            Info |= (Control & SE_DACL_PROTECTED) ? PROTECTED_DACL_SECURITY_INFORMATION
-                                                  : UNPROTECTED_DACL_SECURITY_INFORMATION;
-        NtSetSecurityObject(hReplacement, Info, OldSd);
-        RtlFreeHeap(RtlGetProcessHeap(), 0, OldSd);
-    }
+        BasepWriteFileSecurity(hReplacement, OldSd, DACL_SECURITY_INFORMATION);
+    if (OldSacl)
+        BasepWriteFileSecurity(hReplacement, OldSacl, SaclInfo);
     NtClose(hReplacement);
+    hReplacement = NULL;
 
     /* Move the replaced file out of the way: to the backup name if there is one, else to a
        temporary name next to it, which is deleted afterwards. */
@@ -1220,7 +1326,11 @@ ReplaceFileW(
     if (lpBackupFileName)
     {
         if (!MoveFileExW(lpReplacedFileName, lpBackupFileName, MOVEFILE_REPLACE_EXISTING))
-            return FALSE;
+        {
+            /* the replaced file stays where it is; what was written to the replacement stays */
+            SetLastError(ERROR_UNABLE_TO_REMOVE_REPLACED);
+            goto Done;
+        }
     }
     else
     {
@@ -1232,7 +1342,7 @@ ReplaceFileW(
         if (Length + 12 >= MAX_PATH)
         {
             SetLastError(ERROR_FILENAME_EXCED_RANGE);
-            return FALSE;
+            goto Done;
         }
         for (Try = 0; ; Try++)
         {
@@ -1250,7 +1360,7 @@ ReplaceFileW(
             if (Try >= 32 || (GetLastError() != ERROR_ALREADY_EXISTS && GetLastError() != ERROR_FILE_EXISTS))
             {
                 TempFile[0] = UNICODE_NULL;
-                return FALSE;
+                goto Done;
             }
         }
     }
@@ -1266,12 +1376,19 @@ ReplaceFileW(
         }
         else
             SetLastError(ERROR_UNABLE_TO_MOVE_REPLACEMENT_2);
-        return FALSE;
+        goto Done;
     }
 
     if (TempFile[0])
         DeleteFileW(TempFile);
-    return TRUE;
+    Result = TRUE;
+
+Done:
+    if (hReplaced) NtClose(hReplaced);
+    if (hReplacement) NtClose(hReplacement);
+    if (OldSd) RtlFreeHeap(RtlGetProcessHeap(), 0, OldSd);
+    if (OldSacl) RtlFreeHeap(RtlGetProcessHeap(), 0, OldSacl);
+    return Result;
 }
 
 
