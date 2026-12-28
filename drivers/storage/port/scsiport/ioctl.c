@@ -161,6 +161,12 @@ PdoHandleQueryProperty(
 
     PSTORAGE_PROPERTY_QUERY PropertyQuery = Irp->AssociatedIrp.SystemBuffer;
 
+    if (ioStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(STORAGE_PROPERTY_QUERY))
+    {
+        status = STATUS_INFO_LENGTH_MISMATCH;
+        goto completeIrp;
+    }
+
     // check property type
     if (PropertyQuery->PropertyId != StorageDeviceProperty &&
         PropertyQuery->PropertyId != StorageAdapterProperty)
@@ -356,6 +362,12 @@ FdoHandleQueryProperty(
     ASSERT(portExt->Common.IsFDO);
 
     PSTORAGE_PROPERTY_QUERY PropertyQuery = Irp->AssociatedIrp.SystemBuffer;
+
+    if (ioStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(STORAGE_PROPERTY_QUERY))
+    {
+        status = STATUS_INFO_LENGTH_MISMATCH;
+        goto completeIrp;
+    }
 
     // check property type (handle only StorageAdapterProperty)
     if (PropertyQuery->PropertyId != StorageAdapterProperty)
