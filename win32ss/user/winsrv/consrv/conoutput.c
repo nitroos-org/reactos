@@ -675,6 +675,7 @@ CON_API(SrvGetConsoleScrollback,
         }
         Console->FixedSize = FALSE;
         Console->Hosted = TRUE;
+        Console->TitlePending = TRUE;
     }
 
     Width = Buffer->ScreenBufferSize.X;

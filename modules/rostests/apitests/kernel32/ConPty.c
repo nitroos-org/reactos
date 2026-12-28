@@ -1037,6 +1037,12 @@ WideScreenFeed(WCHAR Screen[WIDE_ROWS][WIDE_COLUMNS], const UCHAR *Data, DWORD S
             }
             ++Index;
         }
+        else if (Byte == 0x1B && Index + 1 < Size && Data[Index + 1] == ']')
+        {
+            /* The title: nothing on the screen */
+            while (Index < Size && Data[Index] != '\a') ++Index;
+            ++Index;
+        }
         else if (Byte == '\r') { Column = 0; ++Index; }
         else if (Byte == '\n') { ++Row; ++Index; }
         else if (Byte < 0x20) ++Index;
