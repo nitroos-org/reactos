@@ -222,6 +222,7 @@ typedef struct _WLSESSION
     GINAINSTANCE Gina;
     DWORD SASAction;
     BOOL ForceLogoff; /* the shutdown or logoff request asked for EWX_FORCE */
+    BOOL bShutdownEndedLogoff; /* the Winlogon desktop is shown until that shutdown is carried out */
     BOOL SuppressStatus;
     BOOL TaskManHotkey;
     BOOL LockWkStaHotkey;
@@ -447,6 +448,16 @@ IsSystemShutdownPending(VOID);
 BOOL
 TakeSystemShutdown(
     _Out_ PUINT Flags);
+
+VOID
+LogoffScreenShown(
+    _In_ BOOL bShown);
+
+BOOL
+CarryOutSystemShutdown(VOID);
+
+BOOL
+HasShutdownEndedLogoff(VOID);
 
 VOID
 SystemShutdownEnded(VOID);

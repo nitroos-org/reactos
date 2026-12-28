@@ -1230,19 +1230,36 @@ WaitForAskingThread(
     return bCtrlAltDel;
 }
 
-/* PHOLDUP_INTERRUPTED */
+typedef struct _HOLDUP_CONTEXT
+{
+    KEPT_MESSAGES Kept;
+    BOOL bLogoff;       /* The screen is that of a logoff */
+    BOOL bShutdown;     /* It ends for a shutdown */
+} HOLDUP_CONTEXT, *PHOLDUP_CONTEXT;
+
+/*
+ * PHOLDUP_INTERRUPTED: Ctrl+Alt+Del, or a forced InitiateSystemShutdown(Ex) during a logoff. That shutdown
+ * does not wait for the answer. Its message is the next one for the SAS window.
+ */
 static
 BOOL
-IsCtrlAltDelPressed(
+IsHoldUpInterrupted(
     _In_ PWLSESSION Session,
-    _Inout_ PVOID Context)
+    _Inout_ PVOID Parameter)
 {
-    return TakeCtrlAltDel(Session, (PKEPT_MESSAGES)Context);
+    PHOLDUP_CONTEXT Context = Parameter;
+
+    if (TakeCtrlAltDel(Session, &Context->Kept))
+        return TRUE;
+
+    Context->bShutdown = Context->bLogoff && CarryOutSystemShutdown();
+    return Context->bShutdown;
 }
 
 /*
  * A program has refused. Shows on the Winlogon desktop which programs are open, and returns whether they are
  * to be ended. If not, the user is back on the own desktop, or at the Logged-On SAS dialog after Ctrl+Alt+Del.
+ * When a shutdown takes the place of the logoff, the Winlogon desktop stays until that is carried out.
  * The programs that refused wait until the logoff is stopped or forced.
  */
 static
@@ -1251,20 +1268,25 @@ AskToEndPrograms(
     _In_ PWLSESSION Session,
     _In_ DWORD wlxAction)
 {
-    KEPT_MESSAGES Kept;
+    HOLDUP_CONTEXT Context;
     INT Answer;
 
-    Kept.Count = 0;
+    Context.Kept.Count = 0;
+    Context.bLogoff = WLX_LOGGINGOFF(wlxAction);
+    Context.bShutdown = FALSE;
     SwitchDesktop(Session->WinlogonDesktop);
-    Answer = AskAboutHoldUp(Session, wlxAction, IsCtrlAltDelPressed, &Kept);
+    LogoffScreenShown(Context.bLogoff);
+    Answer = AskAboutHoldUp(Session, wlxAction, IsHoldUpInterrupted, &Context);
+    LogoffScreenShown(FALSE);
 
-    if (Answer == HOLDUP_INTERRUPTED)
+    if (Answer == HOLDUP_INTERRUPTED && !Context.bShutdown)
         PostMessageW(Session->SASWindow, WLX_WM_SAS, WLX_SAS_TYPE_CTRL_ALT_DEL, 0);
-    else if (Answer != HOLDUP_END)
+    else if (Answer != HOLDUP_END && !Context.bShutdown)
         SwitchDesktop(Session->ApplicationDesktop);
+    Session->bShutdownEndedLogoff = Context.bShutdown;
     if (Answer != HOLDUP_TIMEOUT)
         UserIsBack(Session);
-    RepostKeptMessages(Session, &Kept);
+    RepostKeptMessages(Session, &Context.Kept);
     return Answer == HOLDUP_END;
 }
 
@@ -2481,10 +2503,19 @@ SASWindowProc(
 
             if (TakeSystemShutdown(&Flags))
             {
+                /* The programs that refused the logoff have some time to learn that it is over, before they are ended */
+                if (HasShutdownEndedLogoff())
+                    Sleep(1000);
+
                 /* As for a program that calls ExitWindowsEx */
                 SASWindowProc(hwndDlg, WM_LOGONNOTIFY, LN_LOGOFF, Flags);
                 SystemShutdownEnded();
             }
+
+            /* The shutdown that ended the logoff was aborted just before, or failed: the user goes on */
+            if (Session->bShutdownEndedLogoff && Session->LogonState == STATE_LOGGED_ON)
+                SwitchDesktop(Session->ApplicationDesktop);
+            Session->bShutdownEndedLogoff = FALSE;
             return TRUE;
         }
     }
