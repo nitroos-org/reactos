@@ -404,6 +404,7 @@ ConnectRegistry(
     OBJECT_ATTRIBUTES KeyObjectAttributes;
     OBJECT_ATTRIBUTES FileObjectAttributes;
     WCHAR PathBuffer[MAX_PATH];
+    NTSTATUS Status;
 
     RtlInitUnicodeString(&KeyName, RegMountPoint);
     InitializeObjectAttributes(&KeyObjectAttributes,
@@ -412,8 +413,10 @@ ConnectRegistry(
                                RootKey,
                                NULL);   // Descriptor
 
-    CombinePaths(PathBuffer, ARRAYSIZE(PathBuffer), 3,
-                 NtSystemRoot->Buffer, L"System32\\config", RegistryKey);
+    Status = CombinePaths(PathBuffer, ARRAYSIZE(PathBuffer), 3,
+                          NtSystemRoot->Buffer, L"System32\\config", RegistryKey);
+    if (!NT_SUCCESS(Status))
+        return Status;
     RtlInitUnicodeString(&FileName, PathBuffer);
     InitializeObjectAttributes(&FileObjectAttributes,
                                &FileName,
@@ -500,9 +503,11 @@ VerifyRegistryHive(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("DisconnectRegistry(%S) failed, Status 0x%08lx\n", RegistryKey, Status);
+        /* The hive loaded: not to be taken for a damaged one */
+        return STATUS_FILES_OPEN;
     }
 
-    return Status;
+    return STATUS_SUCCESS;
 }
 
 /* EOF */

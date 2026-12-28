@@ -1924,6 +1924,45 @@ FinishSetup(
     SpInfCloseInfFile(pSetupData->SetupInf);
 }
 
+/* Set between the check of an installed registry and the update that relies on it */
+static BOOLEAN RegistryUpdatePrepared = FALSE;
+
+/*
+ * An update keeps the installed hives. This checks that it can: a copy of each
+ * hive is made and kept, and loading a further copy is tried. A hive that is
+ * missing or does not load is not replaced by a new one, which would lose what
+ * the system holds: the update has to stop, with the registry unchanged. To be
+ * called before the first system file is replaced.
+ */
+ERROR_NUMBER
+NTAPI
+PrepareRegistryUpdate(
+    IN OUT PUSETUP_DATA pSetupData)
+{
+    NTSTATUS Status;
+    LONG DamagedHive;
+
+    RegistryUpdatePrepared = FALSE;
+
+    Status = VerifyRegistryHives(&pSetupData->DestinationPath, &DamagedHive);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("The installed registry cannot be updated (Status 0x%08lx)\n", Status);
+        if (DamagedHive >= 0)
+            return ERROR_UPDATE_HIVE_DAMAGED + DamagedHive;
+        if (Status == STATUS_DISK_FULL)
+            return ERROR_UPDATE_HIVE_ROOM;
+        if (Status == STATUS_NAME_TOO_LONG)
+            return ERROR_UPDATE_HIVE_PATH;
+        if (Status == STATUS_NOT_FOUND)
+            return ERROR_UPDATE_HIVE_UNFINISHED;
+        return ERROR_INITIALIZE_REGISTRY;
+    }
+
+    RegistryUpdatePrepared = TRUE;
+    return ERROR_SUCCESS;
+}
+
 /*
  * SIDEEFFECTS
  *  Calls RegInitializeRegistry
@@ -1949,25 +1988,20 @@ UpdateRegistry(
     PCWSTR File;
     PCWSTR Section;
     BOOLEAN Success;
-    BOOLEAN ShouldRepairRegistry = FALSE;
     BOOLEAN Delete;
 
     if (RepairUpdateFlag)
     {
-        DPRINT1("TODO: Updating / repairing the registry is not completely implemented yet!\n");
-
-        /* Verify the registry hives and check whether we need to update or repair any of them */
-        Status = VerifyRegistryHives(&pSetupData->DestinationPath, &ShouldRepairRegistry);
-        if (!NT_SUCCESS(Status))
+        /* Not done yet if the caller has not asked for it before it copied the files */
+        if (!RegistryUpdatePrepared)
         {
-            DPRINT1("VerifyRegistryHives failed, Status 0x%08lx\n", Status);
-            ShouldRepairRegistry = FALSE;
+            ErrorNumber = PrepareRegistryUpdate(pSetupData);
+            if (ErrorNumber != ERROR_SUCCESS)
+                return ErrorNumber;
         }
-        if (!ShouldRepairRegistry)
-            DPRINT1("No need to repair the registry\n");
+        RegistryUpdatePrepared = FALSE;
     }
 
-DoUpdate:
     ErrorNumber = ERROR_SUCCESS;
 
     /* Update the registry */
@@ -1992,14 +2026,9 @@ DoUpdate:
         }
     }
 
-    if (!RepairUpdateFlag || ShouldRepairRegistry)
+    if (!RepairUpdateFlag)
     {
-        /*
-         * We fully setup the hives, in case we are doing a fresh installation
-         * (RepairUpdateFlag == FALSE), or in case we are doing an update
-         * (RepairUpdateFlag == TRUE) BUT we have some registry hives to
-         * "repair" (aka. recreate: ShouldRepairRegistry == TRUE).
-         */
+        /* A fresh installation: the hives are new, set them up completely */
 
         Success = SpInfFindFirstLine(pSetupData->SetupInf, L"HiveInfs.Fresh", NULL, &InfContext);       // Windows-compatible
         if (!Success)
@@ -2012,13 +2041,9 @@ DoUpdate:
             goto Cleanup;
         }
     }
-    else // if (RepairUpdateFlag && !ShouldRepairRegistry)
+    else // if (RepairUpdateFlag)
     {
-        /*
-         * In case we are doing an update (RepairUpdateFlag == TRUE) and
-         * NO registry hives need a repair (ShouldRepairRegistry == FALSE),
-         * we only update the hives.
-         */
+        /* An update: only the hives */
 
         Success = SpInfFindFirstLine(pSetupData->SetupInf, L"HiveInfs.Upgrade", NULL, &InfContext);
         if (!Success)
@@ -2074,7 +2099,7 @@ DoUpdate:
         }
     } while (SpInfFindNextLine(&InfContext, &InfContext));
 
-    if (!RepairUpdateFlag || ShouldRepairRegistry)
+    if (!RepairUpdateFlag)
     {
         /* See the explanation for this test above */
 
@@ -2170,18 +2195,6 @@ Cleanup:
     // and copy the created hive files into .sav files.
     //
     RegCleanupRegistry(&pSetupData->DestinationPath);
-
-    /*
-     * Check whether we were in update/repair mode but we were actually
-     * repairing the registry hives. If so, we have finished repairing them,
-     * and we now reset the flag and run the proper registry update.
-     * Otherwise we have finished the registry update!
-     */
-    if (RepairUpdateFlag && ShouldRepairRegistry)
-    {
-        ShouldRepairRegistry = FALSE;
-        goto DoUpdate;
-    }
 
     return ErrorNumber;
 }

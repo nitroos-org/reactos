@@ -672,17 +672,712 @@ HIVE_LIST_ENTRY SecurityRegistryHives[/*NUMBER_OF_SECURITY_REGISTRY_HIVES*/] =
 C_ASSERT(_countof(SecurityRegistryHives) == NUMBER_OF_SECURITY_REGISTRY_HIVES);
 
 
+/*
+ * The copies an update keeps of the installed hives are in directories under
+ * System32\config, under the names of the files they are copies of. A set is
+ * only ever renamed or removed as a whole:
+ *
+ *   upg.new    being made; not yet complete or not yet checked
+ *   upg.ready  complete and checked, not yet in its place
+ *   upg        the set that is kept
+ *   upg.old    the set before it
+ *   upg.del    an older set on its way out
+ */
+#define HIVE_BACKUP_DIR   L"upg"
+#define HIVE_BACKUP_NEW   L"upg.new"
+#define HIVE_BACKUP_READY L"upg.ready"
+#define HIVE_BACKUP_OLD   L"upg.old"
+#define HIVE_BACKUP_DEL   L"upg.del"
+
+#define HIVE_COPY_CHUNK 0x10000
+
+static const PCWSTR HiveExtensions[] = { L"", L".LOG", L".ALT" };
+
+/* <system root>\System32\config\<Directory>\<Name><Suffix><Extension>; a path that does not fit is an error */
+static NTSTATUS
+BuildConfigPath(
+    _Out_writes_(MAX_PATH) PWSTR Path,
+    _In_ PUNICODE_STRING NtSystemRoot,
+    _In_ PCWSTR Directory,
+    _In_ PCWSTR Name,
+    _In_ PCWSTR Suffix,
+    _In_ PCWSTR Extension)
+{
+    HRESULT hr;
+
+    hr = RtlStringCchPrintfW(Path, MAX_PATH, L"%s\\System32\\config%s%s%s%s%s%s",
+                             NtSystemRoot->Buffer,
+                             *Directory ? L"\\" : L"", Directory,
+                             *Name ? L"\\" : L"", Name, Suffix, Extension);
+    return SUCCEEDED(hr) ? STATUS_SUCCESS : STATUS_NAME_TOO_LONG;
+}
+
+static NTSTATUS
+OpenPath(
+    _Out_ PHANDLE Handle,
+    _In_ PCWSTR Path,
+    _In_ ACCESS_MASK Access,
+    _In_ ULONG Options)
+{
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+
+    RtlInitUnicodeString(&Name, Path);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    return NtOpenFile(Handle,
+                      Access | SYNCHRONIZE,
+                      &ObjectAttributes,
+                      &IoStatusBlock,
+                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                      Options | FILE_SYNCHRONOUS_IO_NONALERT);
+}
+
+/* The size of a file, 0 if there is none */
+static ULONGLONG
+GetPathSize(
+    _In_ PCWSTR Path)
+{
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    FILE_NETWORK_OPEN_INFORMATION Info;
+
+    RtlInitUnicodeString(&Name, Path);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (!NT_SUCCESS(NtQueryFullAttributesFile(&ObjectAttributes, &Info)))
+        return 0;
+    return Info.EndOfFile.QuadPart;
+}
+
+/*
+ * A directory of the copies, opened as itself. STATUS_OBJECT_NAME_NOT_FOUND if
+ * there is none; an error if the name is a file or a reparse point, through
+ * which a delete would reach files elsewhere, the installed hives at worst.
+ */
+static NTSTATUS
+QueryCopyDirectory(
+    _In_ PCWSTR Path)
+{
+    FILE_BASIC_INFORMATION Basic;
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    Status = OpenPath(&Handle, Path, FILE_READ_ATTRIBUTES, FILE_OPEN_REPARSE_POINT);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = NtQueryInformationFile(Handle, &IoStatusBlock, &Basic, sizeof(Basic), FileBasicInformation);
+    NtClose(Handle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+        return STATUS_REPARSE_POINT_ENCOUNTERED;
+    if (!(Basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        return STATUS_NOT_A_DIRECTORY;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+SetNormalAttributes(
+    _In_ HANDLE Handle)
+{
+    FILE_BASIC_INFORMATION Basic;
+    IO_STATUS_BLOCK IoStatusBlock;
+
+    RtlZeroMemory(&Basic, sizeof(Basic));
+    Basic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+    return NtSetInformationFile(Handle, &IoStatusBlock, &Basic, sizeof(Basic), FileBasicInformation);
+}
+
+/* Removes a file, a read-only one too, and a link rather than what it names. No file is not an error */
+static NTSTATUS
+DeleteCopyFile(
+    _In_ PCWSTR Path)
+{
+    FILE_DISPOSITION_INFORMATION Disposition = { TRUE };
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    Status = OpenPath(&Handle, Path, DELETE | FILE_WRITE_ATTRIBUTES,
+                      FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT);
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND)
+        return STATUS_SUCCESS;
+    if (NT_SUCCESS(Status))
+    {
+        SetNormalAttributes(Handle);
+        Status = NtSetInformationFile(Handle, &IoStatusBlock, &Disposition, sizeof(Disposition),
+                                      FileDispositionInformation);
+        NtClose(Handle);
+    }
+    if (!NT_SUCCESS(Status))
+        DPRINT1("Cannot delete '%S' (Status 0x%08lx)\n", Path, Status);
+    return Status;
+}
+
+static NTSTATUS
+RenamePath(
+    _In_ PCWSTR From,
+    _In_ PCWSTR To)
+{
+    UCHAR Buffer[FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + MAX_PATH * sizeof(WCHAR)];
+    PFILE_RENAME_INFORMATION Info = (PFILE_RENAME_INFORMATION)Buffer;
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    Status = OpenPath(&Handle, From, DELETE, FILE_OPEN_REPARSE_POINT);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Info->ReplaceIfExists = FALSE;
+    Info->RootDirectory = NULL;
+    Info->FileNameLength = wcslen(To) * sizeof(WCHAR);
+    RtlCopyMemory(Info->FileName, To, Info->FileNameLength);
+    Status = NtSetInformationFile(Handle, &IoStatusBlock, Info,
+                                  FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + Info->FileNameLength,
+                                  FileRenameInformation);
+    NtClose(Handle);
+    if (!NT_SUCCESS(Status))
+        DPRINT1("Cannot rename '%S' to '%S' (Status 0x%08lx)\n", From, To, Status);
+    return Status;
+}
+
+/*
+ * Puts on the disk what was changed on the volume of the installation, renames
+ * included: flushing a directory does not do that on every file system. The
+ * volume is the shortest leading part of the path that opens.
+ */
+static NTSTATUS
+FlushSystemVolume(
+    _In_ PUNICODE_STRING NtSystemRoot)
+{
+    const SIZE_T Device = RTL_NUMBER_OF(L"\\Device\\") - 1;
+    const SIZE_T Length = NtSystemRoot->Length / sizeof(WCHAR);
+    WCHAR Path[MAX_PATH];
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE Handle;
+    NTSTATUS Status = STATUS_OBJECT_PATH_NOT_FOUND;
+    SIZE_T i;
+
+    for (i = Device + 1; i <= Length && i < MAX_PATH; ++i)
+    {
+        if (i < Length && NtSystemRoot->Buffer[i] != OBJ_NAME_PATH_SEPARATOR)
+            continue;
+
+        RtlCopyMemory(Path, NtSystemRoot->Buffer, i * sizeof(WCHAR));
+        Path[i] = UNICODE_NULL;
+        Status = OpenPath(&Handle, Path, FILE_WRITE_DATA, FILE_NON_DIRECTORY_FILE);
+        if (NT_SUCCESS(Status))
+        {
+            Status = NtFlushBuffersFile(Handle, &IoStatusBlock);
+            NtClose(Handle);
+            break;
+        }
+    }
+
+    if (!NT_SUCCESS(Status))
+        DPRINT1("Cannot flush the volume of '%wZ' (Status 0x%08lx)\n", NtSystemRoot, Status);
+    return Status;
+}
+
+/*
+ * A rename of a set, on the disk when this returns: no later step, and no other
+ * rename, may get there first.
+ */
+static NTSTATUS
+RenameCopyDirectory(
+    _In_ PUNICODE_STRING NtSystemRoot,
+    _In_ PCWSTR From,
+    _In_ PCWSTR To)
+{
+    NTSTATUS Status;
+
+    Status = RenamePath(From, To);
+    if (NT_SUCCESS(Status))
+        Status = FlushSystemVolume(NtSystemRoot);
+    return Status;
+}
+
+/* Whether two files hold the same bytes, read from the disk */
+static NTSTATUS
+CompareCopy(
+    _In_ PCWSTR Path,
+    _In_ PCWSTR Copy)
+{
+    const ULONG Options = FILE_NON_DIRECTORY_FILE | FILE_NO_INTERMEDIATE_BUFFERING;
+    IO_STATUS_BLOCK IoStatus, IoStatusCopy;
+    HANDLE Handle = NULL, CopyHandle = NULL;
+    PUCHAR Buffer = NULL;
+    SIZE_T Size = 2 * HIVE_COPY_CHUNK;
+    NTSTATUS Status, CopyStatus;
+
+    Status = NtAllocateVirtualMemory(NtCurrentProcess(), (PVOID*)&Buffer, 0, &Size,
+                                     MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = OpenPath(&Handle, Path, FILE_READ_DATA, Options);
+    if (NT_SUCCESS(Status))
+        Status = OpenPath(&CopyHandle, Copy, FILE_READ_DATA, Options);
+
+    while (NT_SUCCESS(Status))
+    {
+        Status = NtReadFile(Handle, NULL, NULL, NULL, &IoStatus, Buffer, HIVE_COPY_CHUNK, NULL, NULL);
+        CopyStatus = NtReadFile(CopyHandle, NULL, NULL, NULL, &IoStatusCopy,
+                                Buffer + HIVE_COPY_CHUNK, HIVE_COPY_CHUNK, NULL, NULL);
+        if (Status == STATUS_END_OF_FILE && CopyStatus == STATUS_END_OF_FILE)
+        {
+            Status = STATUS_SUCCESS;
+            break;
+        }
+        if (NT_SUCCESS(Status) && NT_SUCCESS(CopyStatus) &&
+            IoStatus.Information == IoStatusCopy.Information &&
+            RtlCompareMemory(Buffer, Buffer + HIVE_COPY_CHUNK, IoStatus.Information) == IoStatus.Information)
+        {
+            continue;
+        }
+        if (NT_SUCCESS(Status) || Status == STATUS_END_OF_FILE)
+            Status = NT_SUCCESS(CopyStatus) || CopyStatus == STATUS_END_OF_FILE ? STATUS_DATA_ERROR : CopyStatus;
+    }
+
+    if (CopyHandle)
+        NtClose(CopyHandle);
+    if (Handle)
+        NtClose(Handle);
+    Size = 0;
+    NtFreeVirtualMemory(NtCurrentProcess(), (PVOID*)&Buffer, &Size, MEM_RELEASE);
+    return Status;
+}
+
+/*
+ * Makes DstPath a copy of a file: with no read-only attribute, on the disk and
+ * equal to its source. STATUS_OBJECT_NAME_NOT_FOUND if there is no source and
+ * STATUS_MAPPED_FILE_SIZE_ZERO if it is empty (an empty file cannot be mapped).
+ */
+static NTSTATUS
+CopyCheckedFile(
+    _In_ PCWSTR SrcPath,
+    _In_ PCWSTR DstPath)
+{
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    /* What an earlier run left here does not belong to this file */
+    Status = DeleteCopyFile(DstPath);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = SetupCopyFile(SrcPath, DstPath, TRUE);
+    if (NT_SUCCESS(Status))
+        Status = OpenPath(&Handle, DstPath, FILE_WRITE_ATTRIBUTES, FILE_NON_DIRECTORY_FILE);
+    else
+        return Status;
+    if (NT_SUCCESS(Status))
+    {
+        Status = SetNormalAttributes(Handle);
+        NtClose(Handle);
+    }
+    /* The copy has to be on the disk before anything relies on it */
+    if (NT_SUCCESS(Status))
+        Status = OpenPath(&Handle, DstPath, FILE_WRITE_DATA, FILE_NON_DIRECTORY_FILE);
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtFlushBuffersFile(Handle, &IoStatusBlock);
+        NtClose(Handle);
+    }
+    if (NT_SUCCESS(Status))
+        Status = CompareCopy(SrcPath, DstPath);
+    if (!NT_SUCCESS(Status))
+        DPRINT1("The copy '%S' cannot be relied on (Status 0x%08lx)\n", DstPath, Status);
+    return Status;
+}
+
+/*
+ * A copy of an installed hive, and of the log and alternate copy it has. The
+ * hive itself must be there: an empty or absent one fails.
+ */
+static NTSTATUS
+CopyRegistryHive(
+    _In_ PUNICODE_STRING NtSystemRoot,
+    _In_ PCWSTR SrcDirectory,
+    _In_ PCWSTR DstDirectory,
+    _In_ PCWSTR HiveName,
+    _In_ PCWSTR DstSuffix)
+{
+    WCHAR SrcPath[MAX_PATH];
+    WCHAR DstPath[MAX_PATH];
+    NTSTATUS Status;
+    UINT i;
+
+    for (i = 0; i < ARRAYSIZE(HiveExtensions); ++i)
+    {
+        Status = BuildConfigPath(SrcPath, NtSystemRoot, SrcDirectory, HiveName, L"", HiveExtensions[i]);
+        if (NT_SUCCESS(Status))
+            Status = BuildConfigPath(DstPath, NtSystemRoot, DstDirectory, HiveName, DstSuffix, HiveExtensions[i]);
+        if (!NT_SUCCESS(Status))
+            return Status;
+
+        Status = CopyCheckedFile(SrcPath, DstPath);
+        /* Not every hive has a log or an alternate copy, and an empty one holds nothing */
+        if (i != 0 && (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_MAPPED_FILE_SIZE_ZERO))
+            continue;
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Cannot copy '%S' to '%S' (Status 0x%08lx)\n", SrcPath, DstPath, Status);
+            return Status;
+        }
+    }
+
+    return STATUS_SUCCESS;
+}
+
+/* Removes the files of one hive copy */
+static NTSTATUS
+DeleteRegistryHiveCopy(
+    _In_ PUNICODE_STRING NtSystemRoot,
+    _In_ PCWSTR Directory,
+    _In_ PCWSTR HiveName,
+    _In_ PCWSTR Suffix)
+{
+    WCHAR Path[MAX_PATH];
+    NTSTATUS Status, Result = STATUS_SUCCESS;
+    UINT i;
+
+    /* With neither, these names are the installed hive itself */
+    if (!*Directory && !*Suffix)
+        return STATUS_INVALID_PARAMETER;
+
+    for (i = 0; i < ARRAYSIZE(HiveExtensions); ++i)
+    {
+        Status = BuildConfigPath(Path, NtSystemRoot, Directory, HiveName, Suffix, HiveExtensions[i]);
+        if (NT_SUCCESS(Status))
+            Status = DeleteCopyFile(Path);
+        if (!NT_SUCCESS(Status))
+            Result = Status;
+    }
+    return Result;
+}
+
+/* The hives of an installed system: the ones Setup makes and the ones LSASS makes */
+static PHIVE_LIST_ENTRY
+GetInstalledHive(
+    _In_ UINT Index)
+{
+    if (Index < ARRAYSIZE(RegistryHives))
+        return &RegistryHives[Index];
+    return &SecurityRegistryHives[Index - ARRAYSIZE(RegistryHives)];
+}
+
+/* Removes a set of copies with its directory; no set is not an error */
+static NTSTATUS
+DeleteHiveCopies(
+    _In_ PUNICODE_STRING NtSystemRoot,
+    _In_ PCWSTR Directory)
+{
+    WCHAR Path[MAX_PATH];
+    FILE_DISPOSITION_INFORMATION Disposition = { TRUE };
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE Handle;
+    NTSTATUS Status;
+    UINT i;
+
+    if (!*Directory)
+        return STATUS_INVALID_PARAMETER;
+
+    Status = BuildConfigPath(Path, NtSystemRoot, Directory, L"", L"", L"");
+    if (NT_SUCCESS(Status))
+        Status = QueryCopyDirectory(Path);
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
+        return STATUS_SUCCESS;
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    for (i = 0; i < ARRAYSIZE(RegistryHives) + ARRAYSIZE(SecurityRegistryHives); ++i)
+    {
+        Status = DeleteRegistryHiveCopy(NtSystemRoot, Directory, GetInstalledHive(i)->HiveName, L"");
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+
+    Status = OpenPath(&Handle, Path, DELETE, FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT);
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtSetInformationFile(Handle, &IoStatusBlock, &Disposition, sizeof(Disposition),
+                                      FileDispositionInformation);
+        NtClose(Handle);
+    }
+    if (!NT_SUCCESS(Status))
+        DPRINT1("Cannot remove '%S' (Status 0x%08lx)\n", Path, Status);
+    return Status;
+}
+
+/*
+ * Whether the volume has room for a new set of copies, for the trial copy of
+ * the largest hive, and some to spare. Nothing is written before this.
+ */
+static NTSTATUS
+CheckHiveCopyRoom(
+    _In_ PUNICODE_STRING NtSystemRoot)
+{
+    const ULONGLONG Spare = 8 * 1024 * 1024;
+    WCHAR Path[MAX_PATH];
+    FILE_FS_SIZE_INFORMATION Size;
+    IO_STATUS_BLOCK IoStatusBlock;
+    ULONGLONG Needed = Spare, Largest = 0, OneHive;
+    HANDLE Handle;
+    NTSTATUS Status;
+    UINT i, j;
+
+    for (i = 0; i < ARRAYSIZE(RegistryHives) + ARRAYSIZE(SecurityRegistryHives); ++i)
+    {
+        OneHive = 0;
+        for (j = 0; j < ARRAYSIZE(HiveExtensions); ++j)
+        {
+            Status = BuildConfigPath(Path, NtSystemRoot, L"", GetInstalledHive(i)->HiveName, L"", HiveExtensions[j]);
+            if (!NT_SUCCESS(Status))
+                return Status;
+            OneHive += (GetPathSize(Path) + 0xFFFF) & ~0xFFFFULL;
+        }
+        Needed += OneHive;
+        Largest = max(Largest, OneHive);
+    }
+    Needed += Largest;
+
+    Status = BuildConfigPath(Path, NtSystemRoot, L"", L"", L"", L"");
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = OpenPath(&Handle, Path, FILE_LIST_DIRECTORY, FILE_DIRECTORY_FILE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = NtQueryVolumeInformationFile(Handle, &IoStatusBlock, &Size, sizeof(Size), FileFsSizeInformation);
+    NtClose(Handle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if ((ULONGLONG)Size.AvailableAllocationUnits.QuadPart * Size.SectorsPerAllocationUnit * Size.BytesPerSector < Needed)
+    {
+        DPRINT1("Not enough room for the copies of the hives (%I64u bytes needed)\n", Needed);
+        return STATUS_DISK_FULL;
+    }
+    return STATUS_SUCCESS;
+}
+
+/*
+ * The installation directory comes from the boot entry of the old system and
+ * has no length limit. A name cut to fit would name another file, the hive
+ * itself at worst, so every path used here is built once before anything is
+ * deleted, renamed or copied.
+ */
+static NTSTATUS
+CheckHivePaths(
+    _In_ PUNICODE_STRING NtSystemRoot)
+{
+    static const PCWSTR Places[][2] =
+    {
+        { L"", L"" }, { L"", L".chk" }, { HIVE_BACKUP_DIR, L"" }, { HIVE_BACKUP_NEW, L"" },
+        { HIVE_BACKUP_READY, L"" }, { HIVE_BACKUP_OLD, L"" }, { HIVE_BACKUP_DEL, L"" }
+    };
+    WCHAR Path[MAX_PATH];
+    UINT i, j, k;
+
+    for (i = 0; i < ARRAYSIZE(RegistryHives) + ARRAYSIZE(SecurityRegistryHives); ++i)
+    {
+        for (j = 0; j < ARRAYSIZE(Places); ++j)
+        {
+            for (k = 0; k < ARRAYSIZE(HiveExtensions); ++k)
+            {
+                if (!NT_SUCCESS(BuildConfigPath(Path, NtSystemRoot, Places[j][0], GetInstalledHive(i)->HiveName,
+                                                Places[j][1], HiveExtensions[k])))
+                {
+                    DPRINT1("The path of the hive '%S' is too long\n", GetInstalledHive(i)->HiveName);
+                    return STATUS_NAME_TOO_LONG;
+                }
+            }
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+/* Every name a set can have is free or an ordinary directory */
+static NTSTATUS
+CheckHiveCopyDirectories(
+    _In_ PUNICODE_STRING NtSystemRoot)
+{
+    static const PCWSTR Directories[] =
+    {
+        HIVE_BACKUP_DIR, HIVE_BACKUP_NEW, HIVE_BACKUP_READY, HIVE_BACKUP_OLD, HIVE_BACKUP_DEL
+    };
+    WCHAR Path[MAX_PATH];
+    NTSTATUS Status;
+    UINT i;
+
+    for (i = 0; i < ARRAYSIZE(Directories); ++i)
+    {
+        Status = BuildConfigPath(Path, NtSystemRoot, Directories[i], L"", L"", L"");
+        if (NT_SUCCESS(Status))
+            Status = QueryCopyDirectory(Path);
+        if (!NT_SUCCESS(Status) && Status != STATUS_OBJECT_NAME_NOT_FOUND)
+        {
+            DPRINT1("'%S' is not an ordinary directory (Status 0x%08lx)\n", Path, Status);
+            return Status;
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
+/*
+ * Gives upg.ready, a complete and checked set, the name of the kept one. That
+ * one becomes the previous set, and the previous set goes only after that. The
+ * renames are on the disk when this returns success. Whatever step it stops
+ * at, the sets it did not remove are whole, and calling it again while
+ * upg.ready is there finishes the work.
+ */
+static NTSTATUS
+PutHiveCopiesInPlace(
+    _In_ PUNICODE_STRING NtSystemRoot)
+{
+    WCHAR Kept[MAX_PATH], Ready[MAX_PATH], Old[MAX_PATH], Del[MAX_PATH];
+    BOOLEAN HadKept = FALSE, HadOld = FALSE;
+    NTSTATUS Status;
+
+    Status = BuildConfigPath(Kept, NtSystemRoot, HIVE_BACKUP_DIR, L"", L"", L"");
+    if (NT_SUCCESS(Status))
+        Status = BuildConfigPath(Ready, NtSystemRoot, HIVE_BACKUP_READY, L"", L"", L"");
+    if (NT_SUCCESS(Status))
+        Status = BuildConfigPath(Old, NtSystemRoot, HIVE_BACKUP_OLD, L"", L"", L"");
+    if (NT_SUCCESS(Status))
+        Status = BuildConfigPath(Del, NtSystemRoot, HIVE_BACKUP_DEL, L"", L"", L"");
+    if (NT_SUCCESS(Status))
+        Status = DeleteHiveCopies(NtSystemRoot, HIVE_BACKUP_DEL);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (NT_SUCCESS(QueryCopyDirectory(Kept)))
+    {
+        HadKept = TRUE;
+        if (NT_SUCCESS(QueryCopyDirectory(Old)))
+        {
+            Status = RenameCopyDirectory(NtSystemRoot, Old, Del);
+            if (!NT_SUCCESS(Status))
+                return Status;
+            HadOld = TRUE;
+        }
+        Status = RenameCopyDirectory(NtSystemRoot, Kept, Old);
+        if (!NT_SUCCESS(Status))
+            goto Undo;
+    }
+
+    Status = RenameCopyDirectory(NtSystemRoot, Ready, Kept);
+    if (!NT_SUCCESS(Status))
+    {
+        if (HadKept)
+            RenameCopyDirectory(NtSystemRoot, Old, Kept);
+        goto Undo;
+    }
+
+    /* What cannot be removed now stops the next update, not this one */
+    DeleteHiveCopies(NtSystemRoot, HIVE_BACKUP_DEL);
+    return STATUS_SUCCESS;
+
+Undo:
+    if (HadOld)
+        RenameCopyDirectory(NtSystemRoot, Del, Old);
+    return Status;
+}
+
+/* A hive the check could not load, as opposed to a check that could not be made */
+static BOOLEAN
+IsHiveDamage(
+    _In_ NTSTATUS Status)
+{
+    return !NT_SUCCESS(Status) && Status != STATUS_FILES_OPEN && Status != STATUS_DISK_FULL &&
+           Status != STATUS_INSUFFICIENT_RESOURCES && Status != STATUS_NO_MEMORY;
+}
+
+/*
+ * The loader starts a system whose SYSTEM hive it cannot use, after a stop in
+ * the middle of a write, from the alternate copy: it does not recover that hive
+ * from a log. This tries that copy, as config\SYSTEM.chk. FailedStatus is what
+ * the hive itself failed with and is returned if there is no alternate copy.
+ */
+static NTSTATUS
+VerifyAlternateHive(
+    _In_ PUNICODE_STRING NtSystemRoot,
+    _In_ PCWSTR HiveName,
+    _In_ PCWSTR TrialName,
+    _In_ NTSTATUS FailedStatus)
+{
+    WCHAR SrcPath[MAX_PATH];
+    WCHAR DstPath[MAX_PATH];
+    NTSTATUS Status;
+
+    Status = BuildConfigPath(SrcPath, NtSystemRoot, HIVE_BACKUP_NEW, HiveName, L"", L".ALT");
+    if (NT_SUCCESS(Status))
+        Status = BuildConfigPath(DstPath, NtSystemRoot, L"", HiveName, L".chk", L"");
+    if (NT_SUCCESS(Status))
+        Status = DeleteRegistryHiveCopy(NtSystemRoot, L"", HiveName, L".chk");
+    if (NT_SUCCESS(Status))
+        Status = CopyCheckedFile(SrcPath, DstPath);
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_MAPPED_FILE_SIZE_ZERO)
+        return FailedStatus;
+    if (NT_SUCCESS(Status))
+        Status = VerifyRegistryHive(NtSystemRoot, TrialName);
+    return Status;
+}
+
+/* Whether there is no file of this name; an empty one is there */
+static BOOLEAN
+IsHiveAbsent(
+    _In_ PUNICODE_STRING NtSystemRoot,
+    _In_ PCWSTR HiveName)
+{
+    WCHAR Path[MAX_PATH];
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    FILE_BASIC_INFORMATION Basic;
+
+    if (!NT_SUCCESS(BuildConfigPath(Path, NtSystemRoot, L"", HiveName, L"", L"")))
+        return FALSE;
+    RtlInitUnicodeString(&Name, Path);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    return NtQueryAttributesFile(&ObjectAttributes, &Basic) == STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
+/*
+ * Keeps a copy of every hive of an installed system in System32\config\upg and
+ * checks that each one loads. A check writes into what it loads, so it loads a
+ * further copy: the installed hives are only read.
+ *
+ * The new set is made in upg.new. Once all five have passed it is put on the
+ * disk and renamed upg.ready, and from there into upg (the set upg held becomes
+ * upg.old). A run that was stopped on the way is finished by the next one; only
+ * a set that never got to upg.ready is thrown away, at a time when nothing has
+ * written into the hives it was copied from.
+ *
+ * Fails when there is no room for the copies (STATUS_DISK_FULL), when the
+ * installation path is too long (STATUS_NAME_TOO_LONG), when the installation
+ * was never finished (STATUS_NOT_FOUND: no SAM and no SECURITY), or when a hive
+ * cannot be copied or does not load. SYSTEM passes if its alternate copy loads. DamagedHive is then the index (SYSTEM, SOFTWARE,
+ * DEFAULT, SAM, SECURITY) of a hive that is missing, empty or does not load,
+ * and -1 for any other failure. The hive states change only when all five
+ * passed. Nothing stays loaded, unless unloading a further copy failed.
+ */
 NTSTATUS
 VerifyRegistryHives(
     IN PUNICODE_STRING NtSystemRoot,
-    OUT PBOOLEAN ShouldRepairRegistry)
+    OUT PLONG DamagedHive)
 {
-    NTSTATUS Status;
+    const UINT Count = ARRAYSIZE(RegistryHives) + ARRAYSIZE(SecurityRegistryHives);
+    WCHAR TrialName[MAX_PATH];
+    WCHAR New[MAX_PATH], Ready[MAX_PATH];
+    NTSTATUS Status, DeleteStatus;
     BOOLEAN PrivilegeSet[2] = {FALSE, FALSE};
     UINT i;
 
-    /* Suppose first the registry hives do not have to be fully recreated */
-    *ShouldRepairRegistry = FALSE;
+    *DamagedHive = -1;
 
     /* Acquire restore privilege */
     Status = RtlAdjustPrivilege(SE_RESTORE_PRIVILEGE, TRUE, FALSE, &PrivilegeSet[0]);
@@ -703,44 +1398,110 @@ VerifyRegistryHives(
         return Status;
     }
 
-    for (i = 0; i < ARRAYSIZE(RegistryHives); ++i)
+    Status = CheckHivePaths(NtSystemRoot);
+    if (NT_SUCCESS(Status))
+        Status = CheckHiveCopyDirectories(NtSystemRoot);
+    if (NT_SUCCESS(Status))
+        Status = BuildConfigPath(New, NtSystemRoot, HIVE_BACKUP_NEW, L"", L"", L"");
+    if (NT_SUCCESS(Status))
+        Status = BuildConfigPath(Ready, NtSystemRoot, HIVE_BACKUP_READY, L"", L"", L"");
+    if (!NT_SUCCESS(Status))
+        goto Quit;
+
+    /* LSASS makes these two when the installation is finished: without both it never was */
+    if (IsHiveAbsent(NtSystemRoot, SecurityRegistryHives[0].HiveName) &&
+        IsHiveAbsent(NtSystemRoot, SecurityRegistryHives[1].HiveName))
     {
-        Status = VerifyRegistryHive(NtSystemRoot, RegistryHives[i].HiveName);
+        Status = STATUS_NOT_FOUND;
+        goto Quit;
+    }
+
+    /* A finished set that an earlier run did not get into its place */
+    if (NT_SUCCESS(QueryCopyDirectory(Ready)))
+    {
+        Status = PutHiveCopiesInPlace(NtSystemRoot);
+        if (!NT_SUCCESS(Status))
+            goto Quit;
+    }
+
+    /* What else earlier runs left behind, before the room is measured */
+    Status = DeleteHiveCopies(NtSystemRoot, HIVE_BACKUP_NEW);
+    if (NT_SUCCESS(Status))
+        Status = DeleteHiveCopies(NtSystemRoot, HIVE_BACKUP_DEL);
+    for (i = 0; NT_SUCCESS(Status) && i < Count; ++i)
+        Status = DeleteRegistryHiveCopy(NtSystemRoot, L"", GetInstalledHive(i)->HiveName, L".chk");
+    if (NT_SUCCESS(Status))
+        Status = CheckHiveCopyRoom(NtSystemRoot);
+    if (!NT_SUCCESS(Status))
+        goto Quit;
+
+    Status = SetupCreateDirectory(New);
+    if (!NT_SUCCESS(Status))
+        goto Quit;
+
+    /* All copies first: nothing is loaded before every one is there */
+    for (i = 0; i < Count; ++i)
+    {
+        PCWSTR HiveName = GetInstalledHive(i)->HiveName;
+
+        Status = CopyRegistryHive(NtSystemRoot, L"", HIVE_BACKUP_NEW, HiveName, L"");
         if (!NT_SUCCESS(Status))
         {
-            DPRINT1("Registry hive '%S' needs repair!\n", RegistryHives[i].HiveName);
-            RegistryHives[i].State = Repair;
-            *ShouldRepairRegistry = TRUE;
-        }
-        else
-        {
-            RegistryHives[i].State = Update;
+            if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_MAPPED_FILE_SIZE_ZERO)
+                *DamagedHive = i;
+            goto Cleanup;
         }
     }
 
-    /** These hives are created by LSASS during 2nd stage setup */
-    for (i = 0; i < ARRAYSIZE(SecurityRegistryHives); ++i)
+    for (i = 0; i < Count; ++i)
     {
-        Status = VerifyRegistryHive(NtSystemRoot, SecurityRegistryHives[i].HiveName);
+        PHIVE_LIST_ENTRY Hive = GetInstalledHive(i);
+
+        if (FAILED(RtlStringCchPrintfW(TrialName, ARRAYSIZE(TrialName), L"%s.chk", Hive->HiveName)))
+        {
+            Status = STATUS_NAME_TOO_LONG;
+            goto Cleanup;
+        }
+
+        Status = CopyRegistryHive(NtSystemRoot, HIVE_BACKUP_NEW, L"", Hive->HiveName, L".chk");
+        if (NT_SUCCESS(Status))
+        {
+            Status = VerifyRegistryHive(NtSystemRoot, TrialName);
+            if (IsHiveDamage(Status) && !_wcsicmp(Hive->HiveName, L"SYSTEM"))
+                Status = VerifyAlternateHive(NtSystemRoot, Hive->HiveName, TrialName, Status);
+            /* A hive that stays loaded, or running out of room or memory, says nothing about the hive */
+            if (IsHiveDamage(Status))
+            {
+                DPRINT1("Registry hive '%S' is damaged (Status 0x%08lx)\n", Hive->HiveName, Status);
+                *DamagedHive = i;
+            }
+        }
+        DeleteStatus = DeleteRegistryHiveCopy(NtSystemRoot, L"", Hive->HiveName, L".chk");
+        if (NT_SUCCESS(Status))
+            Status = DeleteStatus;
+
         if (!NT_SUCCESS(Status))
-        {
-            DPRINT1("Registry hive '%S' needs repair!\n", SecurityRegistryHives[i].HiveName);
-            SecurityRegistryHives[i].State = Repair;
-            /*
-             * Note that it's not the role of the 1st-stage installer to fix
-             * the security hives. This should be done at 2nd-stage installation
-             * by LSASS.
-             */
-        }
-        else
-        {
-            SecurityRegistryHives[i].State = Update;
-        }
+            goto Cleanup;
     }
 
-    /* Reset the status (we succeeded in checking all the hives) */
-    Status = STATUS_SUCCESS;
+    /* The set is complete and checked: on the disk first, then the name that says so */
+    Status = FlushSystemVolume(NtSystemRoot);
+    if (NT_SUCCESS(Status))
+        Status = RenameCopyDirectory(NtSystemRoot, New, Ready);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
+    Status = PutHiveCopiesInPlace(NtSystemRoot);
+    if (!NT_SUCCESS(Status))
+        goto Quit;
 
+    for (i = 0; i < Count; ++i)
+        GetInstalledHive(i)->State = Update;
+    goto Quit;
+
+Cleanup:
+    DeleteHiveCopies(NtSystemRoot, HIVE_BACKUP_NEW);
+
+Quit:
     /* Remove restore and backup privileges */
     RtlAdjustPrivilege(SE_BACKUP_PRIVILEGE, PrivilegeSet[1], FALSE, &PrivilegeSet[1]);
     RtlAdjustPrivilege(SE_RESTORE_PRIVILEGE, PrivilegeSet[0], FALSE, &PrivilegeSet[0]);
