@@ -1501,6 +1501,118 @@ NtGdiGetFontRealizationInfo(
     return TRUE;
 }
 
+/* References the font for a DC that selects it. A font that its process has deleted cannot be selected any more, also not
+   while another DC still has it (Windows 10). */
+PLFONT
+FASTCALL
+LFONT_SelectFont(
+    _In_ HFONT hfont)
+{
+    PLFONT plfnt = LFONT_ShareLockFont(hfont);
+    LONG lOld, lSelected;
+
+    if (!plfnt)
+        return NULL;
+
+    lSelected = plfnt->lSelected;
+    do
+    {
+        lOld = lSelected;
+        if (lOld & (LFONT_DELETE_PENDING | LFONT_DELETED))
+        {
+            LFONT_ShareUnlockFont(plfnt);
+            return NULL;
+        }
+        lSelected = InterlockedCompareExchange(&plfnt->lSelected, lOld + 1, lOld);
+    }
+    while (lSelected != lOld);
+
+    return plfnt;
+}
+
+/* One more DC state has the font of a DC state that keeps it: a saved or restored state. The font may be deleted. */
+VOID
+FASTCALL
+LFONT_vAddSelection(
+    _Inout_ PLFONT plfnt)
+{
+    GDIOBJ_vReferenceObjectByPointer(&plfnt->BaseObject);
+    InterlockedIncrement(&plfnt->lSelected);
+}
+
+/* A DC lets go of its font, and drops its reference. The last one deletes a font whose deletion was asked for. */
+VOID
+FASTCALL
+LFONT_vDeselect(
+    _Inout_ PLFONT plfnt)
+{
+    ASSERT((plfnt->lSelected & LFONT_SELECTED_MASK) != 0);
+
+    /* The handle is charged to its process, so only that process can delete the font. If another one lets go last, the
+       font waits for the next DeleteObject or for the end of its process. */
+    if (InterlockedDecrement(&plfnt->lSelected) == LFONT_DELETE_PENDING &&
+        GreGetObjectOwner(plfnt->BaseObject.hHmgr) == GDI_OBJ_HMGR_POWNED &&
+        InterlockedCompareExchange(&plfnt->lSelected,
+                                   LFONT_DELETE_PENDING | LFONT_DELETED,
+                                   LFONT_DELETE_PENDING) == LFONT_DELETE_PENDING)
+    {
+        /* This drops the reference, too */
+        GDIOBJ_vDeleteObject(&plfnt->BaseObject);
+        return;
+    }
+
+    LFONT_ShareUnlockFont(plfnt);
+}
+
+/* DeleteObject for a font of the calling process: a font that a DC or a saved DC state has selected stays as it is until
+   the last of them lets go of it, and deleting it again succeeds (Windows 10) */
+BOOL
+FASTCALL
+LFONT_bDeleteFont(
+    _In_ HFONT hfont)
+{
+    PLFONT plfnt = LFONT_ShareLockFont(hfont);
+    LONG lOld, lNew, lSelected;
+
+    if (!plfnt)
+        return FALSE;
+
+    /* Checked again now that the reference is held: a font that win32k makes public (for captions and menus) is not the
+       process's any more */
+    if (GreGetObjectOwner(hfont) != GDI_OBJ_HMGR_POWNED)
+    {
+        LFONT_ShareUnlockFont(plfnt);
+        return FALSE;
+    }
+
+    lSelected = plfnt->lSelected;
+    do
+    {
+        lOld = lSelected;
+        if (lOld & LFONT_DELETED)
+        {
+            /* Another thread is deleting it */
+            LFONT_ShareUnlockFont(plfnt);
+            return FALSE;
+        }
+        lNew = lOld | ((lOld & LFONT_SELECTED_MASK) ? LFONT_DELETE_PENDING : LFONT_DELETED);
+        lSelected = InterlockedCompareExchange(&plfnt->lSelected, lNew, lOld);
+    }
+    while (lSelected != lOld);
+
+    if (lNew & LFONT_DELETED)
+    {
+        /* This drops the reference, too */
+        GDIOBJ_vDeleteObject(&plfnt->BaseObject);
+        return TRUE;
+    }
+
+    /* gdi32 looks at this flag before it selects a font. Our reference keeps the entry from being used again. */
+    GDIOBJ_vSetEntryFlags(&plfnt->BaseObject, GDI_ENTRY_DELETING);
+    LFONT_ShareUnlockFont(plfnt);
+    return TRUE;
+}
+
 HFONT
 APIENTRY
 HfontCreate(
