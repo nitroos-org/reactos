@@ -1957,6 +1957,10 @@ CreateFontA(
     RtlInitAnsiString(&StringA, lpszFace);
     RtlAnsiStringToUnicodeString(&StringU, &StringA, TRUE);
 
+    /* The font keeps LF_FACESIZE - 1 characters, like that of CreateFontIndirectA */
+    if (StringU.Length > (LF_FACESIZE - 1) * sizeof(WCHAR))
+        StringU.Buffer[LF_FACESIZE - 1] = UNICODE_NULL;
+
     ret = CreateFontW(nHeight,
                       nWidth,
                       nEscapement,
@@ -2018,10 +2022,9 @@ CreateFontW(
 
     if (NULL != lpszFace)
     {
-        int Size = sizeof(logfont.lfFaceName) / sizeof(WCHAR);
-        wcsncpy((wchar_t *)logfont.lfFaceName, lpszFace, Size - 1);
-        /* Be 101% sure to have '\0' at end of string */
-        logfont.lfFaceName[Size - 1] = '\0';
+        /* The first LF_FACESIZE characters of a longer name, without a terminator (Windows 10). wcsncpy reads the name up
+           to its terminator, and not more than that, and fills the rest with zeros. */
+        wcsncpy(logfont.lfFaceName, lpszFace, _countof(logfont.lfFaceName));
     }
     else
     {

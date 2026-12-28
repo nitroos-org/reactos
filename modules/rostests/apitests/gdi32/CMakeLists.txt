@@ -37,6 +37,7 @@ list(APPEND SOURCE
     ResizePalette.c
     CreateFont.c
     CreateFontIndirect.c
+    CreateFontLongName.c
     CreateHalftonePalette.c
     CreateIconIndirect.c
     CreatePen.c
