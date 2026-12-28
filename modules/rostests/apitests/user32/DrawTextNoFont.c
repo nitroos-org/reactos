@@ -7,6 +7,8 @@
 
 #include "precomp.h"
 
+#include <winnls.h>
+
 #define TEST_TEXT L"Abc def\tghi jkl"
 
 static const UINT g_Flags[] =
@@ -77,31 +79,133 @@ CallDrawText(HDC hdc, BOOL bAnsi, UINT Flags, PRECT prc, DWORD Pattern)
     return DrawTextW(hdc, Wide, -1, prc, Flags);
 }
 
-static int CALLBACK
-CountTextRecords(HDC hdc, HANDLETABLE *pTable, METARECORD *pRecord, int cObjects, LPARAM lParam)
+typedef struct
 {
-    if (pRecord->rdFunction == META_EXTTEXTOUT)
-        (*(int *)lParam)++;
+    int cText;
+    int cClip;
+} RECORDS;
+
+static int CALLBACK
+CountRecords(HDC hdc, HANDLETABLE *pTable, METARECORD *pRecord, int cObjects, LPARAM lParam)
+{
+    RECORDS *pRecords = (RECORDS *)lParam;
+
+    if (pRecord->rdFunction == META_EXTTEXTOUT || pRecord->rdFunction == META_TEXTOUT)
+        pRecords->cText++;
+    if (pRecord->rdFunction == META_INTERSECTCLIPRECT)
+        pRecords->cClip++;
     return 1;
 }
 
+/* Lines measured on Windows 10 */
 static VOID
 Test_MetafileDC(VOID)
 {
-    WCHAR Text[] = L"Abc";
-    RECT rc = { 0, 0, 100, 100 };
+    static const UINT Flags[] = { 0, DT_CALCRECT, DT_SINGLELINE, DT_CALCRECT | DT_SINGLELINE };
+    static const char *Text[] = { "Abc", "A&bc", "Abc\ndef" };
+    WCHAR Wide[16];
+    char Narrow[16];
+    RECORDS Records;
+    RECT rc, rcExpected;
     HMETAFILE hmf;
     HDC hdc;
-    int cRecords = 0;
+    INT i, j, bAnsi, Ret;
+    DWORD Error;
 
-    hdc = CreateMetaFileW(NULL);
-    ok(hdc != NULL, "CreateMetaFileW failed\n");
-    DrawTextW(hdc, Text, -1, &rc, DT_NOCLIP);
-    hmf = CloseMetaFile(hdc);
-    ok(hmf != NULL, "CloseMetaFile failed\n");
-    EnumMetaFile(NULL, hmf, CountTextRecords, (LPARAM)&cRecords);
-    ok(cRecords != 0, "The text was not recorded in the metafile\n");
-    DeleteMetaFile(hmf);
+    for (bAnsi = 0; bAnsi < 2; bAnsi++)
+    {
+        for (i = 0; i < _countof(Text); i++)
+        {
+            for (j = 0; j < _countof(Flags); j++)
+            {
+                strcpy(Narrow, Text[i]);
+                MultiByteToWideChar(CP_ACP, 0, Text[i], -1, Wide, _countof(Wide));
+
+                hdc = CreateMetaFileW(NULL);
+                ok(hdc != NULL, "CreateMetaFileW failed\n");
+                SetRect(&rc, 5, 7, 75, 107);
+                SetLastError(0xdeadbeef);
+                if (bAnsi)
+                    Ret = DrawTextA(hdc, Narrow, -1, &rc, Flags[j]);
+                else
+                    Ret = DrawTextW(hdc, Wide, -1, &rc, Flags[j]);
+                Error = GetLastError();
+                hmf = CloseMetaFile(hdc);
+                ok(hmf != NULL, "CloseMetaFile failed\n");
+
+                ZeroMemory(&Records, sizeof(Records));
+                EnumMetaFile(NULL, hmf, CountRecords, (LPARAM)&Records);
+                DeleteMetaFile(hmf);
+
+                SetRect(&rcExpected, 5, 7, 75, 107);
+                if (Flags[j] & DT_CALCRECT)
+                    SetRect(&rcExpected, 5, 7, 5, 7);
+                ok(Ret == 1 && Error == ERROR_SUCCESS, "%d %d 0x%x: Ret = %d, error %lu\n",
+                   bAnsi, i, Flags[j], Ret, Error);
+                ok(EqualRect(&rc, &rcExpected), "%d %d 0x%x: rc = %s\n",
+                   bAnsi, i, Flags[j], wine_dbgstr_rect(&rc));
+                ok(Records.cText == 0 && Records.cClip == 1, "%d %d 0x%x: %d text, %d clip records\n",
+                   bAnsi, i, Flags[j], Records.cText, Records.cClip);
+            }
+        }
+    }
+}
+
+/* Not measured on Windows: these calls keep returning 0 and leave the rectangle as given */
+static VOID
+Test_MetafileDCOtherCalls(VOID)
+{
+    static const struct
+    {
+        UINT Flags;
+        int iTabLength, iLeftMargin, iRightMargin;
+        UINT uiLengthDrawn;
+    } Calls[] =
+    {
+        { DT_SINGLELINE | DT_WORDBREAK },
+        { DT_CALCRECT | DT_SINGLELINE | DT_WORDBREAK },
+        { 0, 4 },
+        { 0, 0, 2 },
+        { 0, 0, 0, 3 },
+        { 0, 0, 0, 0, 9 },
+        { DT_CALCRECT, 0, 2, 3 }
+    };
+    DRAWTEXTPARAMS Params;
+    RECORDS Records;
+    RECT rc, rcExpected;
+    HMETAFILE hmf;
+    HDC hdc;
+    INT i, Ret;
+
+    for (i = 0; i < _countof(Calls); i++)
+    {
+        WCHAR Text[] = L"Abc";
+
+        ZeroMemory(&Params, sizeof(Params));
+        Params.cbSize = sizeof(Params);
+        Params.iTabLength = Calls[i].iTabLength;
+        Params.iLeftMargin = Calls[i].iLeftMargin;
+        Params.iRightMargin = Calls[i].iRightMargin;
+        Params.uiLengthDrawn = Calls[i].uiLengthDrawn;
+
+        hdc = CreateMetaFileW(NULL);
+        ok(hdc != NULL, "CreateMetaFileW failed\n");
+        SetRect(&rc, 5, 7, 75, 107);
+        Ret = DrawTextExW(hdc, Text, -1, &rc, Calls[i].Flags, &Params);
+        hmf = CloseMetaFile(hdc);
+        ok(hmf != NULL, "CloseMetaFile failed\n");
+
+        ZeroMemory(&Records, sizeof(Records));
+        EnumMetaFile(NULL, hmf, CountRecords, (LPARAM)&Records);
+        DeleteMetaFile(hmf);
+
+        SetRect(&rcExpected, 5, 7, 75, 107);
+        ok(Ret == 0, "%d: Ret = %d\n", i, Ret);
+        ok(EqualRect(&rc, &rcExpected), "%d: rc = %s\n", i, wine_dbgstr_rect(&rc));
+        /* With DT_CALCRECT nothing is drawn */
+        ok((Records.cText != 0) == !(Calls[i].Flags & DT_CALCRECT), "%d: %d text records\n",
+           i, Records.cText);
+    }
 }
 
 START_TEST(DrawTextNoFont)
@@ -160,4 +264,5 @@ START_TEST(DrawTextNoFont)
     }
 
     Test_MetafileDC();
+    Test_MetafileDCOtherCalls();
 }
