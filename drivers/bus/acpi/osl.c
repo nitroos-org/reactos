@@ -1011,7 +1011,8 @@ AcpiOsReadPciConfiguration (
         return AE_OK;
     }
 
-    /* Width is in BITS */
+    /* Width is in BITS; the HAL fills only Width / 8 bytes */
+    *Value = 0;
     HalGetBusDataByOffset(PCIConfiguration,
         PciId->Bus,
         slot.u.AsULONG,
@@ -1029,7 +1030,7 @@ AcpiOsWritePciConfiguration (
     UINT64                   Value,
     UINT32                   Width)
 {
-    ULONG buf = Value;
+    UINT64 buf = Value;
     PCI_SLOT_NUMBER slot;
 
     slot.u.AsULONG = 0;
