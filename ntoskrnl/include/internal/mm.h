@@ -227,6 +227,7 @@ typedef struct _MM_SECTION_SEGMENT
 	ULONG SectionCount;
     ULONG CacheSectionCount; /* data segments: how many of SectionCount are the cache manager's own sections */
     LONG UserMapCount;      /* data segments: views mapped in process address spaces */
+    LONG SystemMapCount;    /* data segments: views mapped in system space, without those of the cache manager */
     ULONG Protection;
     PULONG Flags;
     BOOLEAN WriteCopy;
@@ -297,6 +298,8 @@ typedef struct _MEMORY_AREA
         /* A region change of this view is running (MmAlterRegion with its alter function, which may drop the address
          * space lock): another change of the same view waits for it. Changed and read under the address space lock. */
         ULONG RegionChangeInFlight;
+        /* This view counts in the SystemMapCount of its segment */
+        BOOLEAN CountedInSystemMap;
     } SectionData;
 } MEMORY_AREA, *PMEMORY_AREA;
 

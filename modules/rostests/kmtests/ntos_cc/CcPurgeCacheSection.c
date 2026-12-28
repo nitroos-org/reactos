@@ -66,7 +66,7 @@ START_TEST(CcPurgeCacheSection)
     FILE_END_OF_FILE_INFORMATION EndOfFileInfo;
     FILE_DISPOSITION_INFORMATION DispositionInfo;
     PFILE_OBJECT FileObject = NULL;
-    PVOID HighView, LowView;
+    PVOID HighView, LowView, Section;
     BOOLEAN Purged;
 
     InitializeObjectAttributes(&ObjectAttributes,
@@ -140,6 +140,43 @@ START_TEST(CcPurgeCacheSection)
         Purged = CcPurgeCacheSection(FileObject->SectionObjectPointer, NULL, 0, FALSE);
         FsRtlReleaseFile(FileObject);
         ok_bool_true(Purged, "CcPurgeCacheSection without mapped pages returned");
+
+        /* A view in system space outlives the section it was made from. Its owner keeps it as long as he likes, so
+         * the purge does not wait for it to go away */
+        Status = ObReferenceObjectByHandle(SectionHandle, 0, NULL, KernelMode, &Section, NULL);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        if (!skip(NT_SUCCESS(Status), "No section object\n"))
+        {
+            PVOID SystemView = NULL;
+            SIZE_T ViewSize = VIEW_SIZE;
+            ULONGLONG Start, Milliseconds;
+
+            Status = MmMapViewInSystemSpace(Section, &SystemView, &ViewSize);
+            ok_eq_hex(Status, STATUS_SUCCESS);
+            ObDereferenceObject(Section);
+            ZwClose(SectionHandle);
+            SectionHandle = NULL;
+            if (!skip(NT_SUCCESS(Status), "No system view\n"))
+            {
+                (VOID)*(volatile UCHAR *)SystemView;
+
+                FsRtlAcquireFileExclusive(FileObject);
+                Start = KeQueryInterruptTime();
+                Purged = CcPurgeCacheSection(FileObject->SectionObjectPointer, NULL, 0, FALSE);
+                Milliseconds = (KeQueryInterruptTime() - Start) / 10000;
+                FsRtlReleaseFile(FileObject);
+                ok_bool_false(Purged, "CcPurgeCacheSection with a system view returned");
+                ok(Milliseconds < 500, "The purge took %I64u ms\n", Milliseconds);
+
+                Status = MmUnmapViewInSystemSpace(SystemView);
+                ok_eq_hex(Status, STATUS_SUCCESS);
+
+                FsRtlAcquireFileExclusive(FileObject);
+                Purged = CcPurgeCacheSection(FileObject->SectionObjectPointer, NULL, 0, FALSE);
+                FsRtlReleaseFile(FileObject);
+                ok_bool_true(Purged, "CcPurgeCacheSection after the system view returned");
+            }
+        }
     }
 
     if (FileObject)
