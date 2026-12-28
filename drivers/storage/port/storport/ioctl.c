@@ -58,6 +58,12 @@ FdoDeviceControlQueryProperty(
 
     do
     {
+        if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(STORAGE_PROPERTY_QUERY))
+        {
+            Status = STATUS_INFO_LENGTH_MISMATCH;
+            break;
+        }
+
         /* check property type (handle only StorageAdapterProperty) */
         if (Query->PropertyId != StorageAdapterProperty)
         {
@@ -188,6 +194,12 @@ PdoDeviceControlQueryProperty(
 
     do
     {
+        if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(STORAGE_PROPERTY_QUERY))
+        {
+            Status = STATUS_INFO_LENGTH_MISMATCH;
+            break;
+        }
+
         /* check property type */
         if (Query->PropertyId != StorageDeviceProperty &&
             Query->PropertyId != StorageAdapterProperty)
