@@ -3937,9 +3937,36 @@ GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestPoints(GpGraphics *graphics,
         }
 
         if (stat == Ok)
+        {
+            HDC target = NULL;
+            int level = 0;
+
+            /* Records can be left out of a playback, a RestoreDC among them: after a nested
+               EMF+ stream, for one, GDI records are not played. DrawImage gives the caller its
+               DC back at the level and with the state it had. A recording DC is left alone, so
+               that the save and restore do not become part of the caller's recording. */
+            if (callback == play_metafile_proc && gdi_dc_acquire(graphics, &target) == Ok)
+            {
+                DWORD type = GetObjectType(target);
+
+                if (type != OBJ_ENHMETADC && type != OBJ_METADC)
+                    level = SaveDC(target);
+            }
+
             EnumEnhMetaFile(real_metafile->playback_dc, metafile->hemf, enum_metafile_proc,
                 &data, &dst_bounds);
+            METAFILE_PlaybackReleaseDC(real_metafile);
 
+            if (target)
+            {
+                if (level)
+                    RestoreDC(target, level);
+                gdi_dc_release(graphics, target);
+            }
+        }
+
+        /* A setup step can fail after the playback DC was taken. This releases it then; after a
+           playback it has been released already and the call does nothing. */
         METAFILE_PlaybackReleaseDC(real_metafile);
 
         GdipDeleteMatrix(real_metafile->world_transform);
