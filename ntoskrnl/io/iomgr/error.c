@@ -335,51 +335,44 @@ IopLogWorker(IN PVOID Parameter)
             (USHORT)((ULONG_PTR)StringBuffer - (ULONG_PTR)ErrorMessage);
 
         /* Check if we have a device object */
+        NameString = L"";
+        DeviceNameLength = 0;
         if (LogEntry->DeviceObject)
         {
-            /* We do, query its name */
+            /* We do, query its name: the driver's name is in the message already and does not need the buffer */
             Status = ObQueryNameString(LogEntry->DeviceObject,
                                        ObjectNameInfo,
-                                       sizeof(Buffer) - DriverNameLength,
+                                       sizeof(Buffer),
                                        &ReturnedLength);
-            if (!NT_SUCCESS(Status) || (ObjectNameInfo->Name.Length == 0))
+            if (Status == STATUS_INFO_LENGTH_MISMATCH)
             {
-                /* Setup an empty name */
-                RtlInitEmptyUnicodeString(&ObjectNameInfo->Name, L"", 0);
-
-                /* Check if we failed because our buffer wasn't large enough */
-                if (Status == STATUS_INFO_LENGTH_MISMATCH)
+                /* The buffer wasn't large enough, so we'll allocate one... we really want this name! */
+                PoolObjectNameInfo = ExAllocatePoolWithTag(PagedPool,
+                                                           ReturnedLength,
+                                                           TAG_IO);
+                if (PoolObjectNameInfo)
                 {
-                    /* Then we'll allocate one... we really want this name! */
-                    PoolObjectNameInfo = ExAllocatePoolWithTag(PagedPool,
-                                                               ReturnedLength,
-                                                               TAG_IO);
-                    if (PoolObjectNameInfo)
-                    {
-                        /* Query it again */
-                        ObjectNameInfo = PoolObjectNameInfo;
-                        Status = ObQueryNameString(LogEntry->DeviceObject,
-                                                   ObjectNameInfo,
-                                                   ReturnedLength,
-                                                   &ReturnedLength);
-                        if (NT_SUCCESS(Status))
-                        {
-                            /* Success, update the information */
-                            ObjectNameInfo->Name.Length =
-                                IO_ERROR_OBJECT_NAMES_LENGTH - (USHORT)DriverNameLength;
-                        }
-                    }
+                    /* Query it again */
+                    ObjectNameInfo = PoolObjectNameInfo;
+                    Status = ObQueryNameString(LogEntry->DeviceObject,
+                                               ObjectNameInfo,
+                                               ReturnedLength,
+                                               &ReturnedLength);
                 }
             }
 
-            NameString = ObjectNameInfo->Name.Buffer;
-            DeviceNameLength = ObjectNameInfo->Name.Length;
-        }
-        else
-        {
-            /* No device object, setup an empty name */
-            NameString = L"";
-            DeviceNameLength = 0;
+            /* Without a name it stays empty */
+            if (NT_SUCCESS(Status) && (ObjectNameInfo->Name.Length != 0))
+            {
+                NameString = ObjectNameInfo->Name.Buffer;
+                DeviceNameLength = ObjectNameInfo->Name.Length;
+            }
+
+            /* Both names together have a limit, so that the driver's own strings keep their room */
+            if (DriverNameLength >= IO_ERROR_OBJECT_NAMES_LENGTH)
+                DeviceNameLength = 0;
+            else
+                DeviceNameLength = min(DeviceNameLength, IO_ERROR_OBJECT_NAMES_LENGTH - DriverNameLength);
         }
 
         /*
