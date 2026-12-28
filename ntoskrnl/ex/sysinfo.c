@@ -1459,7 +1459,8 @@ QSI_DEF(SystemCallTimeInformation)
 /* Class 11 - Module Information */
 /*
  * The module list (class 11) and the handle lists (classes 16 and 64) give the address of kernel objects, so a
- * caller below Medium integrity is refused with STATUS_ACCESS_DENIED and a returned length of 0. Measured on
+ * caller below Medium integrity is refused with STATUS_ACCESS_DENIED. For the module lists (classes 11 and 77)
+ * the length the caller gave is left as it is (NtQuerySystemInformation). Measured on
  * Windows 10 22H2 x64, for a Low process and for a High process whose thread impersonates a Low token: the
  * effective token decides, so the level is that of the calling thread (the impersonation token, bounded by
  * the primary token, see SeGetCurrentEffectiveIntegrityLevel), and a High token with every privilege removed
@@ -3664,11 +3665,106 @@ QSI_DEF(SystemFirmwareTableInformation)
     return Status;
 }
 
+/*
+ * The extended module list: entries of RTL_PROCESS_MODULE_INFORMATION_EX one behind the other, each
+ * starting with the distance to the next, and behind the last one a zero distance. The list is the
+ * one of class 11. A buffer that is too small gets the length of the whole list, and as many whole
+ * entries as fit with the zero distance behind them (nothing if not even that fits).
+ */
+static
+NTSTATUS
+ExpQueryModuleInformationEx(
+    _In_ PLIST_ENTRY KernelModeList,
+    _In_ PLIST_ENTRY UserModeList,
+    _Out_writes_bytes_opt_(Length) PVOID Buffer,
+    _In_ ULONG Length,
+    _Out_ PULONG ReturnLength)
+{
+    const ULONG EntrySize = sizeof(RTL_PROCESS_MODULE_INFORMATION_EX);
+    const USHORT Terminator = 0;
+    PLIST_ENTRY Lists[2] = { KernelModeList, UserModeList };
+    PLIST_ENTRY NextEntry;
+    PLDR_DATA_TABLE_ENTRY LdrEntry;
+    RTL_PROCESS_MODULE_INFORMATION_EX Entry;
+    ULONG ModuleCount = 0, Fit, RequiredLength, Written = 0, i, List;
+
+    C_ASSERT(sizeof(USHORT) < sizeof(RTL_PROCESS_MODULE_INFORMATION_EX));
+
+    /* Count the modules */
+    for (List = 0; List < RTL_NUMBER_OF(Lists); List++)
+    {
+        for (NextEntry = Lists[List]->Flink; NextEntry != Lists[List]; NextEntry = NextEntry->Flink)
+            ModuleCount++;
+    }
+
+    /* The length of the list, without an overflow */
+    if (ModuleCount > (MAXULONG - sizeof(USHORT)) / EntrySize)
+        return STATUS_INTEGER_OVERFLOW;
+    RequiredLength = ModuleCount * EntrySize + sizeof(USHORT);
+    *ReturnLength = RequiredLength;
+
+    /* How many whole entries fit in front of the zero distance */
+    if (Length < sizeof(USHORT))
+        Fit = 0;
+    else
+        Fit = min(ModuleCount, (Length - sizeof(USHORT)) / EntrySize);
+
+    /* Write them: every entry is built in full, so that nothing but what is set goes to the caller */
+    i = 0;
+    for (List = 0; List < RTL_NUMBER_OF(Lists) && i < Fit; List++)
+    {
+        for (NextEntry = Lists[List]->Flink; NextEntry != Lists[List] && i < Fit; NextEntry = NextEntry->Flink)
+        {
+            LdrEntry = CONTAINING_RECORD(NextEntry, LDR_DATA_TABLE_ENTRY, InLoadOrderLinks);
+
+            RtlZeroMemory(&Entry, sizeof(Entry));
+            Entry.NextOffset = (USHORT)EntrySize;
+            ExpConvertLdrModuleToRtlModule(i, LdrEntry, &Entry.BaseInfo);
+            Entry.ImageCheckSum = LdrEntry->CheckSum;
+            RtlCopyMemory((PUCHAR)Buffer + i * EntrySize, &Entry, sizeof(Entry));
+            i++;
+        }
+    }
+    Written = Fit * EntrySize;
+    if (Length >= sizeof(USHORT))
+        RtlCopyMemory((PUCHAR)Buffer + Written, &Terminator, sizeof(Terminator));
+
+    return (Length >= RequiredLength) ? STATUS_SUCCESS : STATUS_INFO_LENGTH_MISMATCH;
+}
+
 /* Class 77 - Extended module information */
 QSI_DEF(SystemModuleInformationEx)
 {
-    /* For now return STATUS_INVALID_INFO_CLASS to avoid crashing in wine tests */
-    return STATUS_INVALID_INFO_CLASS;
+    NTSTATUS Status;
+
+    /* The list shows load addresses: not for a caller below Medium integrity, as for class 11 */
+    if (ExpIsCallerBelowMedium())
+    {
+        *ReqSize = 0;
+        return STATUS_ACCESS_DENIED;
+    }
+
+    /* Acquire system module list lock */
+    KeEnterCriticalRegion();
+    ExAcquireResourceExclusiveLite(&PsLoadedModuleResource, TRUE);
+
+    /* The caller's buffer is written in here: give up the lock also when a write raises */
+    _SEH2_TRY
+    {
+        Status = ExpQueryModuleInformationEx(&PsLoadedModuleList,
+                                             &MmLoadedUserImageList,
+                                             Buffer,
+                                             Size,
+                                             ReqSize);
+    }
+    _SEH2_FINALLY
+    {
+        ExReleaseResourceLite(&PsLoadedModuleResource);
+        KeLeaveCriticalRegion();
+    }
+    _SEH2_END;
+
+    return Status;
 }
 
 /* Class 83 - Processor Idle Cycles */
@@ -3912,6 +4008,7 @@ NtQuerySystemInformation(
 {
     NTSTATUS Status = STATUS_NOT_IMPLEMENTED;
     ULONG CapturedResultLength = 0;
+    ULONG CallerReturnLength = 0;
     ULONG Alignment = TYPE_ALIGNMENT(ULONG);
     KPROCESSOR_MODE PreviousMode;
 
@@ -3944,7 +4041,11 @@ NtQuerySystemInformation(
         }
 
         if (ReturnLength)
+        {
+            /* What the caller had in it, for the refusal of the module lists */
+            CallerReturnLength = *ReturnLength;
             *ReturnLength = 0;
+        }
 
 #if (NTDDI_VERSION < NTDDI_VISTA)
         /*
@@ -3964,9 +4065,21 @@ NtQuerySystemInformation(
                                                           SystemInformationLength,
                                                           &CapturedResultLength);
 
-            /* Save the result length to the caller */
+            /* Save the result length to the caller. The module lists refuse a caller below Medium integrity
+               without touching the length the caller gave */
             if (ReturnLength)
-                *ReturnLength = CapturedResultLength;
+            {
+                if (Status == STATUS_ACCESS_DENIED &&
+                    (SystemInformationClass == SystemModuleInformation ||
+                     SystemInformationClass == SystemModuleInformationEx))
+                {
+                    *ReturnLength = CallerReturnLength;
+                }
+                else
+                {
+                    *ReturnLength = CapturedResultLength;
+                }
+            }
         }
     }
     _SEH2_EXCEPT(ExSystemExceptionFilter())

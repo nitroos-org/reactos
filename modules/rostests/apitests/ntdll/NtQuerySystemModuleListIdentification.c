@@ -8,7 +8,7 @@
  * A process can only impersonate a token of a higher level than its own at Identification level (a server
  * reading the identity of a client). The level of the impersonation token must not raise the level of the
  * calling thread above that of the process: the module list is refused with STATUS_ACCESS_DENIED and a
- * returned length of 0, the buffer is not written. Functional test: it checks the refusal and prints no
+ * returned length that is left as the caller set it, the buffer is not written. Functional test: it checks the refusal and prints no
  * content of the list.
  * Not measured on Windows: what a Low process impersonating a Medium token at Identification level gets.
  * The expected values are those of the Low cells measured on Windows 10 22H2 x64 (RESULTS-W6, row W6-10:
@@ -113,9 +113,9 @@ START_TEST(NtQuerySystemModuleListIdentificationWorker)
         RtlFillMemory(Buffer, 0x100000, SENTINEL);
         Length = 0xDEADBEEF;
         Status = NtQuerySystemInformation(SystemModuleInformation, Sizes[i] ? Buffer : NULL, Sizes[i], &Length);
-        if (Status != STATUS_ACCESS_DENIED || Length != 0 || (Sizes[i] && Buffer[0] != SENTINEL))
+        if (Status != STATUS_ACCESS_DENIED || Length != 0xDEADBEEF || (Sizes[i] && Buffer[0] != SENTINEL))
         {
-            printf("WORKER: size %lu: status 0x%lx length %lu, expected 0xC0000022, 0, untouched\n",
+            printf("WORKER: size %lu: status 0x%lx length %lu, expected 0xC0000022, 0xdeadbeef, untouched\n",
                    Sizes[i], (ULONG)Status, Length);
             Failures++;
         }

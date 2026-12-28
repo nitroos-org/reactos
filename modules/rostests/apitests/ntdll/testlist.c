@@ -173,6 +173,7 @@ extern void func_NtQuerySystemProcessList(void);
 extern void func_NtQuerySystemProcessListLow(void);
 extern void func_NtQuerySystemModuleList(void);
 extern void func_NtQuerySystemModuleListLow(void);
+extern void func_NtQuerySystemModuleListEx(void);
 extern void func_NtQuerySystemHandleListIdentification(void);
 extern void func_NtQuerySystemHandleListIdentificationWorker(void);
 extern void func_NtQuerySystemModuleListIdentification(void);
@@ -544,6 +545,7 @@ const struct test winetest_testlist[] =
     { "NtQuerySystemProcessListLow",    func_NtQuerySystemProcessListLow },
     { "NtQuerySystemModuleList",        func_NtQuerySystemModuleList },
     { "NtQuerySystemModuleListLow",     func_NtQuerySystemModuleListLow },
+    { "NtQuerySystemModuleListEx",      func_NtQuerySystemModuleListEx },
     { "NtQuerySystemHandleListIdentification", func_NtQuerySystemHandleListIdentification },
     { "NtQuerySystemHandleListIdentificationWorker", func_NtQuerySystemHandleListIdentificationWorker },
     { "NtQuerySystemModuleListIdentification", func_NtQuerySystemModuleListIdentification },

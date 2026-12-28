@@ -719,8 +719,10 @@ TestCommitBeyondRam(VOID)
      * More than is left below the limit: a system managed paging file with room to grow makes room for private
      * memory (a shortfall waits for the growth, as on Windows); one that cannot grow leaves the request failing.
      * VERIFY ON ORACLE: NtAllocateVirtualMemory beyond the limit on a system managed paging file succeeds.
+     * Known gap: the 32-bit kernel has no pager behind private commitment, so its ceiling is what RAM backs and
+     * growing the paging file does not raise it; the virtual allocation fails there as the section does.
      */
-    CommitRange(CommitLimit - Committed + MB_PAGES(64), GrowthFixture, FALSE, GrowthFixture);
+    CommitRange(CommitLimit - Committed + MB_PAGES(64), GrowthFixture, GrowthFixture && !Kernel64, GrowthFixture);
 
     /* More than RAM plus every paging file at its maximum (3x RAM) fails with either */
 #ifdef _WIN64

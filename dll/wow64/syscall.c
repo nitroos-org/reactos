@@ -4317,8 +4317,7 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
             Status = NativeModuleList(a[0], Cleanup, &NativeSize, &Needed);
             if (!NT_SUCCESS(Status))
             {
-                /* A caller below Medium integrity gets no list and the length zero */
-                if (Status == STATUS_ACCESS_DENIED && a[3]) U(3) = 0;
+                /* A caller below Medium integrity gets no list; the length it gave is left as it is */
                 return Status;
             }
             Nm = (PRTL_PROCESS_MODULES)Cleanup->Buffer;
@@ -4341,8 +4340,59 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
             return a[2] < GuestNeeded ? STATUS_INFO_LENGTH_MISMATCH : STATUS_SUCCESS;
         }
         case SystemModuleInformationEx:
-            /* The kernel has no list in this form and says so; nothing is written */
-            return STATUS_INVALID_INFO_CLASS;
+        {
+            /* The extended module list: 300-byte entries (a 2-byte distance to the next, the 284-byte entry, then
+             * the checksum, the time stamp and the default base), and a zero distance behind the last one. As on
+             * Windows 10 (measured), a buffer too small for the list gets the length of the list and nothing
+             * written, whatever its size. */
+            typedef struct
+            {
+                USHORT NextOffset;
+                WOW64_RTL_PROCESS_MODULE_INFORMATION BaseInfo;
+                ULONG ImageCheckSum, TimeDateStamp, DefaultBase;
+            } WOW64_RTL_PROCESS_MODULE_INFORMATION_EX;
+            WOW64_RTL_PROCESS_MODULE_INFORMATION_EX Entry;
+            const RTL_PROCESS_MODULE_INFORMATION_EX *Nm;
+            ULONG NativeSize, Needed, Count = 0, GuestNeeded, At = 0, i;
+            USHORT Terminator = 0;
+            PUCHAR Guest = P(1);
+            C_ASSERT(sizeof(WOW64_RTL_PROCESS_MODULE_INFORMATION_EX) == 300);
+            if (NativeSystemInformation) UNSUPPORTED(CLASS, a[0]);
+            if (a[3]) PROBE(3);
+            Status = NativeModuleList(a[0], Cleanup, &NativeSize, &Needed);
+            if (!NT_SUCCESS(Status))
+            {
+                /* A caller below Medium integrity gets no list; the length it gave is left as it is */
+                return Status;
+            }
+            /* The entries the kernel wrote: whole ones, each naming the distance to the next */
+            while (At + sizeof(*Nm) <= NativeSize)
+            {
+                Nm = (const RTL_PROCESS_MODULE_INFORMATION_EX *)(Cleanup->Buffer + At);
+                if (Nm->NextOffset != sizeof(*Nm)) break;
+                Count++;
+                At += sizeof(*Nm);
+            }
+            GuestNeeded = Count * sizeof(Entry) + sizeof(USHORT);
+            if (a[2] >= GuestNeeded)
+            {
+                if (!GuestSpan(a[1], GuestNeeded)) return STATUS_ACCESS_VIOLATION;
+                ProbeOutput(a[1], GuestNeeded);
+            }
+            if (a[3]) U(3) = GuestNeeded;
+            if (a[2] < GuestNeeded) return STATUS_INFO_LENGTH_MISMATCH;
+            for (i = 0; i < Count; ++i)
+            {
+                Nm = (const RTL_PROCESS_MODULE_INFORMATION_EX *)(Cleanup->Buffer + i * sizeof(*Nm));
+                RtlZeroMemory(&Entry, sizeof(Entry));
+                Entry.NextOffset = sizeof(Entry);
+                ModuleTo32(&Entry.BaseInfo, &Nm->BaseInfo);
+                Entry.ImageCheckSum = Nm->ImageCheckSum;
+                RtlCopyMemory(Guest + i * sizeof(Entry), &Entry, sizeof(Entry));
+            }
+            RtlCopyMemory(Guest + Count * sizeof(Entry), &Terminator, sizeof(Terminator));
+            return STATUS_SUCCESS;
+        }
         case SystemRangeStartInformation:
             /* The end of the guest's user range, as on Windows WoW64 (measured on Server 2008 R2
              * and Windows 10: 0x7fff0000 for an image that is not large address aware) */

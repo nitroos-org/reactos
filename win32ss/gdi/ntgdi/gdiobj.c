@@ -1535,12 +1535,17 @@ GreSetObjectOwner(
     return GreSetObjectOwnerEx(hobj, ulOwner, 0);
 }
 
-/* Makes a palette public that belongs to the process with this ID. One that is public already is as good */
+/*
+ * Makes a palette public that belongs to the process with this ID. One that is public already is accepted only
+ * when the caller says so (bPublicIsOk): it keeps a record of the ones it made public, and the handle must still
+ * be a public palette.
+ */
 BOOL
 NTAPI
 GreMakePalettePublic(
     HPALETTE hpal,
-    HANDLE ProcessId)
+    HANDLE ProcessId,
+    BOOLEAN bPublicIsOk)
 {
     PENTRY pentry;
     BOOL bResult;
@@ -1553,7 +1558,7 @@ GreMakePalettePublic(
         return FALSE;
 
     /* The reference keeps the object from being deleted between the check and the change */
-    bResult = (pentry->ObjectOwner.ulObj == GDI_OBJ_HMGR_PUBLIC);
+    bResult = bPublicIsOk && (pentry->ObjectOwner.ulObj == GDI_OBJ_HMGR_PUBLIC);
     if (!bResult && pentry->ObjectOwner.ulObj == HandleToUlong(ProcessId))
     {
         GDIOBJ_vSetObjectOwner(pentry->einfo.pobj, GDI_OBJ_HMGR_PUBLIC);

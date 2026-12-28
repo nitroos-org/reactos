@@ -288,6 +288,9 @@ ConDrvDeleteConsole(IN PCONSOLE Console)
 
     Console->ConsolePaused = FALSE;
 
+    /* The record of the palettes that this console made public ends with it */
+    ConioFreePublicPalettes(Console);
+
     DPRINT("ConDrvDeleteConsole - Unlocking\n");
     LeaveCriticalSection(&Console->Lock);
     DPRINT("ConDrvDeleteConsole - Destroying lock\n");

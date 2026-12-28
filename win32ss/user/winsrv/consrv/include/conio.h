@@ -444,6 +444,11 @@ typedef struct _CONSOLE
     BOOLEAN FixedSize;                      /* TRUE if the console is of fixed size */
     BOOLEAN IsCJK;                          /* TRUE if Chinese, Japanese or Korean (CJK) */
     BOOLEAN OutputVtMode;                   /* ENABLE_VIRTUAL_TERMINAL_PROCESSING as last set on a screen buffer, given to new ones */
+
+/*********************** Palettes this console made public ********************/
+    HPALETTE* PublicPalettes;               /* Palette handles that this console made public (never shrinks until the console ends) */
+    ULONG PublicPaletteCount;
+    ULONG PublicPaletteMax;
 } CONSOLE, *PCONSOLE;
 
 /* console.c */
@@ -463,6 +468,9 @@ do { \
 
 
 /* conoutput.c */
+BOOLEAN ConioIsOwnPublicPalette(PCONSOLE Console, HPALETTE Palette);
+BOOLEAN ConioRecordPublicPalette(PCONSOLE Console, HPALETTE Palette);
+VOID ConioFreePublicPalettes(PCONSOLE Console);
 PCHAR_INFO ConioCoordToPointer(PTEXTMODE_SCREEN_BUFFER Buff, ULONG X, ULONG Y);
 VOID ConioRecordScrolledRows(PTEXTMODE_SCREEN_BUFFER Buff, ULONG Rows);
 VOID ConioDropScrollback(PTEXTMODE_SCREEN_BUFFER Buff);

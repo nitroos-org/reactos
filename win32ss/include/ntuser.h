@@ -1914,11 +1914,15 @@ NtUserConsoleControl(
     IN PVOID ConsoleCtrlInfo,
     IN ULONG ConsoleCtrlInfoLength);
 
-/* For ConsoleMakePalettePublic: the palette, and the process that it must belong to unless it is public */
+/*
+ * For ConsoleMakePalettePublic: the palette, and the process that it must belong to. A palette that is public
+ * already is accepted only when the console says that it made it public itself (AlreadyPublic).
+ */
 typedef struct _CONSOLE_CLIENT_PALETTE
 {
     HPALETTE Palette;
     HANDLE ProcessId;
+    BOOLEAN AlreadyPublic;
 } CONSOLE_CLIENT_PALETTE, *PCONSOLE_CLIENT_PALETTE;
 
 HANDLE

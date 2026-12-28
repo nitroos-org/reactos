@@ -403,6 +403,7 @@ list(APPEND SOURCE
     NtOpenDotDot.c
     OpenFileById.c
     ReOpenFile.c
+    UserModeScheduling.c
 )
 
 list(APPEND PCH_SKIP_SOURCE
