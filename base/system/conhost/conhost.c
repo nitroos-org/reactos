@@ -27,7 +27,10 @@
 typedef struct _HOST
 {
     HANDLE PipeIn, PipeOut, Signal, ConsoleIn, ConsoleOut, Client;
-    SHORT Width, Height;
+    SHORT Width, Height;        /* What is painted: the size that the terminal has, or was told last */
+    SHORT TerminalHeight;       /* The rows that the terminal gave itself */
+    SHORT WindowRows;           /* The rows of the console window after that; other rows are a program's doing */
+    BOOL Redraw;                /* The terminal was told a new size: every row is painted again */
     CHAR_INFO *Previous, *Current;
     CONSOLE_EXT_CELL *PreviousExt, *CurrentExt; /* 256-color / 24-bit colors of the cells, same index */
     BOOL ExtPresent;            /* the server holds extended colors for the buffer */
@@ -336,9 +339,17 @@ HostResize(HOST *Host, SHORT Width, SHORT Height)
     ULONGLONG Before = 0, After = 0, Shown = (ULONGLONG)Host->Height;
     BOOL Known;
     BOOL Seen = Host->ScrollbackSeen && Host->Painted;
+    CONSOLE_SCREEN_BUFFER_INFO Info;
+    SHORT WindowRows = Height;
 
     if (Width <= 0 || Height <= 0 || (SIZE_T)Width * Height > 1000000)
         return FALSE;
+    if (Host->Painted && Width == Host->Width && Height == Host->Height && Height != Host->TerminalHeight)
+    {
+        /* The terminal took the size that it was told, a program's. The console has it already */
+        Host->Redraw = TRUE;
+        return TRUE;
+    }
     Count = (SIZE_T)Width * Height;
     Previous = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Count * sizeof(*Previous));
     Current = HeapAlloc(GetProcessHeap(), 0, Count * sizeof(*Current));
@@ -369,6 +380,8 @@ HostResize(HOST *Host, SHORT Width, SHORT Height)
         if (Active != INVALID_HANDLE_VALUE)
         {
             HostSetBufferAndWindow(Active, Width, Height);
+            if (GetConsoleScreenBufferInfo(Active, &Info))
+                WindowRows = Info.srWindow.Bottom - Info.srWindow.Top + 1;
             CloseHandle(Active);
         }
     }
@@ -381,7 +394,9 @@ HostResize(HOST *Host, SHORT Width, SHORT Height)
     Host->PreviousExt = PreviousExt;
     Host->CurrentExt = CurrentExt;
     Host->Width = Width;
-    Host->Height = Height;
+    Host->Height = Host->TerminalHeight = Height;
+    Host->WindowRows = WindowRows;
+    Host->Redraw = FALSE;
     Host->Painted = FALSE;
     Host->ScrollbackSeen = FALSE;
     {
@@ -547,7 +562,9 @@ HostPaintRow(HOST *Host, DWORD Row, const CHAR_INFO *Cells, const CONSOLE_EXT_CE
  * the current frame. Lost: older rows were dropped by the server before the host asked, the
  * terminal's screen then goes to its scrollback as it is. Fresh: nothing is known of the
  * terminal's screen (first paint, cleared just now), so it is painted whole and no row of it is
- * pushed away: the history is exactly the rows. */
+ * pushed away: the history is exactly the rows. Redraw: the same, but its rows are what they were.
+ * The terminal scrolls at its own last row: one that did not take a lower size has empty rows below
+ * the frame, and one that took it stops the cursor at the last row that it has. */
 static BOOL
 HostPaintScrolled(HOST *Host, const CHAR_INFO *History, const CONSOLE_EXT_CELL *HistoryExt, DWORD Rows, BOOL Lost,
                   BOOL Fresh, CHAR *Line)
@@ -562,7 +579,7 @@ HostPaintScrolled(HOST *Host, const CHAR_INFO *History, const CONSOLE_EXT_CELL *
     if (Lost && !Fresh)
     {
         /* Not a single row of what the terminal shows is known to be among the new ones */
-        Used = sprintf(Line, "\033[0m\033[%lu;1H", Height);
+        Used = sprintf(Line, "\033[0m\033[%d;1H", Host->TerminalHeight);
         for (Row = 0; Row < Height; ++Row) Line[Used++] = '\n';
         if (!HostWrite(Host, Line, Used)) return FALSE;
     }
@@ -570,14 +587,14 @@ HostPaintScrolled(HOST *Host, const CHAR_INFO *History, const CONSOLE_EXT_CELL *
     Used = 0;
     for (Row = 0; Row < Height; ++Row)
         Used = HostPaintRow(Host, Row, HOST_FRAME_ROW(Row), HOST_FRAME_EXT(Row),
-                            (Lost || Fresh) ? NULL : Host->Previous + (SIZE_T)Row * Host->Width,
+                            (Lost || Fresh || Host->Redraw) ? NULL : Host->Previous + (SIZE_T)Row * Host->Width,
                             Host->PreviousExt + (SIZE_T)Row * Host->Width, Line, Used, &Changed);
     if (Used && !HostWrite(Host, Line, Used)) return FALSE;
     /* ...and every row that scrolled off pushes the top row into the terminal's scrollback and brings the next in */
     for (Row = 0; Row < Rows; ++Row)
     {
         /* The default colours first: a terminal may fill the row that scrolls in with the current background */
-        Used = sprintf(Line, "\033[0m\033[%lu;1H\n", Height);
+        Used = sprintf(Line, "\033[0m\033[%d;1H\n", Host->TerminalHeight);
         Used = HostPaintRow(Host, Height - 1, HOST_FRAME_ROW(Row + Height), HOST_FRAME_EXT(Row + Height),
                             NULL, NULL, Line, Used, &Changed);
         if (!HostWrite(Host, Line, Used)) return FALSE;
@@ -664,6 +681,34 @@ HostReadFrame(HOST *Host, HANDLE ConsoleOut, const CONSOLE_SCREEN_BUFFER_INFO *I
     }
     HostReadWideFlags(Host, ConsoleOut, &Region, Info->dwSize.X);
     return TRUE;
+}
+
+/*
+ * A program can change the number of rows of the console window. As on Windows 10 the terminal is told with
+ * ESC [ 8 ; rows ; columns t, once for a new number, and gets the whole picture after it. A size that came from the
+ * terminal is not sent back to it. The terminal is never told more rows than it gave itself, and nothing while the
+ * window has another width: it then keeps its own size, or gets it back.
+ */
+static BOOL
+HostTellSize(HOST *Host, const CONSOLE_SCREEN_BUFFER_INFO *Info)
+{
+    SHORT Rows = Info->srWindow.Bottom - Info->srWindow.Top + 1, Columns = Info->srWindow.Right - Info->srWindow.Left + 1;
+    CHAR Sequence[64];
+    int Length;
+
+    if (Rows < 1 || Rows > Host->TerminalHeight || Rows == Host->WindowRows || Columns != Host->Width)
+        Rows = Host->TerminalHeight;
+    if (Rows == Host->Height) return TRUE;
+
+    /* The cells of the frame are allocated for the terminal's own rows, so fewer fit */
+    Host->Height = Rows;
+    Host->Redraw = TRUE;
+    Host->CursorVisible = FALSE;
+    Length = sprintf(Sequence, "\033[?25l\033[8;%d;%dt", Rows, Host->Width);
+    /* A terminal that does not take a lower size: nothing old stays below the picture */
+    if (Rows < Host->TerminalHeight)
+        Length += sprintf(Sequence + Length, "\033[0m\033[%d;1H\033[J", Rows + 1);
+    return HostWrite(Host, Sequence, Length);
 }
 
 static BOOL
@@ -793,7 +838,7 @@ HostPaintBuffer(HOST *Host, HANDLE ConsoleOut)
         {
             DWORD Used = HostPaintRow(Host, Row, Host->Current + (SIZE_T)Row * Host->Width,
                                       Host->CurrentExt + (SIZE_T)Row * Host->Width,
-                                      Host->Painted ? Host->Previous + (SIZE_T)Row * Host->Width : NULL,
+                                      (Host->Painted && !Host->Redraw) ? Host->Previous + (SIZE_T)Row * Host->Width : NULL,
                                       Host->PreviousExt + (SIZE_T)Row * Host->Width,
                                       Line, 0, &Changed);
 
@@ -810,6 +855,7 @@ HostPaintBuffer(HOST *Host, HANDLE ConsoleOut)
     CopyMemory(Host->PreviousExt, Host->CurrentExt,
                (SIZE_T)Host->Width * Host->Height * sizeof(*Host->CurrentExt));
     Host->Painted = TRUE;
+    Host->Redraw = FALSE;
     if (GetConsoleCursorInfo(ConsoleOut, &CursorInfo))
     {
         CHAR Position[64];
@@ -829,7 +875,8 @@ HostPaintBuffer(HOST *Host, HANDLE ConsoleOut)
         }
         if (Count && !HostWrite(Host, Position, Count)) return FALSE;
     }
-    return TRUE;
+    /* After the frame: the rows that a lower window moved off its top are in the terminal's history by now */
+    return HostTellSize(Host, &Info);
 }
 
 /* The terminal shows the ACTIVE screen buffer (CONOUT$ opens it), which is not the one
@@ -843,9 +890,13 @@ HostPaint(HOST *Host)
     BOOL Result;
 
     if (Active == INVALID_HANDLE_VALUE)
-        return HostPaintBuffer(Host, Host->ConsoleOut);
+        Active = Host->ConsoleOut;
     Result = HostPaintBuffer(Host, Active);
-    CloseHandle(Active);
+    /* The picture for the size that the terminal was just told */
+    if (Result && Host->Redraw)
+        Result = HostPaintBuffer(Host, Active);
+    if (Active != Host->ConsoleOut)
+        CloseHandle(Active);
     return Result;
 }
 
