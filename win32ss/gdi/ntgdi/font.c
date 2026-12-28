@@ -300,7 +300,7 @@ FontGetObject(
     _In_ ULONG cjBuffer,
     _Out_ PVOID pvBuffer)
 {
-    ULONG cjMaxSize;
+    ULONG cjMaxSize, cjCopy;
     ENUMLOGFONTEXDVW *plf;
 
     ASSERT(plfont);
@@ -335,7 +335,10 @@ FontGetObject(
 
     if (cjBuffer > cjMaxSize) cjBuffer = cjMaxSize;
 
-    RtlCopyMemory(pvBuffer, plf, cjBuffer);
+    /* The number of axes is the one the creator of the font gave: axes past the end of the structure are zeros */
+    cjCopy = min(cjBuffer, sizeof(*plf));
+    RtlCopyMemory(pvBuffer, plf, cjCopy);
+    RtlZeroMemory((PUCHAR)pvBuffer + cjCopy, cjBuffer - cjCopy);
 
     return cjBuffer;
 }
@@ -825,7 +828,7 @@ NtGdiGetFontUnicodeRanges(
 
   if (Size && pgs)
   {
-     pgsSafe = ExAllocatePoolWithTag(PagedPool, Size, GDITAG_TEXT);
+     pgsSafe = ExAllocatePoolZero(PagedPool, Size, GDITAG_TEXT);
      if (!pgsSafe)
      {
         EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
@@ -906,6 +909,9 @@ NtGdiGetGlyphOutline(
      EngSetLastError(ERROR_INVALID_HANDLE);
      return GDI_ERROR;
   }
+
+  /* The metrics are given back also when the call fails */
+  RtlZeroMemory(&gm, sizeof(gm));
 
   if (UnsafeBuf && cjBuf)
   {
@@ -1009,7 +1015,7 @@ NtGdiGetKerningPairs(
         EngSetLastError(ERROR_INSUFFICIENT_BUFFER);
         return 0;
      }
-     pKP = ExAllocatePoolWithTag(PagedPool, Count * sizeof(KERNINGPAIR), GDITAG_TEXT);
+     pKP = ExAllocatePoolZero(PagedPool, Count * sizeof(KERNINGPAIR), GDITAG_TEXT);
      if (!pKP)
      {
         TEXTOBJ_UnlockText(TextObj);
@@ -1212,9 +1218,10 @@ NtGdiGetFontResourceInfoInternalW(
         return FALSE;
     }
 
-    Buffer = ExAllocatePoolWithTag(PagedPool,
-                                   (dwBytes > 0) ? dwBytes : sizeof(DWORD),
-                                   TAG_FINF);
+    /* A buffer that is too small for the answer is copied back all the same */
+    Buffer = ExAllocatePoolZero(PagedPool,
+                                (dwBytes > 0) ? dwBytes : sizeof(DWORD),
+                                TAG_FINF);
     if (!Buffer)
     {
         EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
@@ -1639,6 +1646,7 @@ NtGdiGetCharWidthW(
     if (!pTmpBuffer)
         goto Cleanup;
 
+    RtlZeroMemory(pTmpBuffer, Count * sizeof(INT));
     ret = GreGetCharWidthW(hDC, FirstChar, Count, pSafePwc, fl, pTmpBuffer);
     if (ret)
     {
@@ -1700,6 +1708,7 @@ NtGdiGetCharABCWidthsW(
     if (!SafeBuff)
         goto Cleanup;
 
+    RtlZeroMemory(SafeBuff, cbABCs);
     ret = GreGetCharABCWidthsW(hDC, FirstChar, Count, Safepwch, fl, SafeBuff);
     if (ret)
     {

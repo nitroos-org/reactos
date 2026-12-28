@@ -33,6 +33,7 @@ BRUSH::BRUSH(
     this->iHatch = iHatch;
     this->hbmPattern = hbmPattern;
     this->hbmClient = (HBITMAP)pvClient;
+    this->pBrushAttr->AttrFlags = 0;
     this->pBrushAttr->lbColor = crColor;
 
     /* Initialize the other fields */

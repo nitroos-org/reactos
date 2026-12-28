@@ -93,6 +93,7 @@ NtGdiDescribePixelFormat(
 
     if (ppdev->DriverFunctions.DescribePixelFormat)
     {
+        RtlZeroMemory(&pfdSafe, sizeof(pfdSafe));
         Ret = ppdev->DriverFunctions.DescribePixelFormat(
                                                     ppdev->dhpdev,
                                                     ipfd,
