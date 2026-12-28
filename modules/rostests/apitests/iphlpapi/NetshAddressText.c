@@ -13,8 +13,14 @@
 #include <iphlpapi.h>
 #include <stdio.h>
 
-#define RUN_MAX     6000    /* ms one netsh may take */
-#define STEPS_LIMIT 30000   /* ms after the start: no further netsh of the cases begins */
+/* Every wait ends at a limit counted from the start, and no netsh begins past it: the cases at STEPS_LIMIT ms,
+   the way back to DHCP at END_LIMIT ms */
+#define STEPS_LIMIT 30000
+#define END_LIMIT   55000
+#define NETSH_WAIT  8000
+
+static DWORD StartTime, Limit = STEPS_LIMIT;
+static HANDLE Running;  /* a netsh that did not end in its wait */
 
 static WCHAR Name[256];
 static WCHAR KeyName[200];
@@ -74,12 +80,35 @@ static void GetState(STATE *State)
     }
 }
 
-/* Runs netsh interface ip with its output in a file. FALSE when it did not start or did not end in Wait ms; a netsh
-   that is still running is not stopped, stopped half way it would leave the adapter half configured */
-static BOOL Netsh(PCWSTR Command, PCWSTR Arguments, ULONG Wait, DWORD *Code, DWORD *Printed)
+/* The milliseconds a wait of Want ms can have before the limit (0: none left) */
+static ULONG TimeFor(ULONG Want)
 {
+    ULONG Elapsed = GetTickCount() - StartTime;
+
+    if (Elapsed >= Limit)
+        return 0;
+    return min(Want, Limit - Elapsed);
+}
+
+/* Waits for a netsh that was left running. FALSE when it still runs */
+static BOOL Settle(ULONG Want)
+{
+    if (!Running)
+        return TRUE;
+    if (WaitForSingleObject(Running, TimeFor(Want)) != WAIT_OBJECT_0)
+        return FALSE;
+    CloseHandle(Running);
+    Running = NULL;
+    return TRUE;
+}
+
+/* Runs a command with its output in a file. FALSE when it did not start or did not end in its wait; a command
+   that is still running is not stopped, stopped half way it would leave the adapter half configured, and no other
+   one begins beside it */
+static BOOL Run(PWSTR Line, DWORD *Code, DWORD *Printed)
+{
+    ULONG Wait;
     SECURITY_ATTRIBUTES Inherit = { sizeof(Inherit), NULL, TRUE };
-    WCHAR Line[768];
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     HANDLE File;
@@ -87,11 +116,11 @@ static BOOL Netsh(PCWSTR Command, PCWSTR Arguments, ULONG Wait, DWORD *Code, DWO
 
     *Code = (DWORD)-1;
     *Printed = 0;
+    if (!Settle(NETSH_WAIT) || !(Wait = TimeFor(NETSH_WAIT)))
+        return FALSE;
     File = CreateFileW(Output, GENERIC_WRITE, FILE_SHARE_READ, &Inherit, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (File == INVALID_HANDLE_VALUE)
         return FALSE;
-    _snwprintf(Line, ARRAYSIZE(Line), L"netsh.exe interface ip %s name=\"%s\" %s", Command, Name, Arguments);
-    Line[ARRAYSIZE(Line) - 1] = 0;
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESTDHANDLES;
@@ -100,14 +129,59 @@ static BOOL Netsh(PCWSTR Command, PCWSTR Arguments, ULONG Wait, DWORD *Code, DWO
     if (CreateProcessW(NULL, Line, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
     {
         Ended = WaitForSingleObject(pi.hProcess, Wait) == WAIT_OBJECT_0;
-        if (Ended)
-            GetExitCodeProcess(pi.hProcess, Code);
-        CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
+        if (Ended)
+        {
+            GetExitCodeProcess(pi.hProcess, Code);
+            CloseHandle(pi.hProcess);
+        }
+        else
+        {
+            Running = pi.hProcess;
+        }
     }
     *Printed = GetFileSize(File, NULL);
     CloseHandle(File);
     return Ended;
+}
+
+static BOOL Netsh(PCWSTR Command, PCWSTR Arguments, DWORD *Code, DWORD *Printed)
+{
+    WCHAR Line[768];
+
+    _snwprintf(Line, ARRAYSIZE(Line), L"netsh.exe interface ip %s name=\"%s\" %s", Command, Name, Arguments);
+    Line[ARRAYSIZE(Line) - 1] = 0;
+    return Run(Line, Code, Printed);
+}
+
+/* The address and the name servers are to come from the DHCP server again */
+static void SetDhcp(void)
+{
+    DWORD Code, Printed;
+    STATE State;
+
+    GetState(&State);
+    if (!State.HasAddress || !State.Dhcp)
+        Netsh(L"set address", L"source=dhcp", &Code, &Printed);
+    Netsh(L"set dns", L"source=dhcp", &Code, &Printed);
+}
+
+/* Where source=dhcp does not bring the address and the default route back, the lease is renewed until they are
+   there or the time is used. A renewal soon after a change can bring nothing */
+static void Renew(void)
+{
+    WCHAR Line[] = L"ipconfig.exe /renew";
+    DWORD Code, Printed;
+    STATE State;
+
+    for (;;)
+    {
+        GetState(&State);
+        if ((State.HasAddress && State.DefaultRoutes) || !TimeFor(2000))
+            break;
+        Run(Line, &Code, &Printed);
+        Sleep(TimeFor(2000));
+    }
 }
 
 /* The first adapter that takes its address from DHCP and has a gateway */
@@ -174,7 +248,7 @@ START_TEST(NetshAddressText)
         { L"delete address", L"addr=%1!S!x" },
         { L"delete address", L"gateway=%3!S!x" },
     };
-    DWORD Start = GetTickCount(), Code, Printed;
+    DWORD Code, Printed;
     WCHAR Temp[MAX_PATH], Arguments[256];
     char Other[16], MaskText[16], GatewayText[16];
     DWORD_PTR Values[3];
@@ -183,6 +257,7 @@ START_TEST(NetshAddressText)
     BOOL Ended;
     ULONG i;
 
+    StartTime = GetTickCount();
     if (!FindAdapter())
     {
         skip("no adapter that takes its address and gateway from DHCP\n");
@@ -203,7 +278,7 @@ START_TEST(NetshAddressText)
 
     for (i = 0; i < ARRAYSIZE(Cases); i++)
     {
-        if (GetTickCount() - Start >= STEPS_LIMIT)
+        if (GetTickCount() - StartTime >= STEPS_LIMIT)
         {
             ok(FALSE, "out of time before case %lu\n", i);
             break;
@@ -212,7 +287,7 @@ START_TEST(NetshAddressText)
         FormatMessageW(FORMAT_MESSAGE_FROM_STRING | FORMAT_MESSAGE_ARGUMENT_ARRAY, Cases[i].Arguments, 0, 0,
                        Arguments, ARRAYSIZE(Arguments), (va_list *)Values);
 
-        Ended = Netsh(Cases[i].Command, Arguments, RUN_MAX, &Code, &Printed);
+        Ended = Netsh(Cases[i].Command, Arguments, &Code, &Printed);
         ok(Ended, "case %lu: netsh did not end\n", i);
         if (!Ended)
             break;
@@ -225,30 +300,38 @@ START_TEST(NetshAddressText)
            i, After.HasAddress, After.Addresses, After.DefaultRoutes, After.Dhcp, After.NameServersSize);
         if (memcmp(&Before, &After, sizeof(Before)) != 0)
         {
-            Netsh(L"set address", L"source=dhcp", RUN_MAX, &Code, &Printed);
-            Netsh(L"set dns", L"source=dhcp", RUN_MAX, &Code, &Printed);
+            SetDhcp();
             GetState(&Before);
         }
     }
 
     /* two name servers in one argument */
-    if (GetTickCount() - Start < STEPS_LIMIT)
+    if (GetTickCount() - StartTime < STEPS_LIMIT)
     {
         WCHAR *Servers;
 
-        Ended = Netsh(L"set dns", L"source=static addr=192.0.2.53,192.0.2.54", RUN_MAX, &Code, &Printed);
+        Ended = Netsh(L"set dns", L"source=static addr=192.0.2.53,192.0.2.54", &Code, &Printed);
         ok(Ended && Code == 0, "list: netsh did not end well: %lx\n", Code);
         GetState(&After);
         Servers = (WCHAR *)After.NameServers;
         ok(After.NameServersSize && wcsstr(Servers, L"192.0.2.53") && wcsstr(Servers, L"192.0.2.54"),
            "list: the two name servers are not there\n");
     }
+    else
+    {
+        ok(FALSE, "out of time before the list\n");
+    }
 
-    /* back to the DHCP server, the address and the name servers */
+    Limit = END_LIMIT;
+    Settle(NETSH_WAIT);
+    SetDhcp();
+    Renew();
+    if (Running)
+        ok(WaitForSingleObject(Running, TimeFor(END_LIMIT)) == WAIT_OBJECT_0, "a command is still running\n");
     GetState(&After);
-    if (!After.HasAddress || !After.Dhcp)
-        Netsh(L"set address", L"source=dhcp", 8000, &Code, &Printed);
-    Netsh(L"set dns", L"source=dhcp", 8000, &Code, &Printed);
+    ok(After.HasAddress && After.Dhcp && After.DefaultRoutes,
+       "the adapter is not back: address %d, EnableDHCP %lu, default routes %lu\n",
+       After.HasAddress, After.Dhcp, After.DefaultRoutes);
 
     DeleteFileW(Output);
 }

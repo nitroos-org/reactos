@@ -21,10 +21,10 @@
 
 #define OWN_GATEWAY 0xfe4da8c0  /* 192.168.77.254 */
 
-/* The time of the test. The steps wait for nothing past STEPS_LIMIT ms after the start and start no netsh then.
-   The way back to DHCP has its own waits: for a netsh that is still running (NETSH_WAIT), then at most
-   2 * (NETSH_WAIT + 5 s). Under 60 s in the worst case */
+/* The time of the test. Every wait ends at a limit counted from the start, and no netsh begins past it: the steps
+   at STEPS_LIMIT ms, everything after them, the way back to DHCP included, at END_LIMIT ms */
 #define STEPS_LIMIT 22000
+#define END_LIMIT   55000
 #define NETSH_WAIT  8000
 
 static DWORD StartTime, Limit = STEPS_LIMIT;
@@ -366,7 +366,7 @@ static void CleanUp(void)
     MIB_IPFORWARDROW Row;
     HKEY Key;
 
-    Limit = MAXDWORD;
+    Limit = END_LIMIT;
     /* before looking at the interface: a netsh of a step may still be about to change it */
     Settle();
     if (!IsOnDhcp())
@@ -395,6 +395,10 @@ static void CleanUp(void)
             CreateIpForwardEntry(&Row);
         }
     }
+
+    /* a netsh may still be at work: give it what is left of the time, and say so when that is not enough */
+    if (Running)
+        ok(WaitForSingleObject(Running, TimeFor(END_LIMIT)) == WAIT_OBJECT_0, "a netsh is still running\n");
 }
 
 START_TEST(NetshSetDhcp)

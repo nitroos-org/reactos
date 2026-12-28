@@ -17,11 +17,22 @@
 #include <netcfgn.h>
 #include <stdio.h>
 
-#define ALL_WAIT    40000   /* ms all the commands together may take */
+/* Both count from the start of the test, so that it ends in time whatever does not answer */
+#define CASES_LIMIT 35000   /* ms: a netsh of a case that still runs then is stopped */
+#define END_LIMIT   55000   /* ms: nothing is waited for past this */
 
 static WCHAR Name[256];
 static WCHAR KeyName[200];
 static ULONG Index, Address, Mask;
+static DWORD StartTime;
+
+/* The milliseconds left until a limit */
+static DWORD Until(DWORD Limit)
+{
+    DWORD Elapsed = GetTickCount() - StartTime;
+
+    return Elapsed < Limit ? Limit - Elapsed : 0;
+}
 
 typedef struct _STATE
 {
@@ -168,10 +179,11 @@ START_TEST(NetshLocked)
     INetCfg *Cfg = NULL;
     INetCfgLock *Lock = NULL;
     LPWSTR Holder = NULL;
-    DWORD Start, Code, Elapsed;
+    DWORD Code;
     HRESULT hr;
     ULONG i;
 
+    StartTime = GetTickCount();
     if (!FindAdapter())
     {
         skip("no adapter that takes its address and gateway from DHCP\n");
@@ -213,7 +225,6 @@ START_TEST(NetshLocked)
         Processes[i] = StartNetsh(Cases[i].Command, Arguments, Output[i]);
     }
 
-    Start = GetTickCount();
     for (i = 0; i < ARRAYSIZE(Cases); i++)
     {
         WIN32_FILE_ATTRIBUTE_DATA Data = { 0 };
@@ -221,12 +232,12 @@ START_TEST(NetshLocked)
         ok(Processes[i] != NULL, "case %lu: netsh did not start\n", i);
         if (!Processes[i])
             continue;
-        Elapsed = GetTickCount() - Start;
-        if (WaitForSingleObject(Processes[i], Elapsed < ALL_WAIT ? ALL_WAIT - Elapsed : 0) != WAIT_OBJECT_0)
+        if (WaitForSingleObject(Processes[i], Until(CASES_LIMIT)) != WAIT_OBJECT_0)
         {
+            /* it has not got the lock, so it has configured nothing */
             ok(FALSE, "case %lu: netsh did not end\n", i);
             TerminateProcess(Processes[i], 99);
-            WaitForSingleObject(Processes[i], 2000);
+            WaitForSingleObject(Processes[i], min(Until(END_LIMIT), 500));
         }
         else
         {
@@ -259,11 +270,14 @@ START_TEST(NetshLocked)
 
             if (Process)
             {
-                WaitForSingleObject(Process, 8000);
+                ok(WaitForSingleObject(Process, min(Until(END_LIMIT), 8000)) == WAIT_OBJECT_0,
+                   "%S source=dhcp is still running\n", Restore[i]);
                 CloseHandle(Process);
             }
         }
         DeleteFileW(Temp);
+        GetState(&After);
+        ok(memcmp(&Before, &After, sizeof(Before)) == 0, "the interface is not as it was\n");
     }
 
 done:
