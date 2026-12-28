@@ -85,6 +85,8 @@ typedef struct _SERVICE
     PSERVICE_GROUP lpGroup;
     PSERVICE_IMAGE lpImage;
     BOOL bDeleted;
+    BOOL bStarting;         /* The process was made for this start, its start command is on its way and the service has
+                               not reported a state yet (changed under the database lock) */
     DWORD dwResumeCount;
     LONG RefCount;
 

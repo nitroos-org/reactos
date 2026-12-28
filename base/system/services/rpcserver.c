@@ -2462,6 +2462,15 @@ ScmSetServiceStatus(
     /* Save the current service type */
     dwPreviousType = lpService->Status.dwServiceType;
 
+    /* A service can stop before its start command is answered: that is the stop of a started service, although the
+       record still says SERVICE_STOPPED, and the stop gives back the reference taken here */
+    if (lpService->bStarting && lpServiceStatus->dwCurrentState == SERVICE_STOPPED)
+    {
+        dwPreviousState = SERVICE_START_PENDING;
+        ScmReferenceService(lpService);
+    }
+    lpService->bStarting = FALSE;
+
     /* Update the service status */
     RtlCopyMemory(&lpService->Status,
                   lpServiceStatus,
