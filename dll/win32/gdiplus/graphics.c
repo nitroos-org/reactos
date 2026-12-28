@@ -3163,7 +3163,7 @@ GpStatus WINGDIPAPI GdipDrawImagePointsI(GpGraphics *graphics, GpImage *image,
     return GdipDrawImagePoints(graphics, image, ptf, count);
 }
 
-BOOL CALLBACK play_metafile_proc(EmfPlusRecordType record_type, unsigned int flags,
+static BOOL CALLBACK play_metafile_proc(EmfPlusRecordType record_type, unsigned int flags,
     unsigned int dataSize, const unsigned char *pStr, void *userdata)
 {
     GdipPlayMetafileRecord(userdata, record_type, flags, dataSize, pStr);

@@ -45,13 +45,21 @@ Depth(HDC hdc)
     return Level;
 }
 
+static BOOL CALLBACK
+PlayRecord(EmfPlusRecordType Type, UINT Flags, UINT Size, const BYTE *Data, VOID *Metafile)
+{
+    GdipPlayMetafileRecord((const GpMetafile *)Metafile, Type, Flags, Size, Data);
+    return TRUE;
+}
+
 /*
- * In a GetDC section of a recording: SaveDC, change the DC, play an EMF+ metafile there with
- * GDI and RestoreDC. Drawing the recording leaves the records after the played metafile out,
- * that RestoreDC among them; the DC that was drawn on is unchanged all the same.
+ * In a GetDC section of a recording: SaveDC or not, change the DC, play an EMF+ metafile there
+ * with GDI or not, RestoreDC or not. The recording is then drawn with DrawImage, or enumerated
+ * by a callback that plays every record. Records after a played EMF+ metafile are left out, a
+ * RestoreDC among them; the DC that was drawn on is unchanged all the same.
  */
 static void
-TestDraw(BOOL Restore)
+TestDraw(BOOL Nested, BOOL Save, BOOL Restore, BOOL Enumerate)
 {
     static const XFORM Transform = { 1.0f, 0.0f, 0.0f, 1.0f, 7.0f, 9.0f };
     static const XFORM Inside = { 1.0f, 0.0f, 0.0f, 1.0f, 30.0f, 40.0f };
@@ -85,12 +93,14 @@ TestDraw(BOOL Restore)
     Outer = Record(Reference, L"outer", &Graphics);
     Fill(Graphics, 0xff00ff00, 150);
     ok_int(GdipGetDC(Graphics, &hdc), Ok);
-    ok(SaveDC(hdc) != 0, "SaveDC failed\n");
+    if (Save)
+        ok(SaveDC(hdc) != 0, "SaveDC failed\n");
     SetGraphicsMode(hdc, GM_ADVANCED);
     SetWorldTransform(hdc, &Inside);
     SetTextColor(hdc, RGB(1, 2, 3));
     SelectObject(hdc, GetStockObject(GRAY_BRUSH));
-    ok(PlayEnhMetaFile(hdc, Emf, &Rect), "PlayEnhMetaFile failed\n");
+    if (Nested)
+        ok(PlayEnhMetaFile(hdc, Emf, &Rect), "PlayEnhMetaFile failed\n");
     if (Restore)
         ok(RestoreDC(hdc, -1), "RestoreDC failed\n");
     ok_int(GdipReleaseDC(Graphics, hdc), Ok);
@@ -111,7 +121,17 @@ TestDraw(BOOL Restore)
         Before = Depth(Target);
 
         ok_int(GdipCreateFromHDC(Target, &Graphics), Ok);
-        ok_int(GdipDrawImageRectI(Graphics, (GpImage *)Outer, 30, 40, 200, 200), Ok);
+        if (Enumerate)
+        {
+            GpRectF Destination = { 30.0f, 40.0f, 200.0f, 200.0f };
+
+            ok_int(GdipEnumerateMetafileDestRect(Graphics, Outer, &Destination, PlayRecord,
+                                                 Outer, NULL), Ok);
+        }
+        else
+        {
+            ok_int(GdipDrawImageRectI(Graphics, (GpImage *)Outer, 30, 40, 200, 200), Ok);
+        }
         GdipDeleteGraphics(Graphics);
 
         ok(Depth(Target) == Before, "Draw %d: depth %d, was %d\n", i, Depth(Target), Before);
@@ -120,8 +140,9 @@ TestDraw(BOOL Restore)
            i, Current.eDx, Current.eDy);
         ok(GetTextColor(Target) == RGB(0, 0, 0), "Draw %d: text colour %lx\n", i, GetTextColor(Target));
         ok(GetCurrentObject(Target, OBJ_BRUSH) == Brush, "Draw %d: brush changed\n", i);
+        ok(GetMapMode(Target) == MM_TEXT, "Draw %d: map mode %d\n", i, GetMapMode(Target));
 
-        RestoreDC(Target, -1);
+        ok(RestoreDC(Target, -1), "Draw %d: RestoreDC failed\n", i);
         GetWorldTransform(Target, &Current);
         ok(Current.eDx == 0.0f && Current.eDy == 0.0f, "Draw %d: offset after restore %.1f,%.1f\n",
            i, Current.eDx, Current.eDy);
@@ -137,11 +158,28 @@ START_TEST(NestedMetafile)
 {
     struct GdiplusStartupInput Input = { 1 };
     ULONG_PTR Token;
+    BOOL Enumerate;
+    UINT i;
 
     ok_int(GdiplusStartup(&Token, &Input, NULL), Ok);
 
-    TestDraw(TRUE);
-    TestDraw(FALSE);
+    for (Enumerate = FALSE; Enumerate <= TRUE; Enumerate++)
+    {
+        /* nested, saved, restored */
+        static const BOOL Cases[][3] =
+        {
+            { TRUE, TRUE, TRUE }, { TRUE, TRUE, FALSE }, { TRUE, FALSE, FALSE },
+            { FALSE, TRUE, TRUE }, { FALSE, TRUE, FALSE }, { FALSE, FALSE, FALSE }
+        };
+
+        for (i = 0; i < _countof(Cases); i++)
+        {
+            winetest_push_context("%s %d%d%d", Enumerate ? "enumerate" : "draw",
+                                  Cases[i][0], Cases[i][1], Cases[i][2]);
+            TestDraw(Cases[i][0], Cases[i][1], Cases[i][2], Enumerate);
+            winetest_pop_context();
+        }
+    }
 
     GdiplusShutdown(Token);
 }
