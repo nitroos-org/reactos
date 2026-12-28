@@ -207,6 +207,8 @@ static int c_get_sd(void *c, const char *p, char *h, size_t cap) { return CF(c)-
 static int c_set_sd(void *c, const char *p, const char *h) { int r = CF(c)->real.set_sd(CF(c)->real.ctx, p, h); tick(CF(c), "set_sd", p, r); return r; }
 static int c_rename_sd(void *c, const char *a, const char *b, const char *h) { int r = CF(c)->real.rename_sd(CF(c)->real.ctx, a, b, h); tick(CF(c), "rename", b, r); return r; }
 
+static int c_sd_valid(void *c, const char *h) { return CF(c)->real.sd_valid(CF(c)->real.ctx, h); }
+
 static void cfs_init(cfs *c, nu_fs *real)
 {
     memset(c, 0, sizeof(*c));
@@ -216,7 +218,7 @@ static void cfs_init(cfs *c, nu_fs *real)
     c->iface.flush_dir = c_flush_dir; c->iface.rename = c_rename; c->iface.remove = c_remove; c->iface.hash = c_hash;
     c->iface.mkdirs = c_mkdirs; c->iface.list = c_list; c->iface.free_space = c_free; c->iface.dir_trusted = c_trusted;
     c->iface.block_size = c_block;
-    c->iface.get_sd = c_get_sd; c->iface.set_sd = c_set_sd; c->iface.rename_sd = c_rename_sd;
+    c->iface.get_sd = c_get_sd; c->iface.set_sd = c_set_sd; c->iface.rename_sd = c_rename_sd; c->iface.sd_valid = c_sd_valid;
 }
 
 static void on_record(void *ctx, const char *line)
@@ -1034,6 +1036,33 @@ static void row_acl_inherit(wenv *e, const WCHAR *root)
             NUT_CHECK(r == NU_FS_ERR && file_is(e, "bin/rs2.new", "r2"), "rename_sd with text that is not a descriptor: refused, the file stays (rc %d)\n", r);
             r = e->c.iface.rename_sd(&e->c, "bin/rs2.new", "bin/rs3", "0102030405060708090a0b0c0d0e0f10");
             NUT_CHECK(r == NU_FS_ERR && file_is(e, "bin/rs2.new", "r2"), "rename_sd with a block that is not valid: refused, the file stays (rc %d)\n", r);
+            /* sd_valid: the text of a real descriptor is valid, anything else the backend would refuse to set is not (nothing is touched) */
+            {
+                char bad[NU_SD_HEXMAX + 8];
+                size_t hl = strlen(hex);
+
+                NUT_CHECK(e->c.iface.sd_valid(&e->c, hex) == 1, "sd_valid: the text of a real descriptor is valid\n");
+                NUT_CHECK(!e->c.iface.sd_valid(&e->c, "") && !e->c.iface.sd_valid(&e->c, "zz") && !e->c.iface.sd_valid(&e->c, "0102030405060708090a0b0c0d0e0f10"),
+                          "sd_valid: empty, not hex, a block that is not a descriptor: not valid\n");
+                strcpy(bad, hex);
+                strcat(bad, "00");
+                NUT_CHECK(!e->c.iface.sd_valid(&e->c, bad), "sd_valid: a descriptor with a byte more: not valid\n");
+                strcpy(bad, hex);
+                bad[hl - 1] = '\0';
+                NUT_CHECK(!e->c.iface.sd_valid(&e->c, bad), "sd_valid: an odd length: not valid\n");
+                bad[hl - 2] = '\0';
+                NUT_CHECK(!e->c.iface.sd_valid(&e->c, bad), "sd_valid: a descriptor with a byte less: not valid\n");
+                strcpy(bad, hex);
+                bad[0] = bad[0] == '0' ? '1' : '0';
+                bad[1] = 'f';
+                {
+                    int v = e->c.iface.sd_valid(&e->c, bad);
+                    int ok2 = (v == 0) || (v == 1 && e->c.iface.rename_sd(&e->c, "bin/rs2.new", "bin/rs5", bad) == NU_FS_OK);
+                    NUT_CHECK(ok2, "sd_valid agrees with what rename_sd accepts for a changed first byte (valid=%d)\n", v);
+                    if (v == 1 && ok2)
+                        e->c.iface.rename(&e->c, "bin/rs5", "bin/rs2.new");
+                }
+            }
             r = e->c.iface.rename_sd(&e->c, "bin/no-such.new", "bin/rs4", hex);
             NUT_CHECK(r == NU_FS_NOENT, "rename_sd of a file that is not there: not found (rc %d)\n", r);
         }
@@ -1652,6 +1681,7 @@ static int cmd_run(const nu_cmd_cfg *base, int which, int arg)
         case 4: rc = nu_cmd_verify(base); break;
         case 5: rc = nu_cmd_hold(base, arg); break;
         case 6: rc = nu_cmd_rollback(base); break;
+        case 7: rc = nu_cmd_forget_state(base); break;
     }
     return rc;
 }
@@ -1755,6 +1785,64 @@ static void row_cmd(void)
     NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "rolled back"), "rollback (exit %d: %s)\n", rc, g_cmd_out);
     rc = cmd_run(&cfg, 4, 0);
     NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "release 1") && strstr(g_cmd_out, "0 missing, 0 changed"), "after the rollback verify says release 1, all as recorded (exit %d: %s)\n", rc, g_cmd_out);
+    /* a saved state that cannot be read: kept while it reads, put aside (never deleted) only by the command that is asked for it */
+    {
+        WCHAR sp[MAX_PATH], bp[MAX_PATH];
+        static const char *const texts[] = { "{}\n", "{\"channels\":{\"test\":{\"seq\":3}}}\n", "garbage", "{\"channels\":[]}", "" };
+        size_t k;
+
+        swprintf(sp, L"%ls\\system32\\nitro\\state.json", root);
+        swprintf(bp, L"%ls\\system32\\nitro\\state.json.unreadable", root);
+        DeleteFileW(sp);
+        DeleteFileW(bp);
+        rc = cmd_run(&cfg, 7, 0);
+        NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "no saved state"), "forget-state with no state: nothing to do (exit %d: %s)\n", rc, g_cmd_out);
+        for (k = 0; k < sizeof(texts) / sizeof(texts[0]); k++)
+        {
+            HANDLE h = CreateFileW(sp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            DWORD n;
+            int readable = k < 2;
+
+            NUT_CHECK(h != INVALID_HANDLE_VALUE, "state text %u written\n", (unsigned)k);
+            if (h == INVALID_HANDLE_VALUE)
+                continue;
+            if (strlen(texts[k]))
+                WriteFile(h, texts[k], (DWORD)strlen(texts[k]), &n, NULL);
+            CloseHandle(h);
+            rc = cmd_run(&cfg, 7, 0);
+            if (readable)
+                NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "can be read") && GetFileAttributesW(sp) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(bp) == INVALID_FILE_ATTRIBUTES,
+                          "forget-state on a readable state %u: refused, nothing moved (exit %d: %s)\n", (unsigned)k, rc, g_cmd_out);
+            else
+            {
+                char nb[512] = "";
+                HANDLE h2 = CreateFileW(sp, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+                DWORD got = 0;
+                char ob[64] = "";
+                HANDLE h3 = CreateFileW(bp, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+
+                if (h2 != INVALID_HANDLE_VALUE)
+                {
+                    ReadFile(h2, nb, sizeof(nb) - 1, &got, NULL);
+                    CloseHandle(h2);
+                }
+                if (h3 != INVALID_HANDLE_VALUE)
+                {
+                    DWORD g3 = 0;
+                    ReadFile(h3, ob, sizeof(ob) - 1, &g3, NULL);
+                    CloseHandle(h3);
+                    ob[g3] = 0;
+                }
+                NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "is forgotten") && strstr(g_cmd_out, "older than 1") && h3 != INVALID_HANDLE_VALUE && !strncmp(ob, texts[k], strlen(texts[k]) < 63 ? strlen(texts[k]) : 63) &&
+                          strstr(nb, "\"installed_seq\": 1") && !strstr(nb, "channels"),
+                          "forget-state on an unreadable state %u: the old file kept beside, a new state with the installed release (exit %d: %s | %s)\n", (unsigned)k, rc, g_cmd_out, nb);
+                nu_state_parse((const uint8_t *)nb, strlen(nb), &st);
+                NUT_CHECK(st.installed_seq == 1, "the new state reads back\n");
+            }
+            DeleteFileW(sp);
+            DeleteFileW(bp);
+        }
+    }
     /* the engine lock is held by another run: a command does not wait for ever and does not change anything */
     {
         HANDLE lk = INVALID_HANDLE_VALUE;

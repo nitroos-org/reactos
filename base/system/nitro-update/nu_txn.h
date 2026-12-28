@@ -56,6 +56,9 @@ typedef struct nu_fs
      * between the two leaves the file under its old name with the right rights, and a run that goes on does the whole of it again), and it replaces
      * nothing: EXISTS when the name is taken, ERR when the text is not a valid descriptor or the rights cannot be set. Required, like set_sd. */
     int (*rename_sd)(void *ctx, const char *from, const char *to, const char *hex);
+    /* 1 when the text is a rights block this backend would give a file (what set_sd and rename_sd accept), 0 otherwise. The engine asks before anything
+     * is changed: for the rights it reads at plan time and for every rights text that it reads back from a journal or a record. Required. */
+    int (*sd_valid)(void *ctx, const char *hex);
 } nu_fs;
 #define NU_SD_HEXMAX 2048
 
@@ -66,6 +69,7 @@ typedef struct nu_fs
 #define NU_P_INSTALLED  "system32/nitro/installed.json"
 #define NU_P_HOLD       "system32/nitro/hold.json"
 #define NU_P_STATE      "system32/nitro/state.json"       /* last root version, last channel seq, last signature time: never goes back */
+#define NU_P_STATE_BAD  "system32/nitro/state.json.unreadable"
 #define NU_P_STORE      "system32/nitro/store"
 #define NU_P_OBJECTS    "system32/nitro/store/objects"
 #define NU_P_LAST       "system32/nitro/store/last.json"

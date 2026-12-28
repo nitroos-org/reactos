@@ -600,7 +600,10 @@ static SECURITY_INFORMATION sd_apply_info(PSECURITY_DESCRIPTOR sd)
 /* Setting an owner other than the caller needs the restore privilege; the update program runs as the system, which has it. The privilege is on only
  * for the one call that sets the rights (priv_on before, priv_off after, on the failure path too): nothing else this program does runs with it. A
  * token that does not hold it makes priv_on answer 0; the set is still tried (it works when the owner is one the caller may give) and its own answer
- * is the one that counts. */
+ * is the one that counts.
+ * The privilege is switched on the process token: for that instant every thread of the process holds it, and two threads switching it at once could leave
+ * it on. That cannot happen while all of the engine's file work runs under the engine lock (one thread at a time) and no other thread of the service
+ * touches files; a service with worker threads that do file work must switch it on a thread token instead. */
 static int priv_on(BOOLEAN *was)
 {
     *was = FALSE;
@@ -846,6 +849,16 @@ static int rename_core(void *ctx, const char *from, const char *to, const char *
     if (st == STATUS_SHARING_VIOLATION || st == STATUS_USER_MAPPED_FILE)
         return NU_FS_BUSY;
     return map_status(st);
+}
+
+static int w_sd_valid(void *ctx, const char *hex)
+{
+    ULONG blkw[(1100 + 3) / 4];
+    BYTE *blk = (BYTE *)blkw;
+    ULONG len = 0;
+
+    (void)ctx;
+    return unhex_block(hex, blk, 1100, &len) && sd_block_ok((PSECURITY_DESCRIPTOR)blk, len);
 }
 
 static int w_rename(void *ctx, const char *from, const char *to)
@@ -1262,6 +1275,7 @@ static int open_impl(const WCHAR *ntpath, const WCHAR *drive, nu_w32fs **out, nu
     fs->iface.flush_dir = w_flush_dir;
     fs->iface.rename = w_rename;
     fs->iface.rename_sd = w_rename_sd;
+    fs->iface.sd_valid = w_sd_valid;
     fs->iface.get_sd = w_get_sd;
     fs->iface.set_sd = w_set_sd;
     fs->iface.remove = w_remove;

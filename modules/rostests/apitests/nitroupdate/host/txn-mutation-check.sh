@@ -3,7 +3,8 @@
 set -u
 T=${1:?tree}; W=${2:?work}; H=$(cd "$(dirname "$0")" && pwd); A=$H/..; N=$T/base/system/nitro-update
 mkdir -p "$W"; live=0; dead=0
-run() { # NAME PYTHON-EDIT
+run() { # NAME PYTHON-EDIT   (ONLY=name runs just that one)
+  [ -n "${ONLY:-}" ] && [ "$1" != "$ONLY" ] && return
   rm -rf "$W/t"; mkdir -p "$W/t"; cp -r "$N" "$W/t/nu"; cp "$N/nu_txn.c" "$W/t/orig.c"
   python3 - "$W/t/nu/nu_txn.c" "$2" <<'PY'
 import sys
@@ -98,15 +99,16 @@ run dir-trusted-missing-passes-in-all-places '        return NU_E_FS;           
     if (!env->fs->flush_dir || !env->fs->dir_trusted || !env->fs->block_size=>>    if (!env->fs->flush_dir || !env->fs->block_size'
 run rights-not-read '    if (!e->has_o)
         return NU_OK;
-    if (!env->fs->get_sd)=>>    return NU_OK;
-    if (!env->fs->get_sd)'
-run rights-read-failure-ignored '    if (r || !hex_text_ok(buf))=>>    if (r) { free(e->so); e->so = NULL; return NU_OK; }
-    if (!hex_text_ok(buf))'
+    if (!env->fs->get_sd || !env->fs->sd_valid)=>>    return NU_OK;
+    if (!env->fs->get_sd || !env->fs->sd_valid)'
+run rights-read-failure-ignored '    if (r || !hex_text_ok(buf) || !env->fs->sd_valid(env->fs->ctx, buf))=>>    if (r) { free(e->so); e->so = NULL; return NU_OK; }
+    if (!hex_text_ok(buf) || !env->fs->sd_valid(env->fs->ctx, buf))'
+run plan-rights-not-validated '    if (r || !hex_text_ok(buf) || !env->fs->sd_valid(env->fs->ctx, buf))=>>    if (r || !hex_text_ok(buf))'
 run rights-not-given-back-to-a-made-file '            if (absent[i] && f->sn)  =>>            if (0)  '
 run rights-not-given-back-by-restore '        if (!ex && f->so)  =>>        if (0)  '
 run rights-set-after-the-rename-in-a-made-file '                r = env->fs->rename_sd(env->fs->ctx, sp, f->d, f->sn);=>>                { r = env->fs->rename(env->fs->ctx, sp, f->d); if (!r) r = env->fs->set_sd(env->fs->ctx, f->d, f->sn); }'
 run rights-set-after-the-rename-in-restore '            r = env->fs->rename_sd(env->fs->ctx, sp, f->d, f->so);=>>            { r = env->fs->rename(env->fs->ctx, sp, f->d); if (!r) r = env->fs->set_sd(env->fs->ctx, f->d, f->so); }'
-run no-rename-sd-method-check ' || !env->fs->rename_sd)=>>)'
+run no-rename-sd-method-check ' || !env->fs->rename_sd || !env->fs->sd_valid)=>> || !env->fs->sd_valid)'
 run rights-not-carried-into-the-rollback-record '        if (e->so && f->has_n)=>>        if (0)'
 run block-size-not-checked '        if (env->fs->block_size(env->fs->ctx, &bs) != NU_FS_OK || !bs || (JNL_BLOCK % bs))=>>        if (env->fs->block_size(env->fs->ctx, &bs) != NU_FS_OK)'
 run block-size-larger-than-padding-passes ' || (JNL_BLOCK % bs))=>>)'
@@ -136,4 +138,28 @@ run peek-says-work-on-a-damaged-journal '    rc = jnl_load_ex(env, &j, 0);
         *needed = 1;
         return NU_OK;
     }'
+run read-back-no-neither-state-rule '    if (!f->has_o && !f->has_n)
+        return 0;=>>'
+run read-back-boot-critical-allowed ' || nu_dest_is_boot_critical_builtin(f->d))
+        return 0;=>>)
+        return 0;'
+run read-back-directory-rule-removed '    if (nu_dest_dir_check(f->d) || =>>    if ('
+run read-back-config-rule-removed '        if (!nu_dest_config_allowed(f->d) || nu_dest_is_executable_ext(f->d))
+            return 0;=>>'
+run read-back-config-removal-allowed '        if (!f->has_n && strcmp(type, "rollback"))=>>        if (0)'
+run read-back-rights-without-state '    if ((f->so && !f->has_o) || (f->sn && !f->has_n))
+        return 0;=>>'
+run read-back-duplicate-names '    if (!names_distinct(m))
+        goto bad;=>>'
+run read-back-names-case-sensitive '        if (cx >= '"'"'A'"'"' && cx <= '"'"'Z'"'"') cx += 32;
+        if (cy >= '"'"'A'"'"' && cy <= '"'"'Z'"'"') cy += 32;=>>'
+run recovery-rights-not-validated '    if (!env->fs->sd_valid || !rights_valid(env, &m)) { mani_free(&m); return NU_E_JOURNAL; }=>>'
+run rollback-rights-not-validated '    if (!env->fs->sd_valid || !rights_valid(env, &last)) { mani_free(&last); return NU_E_STORE; }=>>'
+run plan-takes-entries-recovery-refuses '        if (!entry_rules_ok(&m->f[i], m->type))
+        {
+            note(res, m->f[i].d);
+            return NU_E_BAD_DEST;
+        }=>>'
+run plan-takes-duplicate-names '    if (!names_distinct(m))
+        return NU_E_BAD_DEST;=>>'
 echo "mutations killed $dead, survived $live"

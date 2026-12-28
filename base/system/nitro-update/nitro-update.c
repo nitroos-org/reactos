@@ -11,6 +11,7 @@
  *                nitro-update repair [CHANNEL]    put missing or changed files of the installed release back
  *                nitro-update hold [on|off]       refuse (or allow again) updates; no argument: say which
  *                nitro-update rollback            put the files of the last update back
+ *                nitro-update forget-state        put aside a saved state that cannot be read (the rollback floors are then forgotten)
  *              The commands that need a mirror trust the root that was built into this program; a build without one refuses them.
  *                nitro-update /service  the same as an auto-start LocalSystem service: reconciles at boot, in the background, and again on a schedule
  *              Exit codes: 0 clean, 10 files still in use (will be finished by a later run), 11 refused or failed, 12 another engine runs,
@@ -568,6 +569,8 @@ int wmain(int argc, WCHAR **argv)
             return nu_cmd_verify(&cfg);
         if (argc == 2 && !_wcsicmp(argv[1], L"rollback"))
             return nu_cmd_rollback(&cfg);
+        if (argc == 2 && !_wcsicmp(argv[1], L"forget-state"))
+            return nu_cmd_forget_state(&cfg);
         if (argc == 2 && !_wcsicmp(argv[1], L"hold"))
             return nu_cmd_hold(&cfg, -1);
         if (argc == 3 && !_wcsicmp(argv[1], L"hold") && !_wcsicmp(argv[2], L"on"))
@@ -575,6 +578,6 @@ int wmain(int argc, WCHAR **argv)
         if (argc == 3 && !_wcsicmp(argv[1], L"hold") && !_wcsicmp(argv[2], L"off"))
             return nu_cmd_hold(&cfg, 0);
     }
-    fprintf(stderr, "usage: nitro-update recover | status | check|download|apply|repair [CHANNEL] | verify | rollback | hold [on|off] | /service\n");
+    fprintf(stderr, "usage: nitro-update recover | status | check|download|apply|repair [CHANNEL] | verify | rollback | forget-state | hold [on|off] | /service\n");
     return EX_USAGE;
 }
