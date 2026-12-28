@@ -695,7 +695,7 @@ NtUserEnumDisplayMonitors(
     /* Allocate safe buffers */
     if (phUnsafeMonitorList != NULL && dwListSize != 0)
     {
-        phMonitorList = ExAllocatePoolWithTag(PagedPool, sizeof (HMONITOR) * dwListSize, USERTAG_MONITORRECTS);
+        phMonitorList = ExAllocatePoolZero(PagedPool, sizeof (HMONITOR) * dwListSize, USERTAG_MONITORRECTS);
         if (phMonitorList == NULL)
         {
             EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
@@ -704,7 +704,7 @@ NtUserEnumDisplayMonitors(
     }
     if (prcUnsafeMonitorList != NULL && dwListSize != 0)
     {
-        prcMonitorList = ExAllocatePoolWithTag(PagedPool, sizeof(RECT) * dwListSize,USERTAG_MONITORRECTS);
+        prcMonitorList = ExAllocatePoolZero(PagedPool, sizeof(RECT) * dwListSize,USERTAG_MONITORRECTS);
         if (prcMonitorList == NULL)
         {
             EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);

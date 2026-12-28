@@ -2160,6 +2160,7 @@ static void FASTCALL MENU_GetBitmapItemSize(PITEM lpitem, SIZE *size, PWND WndOw
             case (INT_PTR)HBMMENU_CALLBACK:
             {
                 MEASUREITEMSTRUCT measItem;
+                RtlZeroMemory(&measItem, sizeof(measItem));
                 measItem.CtlType = ODT_MENU;
                 measItem.CtlID = 0;
                 measItem.itemID = lpitem->wID;
@@ -2297,6 +2298,7 @@ static void FASTCALL MENU_DrawBitmapItem(HDC hdc, PITEM lpitem, const RECT *rect
             {
                 DRAWITEMSTRUCT drawItem;
                 POINT origorg;
+                RtlZeroMemory(&drawItem, sizeof(drawItem));
                 drawItem.CtlType = ODT_MENU;
                 drawItem.CtlID = 0;
                 drawItem.itemID = lpitem->wID;
@@ -2403,6 +2405,7 @@ static void FASTCALL MENU_CalcItemSize( HDC hdc, PITEM lpitem, PMENU Menu, PWND 
     if (lpitem->fType & MF_OWNERDRAW)
     {
         MEASUREITEMSTRUCT mis;
+        RtlZeroMemory(&mis, sizeof(mis));
         mis.CtlType    = ODT_MENU;
         mis.CtlID      = 0;
         mis.itemID     = lpitem->wID;
@@ -2879,6 +2882,7 @@ static void FASTCALL MENU_DrawMenuItem(PWND Wnd, PMENU Menu, PWND WndOwner, HDC 
         COLORREF old_bk, old_text;
         BOOL hasSubMenu = lpitem->spSubMenu != NULL;
 
+        RtlZeroMemory(&dis, sizeof(dis));
         dis.CtlType   = ODT_MENU;
         dis.CtlID     = 0;
         dis.itemID    = lpitem->wID;
@@ -5225,6 +5229,7 @@ static INT FASTCALL MENU_TrackMenu(PMENU pmenu, UINT wFlags, INT x, INT y,
                     case VK_F1:
                     {
                         HELPINFO hi;
+                        RtlZeroMemory(&hi, sizeof(hi));
                         hi.cbSize = sizeof(HELPINFO);
                         hi.iContextType = HELPINFO_MENUITEM;
                         {

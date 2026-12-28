@@ -2008,6 +2008,7 @@ IntCallWndProc( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam )
         lParam = (LPARAM)&Csw;
     }
 
+    RtlZeroMemory(&CWP, sizeof(CWP));
     CWP.hwnd    = hWnd;
     CWP.message = Msg;
     CWP.wParam  = wParam;
@@ -2055,6 +2056,7 @@ IntCallWndProcRet( PWND Window, HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lPara
         lParam = (LPARAM)&Csw;
     }
 
+    RtlZeroMemory(&CWPR, sizeof(CWPR));
     CWPR.hwnd    = hWnd;
     CWPR.message = Msg;
     CWPR.wParam  = wParam;
@@ -2402,7 +2404,7 @@ co_IntPeekMessage( PMSG Msg,
         {
             /* According to the PSDK, WM_QUIT messages are always returned, regardless
                of the filter specified */
-            Msg->hwnd = NULL;
+            RtlZeroMemory(Msg, sizeof(*Msg));
             Msg->message = WM_QUIT;
             Msg->wParam = pti->exitCode;
             Msg->lParam = 0;
@@ -5489,6 +5491,7 @@ NtUserMessageCall( HWND hWnd,
 
                 if (Hook->HookId == WH_CALLWNDPROC)
                 {
+                    RtlZeroMemory(&CWP, sizeof(CWP));
                     CWP.hwnd    = hWnd;
                     CWP.message = Msg;
                     CWP.wParam  = wParam;
@@ -5497,6 +5500,7 @@ NtUserMessageCall( HWND hWnd,
                 }
                 else
                 {
+                    RtlZeroMemory(&CWPR, sizeof(CWPR));
                     CWPR.hwnd    = hWnd;
                     CWPR.message = Msg;
                     CWPR.wParam  = wParam;

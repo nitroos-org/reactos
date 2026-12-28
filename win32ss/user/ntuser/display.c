@@ -401,6 +401,7 @@ NtUserEnumDisplayDevices(
 
     TRACE("Enter NtUserEnumDisplayDevices(%lu)\n", iDevNum);
 
+    RtlZeroMemory(&dispdev, sizeof(dispdev));
     dispdev.cb = sizeof(dispdev);
 
     if (pustrDevice)
