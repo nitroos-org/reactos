@@ -4,25 +4,14 @@
  */
 
 #include "precomp.h"
-#include <ndk/pstypes.h>
-#include <ndk/psfuncs.h>
+#include "ConPty.h"
 
-#ifndef EXTENDED_STARTUPINFO_PRESENT
-#define EXTENDED_STARTUPINFO_PRESENT 0x00080000
-#endif
+CREATE_PTY CreatePty;
+RESIZE_PTY ResizePty;
+CLOSE_PTY ClosePty;
+INITIALIZE_LIST InitializeList;
+UPDATE_ATTRIBUTE UpdateAttribute;
 
-typedef HRESULT (WINAPI *CREATE_PTY)(COORD, HANDLE, HANDLE, DWORD, PVOID *);
-typedef HRESULT (WINAPI *RESIZE_PTY)(PVOID, COORD);
-typedef VOID (WINAPI *CLOSE_PTY)(PVOID);
-typedef BOOL (WINAPI *INITIALIZE_LIST)(LPPROC_THREAD_ATTRIBUTE_LIST, DWORD, DWORD, PSIZE_T);
-typedef BOOL (WINAPI *UPDATE_ATTRIBUTE)(LPPROC_THREAD_ATTRIBUTE_LIST, DWORD, DWORD_PTR,
-                                        PVOID, SIZE_T, PVOID, PSIZE_T);
-
-static CREATE_PTY CreatePty;
-static RESIZE_PTY ResizePty;
-static CLOSE_PTY ClosePty;
-static INITIALIZE_LIST InitializeList;
-static UPDATE_ATTRIBUTE UpdateAttribute;
 /* Mirrors the private layout kernel32 keeps behind an HPCON. */
 typedef struct _FAKE_PTY
 {
@@ -38,7 +27,7 @@ typedef struct _FAKE_PTY
 #define FAKE_PTY_MAGIC 0x43545052
 static WCHAR TestPath[MAX_PATH];
 
-static VOID
+VOID
 ConsoleSay(PCSTR Text)
 {
     DWORD Written;
@@ -277,47 +266,6 @@ RunWideSwitchHelper(VOID)
     ExitProcess(0);
 }
 
-#define SCROLL_LINES    200
-
-/* Runs inside the pseudoconsole: print SCROLL_LINES numbered lines, one write each, and pause
- * briefly every few lines unless Paced is off (output that outruns the terminal). */
-static VOID
-RunScrollHelper(BOOL Paced)
-{
-    HANDLE Output = GetStdHandle(STD_OUTPUT_HANDLE);
-    CHAR Text[64];
-    DWORD Index, Written;
-
-    for (Index = 1; Index <= SCROLL_LINES; ++Index)
-    {
-        StringCchPrintfA(Text, sizeof(Text), "SCROLL%03lu\r\n", Index);
-        WriteFile(Output, Text, lstrlenA(Text), &Written, NULL);
-        if (Paced && !(Index % 4)) Sleep(30);
-    }
-    ConsoleSay("SCROLLEND\r\n");
-    Sleep(500);
-}
-
-#define EARLY_LINES     300
-
-/* Runs inside the pseudoconsole: print EARLY_LINES numbered lines at once, as the first thing the
- * process does (no pause: a terminal starts its child right after it created the pseudoconsole). */
-static VOID
-RunEarlyHelper(VOID)
-{
-    HANDLE Output = GetStdHandle(STD_OUTPUT_HANDLE);
-    CHAR Text[64];
-    DWORD Index, Written;
-
-    for (Index = 1; Index <= EARLY_LINES; ++Index)
-    {
-        StringCchPrintfA(Text, sizeof(Text), "EARLY%03lu\r\n", Index);
-        WriteFile(Output, Text, lstrlenA(Text), &Written, NULL);
-    }
-    ConsoleSay("EARLYEND\r\n");
-    Sleep(500);
-}
-
 #ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
 #define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
 #endif
@@ -434,10 +382,7 @@ TypeCommand(HANDLE Input, PCSTR Mode)
     WriteFile(Input, Text, lstrlenA(Text), &Written, NULL);
 }
 
-/* The longest wait for a text on the terminal: a busy computer takes several seconds to start a program */
-#define TEXT_TIMEOUT    30000
-
-static BOOL
+BOOL
 WaitForText(HANDLE Output, PCSTR Expected, DWORD Timeout)
 {
     CHAR Text[32768];
@@ -589,7 +534,7 @@ Cleanup:
 }
 
 
-static BOOL
+BOOL
 SpawnWithPty(PVOID Pty, PCWSTR CommandLine, BOOL InheritHandles, PPROCESS_INFORMATION Process)
 {
     STARTUPINFOEXW Startup = {0};
@@ -1030,8 +975,6 @@ CheckHelperOutput(PCWSTR ExePath, PCSTR Mode, PCSTR Expected, PCSTR Message)
 
 /* A minimal terminal screen: cursor positioning, SGR and mode sequences are skipped; a character of the
  * East Asian wide ranges takes two columns and blanks the half of a wide character it overwrites. */
-#define WIDE_COLUMNS    80
-#define WIDE_ROWS       25
 #define WIDE_CONT       0xFFFF
 
 static int
@@ -1057,7 +1000,7 @@ WideScreenPut(WCHAR Screen[WIDE_ROWS][WIDE_COLUMNS], int Row, int Column, WCHAR 
     if (Width == 2) Screen[Row][Column + 1] = WIDE_CONT;
 }
 
-static VOID
+VOID
 WideScreenFeed(WCHAR Screen[WIDE_ROWS][WIDE_COLUMNS], const UCHAR *Data, DWORD Size)
 {
     DWORD Index = 0;
@@ -1175,7 +1118,7 @@ WideCapture(PCWSTR ExePath, PCWSTR Mode, UCHAR *Data, DWORD Capacity, DWORD *Rec
     return Found;
 }
 
-static VOID
+VOID
 WideClearScreen(WCHAR Screen[WIDE_ROWS][WIDE_COLUMNS])
 {
     DWORD Cell;
@@ -1185,7 +1128,7 @@ WideClearScreen(WCHAR Screen[WIDE_ROWS][WIDE_COLUMNS])
 
 /* Every cell of the model screen must be what Expected (one string per row) says, a blank when the
  * row is shorter (the rest of the screen: nothing stale). */
-static VOID
+VOID
 WideCheckScreen(WCHAR Screen[WIDE_ROWS][WIDE_COLUMNS], const WCHAR *const *Expected, PCSTR Where)
 {
     int Row, Column, Length;
@@ -1311,333 +1254,6 @@ CheckWideCharacters(PCWSTR ExePath)
     else
         ok(FALSE, "The buffer switch test did not finish, received %lu bytes\n", Used);
     ok(ExitCode == 0, "The buffer switch helper failed: %lu\n", ExitCode);
-}
-
-/* Text scrolled off a 25-row pseudoconsole must reach the terminal as lines that scroll off its
- * screen (line feeds on the last row), complete and in order, not be repainted in place: the
- * terminal keeps history only for the rows that scroll away. Output that outruns the host (many
- * rows between two looks of it) must not lose rows either. */
-static VOID
-CheckScrollback(PCWSTR ExePath, BOOL Paced, BOOL Resize)
-{
-    HANDLE InRead = NULL, InWrite = NULL, OutRead = NULL, OutWrite = NULL;
-    PROCESS_INFORMATION Child;
-    WCHAR Command[MAX_PATH * 2];
-    COORD Size = {80, 25};
-    PVOID Pty = NULL;
-    HRESULT Status;
-    CHAR *Text;
-    DWORD Used = 0, Available, Count, Start, Seen = 0, Index, LineFeeds = 0, Last = 0, First = 0, Clears = 0;
-    const CHAR *Position;
-
-    Text = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 4 * 1024 * 1024);
-    if (!Text || !CreatePipe(&InRead, &InWrite, NULL, 0) || !CreatePipe(&OutRead, &OutWrite, NULL, 0))
-    {
-        ok(FALSE, "Setup failed\n");
-        goto Done;
-    }
-    Status = CreatePty(Size, InRead, OutWrite, 0, &Pty);
-    ok(Status == S_OK, "CreatePseudoConsole failed: %08lx\n", Status);
-    if (Status != S_OK) goto Done;
-    if (Resize)
-    {
-        /* The host re-arms the rows it keeps for the terminal when the size changes */
-        COORD NewSize = {100, 30};
-
-        Status = ResizePty(Pty, NewSize);
-        ok(Status == S_OK, "ResizePseudoConsole failed: %08lx\n", Status);
-        Sleep(500);
-    }
-    StringCchPrintfW(Command, _countof(Command), L"\"%ls\" ConPty helper-%hs", ExePath, Paced ? "scroll" : "scrollfast");
-    if (!SpawnWithPty(Pty, Command, FALSE, &Child))
-    {
-        ok(FALSE, "CreateProcess with the pseudoconsole failed: %lu\n", GetLastError());
-        goto Done;
-    }
-    for (Start = GetTickCount(); GetTickCount() - Start < 60000; Sleep(10))
-    {
-        Available = 0;
-        if (!PeekNamedPipe(OutRead, NULL, 0, NULL, &Available, NULL)) break;
-        if (!Available) continue;
-        if (Available > 4 * 1024 * 1024 - 1 - Used) Available = 4 * 1024 * 1024 - 1 - Used;
-        if (!Available || !ReadFile(OutRead, Text + Used, Available, &Count, NULL)) break;
-        Used += Count;
-        Text[Used] = 0;
-        /* the final repaint comes after the client's last line */
-        if (strstr(Text, "SCROLLEND")) { Sleep(300); break; }
-    }
-    /* take what the final paint added */
-    Available = 0;
-    if (PeekNamedPipe(OutRead, NULL, 0, NULL, &Available, NULL) && Available &&
-        Available < 4 * 1024 * 1024 - 1 - Used && ReadFile(OutRead, Text + Used, Available, &Count, NULL))
-        Used += Count;
-    Text[Used] = 0;
-
-    Position = Text;
-    for (Index = 1; Index <= SCROLL_LINES; ++Index)
-    {
-        CHAR Name[16];
-        const CHAR *Found;
-
-        StringCchPrintfA(Name, sizeof(Name), "SCROLL%03lu", Index);
-        Found = strstr(Position, Name);
-        if (!Found)
-        {
-            /* a line that is missing may still be there earlier: only the order is checked */
-            continue;
-        }
-        if (!First) First = Index;
-        Last = Index;
-        ++Seen;
-        Position = Found + 9;
-    }
-    for (Count = 0; Count < Used; ++Count)
-    {
-        if (Text[Count] == '\n') ++LineFeeds;
-        if (!strncmp(Text + Count, "\033[2J", 4)) ++Clears;
-    }
-    trace("Paced=%d Resize=%d: %lu of %u lines in order (first %lu, last %lu), %lu LF, %lu clears, %lu bytes\n",
-          Paced, Resize, Seen, SCROLL_LINES, First, Last, LineFeeds, Clears, Used);
-    ok(Last == SCROLL_LINES, "The last line did not reach the terminal\n");
-    ok(First == 1, "The first line did not reach the terminal (first seen: %lu)\n", First);
-    ok(Seen == SCROLL_LINES, "Only %lu of %u scrolled lines reached the terminal in order\n", Seen, SCROLL_LINES);
-    ok(LineFeeds >= SCROLL_LINES - 30, "The terminal was not scrolled by line feeds (%lu)\n", LineFeeds);
-    ok(Clears <= (Resize ? 2U : 1U), "The screen was cleared %lu times while scrolling\n", Clears);
-    WaitForSingleObject(Child.hProcess, 8000);
-    CloseHandle(Child.hThread);
-    CloseHandle(Child.hProcess);
-Done:
-    if (Pty) ClosePty(Pty);
-    if (InRead) CloseHandle(InRead);
-    if (InWrite) CloseHandle(InWrite);
-    if (OutRead) CloseHandle(OutRead);
-    if (OutWrite) CloseHandle(OutWrite);
-    if (Text) HeapFree(GetProcessHeap(), 0, Text);
-}
-
-/* A child that prints right at its start, before the host looked at the console for the first time
- * (or after a resize, which makes the host start its picture over), must lose none of its lines:
- * the terminal keeps in its scrollback only what scrolled off its own screen. Resize: 0 none, 1 the
- * size changes just before the child starts, 2 just after, 3 many sizes in a row while it prints.
- * Late: the terminal does not read its output until the child has finished (a terminal that is
- * still starting up), so the host sits in its first write while the child prints; Late 1 also
- * resizes once the child runs, 0 does not. */
-static VOID
-CheckEarlyScrollback(PCWSTR ExePath, UINT Resize, BOOL Late)
-{
-    HANDLE InRead = NULL, InWrite = NULL, OutRead = NULL, OutWrite = NULL;
-    PROCESS_INFORMATION Child;
-    WCHAR Command[MAX_PATH * 2];
-    COORD Size = {80, 25}, NewSize = {100, 30};
-    PVOID Pty = NULL;
-    HRESULT Status;
-    CHAR *Text;
-    DWORD Used = 0, Available, Count, Start, Seen = 0, Index, Last = 0, First = 0;
-    const CHAR *Position;
-    BOOL Spawned = FALSE;
-
-    Text = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 4 * 1024 * 1024);
-    if (Late) Size.X = 120, Size.Y = 40;
-    if (!Text || !CreatePipe(&InRead, &InWrite, NULL, 0) || !CreatePipe(&OutRead, &OutWrite, NULL, Late ? 64 : 0))
-    {
-        ok(FALSE, "Setup failed\n");
-        goto Done;
-    }
-    Status = CreatePty(Size, InRead, OutWrite, 0, &Pty);
-    ok(Status == S_OK, "CreatePseudoConsole failed: %08lx\n", Status);
-    if (Status != S_OK) goto Done;
-    if (Resize == 1) ResizePty(Pty, NewSize);
-    StringCchPrintfW(Command, _countof(Command), L"\"%ls\" ConPty helper-early", ExePath);
-    if (!SpawnWithPty(Pty, Command, FALSE, &Child))
-    {
-        ok(FALSE, "CreateProcess with the pseudoconsole failed: %lu\n", GetLastError());
-        goto Done;
-    }
-    Spawned = TRUE;
-    if (Resize == 2) ResizePty(Pty, NewSize);
-    if (Resize == 3)
-    {
-        /* a terminal window that settles: a burst of sizes while the child is printing */
-        for (Index = 0; Index < 40; ++Index)
-        {
-            COORD Step = {(SHORT)(90 + (Index & 7) * 3), (SHORT)(26 + (Index & 3))};
-
-            ResizePty(Pty, Step);
-            Sleep(4);
-        }
-    }
-    if (Late) WaitForSingleObject(Child.hProcess, 20000);
-    for (Start = GetTickCount(); GetTickCount() - Start < 60000; Sleep(10))
-    {
-        Available = 0;
-        if (!PeekNamedPipe(OutRead, NULL, 0, NULL, &Available, NULL)) break;
-        if (!Available) continue;
-        if (Available > 4 * 1024 * 1024 - 1 - Used) Available = 4 * 1024 * 1024 - 1 - Used;
-        if (!Available || !ReadFile(OutRead, Text + Used, Available, &Count, NULL)) break;
-        Used += Count;
-        Text[Used] = 0;
-        if (strstr(Text, "EARLYEND")) { Sleep(300); break; }
-    }
-    Available = 0;
-    if (PeekNamedPipe(OutRead, NULL, 0, NULL, &Available, NULL) && Available &&
-        Available < 4 * 1024 * 1024 - 1 - Used && ReadFile(OutRead, Text + Used, Available, &Count, NULL))
-        Used += Count;
-    Text[Used] = 0;
-
-    Position = Text;
-    for (Index = 1; Index <= EARLY_LINES; ++Index)
-    {
-        CHAR Name[16];
-        const CHAR *Found;
-
-        StringCchPrintfA(Name, sizeof(Name), "EARLY%03lu", Index);
-        Found = strstr(Position, Name);
-        if (!Found) continue;
-        if (!First) First = Index;
-        Last = Index;
-        ++Seen;
-        Position = Found + 8;
-    }
-    trace("Resize=%u Late=%d: %lu of %u early lines in order (first %lu, last %lu), %lu bytes\n",
-          Resize, Late, Seen, EARLY_LINES, First, Last, Used);
-    ok(Last == EARLY_LINES, "Resize=%u Late=%d: the last early line did not reach the terminal\n", Resize, Late);
-    ok(First == 1, "Resize=%u Late=%d: the first early line did not reach the terminal (first seen: %lu)\n", Resize, Late, First);
-    ok(Seen == EARLY_LINES, "Resize=%u Late=%d: only %lu of %u early lines reached the terminal in order\n",
-       Resize, Late, Seen, EARLY_LINES);
-    WaitForSingleObject(Child.hProcess, 8000);
-Done:
-    if (Spawned)
-    {
-        CloseHandle(Child.hThread);
-        CloseHandle(Child.hProcess);
-    }
-    if (Pty) ClosePty(Pty);
-    if (InRead) CloseHandle(InRead);
-    if (InWrite) CloseHandle(InWrite);
-    if (OutRead) CloseHandle(OutRead);
-    if (OutWrite) CloseHandle(OutWrite);
-    if (Text) HeapFree(GetProcessHeap(), 0, Text);
-}
-
-#define SHRINK_LINES    60
-
-/* Runs inside the pseudoconsole: print more lines than it has rows, then stay until the new size is there */
-static VOID
-RunShrinkHelper(VOID)
-{
-    HANDLE Output = CreateFileW(L"CONOUT$", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                                OPEN_EXISTING, 0, NULL);
-    CONSOLE_SCREEN_BUFFER_INFO Before, Now;
-    CHAR Text[32];
-    DWORD Index;
-
-    GetConsoleScreenBufferInfo(Output, &Before);
-
-    for (Index = 1; Index <= SHRINK_LINES; ++Index)
-    {
-        StringCchPrintfA(Text, sizeof(Text), "SHRINK%03lu\r\n", Index);
-        ConsoleSay(Text);
-    }
-    ConsoleSay("SHRINKEND\r\n");
-    for (Index = 0; Index < 600; ++Index)
-    {
-        Sleep(50);
-        if (!GetConsoleScreenBufferInfo(Output, &Now) || Now.dwSize.Y != Before.dwSize.Y) break;
-    }
-    /* The picture of the new size must reach the terminal */
-    Sleep(1500);
-    CloseHandle(Output);
-}
-
-/* Adds what the terminal gets to Data until Text is in it (or Timeout), and what comes shortly after */
-static BOOL
-CollectUntil(HANDLE Output, CHAR *Data, DWORD Size, DWORD *Used, PCSTR Text, DWORD Timeout)
-{
-    DWORD Start = GetTickCount(), Available, Count, Limit = Timeout;
-    BOOL Found = FALSE;
-
-    for (; GetTickCount() - Start < Limit; Sleep(10))
-    {
-        Available = 0;
-        if (!PeekNamedPipe(Output, NULL, 0, NULL, &Available, NULL)) break;
-        if (!Available) continue;
-        Available = min(Available, Size - 1 - *Used);
-        if (!Available || !ReadFile(Output, Data + *Used, Available, &Count, NULL)) break;
-        *Used += Count;
-        Data[*Used] = 0;
-        if (!Found && strstr(Data, Text))
-        {
-            Found = TRUE;
-            Start = GetTickCount();
-            Limit = 500;
-        }
-    }
-    return Found;
-}
-
-/* A terminal that gets lower keeps showing what was printed last: the rows at the top go, not the ones at the
- * cursor. The same when it gets narrower too. */
-static VOID
-CheckShrink(PCWSTR ExePath, SHORT Width, SHORT Height)
-{
-    static CHAR Data[65536];
-    static WCHAR Screen[WIDE_ROWS][WIDE_COLUMNS];
-    HANDLE InRead = NULL, InWrite = NULL, OutRead = NULL, OutWrite = NULL;
-    PROCESS_INFORMATION Child;
-    WCHAR Command[MAX_PATH * 2], Names[WIDE_ROWS][16];
-    const WCHAR *Rows[WIDE_ROWS];
-    COORD Size = {80, 25}, NewSize;
-    PVOID Pty = NULL;
-    HRESULT Status;
-    DWORD Used = 0;
-    SHORT Row;
-
-    if (!CreatePipe(&InRead, &InWrite, NULL, 0) || !CreatePipe(&OutRead, &OutWrite, NULL, 0))
-    {
-        ok(FALSE, "CreatePipe failed\n");
-        goto Done;
-    }
-    Status = CreatePty(Size, InRead, OutWrite, 0, &Pty);
-    ok(Status == S_OK, "CreatePseudoConsole failed: %08lx\n", Status);
-    if (Status != S_OK) goto Done;
-    StringCchPrintfW(Command, _countof(Command), L"\"%ls\" ConPty helper-shrink", ExePath);
-    if (!SpawnWithPty(Pty, Command, FALSE, &Child))
-    {
-        ok(FALSE, "CreateProcess with the pseudoconsole failed: %lu\n", GetLastError());
-        goto Done;
-    }
-    ok(CollectUntil(OutRead, Data, sizeof(Data), &Used, "SHRINKEND", TEXT_TIMEOUT), "The lines did not reach the terminal\n");
-
-    /* The picture starts over with the new size */
-    Used = 0;
-    Data[0] = 0;
-    NewSize.X = Width;
-    NewSize.Y = Height;
-    Status = ResizePty(Pty, NewSize);
-    ok(Status == S_OK, "ResizePseudoConsole failed: %08lx\n", Status);
-    CollectUntil(OutRead, Data, sizeof(Data), &Used, "SHRINKEND", 5000);
-    WideClearScreen(Screen);
-    WideScreenFeed(Screen, (const UCHAR *)Data, Used);
-
-    /* The cursor is on the empty last row, the end mark above it, and the last lines above that */
-    ZeroMemory(Rows, sizeof(Rows));
-    for (Row = 0; Row < Height - 2; ++Row)
-    {
-        StringCchPrintfW(Names[Row], _countof(Names[Row]), L"SHRINK%03d", SHRINK_LINES - (Height - 2) + 1 + Row);
-        Rows[Row] = Names[Row];
-    }
-    Rows[Height - 2] = L"SHRINKEND";
-    WideCheckScreen(Screen, Rows, Width < 80 ? "after the terminal got narrower and lower" : "after the terminal got lower");
-
-    WaitForSingleObject(Child.hProcess, 10000);
-    CloseHandle(Child.hThread);
-    CloseHandle(Child.hProcess);
-Done:
-    if (Pty) ClosePty(Pty);
-    if (InRead) CloseHandle(InRead);
-    if (InWrite) CloseHandle(InWrite);
-    if (OutRead) CloseHandle(OutRead);
-    if (OutWrite) CloseHandle(OutWrite);
 }
 
 /* Read what a helper writes until COLOREND (and a little after, for the final paint). */
@@ -1889,9 +1505,11 @@ Cleanup:
     if (ClientOut != INVALID_HANDLE_VALUE) CloseHandle(ClientOut);
 }
 
-START_TEST(ConPty)
+BOOL
+LoadPtyFunctions(VOID)
 {
     HMODULE Module = GetModuleHandleW(L"kernel32.dll");
+
     CreatePty = (CREATE_PTY)GetProcAddress(Module, "CreatePseudoConsole");
     ResizePty = (RESIZE_PTY)GetProcAddress(Module, "ResizePseudoConsole");
     ClosePty = (CLOSE_PTY)GetProcAddress(Module, "ClosePseudoConsole");
@@ -1899,7 +1517,13 @@ START_TEST(ConPty)
     UpdateAttribute = (UPDATE_ATTRIBUTE)GetProcAddress(Module, "UpdateProcThreadAttribute");
     ok(CreatePty && ResizePty && ClosePty && InitializeList && UpdateAttribute,
        "Pseudoconsole API exports missing\n");
-    if (!CreatePty || !ResizePty || !ClosePty || !InitializeList || !UpdateAttribute) return;
+    if (!CreatePty || !ResizePty || !ClosePty || !InitializeList || !UpdateAttribute) return FALSE;
+    return TRUE;
+}
+
+START_TEST(ConPty)
+{
+    if (!LoadPtyFunctions()) return;
     {
         PSTR *argv;
         int argc = winetest_get_mainargs(&argv);
@@ -1943,21 +1567,6 @@ START_TEST(ConPty)
         if (argc >= 3 && !strcmp(argv[2], "helper-altbuf"))
         {
             RunAltBufferHelper();
-            return;
-        }
-        if (argc >= 3 && (!strcmp(argv[2], "helper-scroll") || !strcmp(argv[2], "helper-scrollfast")))
-        {
-            RunScrollHelper(!strcmp(argv[2], "helper-scroll"));
-            return;
-        }
-        if (argc >= 3 && !strcmp(argv[2], "helper-early"))
-        {
-            RunEarlyHelper();
-            return;
-        }
-        if (argc >= 3 && !strcmp(argv[2], "helper-shrink"))
-        {
-            RunShrinkHelper();
             return;
         }
         if (argc >= 3 && !strcmp(argv[2], "helper-colors"))
@@ -2006,17 +1615,6 @@ START_TEST(ConPty)
         CheckHelperOutput(ExePath, "helper-altbuf", "ALTBUFTEXT",
                           "Text drawn in the client's active screen buffer did not reach the terminal");
         CheckWideCharacters(ExePath);
-        CheckScrollback(ExePath, TRUE, FALSE);
-        CheckScrollback(ExePath, FALSE, FALSE);
-        CheckScrollback(ExePath, FALSE, TRUE);
-        CheckEarlyScrollback(ExePath, 0, FALSE);
-        CheckEarlyScrollback(ExePath, 1, FALSE);
-        CheckEarlyScrollback(ExePath, 2, FALSE);
-        CheckEarlyScrollback(ExePath, 3, FALSE);
-        CheckEarlyScrollback(ExePath, 0, TRUE);
-        CheckEarlyScrollback(ExePath, 1, TRUE);
-        CheckShrink(ExePath, 80, 15);
-        CheckShrink(ExePath, 60, 15);
         CheckExtendedColors(ExePath, FALSE);
         CheckExtendedColors(ExePath, TRUE);
         CheckNodePtSequence(0x6, FALSE);   /* RESIZE_QUIRK | WIN32_INPUT_MODE */

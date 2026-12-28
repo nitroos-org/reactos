@@ -88,6 +88,7 @@ KMT_TESTFUNC Test_IoPnpEventQueue;
 KMT_TESTFUNC Test_IoVolume;
 KMT_TESTFUNC Test_UsbStorQueue;
 KMT_TESTFUNC Test_UsbStorQueueReset;
+KMT_TESTFUNC Test_UsbStorResetRefs;
 KMT_TESTFUNC Test_KdSystemDebugControl;
 KMT_TESTFUNC Test_KdSystemDebugControlInternal;
 KMT_TESTFUNC Test_KdLoadSymbolsFrozen;
@@ -299,6 +300,7 @@ const KMT_TEST TestList[] =
     { "IoVolume",                           Test_IoVolume },
     { "-UsbStorQueue",                      Test_UsbStorQueue },
     { "-UsbStorQueueReset",                 Test_UsbStorQueueReset },
+    { "-UsbStorResetRefs",                  Test_UsbStorResetRefs },
     { "KdSystemDebugControl",               Test_KdSystemDebugControl },
     { "KdSystemDebugControlInternal",       Test_KdSystemDebugControlInternal },
     { "KdLoadSymbolsFrozen",                Test_KdLoadSymbolsFrozen },

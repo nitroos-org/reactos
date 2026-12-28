@@ -361,6 +361,7 @@ TEXTMODE_BUFFER_Initialize(OUT PCONSOLE_SCREEN_BUFFER* Buffer,
     NewBuffer->ViewSize.X = min(max(TextModeInfo->ViewSize.X, 1), NewBuffer->ScreenBufferSize.X);
     NewBuffer->ViewSize.Y = min(max(TextModeInfo->ViewSize.Y, 1), NewBuffer->ScreenBufferSize.Y);
     NewBuffer->OldViewSize = NewBuffer->ViewSize;
+    NewBuffer->ReportedView.X = NewBuffer->ReportedView.Y = 0;
 
     NewBuffer->ViewOrigin.X = NewBuffer->ViewOrigin.Y = 0;
     NewBuffer->VirtualY = 0;
@@ -1156,10 +1157,10 @@ ConioResizePlain(PCONSOLE Console,
     DPRINT("Resizing (%d,%d) to (%d,%d)\n", ScreenBuffer->ScreenBufferSize.X, ScreenBuffer->ScreenBufferSize.Y, Size.X, Size.Y);
 
     /*
-     * The rows of a buffer that keeps its scrolled rows move up when the cursor would be below the new last row, as in
-     * a pseudoconsole of Windows 10 (measured): what was printed last stays, the top rows are kept with the scrolled ones.
+     * In a pseudoconsole the rows move up when the cursor would be below the new last row, in every buffer (Windows 10
+     * measured): what was printed last stays. The top rows are kept with the scrolled ones by a buffer that keeps those.
      */
-    if (ScreenBuffer->ScrollRows && !ScreenBuffer->Vt.InAltBuffer && ScreenBuffer->CursorPosition.Y >= Size.Y)
+    if ((Console->Hosted || ScreenBuffer->ScrollRows) && !ScreenBuffer->Vt.InAltBuffer && ScreenBuffer->CursorPosition.Y >= Size.Y)
     {
         SHORT Up = ScreenBuffer->CursorPosition.Y - Size.Y + 1;
 
@@ -2394,7 +2395,7 @@ ConDrvGetConsoleScreenBufferInfo(IN  PCONSOLE Console,
     *ScreenBufferSize = Buffer->ScreenBufferSize;
     *CursorPosition   = Buffer->CursorPosition;
     *ViewOrigin       = Buffer->ViewOrigin;
-    *ViewSize         = Buffer->ViewSize;
+    *ViewSize         = Buffer->ReportedView.X ? Buffer->ReportedView : Buffer->ViewSize;
     *Attributes       = Buffer->ScreenDefaultAttrib;
 
     /*
@@ -2433,6 +2434,7 @@ ConDrvSetConsoleScreenBufferSize(IN PCONSOLE Console,
                                  IN PCOORD Size)
 {
     NTSTATUS Status;
+    COORD OldView, OldReported;
 
     if (Console == NULL || Buffer == NULL || Size == NULL)
         return STATUS_INVALID_PARAMETER;
@@ -2440,8 +2442,34 @@ ConDrvSetConsoleScreenBufferSize(IN PCONSOLE Console,
     /* Validity check */
     ASSERT(Console == Buffer->Header.Console);
 
+    OldView = Buffer->ViewSize;
+    OldReported = Buffer->ReportedView;
+
+    /*
+     * In a pseudoconsole a program can make the buffer smaller than the window, and the window keeps its size
+     * (Windows 10 measured). Here the view gets smaller with the buffer, and only the programs are told the old size.
+     */
+    if (Console->Hosted && Size->X > 0 && Size->Y > 0)
+    {
+        COORD Window = OldReported.X ? OldReported : OldView;
+
+        Buffer->ViewSize.X = min(Window.X, Size->X);
+        Buffer->ViewSize.Y = min(Window.Y, Size->Y);
+        if (Window.X <= Size->X && Window.Y <= Size->Y)
+            Window.X = Window.Y = 0;
+        Buffer->ReportedView = Window;
+    }
+
     Status = ConioResizeBuffer(Console, Buffer, *Size);
-    if (NT_SUCCESS(Status)) TermResizeTerminal(Console);
+    if (NT_SUCCESS(Status))
+    {
+        TermResizeTerminal(Console);
+    }
+    else
+    {
+        Buffer->ViewSize = OldView;
+        Buffer->ReportedView = OldReported;
+    }
 
     return Status;
 }
@@ -2658,6 +2686,7 @@ ConDrvSetConsoleWindowInfo(IN PCONSOLE Console,
 
     Buffer->ViewSize.X = (SHORT)(Rect.Right  - Rect.Left + 1);
     Buffer->ViewSize.Y = (SHORT)(Rect.Bottom - Rect.Top  + 1);
+    Buffer->ReportedView.X = Buffer->ReportedView.Y = 0;
 
     TermResizeTerminal(Console);
 

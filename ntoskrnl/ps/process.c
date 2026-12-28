@@ -434,6 +434,8 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     PSECURITY_DESCRIPTOR SecurityDescriptor;
     SECURITY_SUBJECT_CONTEXT SubjectContext;
     BOOLEAN NeedsPeb = FALSE;
+    POBJECT_HEADER ObjectHeader;
+    BOOLEAN CallerDescriptor;
     INITIAL_PEB InitialPeb;
     BOOLEAN SessionJoinFailed = FALSE;
 
@@ -906,8 +908,17 @@ PspCreateProcess(OUT PHANDLE ProcessHandle,
     InsertTailList(&PsActiveProcessHead, &Process->ActiveProcessLinks);
     KeReleaseGuardedMutex(&PspActiveProcessMutex);
 
-    /* Create an access state */
-    Status = SeCreateAccessStateEx(CurrentThread,
+    /*
+     * Create an access state. The descriptor of the new process comes from the creator's own primary token (its
+     * owner, primary group and default DACL), also when the creating thread impersonates, as Windows gives it; so the
+     * subject has no client token then. A descriptor that the caller gave (captured in the create information) is
+     * assigned with the thread's subject, the impersonation token included.
+     */
+    ObjectHeader = OBJECT_TO_OBJECT_HEADER(Process);
+    CallerDescriptor = (ObjectHeader->Flags & OB_FLAG_CREATE_INFO) &&
+                       (ObjectHeader->ObjectCreateInfo != NULL) &&
+                       (ObjectHeader->ObjectCreateInfo->SecurityDescriptor != NULL);
+    Status = SeCreateAccessStateEx(CallerDescriptor ? CurrentThread : NULL,
                                    ((Parent) &&
                                    (Parent == PsInitialSystemProcess)) ?
                                     Parent : CurrentProcess,

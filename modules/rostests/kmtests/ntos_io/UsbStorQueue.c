@@ -32,9 +32,22 @@ typedef struct _TEST_REQUEST
     LONG Completions;
     PIRP Irp;
     PVOID Buffer;
+    LONG LowerRefs;             /* object reference count of SampleDevice when the request completed */
 } TEST_REQUEST, *PTEST_REQUEST;
 
 static PDEVICE_OBJECT UsbDisk;
+static LONG
+DevicePointerCount(
+    _In_ PDEVICE_OBJECT Device)
+{
+    /* the object manager's count: the one a reference taken with ObReferenceObject changes */
+    LONG_PTR Count = ObfReferenceObject(Device);
+
+    ObfDereferenceObject(Device);
+    return (LONG)(Count - 1);
+}
+
+static PDEVICE_OBJECT SampleDevice;     /* when set: its reference count is recorded at each completion */
 
 static
 NTSTATUS
@@ -48,6 +61,8 @@ RequestDone(
 
     UNREFERENCED_PARAMETER(DeviceObject);
     UNREFERENCED_PARAMETER(Irp);
+    if (SampleDevice)
+        Request->LowerRefs = DevicePointerCount(SampleDevice);
     InterlockedIncrement(&Request->Completions);
     KeSetEvent(&Request->Done, IO_NO_INCREMENT, FALSE);
     /* the test owns the IRP and frees it */
@@ -431,6 +446,95 @@ START_TEST(UsbStorQueueReset)
     }
     trace("%lu reads failed before one worked (or 10 tried)\n", Failed);
     ExpectDiskAnswers("the reads after the recovery");
+    ObDereferenceObject(UsbDisk);
+    UsbDisk = NULL;
+}
+
+/*
+ * The lowest device object below usbstor's function device (the one usbstor attaches to), referenced, or NULL. The
+ * disk's own device object (UsbDisk) is a child of the function device: of the objects of the driver, the one that
+ * has a device below it is the function device.
+ */
+static
+PDEVICE_OBJECT
+FindLowerOfFunctionDevice(VOID)
+{
+    PDEVICE_OBJECT Devices[16], Lower = NULL;
+    ULONG Count = 0, i;
+
+    if (!NT_SUCCESS(IoEnumerateDeviceObjectList(UsbDisk->DriverObject, Devices, sizeof(Devices), &Count)))
+        return NULL;
+    if (Count > RTL_NUMBER_OF(Devices))
+        Count = RTL_NUMBER_OF(Devices);
+    for (i = 0; i < Count; i++)
+    {
+        if (!Lower)
+            Lower = IoGetLowerDeviceObject(Devices[i]);
+        ObDereferenceObject(Devices[i]);
+    }
+    return Lower;
+}
+
+/*
+ * A reset work item of usbstor holds a reference on the device below the function device for as long as it can still
+ * send a request to it, so that a removal that goes on without waiting for it cannot free that device under it. The
+ * request with the wrong data direction ends in a reset recovery: when it completes, its work item has been queued
+ * and cannot have run yet (it needs three requests to the device), so the count is above what it was before; some
+ * time later it is back to the count before.
+ * Needs a disk on usbstor; skips without one. Named only, like the other rows of this file.
+ */
+START_TEST(UsbStorResetRefs)
+{
+    PDEVICE_OBJECT Lower;
+    PTEST_REQUEST Wrong;
+    LARGE_INTEGER Delay;
+    LONG Before;
+    ULONG i;
+
+    UsbDisk = FindUsbDisk();
+    if (!UsbDisk)
+    {
+        skip(FALSE, "no disk on usbstor\n");
+        return;
+    }
+    Lower = FindLowerOfFunctionDevice();
+    if (!Lower)
+    {
+        skip(FALSE, "no device below the function device of usbstor\n");
+        ObDereferenceObject(UsbDisk);
+        UsbDisk = NULL;
+        return;
+    }
+    Wrong = NewRead(1, TRUE);
+    if (Wrong)
+    {
+        Before = DevicePointerCount(Lower);
+        SampleDevice = Lower;
+        IoCallDriver(UsbDisk, Wrong->Irp);
+        if (WaitOnce(Wrong, "read with the data-out direction"))
+        {
+            SampleDevice = NULL;
+            if (SRB_STATUS(Wrong->Srb.SrbStatus) != SRB_STATUS_BUS_RESET)
+            {
+                skip(FALSE, "the wrong direction gave SRB status 0x%x: no reset recovery\n", Wrong->Srb.SrbStatus);
+            }
+            else
+            {
+                ok(Wrong->LowerRefs > Before, "device below usbstor: %ld references when the request ended, %ld before\n",
+                   Wrong->LowerRefs, Before);
+                for (i = 0; i < 100 && DevicePointerCount(Lower) != Before; i++)
+                {
+                    Delay.QuadPart = -10000LL * 100;
+                    KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+                }
+                ok(DevicePointerCount(Lower) == Before, "device below usbstor: %ld references after the recovery, %ld before\n",
+                   DevicePointerCount(Lower), Before);
+            }
+            FreeRead(Wrong);
+        }
+        SampleDevice = NULL;
+    }
+    ObDereferenceObject(Lower);
     ObDereferenceObject(UsbDisk);
     UsbDisk = NULL;
 }

@@ -110,6 +110,7 @@ list(APPEND SOURCE
     ConsoleVirtualTerminal.c
     ConsoleVirtualTerminalInput.c
     ConPty.c
+    ConPtyBuffer.c
     ConsoleWriteLatency.c
     ConsoleBadBuffer.c
     ConsoleAliases.c

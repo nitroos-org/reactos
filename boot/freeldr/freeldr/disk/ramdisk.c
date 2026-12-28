@@ -20,6 +20,10 @@ DBG_DEFAULT_CHANNEL(DISK);
 PVOID gInitRamDiskBase = NULL;
 ULONG gInitRamDiskSize = 0;
 
+/* Free memory the system started from a RAM disk needs besides the copy (measured on amd64 with a live medium of
+ * 844 MB: it starts with 167 MB free besides the copy and fails in the session manager with 103 MB) */
+#define RAMDISK_SYSTEM_RESERVE  (192ULL * 1024 * 1024)
+
 static BOOLEAN   RamDiskDeviceRegistered = FALSE;
 static PVOID     RamDiskBase;
 static ULONGLONG RamDiskFileSize;    // FIXME: RAM disks currently limited to 4GB.
@@ -166,6 +170,25 @@ RamDiskLoadVirtualFile(
         return ENOMEM;
     }
     RamDiskFileSize = Information.EndingAddress.QuadPart;
+
+    /*
+     * The system started from the RAM disk needs memory of its own besides the copy. Below that it fails late,
+     * in the kernel (no commit left for the session manager); refuse here instead, with a message.
+     */
+    if (FreePagesInLookupTable < (RamDiskFileSize + RAMDISK_SYSTEM_RESERVE) / MM_PAGE_SIZE)
+    {
+        ArcClose(RamFileId);
+        /* Leave the loading screen, so that nothing drawn with it (the UEFI firmware logo) covers the message */
+        UiProgressBar.Show = FALSE;
+        UiMessageBox("This entry copies the boot medium (%lu MB) into memory.\n"
+                     "It needs about %lu MB of free memory, this computer has %lu MB.\n\n"
+                     "Please use another entry or a computer with more memory.",
+                     (ULONG)(RamDiskFileSize >> 20),
+                     (ULONG)((RamDiskFileSize + RAMDISK_SYSTEM_RESERVE) >> 20),
+                     (ULONG)(((ULONGLONG)FreePagesInLookupTable * MM_PAGE_SIZE) >> 20));
+        RamDiskFileSize = 0;
+        return ENOMEM;
+    }
 
     /* Allocate memory for it */
     ChunkSize = 8 * 1024 * 1024;

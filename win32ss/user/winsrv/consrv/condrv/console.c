@@ -104,6 +104,7 @@ ConDrvInitConsole(
 
     Console->ConsoleSize = ConsoleInfo->ConsoleSize;
     Console->FixedSize   = FALSE; // Value by default; is reseted by the terminals if needed.
+    Console->Hosted      = FALSE;
 
     /* Initialize the input buffer */
     Status = ConDrvInitInputBuffer(Console, 0 /* ConsoleInfo->InputBufferSize */);

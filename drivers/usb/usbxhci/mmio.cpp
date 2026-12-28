@@ -732,7 +732,11 @@ XhciRegisters::BiosHandoff()
                     return STATUS_UNSUCCESSFUL;
                 }
 
-                DPRINT1("BIOS kept ownership of the controller, continuing\n");
+                /* The firmware did not answer: take the controller as if it had released it */
+                WriteByte(m_LegacySupport + XHCI_LEGSUP_BIOS_OWNED_BYTE,
+                          ReadByte(m_LegacySupport + XHCI_LEGSUP_BIOS_OWNED_BYTE) & ~XHCI_LEGSUP_OWNED);
+                DPRINT1("BIOS kept ownership of the controller for %lu ms, taken over (USBLEGSUP 0x%08lx)\n",
+                        (ULONG)(XHCI_HANDOFF_WAITS * XHCI_HANDOFF_WAIT_MS), ReadExtended32(m_LegacySupport));
                 break;
             }
 
@@ -760,12 +764,17 @@ XhciRegisters::BiosHandoff()
         }
     }
 
-    /* Keeps the BIOS SMI handler quiet, notably on S3 resume */
+    /* All firmware SMIs off and pending SMI events cleared, so the firmware no longer acts on the controller */
     if (m_LegacySupport != 0)
     {
         ULONG Offset = m_LegacySupport + XHCI_LEGSUP_CTLSTS;
+        ULONG Before = ReadExtended32(Offset);
 
-        WriteExtended32(Offset, ReadExtended32(Offset) & XHCI_LEGCTLSTS_KEEP_MASK);
+        WriteExtended32(Offset, (Before & ~XHCI_LEGCTLSTS_SMI_ENABLES) | XHCI_LEGCTLSTS_SMI_EVENTS);
+        if (Before & (XHCI_LEGCTLSTS_SMI_ENABLES | XHCI_LEGCTLSTS_SMI_EVENTS))
+        {
+            DPRINT1("Firmware SMIs cleared, USBLEGCTLSTS 0x%08lx -> 0x%08lx\n", Before, ReadExtended32(Offset));
+        }
     }
 
     return STATUS_SUCCESS;
