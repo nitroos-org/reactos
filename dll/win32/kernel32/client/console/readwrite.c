@@ -1866,12 +1866,18 @@ WriteConsoleW(IN HANDLE hConsoleOutput,
               OUT LPDWORD lpNumberOfCharsWritten,
               LPVOID lpReserved)
 {
-    return IntWriteConsole(hConsoleOutput,
-                           (PVOID)lpBuffer,
-                           nNumberOfCharsToWrite,
-                           lpNumberOfCharsWritten,
-                           lpReserved,
-                           TRUE);
+    BOOL Success = IntWriteConsole(hConsoleOutput,
+                                   (PVOID)lpBuffer,
+                                   nNumberOfCharsToWrite,
+                                   lpNumberOfCharsWritten,
+                                   lpReserved,
+                                   TRUE);
+
+    /* A pipe is a valid handle, only not one that this call can write to */
+    if (!Success && GetLastError() == ERROR_INVALID_HANDLE)
+        SetLastError(GetFileType(hConsoleOutput) == FILE_TYPE_PIPE ? ERROR_INVALID_FUNCTION : ERROR_INVALID_HANDLE);
+
+    return Success;
 }
 
 

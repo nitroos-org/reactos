@@ -45,6 +45,8 @@ typedef struct
     BOOL ProbeStandardHandles;
     HANDLE Std[3];
     ULONG StdType[3], StdMode[3], StdUse[3], StdUseError[3];
+    /* WriteConsoleW alone, for the output and the error handle */
+    ULONG StdWrite[3], StdWriteError[3], StdWritten[3];
     ULONG ConsoleCodePage;
     HWND ConsoleWindow;
     /* Filled when ProbeStandardHandles is set: the values up to 0x2000 that answer GetConsoleMode */
@@ -100,6 +102,14 @@ static VOID Child(PCSTR Name)
                 Data->StdUse[i] = GetConsoleScreenBufferInfo(h, &Info) &&
                                   WriteConsoleW(h, L" ", 1, &Written, NULL) && Written == 1;
             Data->StdUseError[i] = GetLastError();
+            if (i != 0)
+            {
+                Written = 0;
+                SetLastError(0xdeadbeef);
+                Data->StdWrite[i] = WriteConsoleW(h, L" ", 1, &Written, NULL);
+                Data->StdWriteError[i] = GetLastError();
+                Data->StdWritten[i] = Written;
+            }
         }
         Data->ConsoleWindow = GetConsoleWindow();
         Data->ConsoleCodePage = GetConsoleCP();
@@ -451,8 +461,9 @@ Cleanup:
  * A console handle named as a standard handle with STARTF_USESTDHANDLES (Windows 10 22H2 measured, 64-bit and 32-bit
  * children, legacy console host): when it is not in the handle list the child gets the value unchanged and it is dead,
  * for the input, the output and the error handle alike: GetFileType gives 0, GetConsoleMode, the console input and screen
- * buffer calls and WriteConsoleW fail with error 6. Pipe handles in the list work as pipes. The child still has the
- * console of its parent. When the console handles are in the list too they are usable.
+ * buffer calls and WriteConsoleW fail with error 6. Pipe handles in the list work as pipes: the screen buffer call fails
+ * with error 6 for them, WriteConsoleW with error 1. The child still has the console of its parent. When the console
+ * handles are in the list too they are usable.
  */
 static VOID CheckStandardHandle(const CHILD_REPORT *Data, ULONG i, HANDLE Given, BOOL Pipe, BOOL Dead, PCSTR What)
 {
@@ -460,9 +471,24 @@ static VOID CheckStandardHandle(const CHILD_REPORT *Data, ULONG i, HANDLE Given,
 
     ok(Data->Std[i] == Given, "%s: standard %s handle is %p, expected %p\n", What, Names[i], Data->Std[i], Given);
     if (Pipe)
+    {
+        if (i != 0)
+        {
+            ok(!Data->StdUse[i] && Data->StdUseError[i] == ERROR_INVALID_HANDLE,
+               "%s: standard %s handle is a pipe: screen buffer call %lu, error %lu\n", What, Names[i],
+               Data->StdUse[i], Data->StdUseError[i]);
+            ok(!Data->StdWrite[i] && !Data->StdWritten[i] && Data->StdWriteError[i] == ERROR_INVALID_FUNCTION,
+               "%s: standard %s handle is a pipe: WriteConsoleW %lu, %lu written, error %lu\n", What, Names[i],
+               Data->StdWrite[i], Data->StdWritten[i], Data->StdWriteError[i]);
+        }
         return;
+    }
     if (Dead)
     {
+        if (i != 0)
+            ok(!Data->StdWrite[i] && Data->StdWriteError[i] == ERROR_INVALID_HANDLE,
+               "%s: standard %s handle: WriteConsoleW %lu, error %lu\n", What, Names[i],
+               Data->StdWrite[i], Data->StdWriteError[i]);
         ok(Data->StdType[i] == FILE_TYPE_UNKNOWN, "%s: standard %s handle: file type %lu\n", What, Names[i], Data->StdType[i]);
         ok(!Data->StdMode[i], "%s: standard %s handle: GetConsoleMode succeeded\n", What, Names[i]);
         ok(!Data->StdUse[i] && Data->StdUseError[i] == ERROR_INVALID_HANDLE,
