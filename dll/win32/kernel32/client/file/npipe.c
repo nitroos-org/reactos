@@ -722,6 +722,8 @@ ConnectNamedPipe(IN HANDLE hNamedPipe,
 {
     NTSTATUS Status;
 
+    hNamedPipe = NonConsoleHandle(hNamedPipe);
+
     if (lpOverlapped != NULL)
     {
         PVOID ApcContext;
@@ -797,6 +799,8 @@ SetNamedPipeHandleState(HANDLE hNamedPipe,
 {
     IO_STATUS_BLOCK Iosb;
     NTSTATUS Status;
+
+    hNamedPipe = NonConsoleHandle(hNamedPipe);
 
     /* Check if the Mode is being changed */
     if (lpMode)
@@ -982,6 +986,8 @@ DisconnectNamedPipe(HANDLE hNamedPipe)
     IO_STATUS_BLOCK Iosb;
     NTSTATUS Status;
 
+    hNamedPipe = NonConsoleHandle(hNamedPipe);
+
     /* Send the FSCTL to the driver */
     Status = NtFsControlFile(hNamedPipe,
                              NULL,
@@ -1028,6 +1034,8 @@ GetNamedPipeHandleStateW(HANDLE hNamedPipe,
 {
     IO_STATUS_BLOCK StatusBlock;
     NTSTATUS Status;
+
+    hNamedPipe = NonConsoleHandle(hNamedPipe);
 
     if (lpState != NULL)
     {
@@ -1190,7 +1198,7 @@ GetNamedPipeInfo(HANDLE hNamedPipe,
     IO_STATUS_BLOCK StatusBlock;
     NTSTATUS Status;
 
-    Status = NtQueryInformationFile(hNamedPipe,
+    Status = NtQueryInformationFile(NonConsoleHandle(hNamedPipe),
                                     &StatusBlock,
                                     &PipeLocalInformation,
                                     sizeof(PipeLocalInformation),
@@ -1242,6 +1250,8 @@ PeekNamedPipe(HANDLE hNamedPipe,
     ULONG BufferSize;
     ULONG BytesRead;
     NTSTATUS Status;
+
+    hNamedPipe = NonConsoleHandle(hNamedPipe);
 
     /* Calculate the buffer space that we'll need and allocate it */
     BufferSize = FIELD_OFFSET(FILE_PIPE_PEEK_BUFFER, Data[nBufferSize]);
@@ -1340,6 +1350,8 @@ TransactNamedPipe(IN HANDLE hNamedPipe,
                   IN LPOVERLAPPED lpOverlapped  OPTIONAL)
 {
     NTSTATUS Status;
+
+    hNamedPipe = NonConsoleHandle(hNamedPipe);
 
     if (lpBytesRead != NULL)
     {

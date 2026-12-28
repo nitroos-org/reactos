@@ -32,6 +32,8 @@ BOOL WINAPI GetVolumeInformationByHandleW( HANDLE handle, WCHAR *label, DWORD la
     IO_STATUS_BLOCK io;
     NTSTATUS status;
 
+    handle = NonConsoleHandle(handle);
+
     if (label || serial)
     {
         char buffer[sizeof(FILE_FS_VOLUME_INFORMATION) + MAX_PATH * sizeof(WCHAR)];

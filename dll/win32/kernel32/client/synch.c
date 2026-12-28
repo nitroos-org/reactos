@@ -21,6 +21,22 @@
 /* FUNCTIONS *****************************************************************/
 
 /*
+ * The handle that a wait on Handle waits for: a standard handle is replaced by
+ * its value, a live console handle by the event for console input.
+ */
+static
+HANDLE
+BasepGetWaitHandle(IN HANDLE Handle)
+{
+    Handle = TranslateStdHandle(Handle);
+
+    if (IsConsoleHandle(Handle) && VerifyConsoleIoHandle(Handle))
+        return GetConsoleInputWaitHandle();
+
+    return NonConsoleHandle(Handle);
+}
+
+/*
  * @implemented
  */
 LONG
@@ -110,15 +126,8 @@ WaitForSingleObjectEx(IN HANDLE hHandle,
         RtlActivateActivationContextUnsafeFast(&ActCtx, NULL);
     }
 
-    /* Get real handle */
-    hHandle = TranslateStdHandle(hHandle);
-
-    /* Check for console handle */
-    if ((IsConsoleHandle(hHandle)) && (VerifyConsoleIoHandle(hHandle)))
-    {
-        /* Get the real wait handle */
-        hHandle = GetConsoleInputWaitHandle();
-    }
+    /* Get the handle to wait on */
+    hHandle = BasepGetWaitHandle(hHandle);
 
     /* Convert the timeout */
     TimePtr = BaseFormatTimeOut(&Time, dwMilliseconds);
@@ -215,16 +224,8 @@ WaitForMultipleObjectsEx(IN DWORD nCount,
     RtlCopyMemory(HandleBuffer, (LPVOID)lpHandles, nCount * sizeof(HANDLE));
     for (i = 0; i < nCount; i++)
     {
-        /* Check what kind of handle this is */
-        HandleBuffer[i] = TranslateStdHandle(HandleBuffer[i]);
-
-        /* Check for console handle */
-        if ((IsConsoleHandle(HandleBuffer[i])) &&
-            (VerifyConsoleIoHandle(HandleBuffer[i])))
-        {
-            /* Get the real wait handle */
-            HandleBuffer[i] = GetConsoleInputWaitHandle();
-        }
+        /* Get the handle to wait on */
+        HandleBuffer[i] = BasepGetWaitHandle(HandleBuffer[i]);
     }
 
     /* Convert the timeout */
@@ -286,16 +287,8 @@ SignalObjectAndWait(IN HANDLE hObjectToSignal,
         RtlActivateActivationContextUnsafeFast(&ActCtx, NULL);
     }
 
-    /* Get real handle */
-    hObjectToWaitOn = TranslateStdHandle(hObjectToWaitOn);
-
-    /* Check for console handle */
-    if ((IsConsoleHandle(hObjectToWaitOn)) &&
-        (VerifyConsoleIoHandle(hObjectToWaitOn)))
-    {
-        /* Get the real wait handle */
-        hObjectToWaitOn = GetConsoleInputWaitHandle();
-    }
+    /* Get the handle to wait on */
+    hObjectToWaitOn = BasepGetWaitHandle(hObjectToWaitOn);
 
     /* Convert the timeout */
     TimePtr = BaseFormatTimeOut(&Time, dwMilliseconds);
@@ -1049,15 +1042,8 @@ RegisterWaitForSingleObject(OUT PHANDLE phNewWaitObject,
 {
     NTSTATUS Status;
 
-    /* Get real handle */
-    hObject = TranslateStdHandle(hObject);
-
-    /* Check for console handle */
-    if ((IsConsoleHandle(hObject)) && (VerifyConsoleIoHandle(hObject)))
-    {
-        /* Get the real wait handle */
-        hObject = GetConsoleInputWaitHandle();
-    }
+    /* Get the handle to wait on */
+    hObject = BasepGetWaitHandle(hObject);
 
     /* Register the wait now */
     Status = RtlRegisterWait(phNewWaitObject,
@@ -1091,15 +1077,8 @@ RegisterWaitForSingleObjectEx(IN HANDLE hObject,
     NTSTATUS Status;
     HANDLE hNewWaitObject;
 
-    /* Get real handle */
-    hObject = TranslateStdHandle(hObject);
-
-    /* Check for console handle */
-    if ((IsConsoleHandle(hObject)) && (VerifyConsoleIoHandle(hObject)))
-    {
-        /* Get the real wait handle */
-        hObject = GetConsoleInputWaitHandle();
-    }
+    /* Get the handle to wait on */
+    hObject = BasepGetWaitHandle(hObject);
 
     /* Register the wait */
     Status = RtlRegisterWait(&hNewWaitObject,

@@ -3,8 +3,8 @@
  * LICENSE:     LGPL-2.1-or-later
  * PURPOSE:     Standard handles of a child process: when CreateProcess passes them and when it
  *              leaves them NULL (GUI child of a console parent, USESTDHANDLES without handle
- *              inheritance, DETACHED_PROCESS), explicit handle lists, and the call sequence of
- *              Rust's std::process::Command
+ *              inheritance, DETACHED_PROCESS), explicit handle lists, the call sequence of
+ *              Rust's std::process::Command, and what a child has once it gets a console
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expected values are what Windows 10 22H2 does. The parent gives itself real console
@@ -18,7 +18,7 @@
 #define EXTENDED_STARTUPINFO_PRESENT 0x00080000
 #endif
 
-#define MAX_SLOTS 64
+#define MAX_SLOTS 128
 #define MODE_REPORT 0
 #define MODE_RUST   1
 
@@ -35,6 +35,9 @@ typedef struct
     ULONG RustDupError[3];
     ULONG RustCreateOk, RustCreateError, RustLeafDone;
     ULONG LeafSlot;
+    /* MODE "alloc" and "attach": the child gets a console before it records its handles */
+    ULONG ConsoleOk, ConsoleError;
+    ULONG IsConsole[3];
 } SLOT;
 
 typedef struct
@@ -65,12 +68,14 @@ static const DWORD StdId[3] = {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HA
 static VOID RecordStd(SLOT *S)
 {
     ULONG i;
+    DWORD Mode;
 
     for (i = 0; i < 3; ++i)
     {
         HANDLE h = GetStdHandle(StdId[i]), Copy = NULL;
 
         S->Value[i] = h;
+        S->IsConsole[i] = GetConsoleMode(h, &Mode);
         S->Type[i] = (h && h != INVALID_HANDLE_VALUE) ? GetFileType(h) : FILE_TYPE_UNKNOWN;
         S->DupError[i] = 0;
         if (h && h != INVALID_HANDLE_VALUE)
@@ -147,6 +152,11 @@ static VOID Child(PCSTR Name, ULONG SlotIndex, PCSTR Mode)
     if (!Data || SlotIndex >= MAX_SLOTS) ExitProcess(91);
     Report = Data;
     S = &Data->Slot[SlotIndex];
+    S->ConsoleOk = TRUE;
+    SetLastError(0);
+    if (!strcmp(Mode, "alloc")) S->ConsoleOk = AllocConsole();
+    if (!strcmp(Mode, "attach")) S->ConsoleOk = AttachConsole(ATTACH_PARENT_PROCESS);
+    S->ConsoleError = S->ConsoleOk ? 0 : GetLastError();
     RecordStd(S);
     /* A handle table that is empty or holds other objects can still have an open handle with the
      * same numeric value, so the handle must also be the parent's event: signal it, the parent
@@ -560,6 +570,87 @@ static VOID TestHandleList(HANDLE ConOut)
     }
 }
 
+/*
+ * A child that gets a console of its own, or that of its parent: the standard handles it has not got become those of
+ * the console, the others stay as they are.
+ */
+static VOID TestNewConsole(VOID)
+{
+    static const struct
+    {
+        BOOL Gui;
+        PCSTR Mode;
+        DWORD Flags;
+        PCSTR Given;    /* N: none, C: console, P: pipe; empty: no STARTF_USESTDHANDLES */
+        PCSTR Expect;   /* C: console, P: pipe, -: not checked */
+    } Cases[] =
+    {
+        { TRUE,  "alloc",  0, "",    "CCC" },
+        { TRUE,  "alloc",  0, "NNN", "CCC" },
+        { TRUE,  "alloc",  0, "CCC", "CCC" },
+        { TRUE,  "alloc",  0, "CPN", "CPC" },
+        { TRUE,  "alloc",  0, "PPP", "PPP" },
+        { TRUE,  "attach", 0, "",    "CCC" },
+        { TRUE,  "attach", 0, "NNN", "CCC" },
+        { TRUE,  "attach", 0, "CCC", "CCC" },
+        { TRUE,  "attach", 0, "CPN", "CPC" },
+        { TRUE,  "attach", 0, "PPP", "PPP" },
+        { FALSE, "alloc",  DETACHED_PROCESS, "NNN", "CCC" },
+        { FALSE, "attach", DETACHED_PROCESS, "NNN", "CCC" },
+        { FALSE, "report", CREATE_NEW_CONSOLE, "NNN", "CCC" },
+        { FALSE, "report", CREATE_NEW_CONSOLE, "CPN", "-PC" },
+    };
+    HANDLE PipeRead, PipeWrite, Console[3];
+    ULONG Case, i;
+
+    Console[0] = ConIn;
+    Console[1] = ConOut;
+    Console[2] = ConErr;
+    if (!CreatePipe(&PipeRead, &PipeWrite, &Inheritable, 0))
+    {
+        skip("CreatePipe failed with %lu\n", GetLastError());
+        return;
+    }
+    for (Case = 0; Case < _countof(Cases); ++Case)
+    {
+        char Name[96];
+        HANDLE Given[3] = {NULL, NULL, NULL};
+        DWORD Error;
+        SPAWN P;
+        SLOT *S;
+
+        StringCchPrintfA(Name, sizeof(Name), "%s child, %s, flags 0x%lx, given '%s'", Cases[Case].Gui ? "GUI" : "console",
+                         Cases[Case].Mode, Cases[Case].Flags, Cases[Case].Given);
+        for (i = 0; Cases[Case].Given[i]; ++i)
+        {
+            if (Cases[Case].Given[i] == 'C') Given[i] = Console[i];
+            if (Cases[Case].Given[i] == 'P') Given[i] = i ? PipeWrite : PipeRead;
+        }
+        ZeroMemory(&P, sizeof(P));
+        P.Gui = Cases[Case].Gui;
+        P.Mode = Cases[Case].Mode;
+        P.Flags = Cases[Case].Flags;
+        P.StartFlags = STARTF_USESHOWWINDOW;    /* SW_HIDE */
+        P.UseStd = P.Inherit = Cases[Case].Given[0] != 0;
+        P.In = Given[0];
+        P.Out = Given[1];
+        P.Err = Given[2];
+        S = Spawn(&P, &Error);
+        ok(S != NULL, "%s: CreateProcess failed with %lu\n", Name, Error);
+        if (!S) continue;
+        ok(S->ConsoleOk, "%s: no console, error %lu\n", Name, S->ConsoleError);
+        for (i = 0; i < 3; ++i)
+        {
+            if (Cases[Case].Expect[i] == '-') continue;
+            ExpectValid(S, i, Name);
+            ok(!!S->IsConsole[i] == (Cases[Case].Expect[i] == 'C'), "%s: std handle %lu %s a console handle\n", Name, i,
+               S->IsConsole[i] ? "is" : "is not");
+        }
+    }
+    CloseHandle(PipeRead);
+    CloseHandle(PipeWrite);
+}
+
 START_TEST(CreateProcessStdHandles)
 {
     HMODULE Kernel32 = GetModuleHandleW(L"kernel32.dll");
@@ -622,6 +713,7 @@ START_TEST(CreateProcessStdHandles)
     TestStdinRedirected(Nul);
     TestRustSequence(Nul);
     TestHandleList(ConOut);
+    TestNewConsole();
 
     SetStdHandle(STD_INPUT_HANDLE, OldIn);
     SetStdHandle(STD_OUTPUT_HANDLE, OldOut);

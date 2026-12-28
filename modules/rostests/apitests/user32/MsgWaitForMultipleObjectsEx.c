@@ -6,6 +6,8 @@
  */
 
 #include "precomp.h"
+
+#include <winreg.h>
 #include <wincon.h>
 
 #ifndef QS_RAWINPUT
@@ -131,6 +133,146 @@ static DWORD WaitTwice(DWORD ms, DWORD flags)
     return result;
 }
 
+/* Input that was seen or taken is not new: the first wait after it blocks, so a later send is waited for */
+static DWORD WINAPI SendAfterDelay(LPVOID arg)
+{
+    Sleep(100);
+    SendMessageW((HWND)arg, WM_TEST, 0, 0);
+    return 0;
+}
+
+static DWORD WINAPI PostAfterDelay(LPVOID arg)
+{
+    Sleep(100);
+    PostMessageW((HWND)arg, WM_TEST, 0, 0);
+    return 0;
+}
+
+/* The system call behind the wait takes any 64-bit timeout: the longest relative one is still waiting after input
+ * outside the wake mask. ReactOS only, the routine code means something else elsewhere. */
+static DWORD WINAPI PostThenSend(LPVOID arg)
+{
+    Sleep(100);
+    PostMessageW((HWND)arg, WM_TEST, 0, 0);
+    Sleep(400);
+    SendMessageW((HWND)arg, WM_TEST, 0, 0);
+    return 0;
+}
+
+static void Test_HugeRelativeTimeout(void)
+{
+    typedef LONG_PTR (WINAPI *CALLONEPARAM)(DWORD_PTR, DWORD);
+    struct
+    {
+        ULONG nCount, dwWakeMask, dwFlags, bTimeout;
+        LARGE_INTEGER Timeout;
+        ULONG64 Handles[64];
+    } DECLSPEC_ALIGN(8) Info;
+    CALLONEPARAM pNtUserCallOneParam;
+    HANDLE thread;
+    DWORD start, elapsed;
+    LONG_PTR status;
+    HKEY key;
+    HWND hwnd;
+    MSG msg;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ReactOS\\ReactOS", 0, KEY_READ, &key) != ERROR_SUCCESS)
+        return;
+    RegCloseKey(key);
+
+    pNtUserCallOneParam = (CALLONEPARAM)GetProcAddress(LoadLibraryW(L"win32u.dll"), "NtUserCallOneParam");
+    if (!pNtUserCallOneParam)
+    {
+        skip("no NtUserCallOneParam\n");
+        return;
+    }
+
+    hwnd = CreateTestWindow();
+    DrainQueue();
+    memset(&Info, 0, sizeof(Info));
+    Info.dwWakeMask = QS_SENDMESSAGE;
+    Info.bTimeout = TRUE;
+    Info.Timeout.QuadPart = -0x7fffffffffffffffLL - 1;
+
+    thread = CreateThread(NULL, 0, PostThenSend, hwnd, 0, NULL);
+    ok(thread != NULL, "CreateThread failed %lu\n", GetLastError());
+    start = GetTickCount();
+    status = pNtUserCallOneParam((DWORD_PTR)&Info, 0xfffe0100 /* ONEPARAM_ROUTINE_ROS_MSGWAIT */);
+    elapsed = GetTickCount() - start;
+    ok(status == WAIT_OBJECT_0, "the wait returned 0x%Ix\n", status);
+    ok(elapsed >= 300, "it returned after %lu ms\n", elapsed);
+
+    PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE);
+    ok(WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0, "the sender did not finish\n");
+    CloseHandle(thread);
+    DrainQueue();
+    DestroyWindow(hwnd);
+}
+
+static void Test_SeenInputIsNotNew(void)
+{
+    HANDLE never, thread;
+    DWORD result, start, status;
+    HWND hwnd;
+    MSG msg;
+
+    hwnd = CreateTestWindow();
+    never = CreateEventW(NULL, TRUE, FALSE, NULL);
+    DrainQueue();
+
+    ok(PostMessageW(hwnd, WM_TEST, 0, 0), "PostMessage failed %lu\n", GetLastError());
+    GetQueueStatus(QS_ALLINPUT | QS_ALLPOSTMESSAGE);
+    result = MsgWaitForMultipleObjectsEx(0, NULL, 100, WAIT_MASK, 0);
+    ok(result == WAIT_TIMEOUT, "wait for a message GetQueueStatus has seen returned 0x%lx\n", result);
+    result = MsgWaitForMultipleObjectsEx(0, NULL, 100, WAIT_MASK, MWMO_INPUTAVAILABLE);
+    ok(result == WAIT_OBJECT_0, "wait with MWMO_INPUTAVAILABLE returned 0x%lx\n", result);
+    DrainQueue();
+
+    ok(PostMessageW(hwnd, WM_TEST, 0, 0), "PostMessage failed %lu\n", GetLastError());
+    ok(PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE), "no message\n");
+    result = MsgWaitForMultipleObjectsEx(0, NULL, 100, WAIT_MASK, 0);
+    ok(result == WAIT_TIMEOUT, "wait for a message that was taken returned 0x%lx\n", result);
+
+    ok(PostMessageW(hwnd, WM_TEST, 0, 0), "PostMessage failed %lu\n", GetLastError());
+    ok(PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE), "no message\n");
+    result = MsgWaitForMultipleObjectsEx(1, &never, 100, WAIT_MASK, 0);
+    ok(result == WAIT_TIMEOUT, "wait with a handle returned 0x%lx\n", result);
+
+    ok(PostMessageW(hwnd, WM_TEST, 0, 0), "PostMessage failed %lu\n", GetLastError());
+    ok(PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE), "no message\n");
+    thread = CreateThread(NULL, 0, SendAfterDelay, hwnd, 0, NULL);
+    ok(thread != NULL, "CreateThread failed %lu\n", GetLastError());
+    start = GetTickCount();
+    result = MsgWaitForMultipleObjectsEx(0, NULL, 5000, WAIT_MASK, 0);
+    ok(result == WAIT_OBJECT_0, "wait for a sent message returned 0x%lx\n", result);
+    ok(GetTickCount() - start >= 50, "it returned after %lu ms, before the send\n", GetTickCount() - start);
+    status = GetQueueStatus(QS_SENDMESSAGE);
+    ok((HIWORD(status) & QS_SENDMESSAGE) != 0, "no sent message is waiting, status 0x%lx\n", status);
+    PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE);
+    ok(WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0, "the sender did not finish\n");
+    CloseHandle(thread);
+
+    /* New input that the wake mask does not ask for does not end a wait */
+    DrainQueue();
+    ok(PostMessageW(hwnd, WM_TEST, 0, 0), "PostMessage failed %lu\n", GetLastError());
+    result = MsgWaitForMultipleObjectsEx(0, NULL, 100, QS_SENDMESSAGE, 0);
+    ok(result == WAIT_TIMEOUT, "wait for sent messages with a posted one queued returned 0x%lx\n", result);
+
+    DrainQueue();
+    thread = CreateThread(NULL, 0, PostAfterDelay, hwnd, 0, NULL);
+    ok(thread != NULL, "CreateThread failed %lu\n", GetLastError());
+    start = GetTickCount();
+    result = MsgWaitForMultipleObjectsEx(0, NULL, 500, QS_SENDMESSAGE, 0);
+    ok(result == WAIT_TIMEOUT, "wait for sent messages ended for a posted one, 0x%lx\n", result);
+    ok(GetTickCount() - start >= 400, "it returned after %lu ms\n", GetTickCount() - start);
+    ok(WaitForSingleObject(thread, 5000) == WAIT_OBJECT_0, "the poster did not finish\n");
+    CloseHandle(thread);
+    DrainQueue();
+
+    CloseHandle(never);
+    DestroyWindow(hwnd);
+}
+
 /* After posted messages are removed, the queue must look empty and a wait must block */
 static void Test_DrainedPostedQueue(void)
 {
@@ -237,6 +379,47 @@ static void Test_PostFromOtherThread(void)
     trace("after a cross-thread post: %lu spurious wake-ups in %d ms\n", spurious, IDLE_MS);
     ok(!found, "loop found a message on an empty queue\n");
     ok(spurious < MAX_SPURIOUS, "%lu wake-ups with nothing to read in %d ms\n", spurious, IDLE_MS);
+}
+
+/* A posted message ends a wait for QS_ALLPOSTMESSAGE alone, whether it is there before the wait or comes in it */
+static void Test_AllPostMessage(void)
+{
+    HANDLE hThread;
+    DWORD result, start, status;
+    HANDLE signalled;
+
+    EnsureQueue();
+    DrainQueue();
+
+    /* A signalled handle comes before a posted message that is waiting */
+    signalled = CreateEventW(NULL, TRUE, TRUE, NULL);
+    ok(signalled != NULL, "CreateEventW failed\n");
+    PostThreadMessageW(GetCurrentThreadId(), WM_TEST, 0, 0);
+    result = MsgWaitForMultipleObjectsEx(1, &signalled, 200, QS_ALLPOSTMESSAGE, 0);
+    ok(result == WAIT_OBJECT_0, "wait with a signalled handle returned 0x%lx\n", result);
+    CloseHandle(signalled);
+    DrainQueue();
+
+    PostThreadMessageW(GetCurrentThreadId(), WM_TEST, 0, 0);
+    result = MsgWaitForMultipleObjectsEx(0, NULL, 200, QS_ALLPOSTMESSAGE, 0);
+    ok(result == WAIT_OBJECT_0, "wait after a post returned 0x%lx\n", result);
+    status = GetQueueStatus(QS_ALLPOSTMESSAGE);
+    ok(HIWORD(status) == QS_ALLPOSTMESSAGE, "status 0x%lx\n", status);
+    DrainQueue();
+
+    g_PostTarget = GetCurrentThreadId();
+    hThread = CreateThread(NULL, 0, PostLater, NULL, 0, NULL);
+    ok(hThread != NULL, "CreateThread failed\n");
+    start = GetTickCount();
+    result = MsgWaitForMultipleObjectsEx(0, NULL, 5000, QS_ALLPOSTMESSAGE, 0);
+    ok(result == WAIT_OBJECT_0, "wait for a later post returned 0x%lx\n", result);
+    ok(GetTickCount() - start < 3000, "it returned after %lu ms\n", GetTickCount() - start);
+    DrainQueue();
+    if (hThread)
+    {
+        WaitForSingleObject(hThread, 5000);
+        CloseHandle(hThread);
+    }
 }
 
 /* Sent messages from another thread: delivered, QS_SENDMESSAGE cleared, no busy loop afterwards */
@@ -944,9 +1127,12 @@ START_TEST(MsgWaitForMultipleObjectsEx)
     wc.lpszClassName = g_ClassName;
     ok(RegisterClassW(&wc) != 0, "RegisterClass failed %lu\n", GetLastError());
 
+    RunInThread(Test_SeenInputIsNotNew);
+    RunInThread(Test_HugeRelativeTimeout);
     RunInThread(Test_DrainedPostedQueue);
     RunInThread(Test_ChangeAndWakeBits);
     RunInThread(Test_PostFromOtherThread);
+    RunInThread(Test_AllPostMessage);
     RunInThread(Test_SentFromOtherThread);
     RunInThread(Test_TimerMessage);
     RunInThread(Test_WindowTimerMessage);

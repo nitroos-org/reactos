@@ -971,12 +971,13 @@ SpiNotifyNCMetricsChanged(
         if(!pwndCurrent)
             continue;
 
-        /* A change of the border alone does not lay a visible minimized top-level window out; it only gets
-           WM_NCPAINT, as on Windows 10 (measured). 1 is the region of the whole window */
+        /* With no member but the border changed, if any, a visible minimized top-level window is not laid out; it
+           only gets WM_NCPAINT, after the call, as on Windows 10 (measured). It is posted: invalidating the frame
+           would give a WM_PAINT too. 1 is the region of the whole window */
         if (bBorderAlone && pwndCurrent->spwndParent == pwndDesktop &&
             (pwndCurrent->style & (WS_MINIMIZE | WS_VISIBLE)) == (WS_MINIMIZE | WS_VISIBLE))
         {
-            co_IntSendMessageNoWait(UserHMGetHandle(pwndCurrent), WM_NCPAINT, 1, 0);
+            UserPostMessage(UserHMGetHandle(pwndCurrent), WM_NCPAINT, 1, 0);
             continue;
         }
 
@@ -1235,8 +1236,7 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
             metrics->cbSize = sizeof(NONCLIENTMETRICSW);
 
             /* Every member but the border width stays as it is (all that follows it) */
-            bBorderAlone = metrics->iBorderWidth != gspv.ncm.iBorderWidth &&
-                           RtlCompareMemory((PCHAR)metrics + After, (PCHAR)&gspv.ncm + After,
+            bBorderAlone = RtlCompareMemory((PCHAR)metrics + After, (PCHAR)&gspv.ncm + After,
                                             sizeof(NONCLIENTMETRICSW) - After) == sizeof(NONCLIENTMETRICSW) - After;
 
             if (!SpiSet(&gspv.ncm, metrics, sizeof(NONCLIENTMETRICSW), fl))

@@ -469,6 +469,10 @@ DWORD
 WINAPI
 BaseSetLastNTError(IN NTSTATUS Status);
 
+HANDLE
+WINAPI
+NonConsoleHandle(IN HANDLE Handle);
+
 VOID
 NTAPI
 BasepLocateExeLdrEntry(IN PLDR_DATA_TABLE_ENTRY Entry,

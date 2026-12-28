@@ -28,7 +28,7 @@ QueryPipeAttribute(HANDLE Pipe, PCSTR Name, ULONG NameSize, PVOID Output, ULONG 
     Status = NtCreateEvent(&Event, EVENT_ALL_ACCESS, NULL, NotificationEvent, FALSE);
     if (NT_SUCCESS(Status))
     {
-        Status = NtFsControlFile(Pipe, Event, NULL, NULL, &IoStatusBlock,
+        Status = NtFsControlFile(NonConsoleHandle(Pipe), Event, NULL, NULL, &IoStatusBlock,
                                  FSCTL_PIPE_GET_CONNECTION_ATTRIBUTE, (PVOID)Name, NameSize, Output, OutputSize);
         if (Status == STATUS_PENDING)
         {

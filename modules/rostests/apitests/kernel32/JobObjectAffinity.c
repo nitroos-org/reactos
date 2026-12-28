@@ -9,6 +9,11 @@
  * succeeds and changes nothing, even for a mask inside the limit. In a job without a limit the mask follows the
  * request. SetThreadAffinityMask takes a mask inside the process's mask and fails with ERROR_INVALID_PARAMETER for
  * one that has other processors.
+ *
+ * The limit takes the process whatever mask it had (a disjoint or partly overlapping mask is replaced, not
+ * intersected), and every thread of the process with it, also a thread that was narrower. A limit that is set or
+ * changed on a job that already holds the process (or on a job above it) applies at once, a limit that is cleared
+ * leaves the masks as they are, and a limit of 0 is refused with ERROR_INVALID_PARAMETER.
  */
 
 #include "precomp.h"
@@ -100,6 +105,107 @@ Done:
             CloseHandle(Jobs[i]);
 }
 
+static BOOL SetLimit(HANDLE Job, KAFFINITY Limit, BOOL On)
+{
+    JOBOBJECT_BASIC_LIMIT_INFORMATION Info = { 0 };
+
+    Info.LimitFlags = On ? JOB_OBJECT_LIMIT_AFFINITY : 0;
+    Info.Affinity = Limit;
+    return SetInformationJobObject(Job, JobObjectBasicLimitInformation, &Info, sizeof(Info));
+}
+
+/* The mask of the thread: the old mask that SetThreadAffinityMask returns when the mask of the process is set again */
+static KAFFINITY ThreadMaskOf(HANDLE Thread, KAFFINITY ProcessMask)
+{
+    return SetThreadAffinityMask(Thread, ProcessMask);
+}
+
+static void RunLimitSetLater(KAFFINITY P0, KAFFINITY P1, KAFFINITY System)
+{
+    PROCESS_INFORMATION Info;
+    HANDLE Outer = MakeJob(0), Inner = MakeJob(0), Child;
+    BOOL Ok;
+
+    Child = (Outer && Inner) ? StartChild(&Info) : NULL;
+    if (!Child)
+    {
+        skip("limit set later: the jobs or the process cannot be made: %lu\n", GetLastError());
+        goto Done;
+    }
+    ok(AssignProcessToJobObject(Outer, Child), "assigning to the outer job failed: %lu\n", GetLastError());
+    ok(AssignProcessToJobObject(Inner, Child), "assigning to the inner job failed: %lu\n", GetLastError());
+    ok(MaskOf(Child) == System, "the mask without a limit is %Ix, expected %Ix\n", MaskOf(Child), System);
+
+    /* a limit on the job of the process changes the process and its thread at once */
+    ok(SetLimit(Inner, P0, TRUE), "the limit on the inner job failed: %lu\n", GetLastError());
+    ok(MaskOf(Child) == P0, "the mask after the limit is %Ix, expected %Ix\n", MaskOf(Child), P0);
+    ok(ThreadMaskOf(Info.hThread, P0) == P0, "the thread mask after the limit is not the limit\n");
+
+    /* a wider limit and a narrower limit apply at once */
+    ok(SetLimit(Inner, P0 | P1, TRUE), "the wider limit failed: %lu\n", GetLastError());
+    ok(MaskOf(Child) == (P0 | P1), "the mask after the wider limit is %Ix, expected %Ix\n", MaskOf(Child), P0 | P1);
+    ok(SetLimit(Inner, P0, TRUE), "the narrower limit failed: %lu\n", GetLastError());
+    ok(MaskOf(Child) == P0, "the mask after the narrower limit is %Ix, expected %Ix\n", MaskOf(Child), P0);
+
+    /* a request inside the limit succeeds and keeps the limit; a mask outside the limit for a thread fails */
+    SetLastError(0xdeadbeef);
+    ok(SetProcessAffinityMask(Child, P1), "SetProcessAffinityMask under a limit failed: %lu\n", GetLastError());
+    ok(MaskOf(Child) == P0, "the mask after the request is %Ix, expected %Ix\n", MaskOf(Child), P0);
+    SetLastError(0xdeadbeef);
+    Ok = SetThreadAffinityMask(Info.hThread, P1) != 0;
+    ok(!Ok && GetLastError() == ERROR_INVALID_PARAMETER, "SetThreadAffinityMask outside the limit: %d, error %lu\n", Ok, GetLastError());
+
+    /* a limit on the outer job applies to the process in the inner job */
+    ok(SetLimit(Inner, 0, FALSE), "clearing the inner limit failed: %lu\n", GetLastError());
+    ok(MaskOf(Child) == P0, "the mask after clearing the limit is %Ix, expected %Ix (not restored)\n", MaskOf(Child), P0);
+    ok(SetProcessAffinityMask(Child, System), "SetProcessAffinityMask after clearing failed: %lu\n", GetLastError());
+    ok(MaskOf(Child) == System, "the mask after clearing the limit and setting is %Ix, expected %Ix\n", MaskOf(Child), System);
+    ok(SetLimit(Outer, P1, TRUE), "the limit on the outer job failed: %lu\n", GetLastError());
+    ok(MaskOf(Child) == P1, "the mask after the outer limit is %Ix, expected %Ix\n", MaskOf(Child), P1);
+
+    /* a limit of 0 is refused, on a job with a process too */
+    SetLastError(0xdeadbeef);
+    Ok = SetLimit(Outer, 0, TRUE);
+    ok(!Ok && GetLastError() == ERROR_INVALID_PARAMETER, "a limit of 0: %d, error %lu\n", Ok, GetLastError());
+    ok(MaskOf(Child) == P1, "the mask after the refused limit is %Ix, expected %Ix\n", MaskOf(Child), P1);
+
+    TerminateProcess(Child, 0);
+    WaitForSingleObject(Child, 10000);
+    CloseHandle(Info.hThread);
+    CloseHandle(Child);
+Done:
+    if (Outer) CloseHandle(Outer);
+    if (Inner) CloseHandle(Inner);
+}
+
+/* The mask the process had before it was put in the job is replaced by the limit; a narrower thread follows it */
+static void RunMaskBeforeAssignment(const char *Name, KAFFINITY ProcessMask, KAFFINITY ThreadMask, KAFFINITY Limit,
+                                    KAFFINITY System)
+{
+    PROCESS_INFORMATION Info;
+    HANDLE Job = MakeJob(Limit), Child;
+
+    Child = Job ? StartChild(&Info) : NULL;
+    if (!Child)
+    {
+        skip("%s: the job or the process cannot be made: %lu\n", Name, GetLastError());
+        goto Done;
+    }
+    ok(SetProcessAffinityMask(Child, ProcessMask), "%s: setting the mask %Ix failed: %lu\n", Name, ProcessMask, GetLastError());
+    if (ThreadMask)
+        ok(SetThreadAffinityMask(Info.hThread, ThreadMask) != 0, "%s: setting the thread mask %Ix failed: %lu\n", Name, ThreadMask, GetLastError());
+    ok(AssignProcessToJobObject(Job, Child), "%s: assigning failed: %lu\n", Name, GetLastError());
+    ok(MaskOf(Child) == Limit, "%s: the mask after the assignment is %Ix, expected %Ix\n", Name, MaskOf(Child), Limit);
+    ok(ThreadMaskOf(Info.hThread, Limit) == Limit, "%s: the thread mask after the assignment is not %Ix\n", Name, Limit);
+    TerminateProcess(Child, 0);
+    WaitForSingleObject(Child, 10000);
+    CloseHandle(Info.hThread);
+    CloseHandle(Child);
+Done:
+    if (Job) CloseHandle(Job);
+    (void)System;
+}
+
 START_TEST(JobObjectAffinity)
 {
     DWORD_PTR Process = 0, System = 0, P0, P1;
@@ -111,6 +217,12 @@ START_TEST(JobObjectAffinity)
     if (!P1)
     {
         skip("Two processors are needed\n");
+        return;
+    }
+
+    if (Process != System)
+    {
+        skip("The test process has not all processors (mask %Ix, system %Ix): it is pinned or in a job with a limit\n", Process, System);
         return;
     }
 
@@ -129,4 +241,15 @@ START_TEST(JobObjectAffinity)
     Limits[0] = 0;
     Limits[1] = P0;
     RunShape("outer no limit, inner one processor", Limits, 2, P0, TRUE, P0, P1, System);
+
+    RunLimitSetLater(P0, P1, System);
+    RunMaskBeforeAssignment("mask disjoint from the limit", P1, 0, P0, System);
+    RunMaskBeforeAssignment("thread outside the limit", System, P1, P0, System);
+    if ((System & ~(P0 | P1)) != 0)
+    {
+        KAFFINITY P2 = (System & ~(P0 | P1)) & (~(System & ~(P0 | P1)) + 1);
+
+        RunMaskBeforeAssignment("mask partly inside the limit", P1 | P2, 0, P0 | P1, System);
+        RunMaskBeforeAssignment("thread inside the limit", System, P0, P0 | P1, System);
+    }
 }

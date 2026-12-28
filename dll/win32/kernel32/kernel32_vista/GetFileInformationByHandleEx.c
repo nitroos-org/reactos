@@ -21,6 +21,8 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetFileInformationByHandleEx(HANDLE handle, FILE_I
     NTSTATUS status;
     IO_STATUS_BLOCK io;
 
+    handle = NonConsoleHandle(handle);
+
     switch (class)
     {
     case FileStorageInfo:

@@ -154,6 +154,8 @@ DeviceIoControl(IN HANDLE hDevice,
     // any other IOCTLs.
     //
 
+    hDevice = NonConsoleHandle(hDevice);
+
     /* Check what kind of IOCTL to send */
     FsIoCtl = ((dwIoControlCode >> 16) == FILE_DEVICE_FILE_SYSTEM);
 
@@ -295,7 +297,7 @@ CancelIo(IN HANDLE hFile)
     IO_STATUS_BLOCK IoStatusBlock;
     NTSTATUS Status;
 
-    Status = NtCancelIoFile(hFile, &IoStatusBlock);
+    Status = NtCancelIoFile(NonConsoleHandle(hFile), &IoStatusBlock);
     if (!NT_SUCCESS(Status))
     {
         BaseSetLastNTError(Status);

@@ -30,7 +30,7 @@ GetNumaNodeNumberFromHandle(
     NTSTATUS Status;
 
     /* Only a file object answers a file query; the other kinds fail with a type mismatch, which maps to ERROR_INVALID_HANDLE */
-    Status = NtQueryInformationFile(hFile, &IoStatusBlock, &ModeInformation, sizeof(ModeInformation), FileModeInformation);
+    Status = NtQueryInformationFile(NonConsoleHandle(hFile), &IoStatusBlock, &ModeInformation, sizeof(ModeInformation), FileModeInformation);
     if (!NT_SUCCESS(Status))
     {
         BaseSetLastNTError(Status);
