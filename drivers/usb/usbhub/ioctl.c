@@ -978,6 +978,12 @@ USBH_IoctlGetNodeConnectionDriverKeyName(IN PUSBHUB_FDO_EXTENSION HubExtension,
                   BufferLength - FIELD_OFFSET(USB_NODE_CONNECTION_DRIVERKEY_NAME, DriverKeyName));
     Status = STATUS_INVALID_PARAMETER;
 
+    if (KeyName->ConnectionIndex == 0 ||
+        KeyName->ConnectionIndex > HubExtension->HubDescriptor->bNumberOfPorts)
+    {
+        goto Exit;
+    }
+
     PortData = &HubExtension->PortData[KeyName->ConnectionIndex - 1];
     PortDevice = PortData->DeviceObject;
 
