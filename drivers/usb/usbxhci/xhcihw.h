@@ -433,8 +433,10 @@ C_ASSERT(sizeof(XHCI_ERST_ENTRY) == 16);
 #define XHCI_LEGSUP_OWNED               0x01
 #define XHCI_LEGSUP_CTLSTS              0x04
 
-/** USBLEGCTLSTS write mask: SMI on OS Ownership off, the RW1C bits 31:29 written as 0. */
-#define XHCI_LEGCTLSTS_KEEP_MASK        0x1FFFDFFF
+/** USBLEGCTLSTS SMI enables: USB SMI (0), Host System Error (4), OS Ownership Change (13), PCI Command (14), BAR (15) */
+#define XHCI_LEGCTLSTS_SMI_ENABLES      0x0000E011
+/** USBLEGCTLSTS SMI events, write 1 to clear: OS Ownership Change (29), PCI Command (30), BAR (31) */
+#define XHCI_LEGCTLSTS_SMI_EVENTS       0xE0000000
 
 /* Device contexts (xHCI 6.2.1 to 6.2.5) */
 
