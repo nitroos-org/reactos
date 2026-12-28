@@ -39,6 +39,10 @@ C_ASSERT(sizeof(EHCI_LEGACY_EXTENDED_CAPABILITY) == sizeof(ULONG));
 #define EHCI_EECP_MIN_OFFSET           0x40
 #define EHCI_EECP_MAX_ENTRIES          48
 
+/* PCI configuration space, and the size of the legacy support capability (USBLEGSUP and USBLEGCTLSTS) */
+#define EHCI_CONFIG_SPACE_SIZE         0x100
+#define EHCI_LEGACY_CAPABILITY_SIZE    8
+
 /* Bytes of USBLEGSUP that hold the two semaphores (bit 16 and bit 24) */
 #define EHCI_LEGSUP_BIOS_OWNED_BYTE    2
 #define EHCI_LEGSUP_OS_OWNED_BYTE      3

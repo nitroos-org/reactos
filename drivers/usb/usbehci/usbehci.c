@@ -1125,6 +1125,13 @@ EHCI_TakeControlHC(IN PEHCI_EXTENSION EhciExtension)
     if (OffsetEECP == 0)
         return MP_STATUS_SUCCESS;
 
+    /* USBLEGSUP and USBLEGCTLSTS take 8 bytes: a legacy capability that does not fit in configuration space is not used */
+    if (OffsetEECP > EHCI_CONFIG_SPACE_SIZE - EHCI_LEGACY_CAPABILITY_SIZE)
+    {
+        DPRINT1("EHCI_TakeControlHC: legacy support capability at 0x%02X does not fit, not used\n", OffsetEECP);
+        return MP_STATUS_SUCCESS;
+    }
+
     DPRINT("EHCI_TakeControlHC: OffsetEECP - %X\n", OffsetEECP);
 
     RegPacket.UsbPortReadWriteConfigSpace(EhciExtension,
