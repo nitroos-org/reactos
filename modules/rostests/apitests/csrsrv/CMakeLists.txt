@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     ConsoleWaits.c
+    FailedRegistration.c
     HardErrorBox.c
     Requests.c
     ShortRequest.c
