@@ -30,6 +30,8 @@ MsfsQueryMailslotInformation(PMSFS_FCB Fcb,
     if (*BufferLength < sizeof(FILE_MAILSLOT_QUERY_INFORMATION))
         return STATUS_BUFFER_OVERFLOW;
 
+    RtlZeroMemory(Buffer, sizeof(FILE_MAILSLOT_QUERY_INFORMATION));
+
     Buffer->MaximumMessageSize = Fcb->MaxMessageSize;
     Buffer->ReadTimeout = Fcb->TimeOut;
 
