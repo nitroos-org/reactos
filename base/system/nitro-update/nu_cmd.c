@@ -35,6 +35,7 @@ typedef struct sess
     nu_verified ver;
     int         have_ver;
     nu_plan     plan;
+    nu_txn_outlook ol;                      /* ... and the rest of what an apply does: removals, whether it writes a record */
     int         have_plan;
     char      **mir;
     size_t      nmir;
@@ -68,7 +69,10 @@ static int64_t clock_now(void)
 static void close_session(sess *s)
 {
     if (s->have_plan)
+    {
         nu_plan_free(&s->plan);
+        nu_txn_outlook_free(&s->ol);
+    }
     if (s->have_ver)
         nu_verified_free(&s->ver);
     if (s->net)
@@ -246,16 +250,32 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
 static int make_plan(sess *s, int *exit_code)
 {
     const char *offender = NULL;
-    int rc = nu_txn_plan(&s->env, s->ver.release, &s->plan, &offender);
+    int unfinished = 0;
+    int rc = nu_txn_unfinished(&s->env, &unfinished);
 
+    if (rc)
+    {
+        *exit_code = failed(s->cfg, "the journal of the last update cannot be read", rc, "");
+        return rc;
+    }
+    if (unfinished)
+    {
+        /* the disk is part way between two releases: a plan made now would describe that, not what an apply (which finishes or undoes the old update first) does */
+        say(s->cfg, "refused: an earlier update was not finished; run: nitro-update recover (an apply does it first)");
+        *exit_code = NU_CMD_FAILED;
+        return NU_E_PENDING;
+    }
+    rc = nu_txn_plan(&s->env, s->ver.release, &s->plan, &offender, &s->ol);
     if (rc)
     {
         *exit_code = failed(s->cfg, "the update cannot be planned", rc, offender);
         return rc;
     }
     s->have_plan = 1;
-    say(s->cfg, "%u file(s) of %u differ from the installed ones, %u are as they should be, %u config file(s) kept as edited",
-        (unsigned)s->plan.nchange, (unsigned)s->ver.release->nfiles, (unsigned)s->plan.nsame, (unsigned)s->plan.nkept);
+    say(s->cfg, "%u file(s) of %u differ from the installed ones, %u are as they should be, %u config file(s) kept as edited, %u file(s) to remove",
+        (unsigned)s->plan.nchange, (unsigned)s->ver.release->nfiles, (unsigned)s->plan.nsame, (unsigned)s->plan.nkept, (unsigned)s->ol.nremove);
+    for (size_t i = 0; i < s->ol.nremove && i < 20; i++)
+        say(s->cfg, "  removes: %s", s->ol.remove[i]);
     return NU_OK;
 }
 
@@ -318,7 +338,10 @@ int nu_cmd_check(const nu_cmd_cfg *cfg, const char *channel)
         rc = make_plan(&s, &ec);
     if (!rc)
     {
-        say(cfg, s.plan.nchange ? "an update is available: %lld" : "this system is up to date: %lld", (long long)s.ver.release->seq);
+        if (s.ol.noop)
+            say(cfg, "this system is up to date: %lld", (long long)s.ver.release->seq);
+        else
+            say(cfg, "an update is available: %lld", (long long)s.ver.release->seq);
     }
     close_session(&s);
     return ec;
@@ -343,6 +366,32 @@ int nu_cmd_download(const nu_cmd_cfg *cfg, const char *channel)
     return ec;
 }
 
+/* an apply finishes or undoes an earlier unfinished update before it plans, as the engine does inside nu_txn_apply (the plan then is made on the settled disk) */
+static int settle(sess *s, int *exit_code)
+{
+    nu_txn_result r;
+    int unfinished = 0, rc = nu_txn_unfinished(&s->env, &unfinished);
+
+    if (rc)
+    {
+        *exit_code = failed(s->cfg, "the journal of the last update cannot be read", rc, "");
+        return rc;
+    }
+    if (!unfinished)
+        return NU_OK;
+    say(s->cfg, "an earlier update was not finished: finishing or undoing it first");
+    memset(&r, 0, sizeof(r));
+    rc = nu_txn_recover(&s->env, &r);
+    if (rc || r.state == NU_TX_PENDING)
+    {
+        *exit_code = report_result(s, "the earlier update", rc, &r);
+        if (!rc)
+            rc = NU_E_PENDING;
+    }
+    nu_txn_result_free(&r);
+    return rc;
+}
+
 int nu_cmd_apply(const nu_cmd_cfg *cfg, const char *channel)
 {
     sess s;
@@ -355,8 +404,10 @@ int nu_cmd_apply(const nu_cmd_cfg *cfg, const char *channel)
     ec = NU_CMD_OK;
     rc = remote_check(&s, channel, &ec);
     if (!rc)
+        rc = settle(&s, &ec);
+    if (!rc)
         rc = make_plan(&s, &ec);
-    if (!rc && !s.plan.nchange)
+    if (!rc && s.ol.noop)
     {
         say(cfg, "nothing to do: this system is release %lld", (long long)s.ver.release->seq);
         close_session(&s);
@@ -453,7 +504,7 @@ int nu_cmd_repair(const nu_cmd_cfg *cfg, const char *channel)
     }
     for (size_t i = 0; !rc && i < rep.nbad; i++)
         for (size_t k = 0; !rc && k < s.ver.release->nfiles; k++)
-            if (!strcmp(s.ver.release->files[k].dest, rep.bad[i]))
+            if (!_stricmp(s.ver.release->files[k].dest, rep.bad[i]))                /* the record's names are lower case, a release's may not be */
             {
                 s.log[0] = 0;
                 rc = nu_cache_fetch_blob(s.net, &s.ver.release->files[k], s.fs, NU_CACHE_REL, s.log, sizeof(s.log));
