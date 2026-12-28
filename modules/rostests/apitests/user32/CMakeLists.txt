@@ -71,6 +71,7 @@ list(APPEND SOURCE
     DrawFrameControlMarks.c
     DrawIconEx.c
     DrawText.c
+    DrawTextClip.c
     DrawTextNoFont.c
     EditChildUserObjects.c
     EditGetLineGuard.c

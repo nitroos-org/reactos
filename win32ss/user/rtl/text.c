@@ -1109,6 +1109,7 @@ INT WINAPI DrawTextExWorker( HDC hdc,
     const UINT caller_flags = flags; /* some are dropped below */
 #endif
 
+    int ret = 0;
     HRGN    hrgn = 0;
 
 #ifdef _WIN32K_
@@ -1263,7 +1264,7 @@ INT WINAPI DrawTextExWorker( HDC hdc,
 #else
         retstr = HeapAlloc(GetProcessHeap(), 0, size_retstr);
 #endif
-        if (!retstr) return 0;
+        if (!retstr) goto done;
         memcpy (retstr, str, size_retstr);
     }
     else
@@ -1333,14 +1334,7 @@ INT WINAPI DrawTextExWorker( HDC hdc,
 #else
                         !GetTextExtentPointW(hdc, str, len_seg, &size))
 #endif
-                    {
-#ifdef _WIN32K_
-                        ExFreePoolWithTag(retstr, USERTAG_RTL);
-#else
-                        HeapFree (GetProcessHeap(), 0, retstr);
-#endif
-                        return 0;
-                    }
+                        goto done;
                 }
                 else
                     len_seg = len;
@@ -1355,14 +1349,7 @@ INT WINAPI DrawTextExWorker( HDC hdc,
                                  ((flags & DT_RTLREADING) ? ETO_RTLREADING : 0),
                                  rect, str, len_seg, NULL ))
 #endif
-                {
-#ifdef _WIN32K_
-                    ExFreePoolWithTag(retstr, USERTAG_RTL);
-#else
-                    HeapFree (GetProcessHeap(), 0, retstr);
-#endif
-                    return 0;
-                }
+                    goto done;
                 if (prefix_offset != -1 && prefix_offset < len_seg)
                 {
                     TEXT_DrawUnderscore (hdc, xseg, y + tm.tmAscent + 1, str, prefix_offset, (flags & DT_NOCLIP) ? NULL : rect);
@@ -1401,6 +1388,20 @@ INT WINAPI DrawTextExWorker( HDC hdc,
     }
     while (strPtr && !last_line);
 
+    if ((flags & DT_CALCRECT) && has_metrics)
+    {
+	rect->right = rect->left + max_width;
+	rect->bottom = y;
+        if (dtp)
+            rect->right += lmargin + rmargin;
+    }
+    if (retstr)
+        memcpy (str, retstr, size_retstr);
+    if (has_metrics)
+        ret = y - rect->top;
+
+done:
+    /* Also when the text could not be drawn: the DC gets its clip region back */
 #ifndef _WIN32K_
     if (!(flags & DT_NOCLIP) )
     {
@@ -1422,22 +1423,14 @@ INT WINAPI DrawTextExWorker( HDC hdc,
     }
 #endif
 
-    if ((flags & DT_CALCRECT) && has_metrics)
-    {
-	rect->right = rect->left + max_width;
-	rect->bottom = y;
-        if (dtp)
-            rect->right += lmargin + rmargin;
-    }
     if (retstr)
     {
-        memcpy (str, retstr, size_retstr);
 #ifdef _WIN32K_
         ExFreePoolWithTag(retstr, USERTAG_RTL);
 #else
         HeapFree (GetProcessHeap(), 0, retstr);
 #endif
     }
-    return has_metrics ? y - rect->top : 0;
+    return ret;
 }
 
