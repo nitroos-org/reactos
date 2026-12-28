@@ -6469,16 +6469,18 @@ GetFontPenalty(const LOGFONTW *               LogFont,
     {
         BOOL Found = FALSE;
 
+        /* Only the first LF_FACESIZE - 1 characters are compared: a font with a longer name is found by the
+           beginning of it, and the first one in the list wins (Windows 10) */
         /* localized family name */
         if (!Found)
         {
-            Found = (_wcsicmp(LogFont->lfFaceName, ActualNameW) == 0);
+            Found = (_wcsnicmp(LogFont->lfFaceName, ActualNameW, LF_FACESIZE - 1) == 0);
         }
         /* localized full name */
         if (!Found)
         {
             ActualNameW = (WCHAR*)((ULONG_PTR)Otm + (ULONG_PTR)Otm->otmpFaceName);
-            Found = (_wcsicmp(LogFont->lfFaceName, ActualNameW) == 0);
+            Found = (_wcsnicmp(LogFont->lfFaceName, ActualNameW, LF_FACESIZE - 1) == 0);
         }
         if (!Found)
         {
@@ -6851,6 +6853,31 @@ MatchFontNames(PSHARED_FACE SharedFace, LPCWSTR lfFaceName)
     return FALSE;
 }
 
+/* Is the name of the font longer than the LF_FACESIZE - 1 characters of lfFaceName, and does it begin with them? */
+static BOOL
+IsLongerFontName(PSHARED_FACE SharedFace, LPCWSTR lfFaceName, FT_UShort NameID)
+{
+    const FT_UShort LangIDs[] = { LANG_ENGLISH, gusLanguageID };
+    UNICODE_STRING Name1, Name2;
+    BOOL Found = FALSE;
+    ULONG i;
+
+    RtlInitUnicodeString(&Name1, lfFaceName);
+    if (Name1.Length != (LF_FACESIZE - 1) * sizeof(WCHAR))
+        return FALSE;
+
+    for (i = 0; i < _countof(LangIDs) && !Found; ++i)
+    {
+        RtlInitUnicodeString(&Name2, NULL);
+        if (NT_SUCCESS(IntGetFontLocalizedName(&Name2, SharedFace, NameID, LangIDs[i])))
+        {
+            Found = Name2.Length > Name1.Length && RtlPrefixUnicodeString(&Name1, &Name2, TRUE);
+            RtlFreeUnicodeString(&Name2);
+        }
+    }
+    return Found;
+}
+
 static
 BOOL
 FASTCALL
@@ -6933,6 +6960,21 @@ IntAddNameFromFamInfo(LPWSTR psz, FONTFAMILYINFO *FamInfo)
     }
 }
 
+/* The whole family name of the font of a realized text object, which the caller has locked. The caller frees the name. */
+NTSTATUS
+FASTCALL
+TextIntGetFamilyName(_In_ PTEXTOBJ TextObj, _Out_ PUNICODE_STRING Name)
+{
+    NTSTATUS Status;
+
+    RtlInitUnicodeString(Name, NULL);
+    IntLockFreeType();
+    Status = IntGetFontLocalizedName(Name, (ObjToGDI(TextObj->Font, FONT))->SharedFace, TT_NAME_ID_FONT_FAMILY,
+                                     gusLanguageID);
+    IntUnLockFreeType();
+    return Status;
+}
+
 NTSTATUS
 FASTCALL
 TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
@@ -6974,6 +7016,8 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
     /* substitute */
     IntCopyLogFont(&Substituted, pLogFont);
     SubstituteFontRecurse(pSubstitutedLogFont);
+    /* The names of the fonts are compared with the first LF_FACESIZE - 1 characters (Windows 10) */
+    pSubstitutedLogFont->lfFaceName[LF_FACESIZE - 1] = UNICODE_NULL;
     DPRINT("Font '%.32S,%u' is substituted by '%S,%u'.\n",
            pLogFont->lfFaceName, pLogFont->lfCharSet,
            pSubstitutedLogFont->lfFaceName, pSubstitutedLogFont->lfCharSet);
@@ -7056,7 +7100,15 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
         if (MatchFontNames(SharedFace, pSubstitutedLogFont->lfFaceName))
         {
             IntUnLockFreeType();
-            RtlStringCchCopyW(TextObj->TextFace, _countof(TextObj->TextFace), pLogFont->lfFaceName);
+            /* The part of the name that was compared: at most LF_FACESIZE - 1 characters */
+            RtlStringCchCopyW(TextObj->TextFace, LF_FACESIZE, pLogFont->lfFaceName);
+        }
+        else if (IsLongerFontName(SharedFace, pSubstitutedLogFont->lfFaceName, TT_NAME_ID_FULL_NAME) &&
+                 !IsLongerFontName(SharedFace, pSubstitutedLogFont->lfFaceName, TT_NAME_ID_FONT_FAMILY))
+        {
+            IntUnLockFreeType();
+            /* Found by a longer full name: the name asked for, which can use all LF_FACESIZE characters */
+            RtlStringCchCopyNW(TextObj->TextFace, _countof(TextObj->TextFace), pLogFont->lfFaceName, LF_FACESIZE);
         }
         else
         {

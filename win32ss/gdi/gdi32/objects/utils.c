@@ -374,6 +374,8 @@ VOID
 WINAPI
 LogFontW2A(LPLOGFONTA pA, CONST LOGFONTW *pW)
 {
+    INT cch, cb;
+
 #define COPYS(f,len) WideCharToMultiByte ( CP_THREAD_ACP, 0, pW->f, len, pA->f, len, NULL, NULL )
 #define COPYN(f) pA->f = pW->f
 
@@ -390,8 +392,11 @@ LogFontW2A(LPLOGFONTA pA, CONST LOGFONTW *pW)
     COPYN(lfClipPrecision);
     COPYN(lfQuality);
     COPYN(lfPitchAndFamily);
-    COPYS(lfFaceName,LF_FACESIZE);
-    pA->lfFaceName[LF_FACESIZE - 1] = '\0';
+    cb = COPYS(lfFaceName,LF_FACESIZE);
+    for (cch = 0; cch < LF_FACESIZE && pW->lfFaceName[cch]; cch++) ;
+    /* A name that uses all LF_FACESIZE characters stays without a terminator (Windows 10) */
+    if (cch < LF_FACESIZE || cb != LF_FACESIZE)
+        pA->lfFaceName[LF_FACESIZE - 1] = '\0';
 
 #undef COPYN
 #undef COPYS

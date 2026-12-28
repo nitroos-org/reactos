@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     FillSmoothing.c
+    NestedMetafile.c
     PixelOffset.c
     testlist.c)
 

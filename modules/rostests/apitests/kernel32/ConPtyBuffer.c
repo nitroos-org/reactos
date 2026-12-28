@@ -1,11 +1,15 @@
 /*
  * SPDX-License-Identifier: GPL-2.0-or-later
  * What a pseudoconsole keeps of its screen buffer: the lines that scroll off, a terminal that gets smaller, and a
- * program that makes its buffer smaller than the window.
+ * program that makes its buffer smaller than the window. And the title that the terminal is told.
  */
 
 #include "precomp.h"
 #include "ConPty.h"
+
+#ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#endif
 
 /* A program inside the pseudoconsole and the test outside tell each other with this event that it is their turn */
 static WCHAR TurnName[64];
@@ -629,6 +633,144 @@ Done:
     if (OutWrite) CloseHandle(OutWrite);
 }
 
+/* Titles, and what the terminal gets for them (Windows 10 22H2 measured). NULL: nothing */
+#define LONG_TITLE "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+#define WIDEN2(Text) L##Text
+#define WIDEN(Text) WIDEN2(Text)
+static const struct
+{
+    PCWSTR Title;
+    PCSTR Sent;
+} Titles[] =
+{
+    { L"TITLE ONE", "TITLE ONE" },
+    { L"TITLE ONE", NULL },
+    { L"", "" },
+    { L"Gr\x00fc\x00df" L"e \x65e5\x672c", "Gr\xc3\xbc\xc3\x9f" "e \xe6\x97\xa5\xe6\x9c\xac" },
+    { L"a\ab", "ab" },
+    { L"a\x1b]0;x\ab", "a]0;xb" },
+    { L"a\r\n\tb", "ab" },
+    { L"a\x009c" L"b\x007f" L"c\x0001" L"d", "a\xc2\x9c" "b\x7f" "cd" },
+    { WIDEN(LONG_TITLE), LONG_TITLE },
+    { L"  spaces  ", "  spaces  " },
+    { L"\x1b]2;BY SEQUENCE\a", "BY SEQUENCE" }, /* written to the console */
+};
+
+/* Runs inside a pseudoconsole: one title after another. The exit code is the step that failed. */
+static UINT
+RunTitleHelper(VOID)
+{
+    HANDLE Output = GetStdHandle(STD_OUTPUT_HANDLE);
+    WCHAR Title[MAX_PATH], Own[MAX_PATH];
+    CHAR Text[32];
+    DWORD Index, Mode, Written;
+
+    /* A program that was started without a title: its path */
+    GetModuleFileNameW(NULL, Own, _countof(Own));
+    if (!GetConsoleTitleW(Title, _countof(Title)) || _wcsicmp(Title, Own)) return 90;
+    ConsoleSay("TITLESTART");
+    if (WaitForSingleObject(TurnEvent, TEXT_TIMEOUT) != WAIT_OBJECT_0) return 91;
+    for (Index = 0; Index < _countof(Titles); ++Index)
+    {
+        if (Index == _countof(Titles) - 1)
+        {
+            if (!GetConsoleMode(Output, &Mode) ||
+                !SetConsoleMode(Output, Mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) ||
+                !WriteConsoleW(Output, Titles[Index].Title, lstrlenW(Titles[Index].Title), &Written, NULL))
+                return Index + 1;
+        }
+        else if (!SetConsoleTitleW(Titles[Index].Title)) return Index + 1;
+        StringCchPrintfA(Text, sizeof(Text), "TITLESTEP%02lu\r\n", Index);
+        ConsoleSay(Text);
+        if (WaitForSingleObject(TurnEvent, TEXT_TIMEOUT) != WAIT_OBJECT_0) return 50 + Index;
+    }
+    return 0;
+}
+
+/* The title sequences in what the terminal got, one after another in Found; returns how many */
+static DWORD
+FindTitles(const CHAR *Data, CHAR *Found, DWORD Size)
+{
+    const CHAR *Start, *End;
+    DWORD Count = 0;
+
+    Found[0] = 0;
+    for (Start = strstr(Data, "\033]0;"); Start; Start = strstr(End, "\033]0;"))
+    {
+        Start += 4;
+        End = strchr(Start, '\a');
+        if (!End) return Count + 100;
+        StringCchCatNA(Found, Size, Start, End - Start);
+        ++Count;
+    }
+    return Count;
+}
+
+static VOID
+CheckTitles(PCWSTR ExePath)
+{
+    static CHAR Data[65536];
+    HANDLE InRead = NULL, InWrite = NULL, OutRead = NULL, OutWrite = NULL;
+    PROCESS_INFORMATION Child;
+    WCHAR Command[MAX_PATH * 2];
+    CHAR Found[600], Path[MAX_PATH], Text[32];
+    COORD Size = {80, 25};
+    PVOID Pty = NULL;
+    HRESULT Status;
+    DWORD Index, Count, Used = 0, ExitCode = 0xdeadbeef;
+    BOOL Came;
+
+    if (!CreatePipe(&InRead, &InWrite, NULL, 0) || !CreatePipe(&OutRead, &OutWrite, NULL, 0))
+    {
+        ok(FALSE, "CreatePipe failed\n");
+        goto Done;
+    }
+    Status = CreatePty(Size, InRead, OutWrite, 0, &Pty);
+    ok(Status == S_OK, "CreatePseudoConsole failed: %08lx\n", Status);
+    if (Status != S_OK) goto Done;
+    StringCchPrintfW(Command, _countof(Command), L"\"%ls\" ConPtyBuffer helper-title %ls", ExePath, TurnName);
+    if (!SpawnWithPty(Pty, Command, FALSE, &Child))
+    {
+        ok(FALSE, "CreateProcess with the pseudoconsole failed: %lu\n", GetLastError());
+        goto Done;
+    }
+
+    /* The title of the program, not one of the host before it */
+    Data[0] = 0;
+    Came = CollectUntil(OutRead, Data, sizeof(Data), &Used, "TITLESTART", TEXT_TIMEOUT);
+    ok(Came, "The program did not start with its path as the title\n");
+    Count = FindTitles(Data, Found, sizeof(Found));
+    WideCharToMultiByte(CP_UTF8, 0, ExePath, -1, Path, sizeof(Path), NULL, NULL);
+    ok(Count == 1 && !_stricmp(Found, Path), "At the start: %lu titles, '%s'\n", Count, Found);
+    SetEvent(TurnEvent);
+
+    for (Index = 0; Came && Index < _countof(Titles); ++Index)
+    {
+        Used = 0;
+        Data[0] = 0;
+        StringCchPrintfA(Text, sizeof(Text), "TITLESTEP%02lu", Index);
+        Came = CollectUntil(OutRead, Data, sizeof(Data), &Used, Text, TEXT_TIMEOUT);
+        ok(Came, "Step %lu did not come\n", Index);
+        if (!Came) break;
+        Count = FindTitles(Data, Found, sizeof(Found));
+        ok(Count == (Titles[Index].Sent ? 1 : 0) && !strcmp(Found, Titles[Index].Sent ? Titles[Index].Sent : ""),
+           "Title %lu: sent %lu times, '%s'\n", Index, Count, Found);
+        ok(!Count || strstr(Data, "\033]0;") < strstr(Data, "TITLESTEP"), "Title %lu: sent after the text\n", Index);
+        SetEvent(TurnEvent);
+    }
+    WaitForSingleObject(Child.hProcess, 8000);
+    GetExitCodeProcess(Child.hProcess, &ExitCode);
+    ok(ExitCode == 0, "Step %lu failed\n", ExitCode);
+    CloseHandle(Child.hThread);
+    CloseHandle(Child.hProcess);
+Done:
+    if (Pty) ClosePty(Pty);
+    if (InRead) CloseHandle(InRead);
+    if (InWrite) CloseHandle(InWrite);
+    if (OutRead) CloseHandle(OutRead);
+    if (OutWrite) CloseHandle(OutWrite);
+}
+
 START_TEST(ConPtyBuffer)
 {
     PSTR *argv;
@@ -665,6 +807,8 @@ START_TEST(ConPtyBuffer)
             Step = RunNarrowBufferHelper();
         else if (!strcmp(Mode, "helper-secondbuffer"))
             Step = RunSecondBufferHelper();
+        else if (!strcmp(Mode, "helper-title"))
+            Step = RunTitleHelper();
         ConsoleSay("BUFFEREND\r\n");
         ExitProcess(Step);
     }
@@ -695,5 +839,6 @@ START_TEST(ConPtyBuffer)
     /* So does it after a buffer that is not shared was shown (measured) */
     if (is_reactos())
         CheckBufferBelowWindow(ExePath, "helper-secondbuffer", "BUFFEREND", SECOND_MARKS, FALSE);
+    CheckTitles(ExePath);
     CloseHandle(TurnEvent);
 }

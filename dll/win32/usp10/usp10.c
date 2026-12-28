@@ -804,7 +804,12 @@ static HRESULT init_script_cache(const HDC hdc, SCRIPT_CACHE *psc)
         return E_INVALIDARG;
     }
     /* Ensure canonical result by zeroing extra space in lfFaceName */
+#ifdef __REACTOS__
+    /* A name can use all LF_FACESIZE characters. It has no terminator then. */
+    for (size = 0; size < LF_FACESIZE && lf.lfFaceName[size]; size++) ;
+#else
     size = lstrlenW(lf.lfFaceName);
+#endif
     memset(lf.lfFaceName + size, 0, sizeof(lf.lfFaceName) - size * sizeof(WCHAR));
 
     EnterCriticalSection(&cs_script_cache);

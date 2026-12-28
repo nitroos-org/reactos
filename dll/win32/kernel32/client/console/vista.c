@@ -119,7 +119,7 @@ GetConsoleOriginalTitleA(OUT LPSTR lpConsoleTitle,
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 BOOL
 WINAPI
@@ -127,14 +127,45 @@ DECLSPEC_HOTPATCH
 GetConsoleScreenBufferInfoEx(IN HANDLE hConsoleOutput,
                              OUT PCONSOLE_SCREEN_BUFFER_INFOEX lpConsoleScreenBufferInfoEx)
 {
-    DPRINT1("GetConsoleScreenBufferInfoEx(0x%p, 0x%p) UNIMPLEMENTED!\n", hConsoleOutput, lpConsoleScreenBufferInfoEx);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    CONSOLE_API_MESSAGE ApiMessage;
+    PCONSOLE_SCREENBUFFERINFOEX InfoRequest = &ApiMessage.Data.ScreenBufferInfoExRequest;
+
+    if (lpConsoleScreenBufferInfoEx == NULL ||
+        lpConsoleScreenBufferInfoEx->cbSize != sizeof(*lpConsoleScreenBufferInfoEx))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    RtlZeroMemory(InfoRequest, sizeof(*InfoRequest));
+    InfoRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
+    InfoRequest->OutputHandle  = hConsoleOutput;
+
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
+                      NULL,
+                      CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetScreenBufferInfoEx),
+                      sizeof(*InfoRequest));
+    if (!NT_SUCCESS(ApiMessage.Status))
+    {
+        BaseSetLastNTError(ApiMessage.Status);
+        return FALSE;
+    }
+
+    lpConsoleScreenBufferInfoEx->dwSize               = InfoRequest->ScreenBufferSize;
+    lpConsoleScreenBufferInfoEx->dwCursorPosition     = InfoRequest->CursorPosition;
+    lpConsoleScreenBufferInfoEx->wAttributes          = InfoRequest->Attributes;
+    lpConsoleScreenBufferInfoEx->srWindow             = InfoRequest->WindowRect;
+    lpConsoleScreenBufferInfoEx->dwMaximumWindowSize  = InfoRequest->MaximumViewSize;
+    lpConsoleScreenBufferInfoEx->wPopupAttributes     = InfoRequest->PopupAttributes;
+    lpConsoleScreenBufferInfoEx->bFullscreenSupported = FALSE;
+    RtlCopyMemory(lpConsoleScreenBufferInfoEx->ColorTable, InfoRequest->ColorTable,
+                  sizeof(lpConsoleScreenBufferInfoEx->ColorTable));
+    return TRUE;
 }
 
 
 /*
- * @unimplemented
+ * @implemented
  */
 BOOL
 WINAPI
@@ -142,9 +173,37 @@ DECLSPEC_HOTPATCH
 SetConsoleScreenBufferInfoEx(IN HANDLE hConsoleOutput,
                              IN PCONSOLE_SCREEN_BUFFER_INFOEX lpConsoleScreenBufferInfoEx)
 {
-    DPRINT1("SetConsoleScreenBufferInfoEx(0x%p, 0x%p) UNIMPLEMENTED!\n", hConsoleOutput, lpConsoleScreenBufferInfoEx);
-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
-    return FALSE;
+    CONSOLE_API_MESSAGE ApiMessage;
+    PCONSOLE_SCREENBUFFERINFOEX InfoRequest = &ApiMessage.Data.ScreenBufferInfoExRequest;
+
+    if (lpConsoleScreenBufferInfoEx == NULL ||
+        lpConsoleScreenBufferInfoEx->cbSize != sizeof(*lpConsoleScreenBufferInfoEx))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    InfoRequest->ConsoleHandle    = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
+    InfoRequest->OutputHandle     = hConsoleOutput;
+    InfoRequest->ScreenBufferSize = lpConsoleScreenBufferInfoEx->dwSize;
+    InfoRequest->CursorPosition   = lpConsoleScreenBufferInfoEx->dwCursorPosition;
+    InfoRequest->WindowRect       = lpConsoleScreenBufferInfoEx->srWindow;
+    InfoRequest->MaximumViewSize  = lpConsoleScreenBufferInfoEx->dwMaximumWindowSize;
+    InfoRequest->Attributes       = lpConsoleScreenBufferInfoEx->wAttributes;
+    InfoRequest->PopupAttributes  = lpConsoleScreenBufferInfoEx->wPopupAttributes;
+    RtlCopyMemory(InfoRequest->ColorTable, lpConsoleScreenBufferInfoEx->ColorTable,
+                  sizeof(InfoRequest->ColorTable));
+
+    ConsoleCallServer((PCSR_API_MESSAGE)&ApiMessage,
+                      NULL,
+                      CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepSetScreenBufferInfoEx),
+                      sizeof(*InfoRequest));
+    if (!NT_SUCCESS(ApiMessage.Status))
+    {
+        BaseSetLastNTError(ApiMessage.Status);
+        return FALSE;
+    }
+    return TRUE;
 }
 
 

@@ -24,6 +24,9 @@
 #define ENABLE_VIRTUAL_TERMINAL_INPUT 0x0200
 #endif
 
+/* The longest title that the terminal is told, in characters; the rest of a longer one is left out */
+#define HOST_TITLE_LENGTH 1024
+
 typedef struct _HOST
 {
     HANDLE PipeIn, PipeOut, Signal, ConsoleIn, ConsoleOut, Client;
@@ -39,6 +42,7 @@ typedef struct _HOST
     CHAR Sequence[32];
     BYTE SequenceLength, Escape;
     DWORD EscapeTime;
+    WCHAR Title[HOST_TITLE_LENGTH + 1]; /* The title that the terminal was told last */
 } HOST;
 
 static BOOL
@@ -58,6 +62,31 @@ HostWrite(HOST *Host, const CHAR *Text, DWORD Length)
             return FALSE;
         Sleep(10);
     }
+}
+
+/* A new title of the console goes to the terminal, without the control characters below the space (as on Windows) */
+static BOOL
+HostSendTitle(HOST *Host)
+{
+    WCHAR Title[HOST_TITLE_LENGTH + 1], *From, *To;
+    CHAR Sequence[4 + HOST_TITLE_LENGTH * 3 + 1];
+    int Length = 0;
+
+    Title[0] = 0;
+    SetLastError(ERROR_SUCCESS);
+    if (!GetConsoleTitleW(Title, ARRAYSIZE(Title)) && GetLastError() != ERROR_SUCCESS)
+        return TRUE;
+    if (!wcscmp(Title, Host->Title)) return TRUE;
+    wcscpy(Host->Title, Title);
+
+    for (From = To = Title; *From; ++From)
+        if (*From >= L' ') *To++ = *From;
+    CopyMemory(Sequence, "\033]0;", 4);
+    if (To != Title)
+        Length = WideCharToMultiByte(CP_UTF8, 0, Title, (int)(To - Title), Sequence + 4,
+                                     HOST_TITLE_LENGTH * 3, NULL, NULL);
+    Sequence[4 + Length] = '\a';
+    return HostWrite(Host, Sequence, 4 + Length + 1);
 }
 
 static SHORT
@@ -696,6 +725,8 @@ HostPaintBuffer(HOST *Host, HANDLE ConsoleOut)
         }
         if (!Keeps || Whole || Attempt >= 8) break;
     }
+    /* Asked for after the frame and sent before it: a title that was set before a text is there before the text */
+    if (!HostSendTitle(Host)) return FALSE;
     /* The exact colors of what the frame shows (the cells have the nearest 16 colors) */
     if (Host->ExtPresent)
     {
@@ -1193,6 +1224,8 @@ int wmain(int argc, WCHAR **argv)
                                   FILE_SHARE_READ | FILE_SHARE_WRITE, &Security, OPEN_EXISTING, 0, NULL);
     if (Host.ConsoleIn == INVALID_HANDLE_VALUE || Host.ConsoleOut == INVALID_HANDLE_VALUE)
         return 1;
+    /* The console has the title of the host so far, the terminal gets the one of the first program */
+    SetConsoleTitleW(L"");
     HostScrollbackCall(&Host, Host.ConsoleOut, CONSOLE_SCROLLBACK_HOST, 0, 0, NULL, &Total, &First, &Rows);
     if (!HostResize(&Host, Host.Width, Host.Height)) return 1;
     Ready[0] = (ULONG_PTR)NtCurrentPeb()->ProcessParameters->ConsoleHandle;

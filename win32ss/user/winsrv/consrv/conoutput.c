@@ -262,7 +262,7 @@ CON_API(SrvCreateConsoleScreenBuffer,
          *     Display Window Size - copied from active screen buffer.
          *     Buffer Size - matched to Display Window Size (NOT copied).
          *     Default Attributes (colors) - copied from active screen buffer.
-         *     Default Popup Attributes (colors) - copied from active screen buffer.
+         *     Default Popup Attributes (colors) - the default attributes, too.
          */
 
         /* If we have an active screen buffer, use its attributes as the new ones */
@@ -271,7 +271,7 @@ CON_API(SrvCreateConsoleScreenBuffer,
             PTEXTMODE_SCREEN_BUFFER Buffer = (PTEXTMODE_SCREEN_BUFFER)Console->ActiveBuffer;
 
             TextModeInfo.ScreenAttrib = Buffer->ScreenDefaultAttrib;
-            TextModeInfo.PopupAttrib  = Buffer->PopupDefaultAttrib;
+            TextModeInfo.PopupAttrib  = Buffer->ScreenDefaultAttrib;
 
             TextModeInfo.CursorSize      = Buffer->CursorInfo.dwSize;
             TextModeInfo.IsCursorVisible = Buffer->CursorInfo.bVisible;
@@ -675,6 +675,7 @@ CON_API(SrvGetConsoleScrollback,
         }
         Console->FixedSize = FALSE;
         Console->Hosted = TRUE;
+        Console->TitlePending = TRUE;
     }
 
     Width = Buffer->ScreenBufferSize.X;
@@ -1374,6 +1375,173 @@ CON_API(SrvSetConsoleWindowInfo,
                                         SetWindowInfoRequest->Absolute,
                                         &SetWindowInfoRequest->WindowRect);
 
+    ConSrvReleaseScreenBuffer(Buffer, TRUE);
+    return Status;
+}
+
+/*
+ * The buffer for the two requests below. A handle that is good but was not opened for
+ * the access they need is denied, unlike with the older requests (Windows 10 measured).
+ */
+static NTSTATUS
+ConSrvGetInfoExBuffer(IN PCONSOLE_PROCESS_DATA ProcessData,
+                      IN HANDLE Handle,
+                      OUT PTEXTMODE_SCREEN_BUFFER* Buffer,
+                      IN ULONG Access)
+{
+    NTSTATUS Status = ConSrvGetTextModeBuffer(ProcessData, Handle, Buffer, Access, TRUE);
+
+    if (Status == STATUS_INVALID_HANDLE &&
+        NT_SUCCESS(ConSrvGetTextModeBuffer(ProcessData, Handle, Buffer, GENERIC_READ | GENERIC_WRITE, TRUE)))
+    {
+        ConSrvReleaseScreenBuffer(*Buffer, TRUE);
+        Status = STATUS_ACCESS_DENIED;
+    }
+    return Status;
+}
+
+/* API_NUMBER: ConsolepGetScreenBufferInfoEx */
+CON_API(SrvGetConsoleScreenBufferInfoEx,
+        CONSOLE_SCREENBUFFERINFOEX, ScreenBufferInfoExRequest)
+{
+    NTSTATUS Status;
+    PTEXTMODE_SCREEN_BUFFER Buffer;
+    COORD ViewOrigin, ViewSize;
+
+    Status = ConSrvGetInfoExBuffer(ProcessData, ScreenBufferInfoExRequest->OutputHandle, &Buffer, GENERIC_READ);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    ASSERT((PCONSOLE)Console == Buffer->Header.Console);
+
+    Status = ConDrvGetConsoleScreenBufferInfo((PCONSOLE)Console,
+                                              Buffer,
+                                              &ScreenBufferInfoExRequest->ScreenBufferSize,
+                                              &ScreenBufferInfoExRequest->CursorPosition,
+                                              &ViewOrigin,
+                                              &ViewSize,
+                                              &ScreenBufferInfoExRequest->MaximumViewSize,
+                                              &ScreenBufferInfoExRequest->Attributes);
+    if (NT_SUCCESS(Status))
+    {
+        ScreenBufferInfoExRequest->WindowRect.Left   = ViewOrigin.X;
+        ScreenBufferInfoExRequest->WindowRect.Top    = ViewOrigin.Y;
+        ScreenBufferInfoExRequest->WindowRect.Right  = ViewOrigin.X + ViewSize.X - 1;
+        ScreenBufferInfoExRequest->WindowRect.Bottom = ViewOrigin.Y + ViewSize.Y - 1;
+        ScreenBufferInfoExRequest->PopupAttributes   = Buffer->PopupDefaultAttrib;
+        RtlCopyMemory(ScreenBufferInfoExRequest->ColorTable, Console->Colors,
+                      sizeof(ScreenBufferInfoExRequest->ColorTable));
+    }
+
+    ConSrvReleaseScreenBuffer(Buffer, TRUE);
+    return Status;
+}
+
+/* Gives the window another size where it is, or as near as the buffer allows */
+static NTSTATUS
+ConSrvSetWindowSize(IN PCONSRV_CONSOLE Console,
+                    IN PTEXTMODE_SCREEN_BUFFER Buffer,
+                    IN SHORT Columns,
+                    IN SHORT Rows)
+{
+    SMALL_RECT Rect;
+
+    if (Columns == Buffer->ViewSize.X && Rows == Buffer->ViewSize.Y)
+        return STATUS_SUCCESS;
+
+    Rect.Left   = min(Buffer->ViewOrigin.X, Buffer->ScreenBufferSize.X - Columns);
+    Rect.Top    = min(Buffer->ViewOrigin.Y, Buffer->ScreenBufferSize.Y - Rows);
+    Rect.Right  = Rect.Left + Columns - 1;
+    Rect.Bottom = Rect.Top + Rows - 1;
+    return ConDrvSetConsoleWindowInfo((PCONSOLE)Console, Buffer, TRUE, &Rect);
+}
+
+/* What stays of attributes: not the two flags for the halves of a wide character, and not 0x2000 (Windows 10 measured) */
+#define INFOEX_ATTRIBUTES   ((WORD)~(COMMON_LVB_SBCSDBCS | 0x2000))
+
+/*
+ * API_NUMBER: ConsolepSetScreenBufferInfoEx
+ *
+ * As measured on Windows 10: the window keeps its place and its width, and gets Bottom - Top
+ * rows, so with the rectangle that the Get request returned it loses a row. The largest
+ * window size is a limit for that. In a pseudoconsole the buffer takes the size of the window.
+ * The cursor stays, and the text keeps its attributes. The colors are those of the console,
+ * the attributes those of the buffer.
+ */
+CON_API(SrvSetConsoleScreenBufferInfoEx,
+        CONSOLE_SCREENBUFFERINFOEX, ScreenBufferInfoExRequest)
+{
+    NTSTATUS Status;
+    PTEXTMODE_SCREEN_BUFFER Buffer;
+    COORD Size = ScreenBufferInfoExRequest->ScreenBufferSize, Largest;
+    LONG Columns, Rows;
+
+    Status = ConSrvGetInfoExBuffer(ProcessData, ScreenBufferInfoExRequest->OutputHandle, &Buffer, GENERIC_WRITE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    ASSERT((PCONSOLE)Console == Buffer->Header.Console);
+
+    if (Size.X <= 0 || Size.Y <= 0 ||
+        (Console->FixedSize && (Size.X != Buffer->ScreenBufferSize.X || Size.Y != Buffer->ScreenBufferSize.Y)))
+    {
+        Status = STATUS_INVALID_PARAMETER;
+        goto Quit;
+    }
+
+    if (!Console->FixedSize)
+    {
+        Columns = Buffer->ReportedView.X ? Buffer->ReportedView.X : Buffer->ViewSize.X;
+        Rows = (LONG)ScreenBufferInfoExRequest->WindowRect.Bottom - ScreenBufferInfoExRequest->WindowRect.Top;
+        Rows = min(Rows, ScreenBufferInfoExRequest->MaximumViewSize.Y);
+        /* There is no window without rows: it stays as it is */
+        if (Rows <= 0) Rows = Buffer->ReportedView.X ? Buffer->ReportedView.Y : Buffer->ViewSize.Y;
+        TermGetLargestConsoleWindowSize(Console, &Largest);
+        Columns = min(Columns, Largest.X);
+        Rows    = min(Rows, Largest.Y);
+        if (Console->Hosted)
+        {
+            Size.X = (SHORT)Columns;
+            Size.Y = (SHORT)Rows;
+        }
+        Columns = min(Columns, Size.X);
+        Rows    = min(Rows, Size.Y);
+
+        /* The window is never larger than the buffer: what gets smaller comes first */
+        Status = ConSrvSetWindowSize(Console, Buffer,
+                                     (SHORT)min(Columns, Buffer->ViewSize.X), (SHORT)min(Rows, Buffer->ViewSize.Y));
+        if (NT_SUCCESS(Status) &&
+            (Size.X != Buffer->ScreenBufferSize.X || Size.Y != Buffer->ScreenBufferSize.Y))
+        {
+            Status = ConDrvSetConsoleScreenBufferSize((PCONSOLE)Console, Buffer, &Size);
+        }
+        if (NT_SUCCESS(Status))
+            Status = ConSrvSetWindowSize(Console, Buffer, (SHORT)Columns, (SHORT)Rows);
+        if (!NT_SUCCESS(Status))
+            goto Quit;
+    }
+
+    ConDrvSetConsoleTextAttribute((PCONSOLE)Console, Buffer, ScreenBufferInfoExRequest->Attributes & INFOEX_ATTRIBUTES);
+    Buffer->PopupDefaultAttrib = ScreenBufferInfoExRequest->PopupAttributes & INFOEX_ATTRIBUTES;
+
+    if (RtlCompareMemory(Console->Colors, ScreenBufferInfoExRequest->ColorTable,
+                         sizeof(Console->Colors)) != sizeof(Console->Colors))
+    {
+        PCONSOLE_SCREEN_BUFFER Active = Console->ActiveBuffer;
+        SMALL_RECT Region;
+
+        RtlCopyMemory(Console->Colors, ScreenBufferInfoExRequest->ColorTable, sizeof(Console->Colors));
+        if (GetType(Active) == TEXTMODE_BUFFER)
+        {
+            Region.Left   = Active->ViewOrigin.X;
+            Region.Top    = Active->ViewOrigin.Y;
+            Region.Right  = Region.Left + Active->ViewSize.X - 1;
+            Region.Bottom = Region.Top + Active->ViewSize.Y - 1;
+            TermDrawRegion(Console, &Region);
+        }
+    }
+
+Quit:
     ConSrvReleaseScreenBuffer(Buffer, TRUE);
     return Status;
 }

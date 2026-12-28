@@ -2591,6 +2591,41 @@ CON_API(SrvGetConsoleTitle,
     return STATUS_SUCCESS;
 }
 
+/*
+ * The first program that connects to a pseudoconsole gives the console its title, as
+ * the program that a console is made for does. The console was made for its host.
+ * Length is in bytes.
+ */
+VOID
+ConSrvSetFirstTitle(PCONSOLE_PROCESS_DATA ProcessData,
+                    PCWCH Title,
+                    ULONG Length)
+{
+    PCONSRV_CONSOLE Console;
+    PWCHAR Buffer;
+
+    if (!NT_SUCCESS(ConSrvGetConsole(ProcessData, &Console, TRUE)))
+        return;
+
+    if (Console->TitlePending)
+    {
+        Console->TitlePending = FALSE;
+        Length -= Length % sizeof(WCHAR);
+        Buffer = ConsoleAllocHeap(HEAP_ZERO_MEMORY, Length + sizeof(WCHAR));
+        if (Buffer)
+        {
+            RtlCopyMemory(Buffer, Title, Length);
+            if (Console->Title.Buffer) ConsoleFreeHeap(Console->Title.Buffer);
+            Console->Title.Buffer = Buffer;
+            Console->Title.Length = (USHORT)Length;
+            Console->Title.MaximumLength = Console->Title.Length + sizeof(WCHAR);
+            TermChangeTitle(Console);
+        }
+    }
+
+    ConSrvReleaseConsole(Console, TRUE);
+}
+
 /* API_NUMBER: ConsolepSetTitle */
 CON_API(SrvSetConsoleTitle,
         CONSOLE_GETSETCONSOLETITLE, TitleRequest)

@@ -37,6 +37,7 @@ extern void func_DeletePalette(void);
 extern void func_ResizePalette(void);
 extern void func_CreateFont(void);
 extern void func_CreateFontIndirect(void);
+extern void func_CreateFontLongName(void);
 extern void func_CreateIconIndirect(void);
 extern void func_CreatePen(void);
 extern void func_CreateRectRgn(void);
@@ -133,6 +134,7 @@ extern void func_LineHugeCoords(void);
 extern void func_LineToMetafileDC(void);
 extern void func_MappedTextCompatible(void);
 extern void func_MaskBlt(void);
+extern void func_MetafileFontName(void);
 extern void func_NaturalWidths(void);
 extern void func_NtGdiAddFontResource(void);
 extern void func_OffsetClipRgn(void);
@@ -230,6 +232,7 @@ const struct test winetest_testlist[] =
     { "ResizePalette", func_ResizePalette },
     { "CreateFont", func_CreateFont },
     { "CreateFontIndirect", func_CreateFontIndirect },
+    { "CreateFontLongName", func_CreateFontLongName },
     { "CreateIconIndirect", func_CreateIconIndirect },
     { "CreatePen", func_CreatePen },
     { "CreateRectRgn", func_CreateRectRgn },
@@ -326,6 +329,7 @@ const struct test winetest_testlist[] =
     { "LineToMetafileDC", func_LineToMetafileDC },
     { "MappedTextCompatible", func_MappedTextCompatible },
     { "MaskBlt", func_MaskBlt },
+    { "MetafileFontName", func_MetafileFontName },
     { "NaturalWidths", func_NaturalWidths },
     { "NtGdiAddFontResource", func_NtGdiAddFontResource},
     { "OffsetClipRgn", func_OffsetClipRgn },

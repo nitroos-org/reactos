@@ -543,6 +543,8 @@ NtGdiGetTextFaceW(
     NTSTATUS Status;
     SIZE_T fLen;
     INT ret;
+    UNICODE_STRING LongName = { 0 };
+    PCWSTR pszName;
 
     /* FIXME: Handle bAliasName */
 
@@ -563,29 +565,40 @@ NtGdiGetTextFaceW(
         EngSetLastError(ERROR_INVALID_HANDLE);
         return 0;
     }
-    fLen = wcslen(TextObj->TextFace) + 1;
-
-    if (FaceName != NULL)
+    pszName = TextObj->TextFace;
+    fLen = wcslen(pszName) + 1;
+    if (fLen == _countof(TextObj->TextFace))
     {
-        Count = min(Count, fLen);
-        Status = MmCopyToCaller(FaceName, TextObj->TextFace, Count * sizeof(WCHAR));
+        /* The text object has the beginning of a family name that is not limited: get all of it */
+        Status = TextIntGetFamilyName(TextObj, &LongName);
         if (!NT_SUCCESS(Status))
         {
             TEXTOBJ_UnlockText(TextObj);
             SetLastNtError(Status);
             return 0;
         }
-        /* Terminate if we copied only part of the font name */
-        if (Count > 0 && Count < fLen)
+        pszName = LongName.Buffer;
+        fLen = wcsnlen(pszName, LongName.Length / sizeof(WCHAR)) + 1;
+    }
+
+    if (FaceName != NULL)
+    {
+        Count = min(Count, fLen);
+        Status = STATUS_SUCCESS;
+        if (Count > 0)
         {
+            /* The characters that fit, and always a terminator of our own */
             WCHAR wchNul = L'\0';
-            Status = MmCopyToCaller(&FaceName[Count - 1], &wchNul, sizeof(wchNul));
-            if (!NT_SUCCESS(Status))
-            {
-                TEXTOBJ_UnlockText(TextObj);
-                SetLastNtError(Status);
-                return 0;
-            }
+            Status = MmCopyToCaller(FaceName, pszName, (Count - 1) * sizeof(WCHAR));
+            if (NT_SUCCESS(Status))
+                Status = MmCopyToCaller(&FaceName[Count - 1], &wchNul, sizeof(wchNul));
+        }
+        if (!NT_SUCCESS(Status))
+        {
+            RtlFreeUnicodeString(&LongName);
+            TEXTOBJ_UnlockText(TextObj);
+            SetLastNtError(Status);
+            return 0;
         }
         ret = Count;
     }
@@ -594,6 +607,7 @@ NtGdiGetTextFaceW(
         ret = fLen;
     }
 
+    RtlFreeUnicodeString(&LongName);
     TEXTOBJ_UnlockText(TextObj);
     return ret;
 }

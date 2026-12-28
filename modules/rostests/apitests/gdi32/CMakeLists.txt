@@ -37,6 +37,7 @@ list(APPEND SOURCE
     ResizePalette.c
     CreateFont.c
     CreateFontIndirect.c
+    CreateFontLongName.c
     CreateHalftonePalette.c
     CreateIconIndirect.c
     CreatePen.c
@@ -134,6 +135,7 @@ list(APPEND SOURCE
     LineToMetafileDC.c
     MappedTextCompatible.c
     MaskBlt.c
+    MetafileFontName.c
     NaturalWidths.c
     NtGdiAddFontResource.c
     OffsetClipRgn.c
