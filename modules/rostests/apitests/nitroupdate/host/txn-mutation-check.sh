@@ -96,4 +96,6 @@ run block-size-not-checked '        if (env->fs->block_size(env->fs->ctx, &bs) !
 run block-size-larger-than-padding-passes ' || (JNL_BLOCK % bs))=>>)'
 run recovery-does-not-check-directories '    rc = check_dirs(env, &m, res);
     if (rc) { mani_free(&m); return rc; }=>>'
+run recovery-leaves-the-result-alone '    memset(res, 0, sizeof(*res));                       /* every path answers a whole result, also the ones that find nothing to do */
+    rc = jnl_load(env, &j);=>>    rc = jnl_load(env, &j);'
 echo "mutations killed $dead, survived $live"

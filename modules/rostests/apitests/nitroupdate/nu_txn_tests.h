@@ -344,8 +344,12 @@ static void t_journal_damage(void)
     /* a torn record at the end is dropped */
     w.iface.append(w.iface.ctx, NU_P_JOURNAL, (const uint8_t *)"{\"k\":\"COMM", 10);
     w.iface.flush(w.iface.ctx, NU_P_JOURNAL);
+    memset(&res, 0xA5, sizeof(res));                    /* a caller's result is whatever was on its stack */
     rc = nu_txn_recover(&w.env, &res);
     NUT_CHECK(rc == NU_OK && matches(&w.fs, X_NEW, NX), "torn tail record ignored: %s\n", nu_code_name(rc));
+    NUT_CHECK(res.nkept == 0 && res.kept == NULL && res.npending == 0 && res.nleft == 0, "recovery fills the whole result (kept %u, pending %u, left %u)\n",
+              (unsigned)res.nkept, (unsigned)res.npending, (unsigned)res.nleft);
+    nu_txn_result_free(&res);
     rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
     NUT_CHECK(rc == NU_OK && res.noop, "apply after a torn tail\n");
     nu_txn_result_free(&res);

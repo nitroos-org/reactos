@@ -35,6 +35,8 @@
 #undef swprintf
 #define swprintf(buf, ...) _snwprintf(buf, sizeof(buf) / sizeof((buf)[0]) - 1, __VA_ARGS__)
 
+extern int nu_fs_win32_test_allow_wow64;      /* exists in the test library only */
+
 static unsigned g_checks, g_fail;
 
 #define NUT_CHECK(cond, ...) \
@@ -740,6 +742,178 @@ static void row_readonly(wenv *e, const WCHAR *root)
     NUT_CHECK(r == NU_FS_OK && file_is(e, "bin/ro1", NULL), "remove of a read-only file: done (rc %d)\n", r);
 }
 
+/* the sddl text of the DACL of a file or directory at a DOS path; "" when it cannot be read */
+static void file_sddl_text(const WCHAR *path, char *out, size_t cap)
+{
+    HANDLE h = CreateFileW(path, READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    out[0] = 0;
+    if (h == INVALID_HANDLE_VALUE)
+        return;
+    sddl_of(h, out, cap);
+    CloseHandle(h);
+}
+
+static int count_aces(const char *sd)
+{
+    int n = 0;
+    for (; *sd; sd++)
+        if (*sd == '(')
+            n++;
+    return n;
+}
+
+/* a directory whose DACL holds one allow ace of a type the trust check does not evaluate (a callback ace for Users). 1 when it could be made. */
+static int make_dir_callback_ace(const WCHAR *path)
+{
+    BYTE acl[512];
+    BYTE ace[128];
+    PSID bu = NULL, sy = NULL, ba = NULL;
+    ACCESS_ALLOWED_ACE *a = (ACCESS_ALLOWED_ACE *)ace;
+    DWORD sl;
+    int ok = 0;
+
+    if (!CreateDirectoryW(path, NULL))
+        return 0;
+    if (!ConvertStringSidToSidA("S-1-5-32-545", &bu) || !ConvertStringSidToSidA("S-1-5-18", &sy) || !ConvertStringSidToSidA("S-1-5-32-544", &ba))
+        goto out;
+    sl = GetLengthSid(bu);
+    memset(ace, 0, sizeof(ace));
+    a->Header.AceType = 9;                                          /* ACCESS_ALLOWED_CALLBACK_ACE_TYPE */
+    a->Header.AceFlags = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+    a->Header.AceSize = (WORD)(FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) + sl);
+    a->Mask = FILE_ALL_ACCESS;
+    CopySid(sl, (PSID)&a->SidStart, bu);
+    if (!InitializeAcl((PACL)acl, sizeof(acl), 4) || !AddAccessAllowedAceEx((PACL)acl, 4, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE, FILE_ALL_ACCESS, sy) ||
+        !AddAccessAllowedAceEx((PACL)acl, 4, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE, FILE_ALL_ACCESS, ba) ||
+        !AddAce((PACL)acl, 4, MAXDWORD, ace, a->Header.AceSize))
+        goto out;
+    ok = SetNamedSecurityInfoW((LPWSTR)path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, (PACL)acl, NULL) == ERROR_SUCCESS;
+out:
+    LocalFree(bu); LocalFree(sy); LocalFree(ba);
+    if (!ok)
+        RemoveDirectoryW(path);
+    return ok;
+}
+
+/* what the trust check says about inheritable aces, and which access rights the files and directories this backend creates carry */
+static void row_acl_inherit(wenv *e, const WCHAR *root)
+{
+    int r;
+    WCHAR p[MAX_PATH], q[MAX_PATH];
+    char sd[600];
+
+    swprintf(p, L"%ls\\bin\\inh1", root);
+    NUT_CHECK(make_dir_sddl(p, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICIIO;FA;;;BU)") != 0, "create a directory whose inherit-only ace gives Users full access\n");
+    r = e->c.iface.dir_trusted(&e->c, "bin/inh1");
+    NUT_CHECK(r == NU_FS_UNTRUSTED, "inherit-only ace that lets Users write: UNTRUSTED (rc %d)\n", r);
+    swprintf(p, L"%ls\\bin\\inh2", root);
+    NUT_CHECK(make_dir_sddl(p, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICIIO;FA;;;S-1-3-0)") != 0, "create a directory whose inherit-only ace is for the creator\n");
+    r = e->c.iface.dir_trusted(&e->c, "bin/inh2");
+    NUT_CHECK(r == NU_FS_OK, "inherit-only ace for CREATOR OWNER: trusted (rc %d)\n", r);
+    swprintf(p, L"%ls\\bin\\inh3", root);
+    NUT_CHECK(make_dir_sddl(p, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICIIO;0x1200a9;;;BU)") != 0, "create a directory whose inherit-only ace gives Users read\n");
+    r = e->c.iface.dir_trusted(&e->c, "bin/inh3");
+    NUT_CHECK(r == NU_FS_OK, "inherit-only ace that only reads: trusted (rc %d)\n", r);
+    swprintf(p, L"%ls\\bin\\inh4", root);
+    NUT_CHECK(make_dir_sddl(p, "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OIIO;0x100002;;;BU)") != 0, "create a directory whose object-inherit-only ace lets Users add files\n");
+    r = e->c.iface.dir_trusted(&e->c, "bin/inh4");
+    NUT_CHECK(r == NU_FS_UNTRUSTED, "object-inherit-only ace that lets Users write: UNTRUSTED (rc %d)\n", r);
+    swprintf(p, L"%ls\\bin\\inh5", root);
+    if (make_dir_callback_ace(p))
+    {
+        r = e->c.iface.dir_trusted(&e->c, "bin/inh5");
+        NUT_CHECK(r == NU_FS_UNTRUSTED, "an allow ace of a type that is not evaluated (callback): UNTRUSTED (rc %d)\n", r);
+    }
+    else
+        printf("MEAS callback ace: this system does not take one in a DACL (error %lu); that row is not run\n", (unsigned long)GetLastError());
+
+    /* names that carry a path separator or a stream are refused by the backend itself */
+    r = e->c.iface.write_new(&e->c, "bin/a:b", (const uint8_t *)"x", 1);
+    NUT_CHECK(r == NU_FS_ERR, "a name with a colon is refused (rc %d)\n", r);
+    r = e->c.iface.write_new(&e->c, "bin/a\\b", (const uint8_t *)"x", 1);
+    NUT_CHECK(r == NU_FS_ERR, "a name with a backslash is refused (rc %d)\n", r);
+
+    /* a file the backend creates is protected from the first moment: nothing is inherited from the directory */
+    swprintf(p, L"%ls\\bin\\inh3\\stg", root);
+    r = e->c.iface.write_new(&e->c, "bin/inh3/stg", (const uint8_t *)"staged", 6);
+    NUT_CHECK(r == NU_FS_OK, "write a file into a directory whose ace inherits read for Users (rc %d)\n", r);
+    file_sddl_text(p, sd, sizeof(sd));
+    printf("MEAS created file security: %s\n", sd);
+    NUT_CHECK(strstr(sd, "D:P") && count_aces(sd) == 2 && strstr(sd, ";;;SY)") && strstr(sd, ";;;BA)") && !strstr(sd, ";;;BU"),
+              "a created file has the protected system/administrators DACL, nothing inherited\n");
+    r = e->c.iface.write_new(&e->c, "bin/inh1/stg", (const uint8_t *)"staged", 6);
+    swprintf(p, L"%ls\\bin\\inh1\\stg", root);
+    file_sddl_text(p, sd, sizeof(sd));
+    NUT_CHECK(r == NU_FS_OK && count_aces(sd) == 2 && !strstr(sd, ";;;BU"), "a file created below an inherit-only ace for Users does not carry it\n");
+
+    /* a directory created by mkdirs */
+    r = e->c.iface.mkdirs(&e->c, "bin/inh3/nd/sub");
+    swprintf(p, L"%ls\\bin\\inh3\\nd", root);
+    file_sddl_text(p, sd, sizeof(sd));
+    printf("MEAS created directory security: %s\n", sd);
+    NUT_CHECK(r == NU_FS_OK && strstr(sd, "D:P") && strstr(sd, ";;;SY)") && strstr(sd, ";;;BA)"), "a created directory has an explicit protected DACL (rc %d)\n", r);
+    r = e->c.iface.dir_trusted(&e->c, "bin/inh3/nd/sub");
+    NUT_CHECK(r == NU_FS_OK, "and it is trusted (rc %d)\n", r);
+
+    /* the file that replaces another one gets the rights of the replaced one; a new name gets the rights of a new file; in the engine directory
+     * the rights it was created with */
+    r = e->c.iface.write_new(&e->c, "bin/tgt", (const uint8_t *)"old", 3);
+    swprintf(p, L"%ls\\bin\\tgt", root);
+    {
+        PSECURITY_DESCRIPTOR psd = NULL;
+        BOOL ok = ConvertStringSecurityDescriptorToSecurityDescriptorA("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)(A;;0x1200a9;;;WD)", SDDL_REVISION_1, &psd, NULL);
+        ok = ok && SetFileSecurityW(p, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, psd);
+        LocalFree(psd);
+        NUT_CHECK(r == NU_FS_OK && ok, "a target with its own DACL (error %lu)\n", (unsigned long)GetLastError());
+    }
+    r = e->c.iface.write_new(&e->c, "bin/tgt.new", (const uint8_t *)"new", 3);
+    NUT_CHECK(r == NU_FS_OK, "staged file for it (rc %d)\n", r);
+    r = e->c.iface.rename(&e->c, "bin/tgt.new", "bin/tgt");
+    file_sddl_text(p, sd, sizeof(sd));
+    printf("MEAS replaced file security: %s\n", sd);
+    NUT_CHECK(r == NU_FS_OK && file_is(e, "bin/tgt", "new") && count_aces(sd) == 4 && strstr(sd, ";;;BU)") && strstr(sd, ";;;WD)") && strstr(sd, "D:P"),
+              "the replacing file has the DACL of the file it replaced (rc %d)\n", r);
+    e->c.iface.write_new(&e->c, "bin/fresh.new", (const uint8_t *)"n", 1);
+    r = e->c.iface.rename(&e->c, "bin/fresh.new", "bin/fresh");
+    swprintf(q, L"%ls\\bin\\fresh", root);
+    file_sddl_text(q, sd, sizeof(sd));
+    printf("MEAS new name file security: %s\n", sd);
+    NUT_CHECK(r == NU_FS_OK && strstr(sd, "D:P") && strstr(sd, ";;;BU)") && strstr(sd, ";;;SY)") && strstr(sd, ";;;BA)") && !strstr(sd, ";;;WD"),
+              "a file that replaces nothing: administrators write, users read (rc %d)\n", r);
+    e->c.iface.mkdirs(&e->c, "system32/nitro");
+    e->c.iface.write_new(&e->c, "system32/nitro/t.tmp", (const uint8_t *)"j", 1);
+    r = e->c.iface.rename(&e->c, "system32/nitro/t.tmp", "system32/nitro/t");
+    swprintf(q, L"%ls\\system32\\nitro\\t", root);
+    file_sddl_text(q, sd, sizeof(sd));
+    NUT_CHECK(r == NU_FS_OK && count_aces(sd) == 2 && !strstr(sd, ";;;BU"), "a file renamed inside the engine directory keeps the protected DACL (rc %d)\n", r);
+    swprintf(p, L"%ls\\bin\\inh1", root); rm_tree(p);
+    swprintf(p, L"%ls\\bin\\inh2", root); rm_tree(p);
+    swprintf(p, L"%ls\\bin\\inh3", root); rm_tree(p);
+    swprintf(p, L"%ls\\bin\\inh4", root); rm_tree(p);
+    swprintf(p, L"%ls\\bin\\inh5", root); rm_tree(p);
+}
+
+/* the backend refuses to run where the system rewrites the system directory */
+static void row_wow(const WCHAR *root)
+{
+    BOOL wow = FALSE;
+    nu_w32fs *w = NULL;
+    nu_fs *f = NULL;
+    int rc, saved = nu_fs_win32_test_allow_wow64;
+
+    IsWow64Process(GetCurrentProcess(), &wow);
+    nu_fs_win32_test_allow_wow64 = 0;
+    rc = nu_fs_win32_open(root, &w, &f);
+    nu_fs_win32_test_allow_wow64 = saved;
+    if (wow)
+        NUT_CHECK(rc != NU_OK, "this is a WoW64 process: the backend refuses to open (%s)\n", nu_code_name(rc));
+    else
+        NUT_CHECK(rc == NU_OK, "this is a native process: the backend opens (%s)\n", nu_code_name(rc));
+    if (rc == NU_OK)
+        nu_fs_win32_close(w);
+}
+
 static void row_acl(wenv *e, const WCHAR *root)
 {
     int r;
@@ -1036,7 +1210,20 @@ static void row_busy(char kind)
             printf("MEAS running image: open with DELETE fails, error %lu\n", (unsigned long)GetLastError());
     }
     {
-        int r = e.c.iface.remove(&e.c, "bin/busy.exe");
+        DWORD at;
+        int r;
+
+        SetFileAttributesW(exe, FILE_ATTRIBUTE_READONLY);
+        r = e.c.iface.remove(&e.c, "bin/busy.exe");
+        at = GetFileAttributesW(exe);
+        NUT_CHECK(r == NU_FS_BUSY && at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_READONLY), "a read-only running image: remove is BUSY and the attribute is still set (rc %d, 0x%lx)\n", r, (unsigned long)at);
+        e.c.iface.write_new(&e.c, "bin/busy.new", (const uint8_t *)"x", 1);
+        r = e.c.iface.rename(&e.c, "bin/busy.new", "bin/busy.exe");
+        at = GetFileAttributesW(exe);
+        NUT_CHECK(r == NU_FS_BUSY && at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_READONLY), "a read-only running image: rename is BUSY and the attribute is still set (rc %d, 0x%lx)\n", r, (unsigned long)at);
+        e.c.iface.remove(&e.c, "bin/busy.new");
+        SetFileAttributesW(exe, FILE_ATTRIBUTE_NORMAL);
+        r = e.c.iface.remove(&e.c, "bin/busy.exe");
         NUT_CHECK(r == NU_FS_BUSY, "backend remove of a running image: BUSY (rc %d)\n", r);
         e.c.iface.write_new(&e.c, "bin/busy.new", (const uint8_t *)"x", 1);
         r = e.c.iface.rename(&e.c, "bin/busy.new", "bin/busy.exe");
@@ -1072,6 +1259,9 @@ static void row_busy(char kind)
 /* the real system directory, read only: is each directory that an update writes in trusted by the backend, and what is its ACL */
 static void row_systrust(void)
 {
+    BOOL wow = FALSE;
+
+    IsWow64Process(GetCurrentProcess(), &wow);       /* under WoW64 the names are rewritten: what the rows below print is the effect, not a rule to check */
     static const char *const dirs[] = { "", "system32", "system32/drivers", "system32/drivers/etc", "system32/config", "syswow64", "bin", "inf", "fonts" };
     WCHAR sys[MAX_PATH], full[MAX_PATH + 40], rel[80];
     wenv e;
@@ -1105,7 +1295,7 @@ static void row_systrust(void)
         if (h) { sddl_of(h, sd, sizeof(sd)); CloseHandle(h); }
         c = r == NU_FS_OK ? "trusted" : r == NU_FS_UNTRUSTED ? "UNTRUSTED" : r == NU_FS_NOENT ? "not there" : "error";
         printf("MEAS system directory '%s': %s (rc %d) %s\n", dirs[i], c, r, sd);
-        if (i < 4)
+        if (i < 4 && !wow)
             NUT_CHECK(r == NU_FS_OK, "'%s' of the system directory passes the trust check\n", dirs[i]);
     }
     wenv_close(&e);
@@ -1128,6 +1318,8 @@ static void row_meas(char kind)
     row_replace(&e, root);
     row_readonly(&e, root);
     row_acl(&e, root);
+    row_acl_inherit(&e, root);
+    row_wow(root);
     row_reparse(root, kind);
     wenv_close(&e);
     row_busy(kind);
@@ -1197,13 +1389,13 @@ static void row_big(char kind)
         {
             DWORD t0 = GetTickCount();
             rc = nu_txn_apply(&e.env, &rel, &b, &res);
-            printf("MEAS A02: %d files applied in %lu ms\n", N, (unsigned long)(GetTickCount() - t0));
-            NUT_CHECK(rc == NU_OK && res.state == NU_TX_COMMITTED && res.nnew == N, "A02: %d files including the WoW64 pair, committed (%s, new %u)\n", N, nu_code_name(rc), (unsigned)res.nnew);
+            printf("MEAS %d files applied in %lu ms\n", N, (unsigned long)(GetTickCount() - t0));
+            NUT_CHECK(rc == NU_OK && res.state == NU_TX_COMMITTED && res.nnew == N, "%d files including the WoW64 pair, committed (%s, new %u)\n", N, nu_code_name(rc), (unsigned)res.nnew);
             nu_txn_result_free(&res);
             rc = verify_bad(&e, &nbad);
-            NUT_CHECK(rc == NU_OK && nbad == 0, "A02: verify finds all %d files good (%s, bad %u)\n", N, nu_code_name(rc), (unsigned)nbad);
-            NUT_CHECK(file_is(&e, "system32/f007.dll", plain[7]) && file_is(&e, "syswow64/f007.dll", plain[N / 2 + 7]), "A02: the pair has its own bytes in each directory\n");
-            NUT_CHECK(!stage_files_below(layout_root(kind)), "A02: no staged file is left\n");
+            NUT_CHECK(rc == NU_OK && nbad == 0, "verify finds all %d files good (%s, bad %u)\n", N, nu_code_name(rc), (unsigned)nbad);
+            NUT_CHECK(file_is(&e, "system32/f007.dll", plain[7]) && file_is(&e, "syswow64/f007.dll", plain[N / 2 + 7]), "the pair has its own bytes in each directory\n");
+            NUT_CHECK(!stage_files_below(layout_root(kind)), "no staged file is left\n");
             wenv_close(&e);
         }
     }
@@ -1233,22 +1425,22 @@ static void row_func(char kind)
     user_edit_hosts(&e);
     s1 = snapshot(root);
     rc = nu_txn_apply(&e.env, &R2.rel, &B2, &res);
-    NUT_CHECK(rc == NU_OK && res.state == NU_TX_COMMITTED, "A01: update to release 2: %s state %d\n", nu_code_name(rc), res.state);
+    NUT_CHECK(rc == NU_OK && res.state == NU_TX_COMMITTED, "update to release 2: %s state %d\n", nu_code_name(rc), res.state);
     nu_txn_result_free(&res);
-    NUT_CHECK(tree_is(&e, X_NEW, NX) && seq_of(&e) == 2, "A01: files are release 2, the edited hosts file is kept, record says 2\n");
-    NUT_CHECK(!stage_files_below(root), "A01: no staged file is left\n");
+    NUT_CHECK(tree_is(&e, X_NEW, NX) && seq_of(&e) == 2, "files are release 2, the edited hosts file is kept, record says 2\n");
+    NUT_CHECK(!stage_files_below(root), "no staged file is left\n");
     rc = verify_bad(&e, &nbad);
-    NUT_CHECK(rc == NU_OK && nbad == 0, "A01: verify finds everything good (%s, bad %u)\n", nu_code_name(rc), (unsigned)nbad);
+    NUT_CHECK(rc == NU_OK && nbad == 0, "verify finds everything good (%s, bad %u)\n", nu_code_name(rc), (unsigned)nbad);
     /* the same again: nothing to do */
     rc = nu_txn_apply(&e.env, &R2.rel, &B2, &res);
-    NUT_CHECK((rc == NU_OK && res.noop) || rc == NU_E_NOTHING, "A07: applying the current release is a no-op (%s)\n", nu_code_name(rc));
+    NUT_CHECK((rc == NU_OK && res.noop) || rc == NU_E_NOTHING, "applying the current release is a no-op (%s)\n", nu_code_name(rc));
     nu_txn_result_free(&res);
     /* R01 */
     rc = nu_txn_rollback(&e.env, &res);
-    NUT_CHECK(rc == NU_OK, "R01: rollback (%s state %d)\n", nu_code_name(rc), res.state);
+    NUT_CHECK(rc == NU_OK, "rollback (%s state %d)\n", nu_code_name(rc), res.state);
     nu_txn_result_free(&res);
     s2 = snapshot(root);
-    NUT_CHECK(!strcmp(s1, s2) && seq_of(&e) == 1, "R01: the tree is byte for byte what it was before the update, record says 1\n");
+    NUT_CHECK(!strcmp(s1, s2) && seq_of(&e) == 1, "the tree is byte for byte what it was before the update, record says 1\n");
     if (strcmp(s1, s2)) printf("---- before\n%s---- after rollback\n%s----\n", s1, s2);
     free(s1); free(s2);
     /* P01, P02 */
@@ -1259,14 +1451,14 @@ static void row_func(char kind)
     e.c.iface.write_new(&e.c, "system32/a.dll", (const uint8_t *)"damaged", 7);
     e.c.iface.flush(&e.c, "system32/a.dll");
     rc = verify_bad(&e, &nbad);
-    NUT_CHECK(rc == NU_OK && nbad == 1, "P01: verify finds the damaged file (%s, bad %u)\n", nu_code_name(rc), (unsigned)nbad);
+    NUT_CHECK(rc == NU_OK && nbad == 1, "verify finds the damaged file (%s, bad %u)\n", nu_code_name(rc), (unsigned)nbad);
     rc = nu_txn_repair(&e.env, &R2.rel, &B2, &res);
-    NUT_CHECK(rc == NU_OK && res.nrepaired == 1, "P01: repair puts one file back (%s, %u)\n", nu_code_name(rc), (unsigned)res.nrepaired);
+    NUT_CHECK(rc == NU_OK && res.nrepaired == 1, "repair puts one file back (%s, %u)\n", nu_code_name(rc), (unsigned)res.nrepaired);
     nu_txn_result_free(&res);
-    NUT_CHECK(tree_is(&e, X_NEW, NX), "P01: the tree is release 2 again\n");
+    NUT_CHECK(tree_is(&e, X_NEW, NX), "the tree is release 2 again\n");
     e.c.iface.remove(&e.c, "system32/b.dll");
     rc = nu_txn_repair(&e.env, &R2.rel, &B2, &res);
-    NUT_CHECK(rc == NU_OK && res.nrepaired == 1 && tree_is(&e, X_NEW, NX), "P02: a missing file is put back (%s, %u)\n", nu_code_name(rc), (unsigned)res.nrepaired);
+    NUT_CHECK(rc == NU_OK && res.nrepaired == 1 && tree_is(&e, X_NEW, NX), "a missing file is put back (%s, %u)\n", nu_code_name(rc), (unsigned)res.nrepaired);
     nu_txn_result_free(&res);
     rc = verify_bad(&e, &nbad);
     NUT_CHECK(rc == NU_OK && nbad == 0, "after the repairs verify finds everything good\n");
@@ -1274,7 +1466,7 @@ static void row_func(char kind)
     rc = nu_hold_set(&e.env);
     NUT_CHECK(rc == NU_OK, "hold set (%s)\n", nu_code_name(rc));
     rc = nu_txn_apply(&e.env, &R1.rel, &B1, &res);
-    NUT_CHECK(rc == NU_E_HELD, "A08: apply while held is refused (%s)\n", nu_code_name(rc));
+    NUT_CHECK(rc == NU_E_HELD, "apply while held is refused (%s)\n", nu_code_name(rc));
     nu_txn_result_free(&res);
     nu_hold_clear(&e.env);
     wenv_close(&e);
@@ -1527,10 +1719,25 @@ static int wait_mode(int argc, char **argv)
     return 0;
 }
 
+/* every scratch directory this program makes */
+static void teardown(void)
+{
+    WCHAR p[MAX_PATH];
+
+    rm_tree(ROOT_H);
+    rm_tree(layout_root('p'));
+    rm_tree(L"C:\\nuroot2");
+    rm_tree(L"C:\\nutarget");
+    RemoveDirectoryW(L"C:\\nujunc");            /* a junction, if one is left: removed itself, never walked */
+    swprintf(p, L"%ls", STATE_DIR);
+    rm_tree(p);
+}
+
 int main(int argc, char **argv)
 {
     char kind = 'h';
     int a = 2;
+    int first_boot = 0;
 
     if (argc < 2)
     {
@@ -1540,6 +1747,12 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "wait"))
         return wait_mode(argc, argv);
     rels_init();
+    nu_fs_win32_test_allow_wow64 = 1;           /* the scratch roots of this program are not redirected; row_wow asks the product answer */
+    if (!strcmp(argv[1], "cut"))
+    {
+        char tmp[200];
+        first_boot = !read_state(tmp, sizeof(tmp));
+    }
     if (argc > 2 && (!strcmp(argv[2], "h") || !strcmp(argv[2], "p")))
     {
         kind = argv[2][0];
@@ -1571,6 +1784,8 @@ int main(int argc, char **argv)
         printf("unknown mode\n");
         return 2;
     }
+    if (!first_boot)
+        teardown();                              /* a cut that stops at its first boot needs its scratch tree and state for the second */
     printf("W32TEST %s: %u checks, %u failures\n", argv[1], g_checks, g_fail);
     mark("W32TEST-DONE %s failures=%u", argv[1], g_fail);
     return g_fail ? 1 : 0;

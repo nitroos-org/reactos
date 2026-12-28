@@ -12,11 +12,10 @@
 
 typedef struct nu_w32fs nu_w32fs;
 
+/* Refused (NU_E_FS) in a process that runs under WoW64: the system rewrites the system directory there. A native 64-bit program does the work. */
 /* sysdir: the directory the release paths are relative to (e.g. C:\Windows). It is opened without following a reparse point; refused if it is one. */
 int nu_fs_win32_open(const WCHAR *sysdir, nu_w32fs **fs, nu_fs **iface);
 void nu_fs_win32_close(nu_w32fs *fs);
-
-int nu_fs_win32_path_trusted(const WCHAR *abs_dir);
 
 /* the NTSTATUS behind the most recent failure of a backend call (not counting "not found"); 0 when there was none. For the log line of a refusal. */
 LONG nu_fs_win32_last_status(void);
