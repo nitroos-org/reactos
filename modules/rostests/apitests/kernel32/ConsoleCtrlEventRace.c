@@ -16,6 +16,9 @@
  * delivers each event by creating a thread in every process on the console,
  * and process creation and attach look up a process and then lock its console.
  * A child that does not exit in time is stuck in a console server request.
+ * When the child and every process it started have ended, nobody uses its
+ * console any more: its window has to go. A console that stays keeps its
+ * window in front of the programs that run next.
  *
  * A second child sends bursts of Ctrl+C and Ctrl+Break events to its own
  * console, including consecutive identical events, and checks that the handler
@@ -36,7 +39,16 @@
  * event, 1003 threads in a 64-bit process, 898 in a 32-bit one, handlers run one
  * at a time); a burst has to stay below what a 32-bit process can hold (about 900
  * threads on Windows, about 650 with a 2 MB stack on ReactOS under WoW64).
+ *
+ * A sixth child starts processes without a handler of their own on its console,
+ * and sends several Ctrl+Break events at once when they run: the first event
+ * ends them while the server still creates the threads for the next ones.
  */
+#define END_MS              8000
+#define END_TARGETS         4
+#define END_EVENTS          6
+#define END_START_MS        10000
+#define END_TIMEOUT_MS      (END_MS + 60000)
 #define RACE_MS             15000
 #define MAX_UNHANDLED       64
 #define SPAWNERS            2
@@ -52,6 +64,7 @@
 #define BURST_HANDLER_MS    20
 #define BURST_WAIT_MS       240000
 #define BURST_TIMEOUT_MS    300000
+#define CONSOLE_GONE_MS     10000
 #define GUI_MS              8000
 #define GUI_TIMEOUT_MS      (GUI_MS + 60000)
 
@@ -353,6 +366,51 @@ BurstChild(VOID)
     ExitProcess(0);
 }
 
+/* Child: several events at once for processes that the first one ends */
+static
+VOID
+EndChild(VOID)
+{
+    PROCESS_INFORMATION ProcessInfo;
+    HANDLE Targets[END_TARGETS];
+    DWORD Ids[END_TARGETS + 1], Start = GetTickCount(), Tick;
+    ULONG i, Count, Rounds = 0;
+
+    SetConsoleCtrlHandler(CtrlHandler, TRUE);
+
+    while (GetTickCount() - Start < END_MS)
+    {
+        for (Count = 0; Count < END_TARGETS; Count++)
+        {
+            if (!StartSelf(L"target", 0, &ProcessInfo))
+                ExitProcess(601);
+            CloseHandle(ProcessInfo.hThread);
+            Targets[Count] = ProcessInfo.hProcess;
+        }
+
+        /* All of them on the console, with their control routine known to the server */
+        Tick = GetTickCount();
+        while (GetConsoleProcessList(Ids, _countof(Ids)) < END_TARGETS + 1)
+        {
+            if (GetTickCount() - Tick > END_START_MS)
+                ExitProcess(602);
+            Sleep(1);
+        }
+
+        for (i = 0; i < END_EVENTS; i++)
+        {
+            if (!GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, 0))
+                ExitProcess(603);
+        }
+        if (WaitForMultipleObjects(Count, Targets, TRUE, END_START_MS) != WAIT_OBJECT_0)
+            ExitProcess(604);
+        for (i = 0; i < Count; i++)
+            CloseHandle(Targets[i]);
+        Rounds++;
+    }
+    ExitProcess(Rounds ? 0 : 605);
+}
+
 /*
  * Thread that closes the active screen buffer over and over. Closing the active
  * buffer takes the console lock and then the terminal lock, the opposite order
@@ -422,6 +480,19 @@ GuiChild(VOID)
     ExitProcess(0);
 }
 
+/* How many console windows there are, visible or not */
+static
+ULONG
+CountConsoleWindows(VOID)
+{
+    HWND Window = NULL;
+    ULONG Count = 0;
+
+    while ((Window = FindWindowExW(NULL, Window, L"ConsoleWindowClass", NULL)))
+        Count++;
+    return Count;
+}
+
 static
 VOID
 RunChild(
@@ -429,7 +500,8 @@ RunChild(
     _In_ DWORD TimeoutMs)
 {
     PROCESS_INFORMATION ProcessInfo;
-    DWORD Wait, ExitCode = 0;
+    DWORD Wait, ExitCode = 0, Start;
+    ULONG Windows = CountConsoleWindows(), Left;
 
     if (!StartSelf(Mode, CREATE_NEW_CONSOLE, &ProcessInfo))
     {
@@ -448,6 +520,13 @@ RunChild(
     {
         GetExitCodeProcess(ProcessInfo.hProcess, &ExitCode);
         ok(ExitCode == 0, "The %ls child exited with %lu\n", Mode, ExitCode);
+
+        /* The child waited for the processes it started: its console was the last use of the window */
+        Start = GetTickCount();
+        while ((Left = CountConsoleWindows()) > Windows && GetTickCount() - Start < CONSOLE_GONE_MS)
+            Sleep(50);
+        ok(Left <= Windows, "The console of the %ls child is still there: %lu console windows, %lu before\n",
+           Mode, Left, Windows);
     }
     CloseHandle(ProcessInfo.hProcess);
 }
@@ -472,6 +551,13 @@ START_TEST(ConsoleCtrlEventRace)
         FloodChild();
     if (argc >= 3 && !strcmp(argv[2], "burst"))
         BurstChild();
+    if (argc >= 3 && !strcmp(argv[2], "target"))
+    {
+        Sleep(END_TIMEOUT_MS);
+        ExitProcess(0);
+    }
+    if (argc >= 3 && !strcmp(argv[2], "end"))
+        EndChild();
     if (argc >= 3 && !strcmp(argv[2], "gui"))
         GuiChild();
 
@@ -480,4 +566,5 @@ START_TEST(ConsoleCtrlEventRace)
     RunChild(L"flood", FLOOD_TIMEOUT_MS);
     RunChild(L"burst", BURST_TIMEOUT_MS);
     RunChild(L"gui", GUI_TIMEOUT_MS);
+    RunChild(L"end", END_TIMEOUT_MS);
 }
