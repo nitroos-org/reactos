@@ -319,4 +319,9 @@ BEGIN
 or lies inside another Windows or ReactOS directory. Setup will not overwrite it.\n\n\
 This installer cannot choose another directory. Format the partition, \
 or set InstallationDirectory in unattend.inf, and run Setup again."
+    IDS_ERROR_REGISTRY_FAILED "Setup could not update the registry (error %lu).\n\n\
+The installation is not complete."
+    IDS_ERROR_REGISTRY_NO_ROOM "Not enough free space to keep a copy of the registry.\n\
+The registry was not changed. Free some space and run the update again."
+    IDS_ERROR_REGISTRY_BAD_HIVE "The registry hive %s is missing or damaged.\nThe registry was not changed."
 END

@@ -213,3 +213,6 @@
 
 // Own string-table block (5328-5343): only en-US defines it, other languages fall back to English
 #define IDS_ERROR_INSTALLDIR_IN_USE 5330
+#define IDS_ERROR_REGISTRY_FAILED       5331
+#define IDS_ERROR_REGISTRY_NO_ROOM      5332
+#define IDS_ERROR_REGISTRY_BAD_HIVE     5333

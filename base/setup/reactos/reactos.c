@@ -1968,6 +1968,43 @@ PropSheet_SetCloseCancel(
 #define PM_INSTALL_START    (WM_APP + 1)
 #define PM_INSTALL_DONE     (WM_APP + 2)
 
+static VOID
+DisplayRegistryError(
+    _In_ HWND hWnd,
+    _In_ ERROR_NUMBER ErrorNumber)
+{
+    /* The failures that have a text of their own. A text of a range of numbers is
+     * given the name of the number's place in the range; the others ignore it. */
+    static const struct
+    {
+        ULONG First;
+        ULONG Last;
+        UINT StringId;
+    } Texts[] =
+    {
+        { ERROR_UPDATE_HIVE_ROOM, ERROR_UPDATE_HIVE_ROOM, IDS_ERROR_REGISTRY_NO_ROOM },
+        { ERROR_UPDATE_HIVE_DAMAGED, ERROR_UPDATE_HIVE_DAMAGED_LAST, IDS_ERROR_REGISTRY_BAD_HIVE },
+    };
+    /* In the order of the numbers from ERROR_UPDATE_HIVE_DAMAGED on */
+    static const PCWSTR HiveNames[] = { L"SYSTEM", L"SOFTWARE", L"DEFAULT", L"SAM", L"SECURITY" };
+    ULONG Number = (ULONG)ErrorNumber;
+    ULONG i;
+
+    DPRINT1("UpdateRegistry() failed with error %lu\n", Number);
+
+    for (i = 0; i < _countof(Texts); ++i)
+    {
+        if (Number >= Texts[i].First && Number <= Texts[i].Last)
+        {
+            DisplayError(hWnd, 0, Texts[i].StringId,
+                         HiveNames[(Number - Texts[i].First) % _countof(HiveNames)]);
+            return;
+        }
+    }
+
+    DisplayError(hWnd, 0, IDS_ERROR_REGISTRY_FAILED, Number);
+}
+
 static DWORD
 WINAPI
 PrepareAndDoCopyThread(
@@ -2210,7 +2247,13 @@ PrepareAndDoCopyThread(
                                  pSetupData->SelectedLanguageId,
                                  RegistryStatus,
                                  NULL /* SubstSettings */);
-    DBG_UNREFERENCED_PARAMETER(ErrorNumber);
+    if (ErrorNumber != ERROR_SUCCESS)
+    {
+        /* Stop here: the boot loader is not installed and the installation is not reported as done */
+        DisplayRegistryError(hWndParent, ErrorNumber);
+        Success = FALSE;
+        goto Quit;
+    }
     SendMessageW(UiContext.hWndProgress, PBM_SETPOS, 100, 0);
 
     /*
