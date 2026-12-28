@@ -245,6 +245,9 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
     int rc, http;
     int64_t seq = 0;
 
+    if (!channel)
+        channel = cfg->channel ? cfg->channel : "stable";
+
     if (!cfg->root || !cfg->root_len)
     {
         say(cfg, "refused: this build has no pinned root, so there is nothing to trust a mirror with");
@@ -281,7 +284,7 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
     }
     if (s->rcache.n)
         nu_net_set_rootcache(s->net, &s->rcache);
-    rc = nu_net_check(s->net, cfg->root, cfg->root_len, &s->st, channel ? channel : "test", cfg->now ? cfg->now : clock_now(), &s->ver, &used, s->log,
+    rc = nu_net_check(s->net, cfg->root, cfg->root_len, &s->st, channel, cfg->now ? cfg->now : clock_now(), &s->ver, &used, s->log,
                       sizeof(s->log));
     if (rc)
     {
@@ -294,7 +297,7 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
     s->have_ver = 1;
     if (s->ver.root_version > s->st.last_root_version)
         s->st.last_root_version = s->ver.root_version;
-    rc = nu_state_raise(&s->st, channel ? channel : "test", s->ver.channel_seq, s->ver.signed_at);
+    rc = nu_state_raise(&s->st, channel, s->ver.channel_seq, s->ver.signed_at);
     if (rc)
     {
         *exit_code = failed(cfg, "the state cannot hold this channel", rc, "");

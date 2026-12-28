@@ -4,7 +4,7 @@
  * PURPOSE:     The update program. Commands:
  *                nitro-update recover   finish or undo what an interrupted update left, once
  *                nitro-update status    the installed release, the hold, the result of the last run of the service
- *                nitro-update check [CHANNEL]     verify what the mirrors offer (channel "test" when none), say what would change
+ *                nitro-update check [CHANNEL]     verify what the mirrors offer (the channel of this image when none), say what would change
  *                nitro-update download [CHANNEL]  check, then fetch the changed files into the cache
  *                nitro-update apply [CHANNEL]     check, download, install
  *                nitro-update verify              the installed files against the installed record
@@ -49,6 +49,9 @@
 
 #ifndef NU_IMAGE_SEQ
 #define NU_IMAGE_SEQ      0             /* a build without a root states no release number: it cannot reach a mirror */
+#endif
+#ifndef NU_IMAGE_CHANNEL
+#define NU_IMAGE_CHANNEL  "stable"
 #endif
 
 #define SVC_NAME   L"NitroUpdate"
@@ -354,6 +357,8 @@ static int cmd_status(void)
         say("installed release: %lld%s", (long long)seq, seq ? "" : " (none)");
     if (NU_IMAGE_SEQ)
         say("release of this system: %lld (nothing older is installed)", (long long)NU_IMAGE_SEQ);
+    if (NU_IMAGE_SEQ)
+        say("update channel of this system: %s", NU_IMAGE_CHANNEL);
     rc = nu_hold_get(&env, &held);
     say("hold: %s", rc ? nu_code_name(rc) : held ? "set" : "not set");
     if (PINNED_ROOT_LEN)
@@ -559,6 +564,7 @@ int wmain(int argc, WCHAR **argv)
         cfg.root = PINNED_ROOT_BYTES;
         cfg.root_len = PINNED_ROOT_LEN;
         cfg.image_seq = NU_IMAGE_SEQ;
+        cfg.channel = NU_IMAGE_CHANNEL;
         cfg.lock_wait_ms = 10 * 1000;
         cfg.say = cmd_say;
         channel[0] = 0;

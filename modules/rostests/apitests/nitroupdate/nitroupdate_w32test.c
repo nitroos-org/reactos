@@ -1995,6 +1995,43 @@ static void row_net(const WCHAR *root)
     }
     nu_net_free(net);
 
+    /* the channel a command asks for: the one named, else the one of the image, else "stable" */
+    rootjson = stub_root(pr, g_stub.port);
+    NUT_CHECK(rootjson != NULL, "a root that names the loopback mirror\n");
+    if (rootjson)
+    {
+        static const struct { const char *image, *named, *asked; } ch[] =
+        {
+            { NULL, NULL, " channels/stable.json " },
+            { "test", NULL, " channels/test.json " },
+            { "test", "beta", " channels/beta.json " },
+        };
+
+        for (i = 0; i < sizeof(ch) / sizeof(ch[0]); i++)
+        {
+            nu_cmd_cfg cfg;
+            wenv e;
+
+            if (layout_fresh('h', &e))
+                break;
+            wenv_close(&e);
+            memset(&cfg, 0, sizeof(cfg));
+            cfg.root = (const uint8_t *)rootjson;
+            cfg.root_len = strlen(rootjson);
+            cfg.sysdir = root;
+            cfg.say = cmd_collect;
+            cfg.test_ids = idp;
+            cfg.ntest_ids = nids;
+            cfg.now = now;
+            cfg.channel = ch[i].image;
+            stub_set("", 0);
+            g_cmd_out[0] = 0;
+            nu_cmd_check(&cfg, ch[i].named);
+            NUT_CHECK(strstr(g_stub.asked, ch[i].asked), "image channel %s, named %s: asked%s(%s)\n", ch[i].image ? ch[i].image : "none",
+                      ch[i].named ? ch[i].named : "none", g_stub.asked, g_cmd_out);
+        }
+        free(rootjson);
+    }
     closesocket(g_stub.s);
     WaitForSingleObject(th, 10000);
     CloseHandle(th);

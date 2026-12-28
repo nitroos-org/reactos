@@ -557,6 +557,7 @@ int main(int argc, char **argv)
     cfg.test_ids = (const char *const *)ids;
     cfg.ntest_ids = nids;
     cfg.lock_wait_ms = wait_ms;
+    cfg.channel = "test";                 /* the lab mirrors publish this one */
     cfg.say = say_line;
     if (g_cut_kind[0])
     {

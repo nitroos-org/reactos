@@ -20,6 +20,7 @@ typedef struct nu_cmd_cfg
     size_t         root_len;
     int64_t        image_seq;           /* the release number of the image this program is part of (0: not stated): no release older than it is
                                          * ever installed, with or without a record of an earlier update */
+    const char    *channel;             /* the channel the image was built for; NULL: "stable" */
     const WCHAR   *sysdir;              /* NULL: the system directory of this machine */
     const char *const *test_ids;        /* key ids of test material (the installed program passes none, so plain http is never allowed) */
     size_t         ntest_ids;
@@ -29,7 +30,7 @@ typedef struct nu_cmd_cfg
     void          *say_ctx;
 } nu_cmd_cfg;
 
-/* channel NULL: "test" */
+/* channel NULL: the channel of the image (cfg->channel) */
 int nu_cmd_check(const nu_cmd_cfg *cfg, const char *channel);       /* verifies the mirror's metadata, says what would change, writes only the state */
 int nu_cmd_download(const nu_cmd_cfg *cfg, const char *channel);    /* check, then the blobs of the changed files into the cache */
 int nu_cmd_apply(const nu_cmd_cfg *cfg, const char *channel);       /* check, download, apply */
