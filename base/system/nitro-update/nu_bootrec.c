@@ -1,0 +1,133 @@
+/*
+ * PROJECT:     NitroOS update engine
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     The boot-time step: a native program that the session manager runs before any other program of the session, before the logon and
+ *              before any service. It finishes the renames and removals of an update that was already verified and journaled (the file replacements
+ *              that could not be done while the old files ran) and does nothing else: no download, no signature decision, no new trust, no lock
+ *              (nothing else of the engine runs yet). The journal is read first without changing anything; when it has nothing of that kind, or
+ *              there is no engine directory, the program ends at once and creates nothing. Recovery of every other state is left to the service.
+ *              It never delays the boot by more than BOUND_SECONDS: a watchdog thread ends the process after that, whatever it waits for. A
+ *              transaction that is cut short that way is simply finished by the next run (the journal is the state).
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+#define WIN32_NO_STATUS
+#include <stdlib.h>
+#include <string.h>
+#include <windef.h>
+#include <ndk/ntndk.h>
+#include <ntstatus.h>
+#include "nu_txn.h"
+#include "nu_fs_win32.h"
+
+#define BOUND_SECONDS 20
+#define RESULT_FILE   NU_P_ENGINE "/bootrec.last"
+
+/* memory for the engine: the process heap (a native program has no C runtime) */
+void *malloc(size_t n) { return RtlAllocateHeap(RtlGetProcessHeap(), 0, n ? n : 1); }
+void *calloc(size_t a, size_t b)
+{
+    size_t n;
+
+    if (b && a > (size_t)-1 / b)
+        return NULL;
+    n = a * b;
+    return RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, n != 0 ? n : 1);
+}
+void *realloc(void *p, size_t n)
+{
+    if (!p)
+        return malloc(n);
+    return RtlReAllocateHeap(RtlGetProcessHeap(), 0, p, n ? n : 1);
+}
+void free(void *p)
+{
+    if (p)
+        RtlFreeHeap(RtlGetProcessHeap(), 0, p);
+}
+
+static DWORD WINAPI watchdog(LPVOID arg)
+{
+    LARGE_INTEGER d;
+
+    (void)arg;
+    d.QuadPart = -(LONGLONG)BOUND_SECONDS * 10000000;
+    NtDelayExecution(FALSE, &d);
+    DbgPrint("NITRO-BOOTREC: not done after %d s, ended\n", BOUND_SECONDS);
+    NtTerminateProcess(NtCurrentProcess(), STATUS_TIMEOUT);
+    return 0;
+}
+
+/* what this run found, for `nitro-update status` and for whoever looks at the machine: one line in the engine directory, written only after the
+ * journal had something to finish or was damaged */
+static void write_result(nu_fs *fs, const char *what, int rc, unsigned ms)
+{
+    char line[160];
+    int n = 0;
+
+    n = _snprintf(line, sizeof(line) - 1, "%s rc=%d ms=%u\n", what, rc, ms);
+    if (n < 0)
+        return;
+    fs->remove(fs->ctx, RESULT_FILE);
+    if (fs->write_new(fs->ctx, RESULT_FILE, (const uint8_t *)line, (size_t)n) == NU_FS_OK)
+    {
+        fs->flush(fs->ctx, RESULT_FILE);
+        fs->flush_dir(fs->ctx, NU_P_ENGINE);
+    }
+}
+
+INT __cdecl _main(INT argc, PCHAR argv[], PCHAR envp[], ULONG debug)
+{
+    HANDLE thread = NULL;
+    nu_w32fs *w = NULL;
+    nu_fs *fs = NULL;
+    nu_txn_env env;
+    nu_txn_result res;
+    LARGE_INTEGER t0, t1;
+    int needed = 0, rc;
+    unsigned ms;
+
+    (void)argc; (void)argv; (void)envp; (void)debug;
+    RtlCreateUserThread(NtCurrentProcess(), NULL, FALSE, 0, 0, 0, watchdog, NULL, &thread, NULL);
+    NtQuerySystemTime(&t0);
+    if (nu_fs_win32_open_nt(L"\\SystemRoot", &w, &fs) != NU_OK)
+    {
+        DbgPrint("NITRO-BOOTREC: the system directory cannot be opened (0x%08lx)\n", (unsigned long)nu_fs_win32_last_status());
+        return 0;
+    }
+    memset(&env, 0, sizeof(env));
+    env.fs = fs;
+    rc = nu_txn_boot_pending(&env, &needed);
+    if (rc)
+    {
+        NtQuerySystemTime(&t1);
+        ms = (unsigned)((t1.QuadPart - t0.QuadPart) / 10000);
+        DbgPrint("NITRO-BOOTREC: the journal is damaged (%s): left alone\n", nu_code_name(rc));
+        write_result(fs, "journal damaged, left alone", rc, ms);
+        goto out;
+    }
+    if (!needed)
+        goto out;                       /* nothing to finish: nothing is written, nothing is created */
+#ifdef NU_BOOTREC_TEST_HANG
+    for (;;)                            /* test build only: the time bound below must end this */
+    {
+        LARGE_INTEGER forever;
+        forever.QuadPart = -(LONGLONG)100 * 10000000;
+        NtDelayExecution(FALSE, &forever);
+    }
+#endif
+    memset(&res, 0, sizeof(res));
+    rc = nu_txn_recover(&env, &res);
+    NtQuerySystemTime(&t1);
+    ms = (unsigned)((t1.QuadPart - t0.QuadPart) / 10000);
+    if (rc == NU_OK)
+        DbgPrint("NITRO-BOOTREC: finished the update in %u ms\n", ms);
+    else if (rc == NU_E_PENDING)
+        DbgPrint("NITRO-BOOTREC: %u file(s) still in use, left for the service\n", (unsigned)res.npending);
+    else
+        DbgPrint("NITRO-BOOTREC: recovery stopped: %s '%s'\n", nu_code_name(rc), res.offender);
+    write_result(fs, rc == NU_OK ? "finished" : rc == NU_E_PENDING ? "files in use" : "stopped", rc, ms);
+    nu_txn_result_free(&res);
+out:
+    nu_fs_win32_close(w);
+    return 0;
+}

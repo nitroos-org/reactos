@@ -324,6 +324,8 @@ static void t_busy(void)
     trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
 
+static uint64_t ns_digest(const nufs *s);
+
 static void t_journal_damage(void)
 {
     world w, s1;
@@ -344,6 +346,12 @@ static void t_journal_damage(void)
     /* a torn record at the end is dropped */
     w.iface.append(w.iface.ctx, NU_P_JOURNAL, (const uint8_t *)"{\"k\":\"COMM", 10);
     w.iface.flush(w.iface.ctx, NU_P_JOURNAL);
+    {
+        int needed = 7;
+        uint64_t d0 = ns_digest(&w.fs);
+        rc = nu_txn_boot_pending(&w.env, &needed);
+        NUT_CHECK(rc == NU_OK && needed == 0 && d0 == ns_digest(&w.fs), "the peek ignores a torn tail and does not repair it: %s, needed %d\n", nu_code_name(rc), needed);
+    }
     memset(&res, 0xA5, sizeof(res));                    /* a caller's result is whatever was on its stack */
     rc = nu_txn_recover(&w.env, &res);
     NUT_CHECK(rc == NU_OK && matches(&w.fs, X_NEW, NX), "torn tail record ignored: %s\n", nu_code_name(rc));
@@ -362,6 +370,12 @@ static void t_journal_damage(void)
     free(j);
     rc = nu_txn_recover(&w.env, NULL);
     NUT_CHECK(rc == NU_E_JOURNAL, "a damaged journal is refused: %s\n", nu_code_name(rc));
+    {
+        int needed = 7;
+        uint64_t d0 = ns_digest(&w.fs);
+        rc = nu_txn_boot_pending(&w.env, &needed);
+        NUT_CHECK(rc == NU_E_JOURNAL && needed == 0 && d0 == ns_digest(&w.fs), "the boot-time peek refuses a damaged journal and changes nothing: %s, needed %d\n", nu_code_name(rc), needed);
+    }
     rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
     NUT_CHECK(rc == NU_E_JOURNAL, "...and nothing is applied on top of it: %s\n", nu_code_name(rc));
     w_free(&w);
@@ -478,9 +492,104 @@ typedef struct mx
     size_t n;
     int seq_a, seq_b;
     unsigned nops, runs, bad_state, bad_clean, bad_stage, bad_seq, bad_live;
+    unsigned bad_boot, boot_needed, boot_not;     /* the boot-time step: wrong answer or a change by the peek, cuts where it had work / had none */
     int live;                   /* run the follow-up operation after the first recovery */
     op_fn follow; void *farg; int follow_rc_ok;
 } mx;
+
+static int recovered_ok(world *w, mx *m, const char *where, unsigned k, int v);
+
+/* a digest of everything the live view holds (names and data): the peek must leave it as it was */
+static uint64_t ns_digest(const nufs *s)
+{
+    uint64_t h = 1469598103934665603ull;
+
+    for (size_t i = 0; i < s->live.n; i++)
+    {
+        const char *k = s->live.e[i].key;
+        const ff_ino *in = s->pool[s->live.e[i].ino];
+
+        for (; *k; k++) h = (h ^ (uint8_t)*k) * 1099511628211ull;
+        h = (h ^ 0xff) * 1099511628211ull;
+        for (size_t j = 0; in && j < in->len; j++) h = (h ^ in->data[j]) * 1099511628211ull;
+        h = (h ^ 0xfe) * 1099511628211ull;
+    }
+    return h;
+}
+
+/* the kind of the last whole journal record, from the text of the journal ("" when there is none) */
+static void journal_last_kind(world *w, char *out, size_t cap)
+{
+    uint8_t *j = NULL;
+    size_t n = 0;
+    const char *k = NULL, *q;
+    char *z;
+
+    out[0] = 0;
+    if (w->iface.read(w->iface.ctx, NU_P_JOURNAL, &j, &n, 1u << 24))
+        return;
+    z = malloc(n + 1);
+    memcpy(z, j, n);
+    while (n && z[n - 1] != '\n')                  /* a last line without its newline is a torn append: the reader drops it */
+        n--;
+    z[n] = 0;
+    free(j);
+    for (q = z; (q = strstr(q, "\"k\":\"")) != NULL; q += 5)
+        k = q + 5;
+    for (size_t i = 0; k && i + 1 < cap && k[i] && k[i] != '"'; i++)
+        out[i] = k[i], out[i + 1] = 0;
+    free(z);
+}
+
+/* The boot-time step reads the journal first and changes nothing; it then runs recovery only when the last record belongs to a transaction whose files are
+ * armed, done or being rolled back. Checked on the machine right after every cut: the peek changes nothing, says "work" exactly for those records, and
+ * recovery after the boot step ends in the same kind of state as without it. */
+static void boot_check(const world *p, mx *m, unsigned k, int v)
+{
+    world b;
+    char kind[16];
+    int needed = -1, rc, want, exact;
+    uint64_t before, after;
+
+    w_clone(&b, p);
+    journal_last_kind(&b, kind, sizeof(kind));
+    want = !strcmp(kind, "ARMED") || !strcmp(kind, "FILESDONE") || !strcmp(kind, "RBSTART");
+    before = ns_digest(&b.fs);
+    b.fs.mutations = 0;
+    rc = nu_txn_boot_pending(&b.env, &needed);
+    after = ns_digest(&b.fs);
+    /* the text scan above reads a torn or zero-filled last record as the reader never does: the exact answer is checked only where the journal is whole */
+    exact = v == FF_KEPT || v == FF_KEPT_NSLOST || v == FF_KEPT_EVEN;
+    if (rc != NU_OK || (exact && needed != want) || before != after || b.fs.mutations)
+    {
+        m->bad_boot++;
+        if (m->bad_boot < 4)
+            printf("  %s: op %u variant %d: peek rc %s needed %d (last record '%s', expected %d), changed %d\n", m->name, k, v, nu_code_name(rc), needed, kind, want, before != after || b.fs.mutations);
+    }
+    else if (needed)
+    {
+        m->boot_needed++;
+        rc = nu_txn_recover(&b.env, NULL);                  /* the boot step */
+        if (rc != NU_OK && rc != NU_E_PENDING)
+            m->bad_boot++;
+        else
+        {
+            int again = -1;
+            journal_last_kind(&b, kind, sizeof(kind));
+            if (rc == NU_OK && strcmp(kind, "COMMIT") && strcmp(kind, "RBDONE") && strcmp(kind, "ABORT"))
+                m->bad_boot++;                               /* it finished, so the journal says so */
+            rc = nu_txn_boot_pending(&b.env, &again);
+            if (rc != NU_OK || again != 0)
+                m->bad_boot++;
+            rc = nu_txn_recover(&b.env, NULL);               /* the service later: nothing more to do or the rest */
+            if (rc != NU_OK || !recovered_ok(&b, m, m->name, k, v))
+                m->bad_boot++;
+        }
+    }
+    else
+        m->boot_not++;
+    w_free(&b);
+}
 
 static int recovered_ok(world *w, mx *m, const char *where, unsigned k, int v)
 {
@@ -523,6 +632,7 @@ static void run_matrix(mx *m, const world *start, op_fn op, void *arg, int quick
             op(&a, arg);
             nufs_reboot(&a.fs, v1);
             w_clone(&p, &a);                                   /* the machine right after the cut: kept for the second level */
+            boot_check(&p, m, k, v1);
             rc = nu_txn_recover(&a.env, NULL);
             m->runs++;
             if (rc != NU_OK) { m->bad_clean++; if (m->bad_clean < 4) printf("  %s: op %u variant %d: recovery returned %s\n", m->name, k, v1, nu_code_name(rc)); }
@@ -559,6 +669,7 @@ static void run_matrix(mx *m, const world *start, op_fn op, void *arg, int quick
                     q.fs.crash_at = k2;
                     nu_txn_recover(&q.env, NULL);
                     nufs_reboot(&q.fs, v2);
+                    boot_check(&q, m, k, v2);                  /* a journal that a recovery that was cut off left behind: also RBSTART */
                     rc = nu_txn_recover(&q.env, NULL);
                     m->runs++;
                     if (rc != NU_OK) { m->bad_clean++; if (m->bad_clean < 4) printf("  %s: op %u/%u variants %d/%d: recovery returned %s\n", m->name, k, k2, v1, v2, nu_code_name(rc)); }
@@ -575,6 +686,8 @@ static void report_matrix(const mx *m)
 {
     printf("  matrix %s: %u runs, %u operations in one uninterrupted run\n", m->name, m->runs, m->nops);
     NUT_CHECK(m->runs > 100, "%s: %u power-cut runs\n", m->name, m->runs);
+    printf("  matrix %s: boot-time step had work in %u cuts, none in %u\n", m->name, m->boot_needed, m->boot_not);
+    NUT_CHECK(!m->bad_boot && m->boot_needed > 0 && m->boot_not > 0, "%s: boot-time step wrong %u times (work in %u cuts, none in %u)\n", m->name, m->bad_boot, m->boot_needed, m->boot_not);
     NUT_CHECK(!m->bad_state && !m->bad_clean && !m->bad_stage && !m->bad_seq && !m->bad_live,
               "%s: %u runs, files neither outcome %u, recovery not clean %u, staging left %u, record mismatch %u, follow-up failed %u\n",
               m->name, m->runs, m->bad_state, m->bad_clean, m->bad_stage, m->bad_seq, m->bad_live);
@@ -1393,12 +1506,81 @@ static void t_flush_failures(void)
     trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
 
+/* A journal that ends in RBSTART: recovery found an armed update it could not carry forward (a staged file is gone) and was cut off while rolling it back.
+ * The boot-time step must finish the roll-back: the peek says so, and the files end as release 1. */
+static void t_boot_rbstart(void)
+{
+    world s1, base, w;
+    trel r1, r2;
+    nu_txn_blobs b;
+    nu_txn_result res;
+    char kind[16], found[200];
+    unsigned n_ops, found_rb = 0, finished = 0;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    w_clone(&w, &s1); w.fs.ops = 0;
+    nu_txn_apply(&w.env, &r2.rel, &b, &res); nu_txn_result_free(&res);
+    n_ops = w.fs.ops;
+    w_free(&w);
+    for (unsigned k = 1; k <= n_ops + 1; k++)       /* the cut right after the ARMED record */
+    {
+        w_clone(&base, &s1); base.fs.ops = 0; base.fs.crash_at = k;
+        nu_txn_apply(&base.env, &r2.rel, &b, &res); nu_txn_result_free(&res);
+        nufs_reboot(&base.fs, FF_KEPT);
+        journal_last_kind(&base, kind, sizeof(kind));
+        if (strcmp(kind, "ARMED") || !nufs_any_suffix(&base.fs, NU_STAGE_SUFFIX, found, sizeof(found)))
+        {
+            w_free(&base);
+            continue;
+        }
+        base.iface.remove(base.iface.ctx, found);       /* a staged file that is gone: the update cannot go forward */
+        w_clone(&w, &base); w.fs.ops = 0;
+        nu_txn_recover(&w.env, NULL);
+        {
+            unsigned n2 = w.fs.ops;
+            w_free(&w);
+            for (unsigned k2 = 1; k2 <= n2 + 1; k2++)
+            {
+                int needed = -1, rc;
+                world q;
+
+                w_clone(&q, &base); q.fs.ops = 0; q.fs.crash_at = k2;
+                nu_txn_recover(&q.env, NULL);
+                nufs_reboot(&q.fs, FF_KEPT);
+                journal_last_kind(&q, kind, sizeof(kind));
+                if (strcmp(kind, "RBSTART"))
+                {
+                    w_free(&q);
+                    continue;
+                }
+                found_rb++;
+                rc = nu_txn_boot_pending(&q.env, &needed);
+                NUT_CHECK(rc == NU_OK && needed == 1, "a journal that ends in RBSTART is work for the boot-time step (%s, needed %d)\n", nu_code_name(rc), needed);
+                rc = nu_txn_recover(&q.env, NULL);
+                journal_last_kind(&q, kind, sizeof(kind));
+                if (rc == NU_OK && !strcmp(kind, "RBDONE") && matches(&q.fs, X_OLD, NX) && installed_seq(&q) == 1)
+                    finished++;
+                w_free(&q);
+            }
+        }
+        w_free(&base);
+        break;
+    }
+    NUT_CHECK(found_rb > 0, "a cut inside the roll-back of an armed update exists (%u)\n", found_rb);
+    NUT_CHECK(found_rb == finished, "the roll-back is finished after every such cut (%u of %u)\n", finished, found_rb);
+    w_free(&s1);
+    trel_free(&r1); trel_free(&r2);
+}
+
 static void nut_run(int quick)
 {
     t_basic();
     t_refusals();
     t_busy();
     t_journal_damage();
+    t_boot_rbstart();
     t_hooks();
     t_verify_repair();
     t_matrix(quick);

@@ -98,4 +98,24 @@ run recovery-does-not-check-directories '    rc = check_dirs(env, &m, res);
     if (rc) { mani_free(&m); return rc; }=>>'
 run recovery-leaves-the-result-alone '    memset(res, 0, sizeof(*res));                       /* every path answers a whole result, also the ones that find nothing to do */
     rc = jnl_load(env, &j);=>>    rc = jnl_load(env, &j);'
+run peek-repairs-the-journal '    rc = jnl_load_ex(env, &j, 0);
+    if (rc)
+        return rc;
+    if (j.nrec && (!strcmp(j.lastkind, "ARMED")=>>    rc = jnl_load_ex(env, &j, 1);
+    if (rc)
+        return rc;
+    if (j.nrec && (!strcmp(j.lastkind, "ARMED")'
+run peek-ignores-filesdone '!strcmp(j.lastkind, "FILESDONE") || =>>'
+run peek-ignores-rbstart ' || !strcmp(j.lastkind, "RBSTART")))
+        *needed = 1;=>>))
+        *needed = 1;'
+run peek-wants-a-planned-journal '    if (j.nrec && (!strcmp(j.lastkind, "ARMED")=>>    if (j.nrec && (!strcmp(j.lastkind, "PLAN") || !strcmp(j.lastkind, "STAGED") || !strcmp(j.lastkind, "ARMED")'
+run peek-says-work-on-a-damaged-journal '    rc = jnl_load_ex(env, &j, 0);
+    if (rc)
+        return rc;=>>    rc = jnl_load_ex(env, &j, 0);
+    if (rc)
+    {
+        *needed = 1;
+        return NU_OK;
+    }'
 echo "mutations killed $dead, survived $live"

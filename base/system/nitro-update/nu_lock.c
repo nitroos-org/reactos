@@ -4,48 +4,52 @@
  * PURPOSE:     One engine at a time on a machine (see nu_lock.h)
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
+#define WIN32_NO_STATUS
 #include <stdlib.h>
 #include <windef.h>
-#include <winbase.h>
-#include <sddl.h>
+#include <ndk/ntndk.h>
 #include "nu_lock.h"
 
 struct nu_lock
 {
-    HANDLE mutex;
+    HANDLE file;
 };
 
-int nu_lock_acquire(nu_lock **out, DWORD timeout_ms)
+#define POLL_MS 50
+
+int nu_lock_acquire(nu_w32fs *w, nu_lock **out, DWORD timeout_ms, int create)
 {
-    SECURITY_ATTRIBUTES sa;
-    HANDLE m;
-    DWORD w;
+    HANDLE h = NULL;
+    DWORD waited = 0;
     nu_lock *l;
 
     *out = NULL;
-    sa.nLength = sizeof(sa);
-    sa.bInheritHandle = FALSE;
-    sa.lpSecurityDescriptor = NULL;
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL))
-        return NU_LOCK_ERROR;
-    m = CreateMutexW(&sa, FALSE, NU_LOCK_NAME);
-    LocalFree(sa.lpSecurityDescriptor);
-    if (!m)
-        return NU_LOCK_ERROR;               /* including ACCESS_DENIED: the name is taken by something this program may not open */
-    w = WaitForSingleObject(m, timeout_ms);
-    if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED)
+    for (;;)
     {
-        CloseHandle(m);
-        return w == WAIT_TIMEOUT ? NU_LOCK_BUSY : NU_LOCK_ERROR;
+        int r = nu_fs_win32_lock_try(w, create, &h);
+
+        if (r == NU_FS_OK)
+            break;
+        if (r == NU_FS_NOENT)
+            return NU_LOCK_NONE;
+        if (r != NU_FS_BUSY)
+            return NU_LOCK_ERROR;
+        if (waited >= timeout_ms)
+            return NU_LOCK_BUSY;
+        {
+            LARGE_INTEGER d;
+            d.QuadPart = -(LONGLONG)POLL_MS * 10000;
+            NtDelayExecution(FALSE, &d);
+            waited += POLL_MS;
+        }
     }
     l = malloc(sizeof(*l));
     if (!l)
     {
-        ReleaseMutex(m);
-        CloseHandle(m);
+        NtClose(h);
         return NU_LOCK_ERROR;
     }
-    l->mutex = m;
+    l->file = h;
     *out = l;
     return NU_LOCK_OK;
 }
@@ -54,7 +58,6 @@ void nu_lock_release(nu_lock *l)
 {
     if (!l)
         return;
-    ReleaseMutex(l->mutex);
-    CloseHandle(l->mutex);
+    NtClose(l->file);
     free(l);
 }

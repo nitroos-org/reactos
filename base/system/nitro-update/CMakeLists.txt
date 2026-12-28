@@ -82,4 +82,15 @@ if(NOT SYSWOW64_GUEST)
         endif()
         add_cd_file(TARGET nitro-update DESTINATION reactos/system32 FOR all)
     endif()
+
+    # The boot-time step: a native program (ntdll only) that the session manager runs before any other program of the session. It finishes the
+    # renames and removals of an update that is already journaled (see nu_bootrec.c). Like the program above it is installed, and registered in
+    # the session manager's list, only when the build is given a pinned root.
+    add_executable(nitro-bootrec WIN32 nu_bootrec.c)
+    set_module_type(nitro-bootrec nativecui)
+    target_link_libraries(nitro-bootrec nt nitroupd_win32)
+    add_importlibs(nitro-bootrec ntdll)
+    if(NITRO_UPDATE_ROOT)
+        add_cd_file(TARGET nitro-bootrec DESTINATION reactos/system32 FOR all)
+    endif()
 endif()

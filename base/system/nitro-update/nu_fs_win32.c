@@ -12,14 +12,15 @@
 #include <string.h>
 #include <windef.h>
 #include <winbase.h>
-#include <winnls.h>
-#include <aclapi.h>
-#include <sddl.h>
 #include <ndk/ntndk.h>
 #include <ntstatus.h>
 #include <ntddstor.h>
 #include "nu_txn.h"
 #include "nu_fs_win32.h"
+
+/* This file calls ntdll only (NtXxx and RtlXxx) and the C runtime memory and string functions: it is linked into the native program that runs
+ * before the logon as well as into the Win32 ones. */
+#define CloseHandle(h) NtClose(h)
 
 #ifndef FILE_WRITE_TO_END_OF_FILE
 #define FILE_WRITE_TO_END_OF_FILE 0xffffffff
@@ -39,6 +40,7 @@ struct nu_w32fs
     HANDLE root;            /* the system directory, opened without following a reparse point */
     WCHAR  drive[3];        /* "X:" when the system directory was given as a drive path, else empty: the volume the block size is asked of */
     int    reparse_aware;   /* the volume has reparse points: a failing tag query then refuses instead of passing */
+    PSID   sid_sy, sid_ba, sid_bu, sid_ac, sid_ti, sid_co;     /* system, administrators, users, application packages, TrustedInstaller, CREATOR OWNER */
     PSECURITY_DESCRIPTOR sd_file;       /* every file this backend creates: protected, the system and the administrators only */
     PSECURITY_DESCRIPTOR sd_engine;     /* a directory below the engine directory (and the engine directory itself) */
     PSECURITY_DESCRIPTOR sd_dir;        /* any other directory this backend creates: administrators write, others read */
@@ -166,7 +168,7 @@ static int is_reparse(const struct nu_w32fs *fs, HANDLE h)
 static HANDLE dup_root(struct nu_w32fs *fs)
 {
     HANDLE h = NULL;
-    if (!DuplicateHandle(GetCurrentProcess(), fs->root, GetCurrentProcess(), &h, 0, FALSE, DUPLICATE_SAME_ACCESS))
+    if (!NT_SUCCESS(NtDuplicateObject(NtCurrentProcess(), fs->root, NtCurrentProcess(), &h, 0, 0, DUPLICATE_SAME_ACCESS)))
         return NULL;
     return h;
 }
@@ -242,11 +244,80 @@ static int flush_handle(HANDLE h)
 
 /* Every file and directory this backend creates carries an explicit, protected ACL, so nothing it creates inherits an access right from the
  * directory it is created in. The engine's own directories and the files in them: the system and the administrators only. Other directories and
- * files that take the place of a system file: the same, plus read and execute for users and application packages. */
-static const char engine_sddl[] = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
-static const char file_sddl[]   = "D:P(A;;FA;;;SY)(A;;FA;;;BA)";
-static const char dir_sddl[]    = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)(A;OICI;0x1200a9;;;S-1-15-2-1)";
-static const char new_sddl[]    = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)(A;;0x1200a9;;;S-1-15-2-1)";
+ * files that take the place of a system file: the same, plus read and execute for users and application packages. The descriptors are built
+ * with the Rtl functions: one allocation holds the descriptor and its ACL; the SIDs belong to the backend. */
+#define ACC_FULL  0x001f01ff            /* FILE_ALL_ACCESS */
+#define ACC_RX    0x001200a9            /* read and execute */
+
+typedef struct nu_sd { SECURITY_DESCRIPTOR sd; } nu_sd;
+
+static PSID make_sid(UCHAR authority, UCHAR n, ULONG a, ULONG b, ULONG c, ULONG d, ULONG e, ULONG f)
+{
+    SID_IDENTIFIER_AUTHORITY ia = { { 0, 0, 0, 0, 0, authority } };
+    PSID sid = NULL;
+
+    if (!NT_SUCCESS(RtlAllocateAndInitializeSid(&ia, n, a, b, c, d, e, f, 0, 0, &sid)))
+        return NULL;
+    return sid;
+}
+
+static PSECURITY_DESCRIPTOR make_sd(const PSID *sids, const ACCESS_MASK *masks, int n, UCHAR flags)
+{
+    nu_sd *s = calloc(1, sizeof(*s) + 512);
+    PACL acl;
+
+    if (!s)
+        return NULL;
+    acl = (PACL)(s + 1);
+    if (!NT_SUCCESS(RtlCreateSecurityDescriptor(&s->sd, SECURITY_DESCRIPTOR_REVISION)) || !NT_SUCCESS(RtlCreateAcl(acl, 512, ACL_REVISION)))
+        goto bad;
+    for (int i = 0; i < n; i++)
+        if (!NT_SUCCESS(RtlAddAccessAllowedAceEx(acl, ACL_REVISION, flags, masks[i], sids[i])))
+            goto bad;
+    if (!NT_SUCCESS(RtlSetDaclSecurityDescriptor(&s->sd, TRUE, acl, FALSE)) ||
+        !NT_SUCCESS(RtlSetControlSecurityDescriptor(&s->sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED)))
+        goto bad;
+    return &s->sd;
+bad:
+    free(s);
+    return NULL;
+}
+
+static void free_sds(struct nu_w32fs *fs)
+{
+    free(fs->sd_file);
+    free(fs->sd_engine);
+    free(fs->sd_dir);
+    free(fs->sd_new);
+    if (fs->sid_sy) RtlFreeSid(fs->sid_sy);
+    if (fs->sid_ba) RtlFreeSid(fs->sid_ba);
+    if (fs->sid_bu) RtlFreeSid(fs->sid_bu);
+    if (fs->sid_ac) RtlFreeSid(fs->sid_ac);
+    if (fs->sid_ti) RtlFreeSid(fs->sid_ti);
+    if (fs->sid_co) RtlFreeSid(fs->sid_co);
+}
+
+static int make_sds(struct nu_w32fs *fs)
+{
+    fs->sid_sy = make_sid(5, 1, 18, 0, 0, 0, 0, 0);
+    fs->sid_ba = make_sid(5, 2, 32, 544, 0, 0, 0, 0);
+    fs->sid_bu = make_sid(5, 2, 32, 545, 0, 0, 0, 0);
+    fs->sid_ac = make_sid(15, 2, 2, 1, 0, 0, 0, 0);
+    fs->sid_ti = make_sid(5, 6, 80, 956008885u, 3418522649u, 1831038044u, 1853292631u, 2271478464u);
+    fs->sid_co = make_sid(3, 1, 0, 0, 0, 0, 0, 0);
+    if (!fs->sid_sy || !fs->sid_ba || !fs->sid_bu || !fs->sid_ac || !fs->sid_ti || !fs->sid_co)
+        return 0;
+    {
+        PSID sa[4] = { fs->sid_sy, fs->sid_ba, fs->sid_bu, fs->sid_ac };
+        ACCESS_MASK ma[4] = { ACC_FULL, ACC_FULL, ACC_RX, ACC_RX };
+
+        fs->sd_file = make_sd(sa, ma, 2, 0);
+        fs->sd_engine = make_sd(sa, ma, 2, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE);
+        fs->sd_dir = make_sd(sa, ma, 4, OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE);
+        fs->sd_new = make_sd(sa, ma, 4, 0);
+    }
+    return fs->sd_file && fs->sd_engine && fs->sd_dir && fs->sd_new;
+}
 
 static int is_engine_dir(char *comp[], int i)
 {
@@ -488,6 +559,31 @@ static int to_in_engine(const char *path)
     return (!_strnicmp(path, "system32/nitro/", 15) || !_strnicmp(path, "syswow64/nitro/", 15));
 }
 
+/* the security descriptor of h (the parts named by info), in a heap block the caller frees; the status when it cannot be had */
+static NTSTATUS query_sd(HANDLE h, SECURITY_INFORMATION info, PSECURITY_DESCRIPTOR *out)
+{
+    ULONG have = 1024, need = 0;
+    NTSTATUS st = STATUS_NO_MEMORY;
+
+    for (int tries = 0; tries < 6; tries++)
+    {
+        PSECURITY_DESCRIPTOR sd = malloc(have);
+        if (!sd)
+            return STATUS_NO_MEMORY;
+        st = NtQuerySecurityObject(h, info, sd, have, &need);
+        if (NT_SUCCESS(st))
+        {
+            *out = sd;
+            return st;
+        }
+        free(sd);
+        if (st != STATUS_BUFFER_TOO_SMALL && st != STATUS_INFO_LENGTH_MISMATCH)
+            break;
+        have = need > have ? need : have * 2;
+    }
+    return st;
+}
+
 /* The file that takes the place of another one gets the access rights of the one it replaces; a file that replaces nothing gets the rights of a new
  * file (inside the engine directory: the ones it was created with). h is the file that is renamed, td the directory that receives it. 1 on success. */
 static int give_rights(struct nu_w32fs *fs, HANDLE h, HANDLE td, const char *tl, int engine_target)
@@ -510,25 +606,11 @@ static int give_rights(struct nu_w32fs *fs, HANDLE h, HANDLE td, const char *tl,
         return 0;
     }
     {
-        ULONG have = 1024, need = 0;
         PSECURITY_DESCRIPTOR sd = NULL;
 
-        for (int tries = 0; tries < 6; tries++)
-        {
-            sd = malloc(have);
-            if (!sd)
-                break;
-            st = NtQuerySecurityObject(t, DACL_SECURITY_INFORMATION, sd, have, &need);
-            if (NT_SUCCESS(st))
-                break;
-            free(sd);
-            sd = NULL;
-            if (st != STATUS_BUFFER_TOO_SMALL && st != STATUS_INFO_LENGTH_MISMATCH)
-                break;
-            have = need > have ? need : have * 2;
-        }
+        st = query_sd(t, DACL_SECURITY_INFORMATION, &sd);
         CloseHandle(t);
-        if (!sd)
+        if (!NT_SUCCESS(st))
         {
             g_last_status = st;
             return 0;
@@ -788,43 +870,17 @@ static int w_block_size(void *ctx, uint32_t *bytes)
 }
 
 /* ---- is a directory writable by anyone who is not an administrator? ---- */
-static int sid_trusted(PSID sid)
+static int sid_trusted(const struct nu_w32fs *fs, PSID sid)
 {
-    static const char *const names[] =
-    {
-        "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464", NULL
-    };
-    for (int i = 0; names[i]; i++)
-    {
-        PSID t = NULL;
-        int eq;
-        if (!ConvertStringSidToSidA(names[i], &t))
-            continue;
-        eq = EqualSid(sid, t);
-        LocalFree(t);
-        if (eq)
-            return 1;
-    }
-    return 0;
+    return RtlEqualSid(sid, fs->sid_sy) || RtlEqualSid(sid, fs->sid_ba) || RtlEqualSid(sid, fs->sid_ti);
 }
 
 #define WRITE_BITS (FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_ATTRIBUTES)
 
-static int sid_creator(PSID sid)
+/* CREATOR OWNER only: it is on the system directories; CREATOR GROUP is not */
+static int sid_creator(const struct nu_w32fs *fs, PSID sid)
 {
-    static const char *const names[] = { "S-1-3-0", NULL };       /* CREATOR OWNER only: it is on the system directories; CREATOR GROUP is not */
-    for (int i = 0; names[i]; i++)
-    {
-        PSID t = NULL;
-        int eq;
-        if (!ConvertStringSidToSidA(names[i], &t))
-            continue;
-        eq = EqualSid(sid, t);
-        LocalFree(t);
-        if (eq)
-            return 1;
-    }
-    return 0;
+    return RtlEqualSid(sid, fs->sid_co);
 }
 
 /* the deny types: access denied, object, callback and callback object */
@@ -833,20 +889,24 @@ static int ace_is_deny(BYTE type)
     return type == ACCESS_DENIED_ACE_TYPE || type == 6 || type == 10 || type == 12;
 }
 
-static int handle_trusted(HANDLE cur)
+static int handle_trusted(const struct nu_w32fs *fs, HANDLE cur)
 {
     PSECURITY_DESCRIPTOR sd = NULL;
     PACL dacl = NULL;
     PSID owner = NULL;
+    BOOLEAN present = FALSE, defaulted = FALSE;
     int trusted = 1;
 
-    if (GetSecurityInfo(cur, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &owner, NULL, &dacl, NULL, &sd) != ERROR_SUCCESS)
-    {
+    if (!NT_SUCCESS(query_sd(cur, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &sd)))
         return NU_FS_ERR;                               /* cannot read the ACL: not trusted, the caller refuses */
+    if (!NT_SUCCESS(RtlGetOwnerSecurityDescriptor(sd, &owner, &defaulted)) || !NT_SUCCESS(RtlGetDaclSecurityDescriptor(sd, &present, &dacl, &defaulted)))
+    {
+        free(sd);
+        return NU_FS_ERR;
     }
-    if (!owner || !sid_trusted(owner))
+    if (!owner || !sid_trusted(fs, owner))
         trusted = 0;
-    if (!dacl)
+    if (!present || !dacl)
         trusted = 0;                                    /* no DACL = everyone has full access */
     else
     {
@@ -854,7 +914,7 @@ static int handle_trusted(HANDLE cur)
         {
             ACE_HEADER *h;
             ACCESS_ALLOWED_ACE *a;
-            if (!GetAce(dacl, i, (LPVOID *)&h))
+            if (!NT_SUCCESS(RtlGetAce(dacl, i, (PVOID *)&h)))
             {
                 trusted = 0;
                 break;
@@ -874,17 +934,17 @@ static int handle_trusted(HANDLE cur)
                 /* it does not apply to this directory but to every file and directory created in it */
                 if (!(h->AceFlags & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)))
                     continue;                           /* inherits nowhere */
-                if (sid_creator((PSID)&a->SidStart))
+                if (sid_creator(fs, (PSID)&a->SidStart))
                     continue;                           /* resolves to whoever creates the object: the engine itself */
             }
-            if (!sid_trusted((PSID)&a->SidStart))
+            if (!sid_trusted(fs, (PSID)&a->SidStart))
             {
                 trusted = 0;
                 break;
             }
         }
     }
-    LocalFree(sd);
+    free(sd);
     return trusted ? NU_FS_OK : NU_FS_UNTRUSTED;
 }
 
@@ -924,9 +984,27 @@ static int w_dir_trusted(void *ctx, const char *dir)
     if (!volume_has_acls(cur))
         r = NU_FS_UNTRUSTED;
     else
-        r = handle_trusted(cur);
+        r = handle_trusted(fs, cur);
     CloseHandle(cur);
     return r;
+}
+
+int nu_fs_win32_lock_try(nu_w32fs *fs, int create, void **h)
+{
+    int r = w_dir_trusted(fs, NU_P_ENGINE);
+
+    if (r == NU_FS_NOENT && create)
+    {
+        r = w_mkdirs(fs, NU_P_ENGINE);
+        if (!r)
+            r = w_dir_trusted(fs, NU_P_ENGINE);
+    }
+    if (r == NU_FS_NOENT)
+        return NU_FS_NOENT;
+    if (r)
+        return r == NU_FS_UNTRUSTED ? r : NU_FS_ERR;
+    /* no sharing: a second open of the file is refused while this one is open */
+    return open_file(fs, NU_P_ENGINE "/lock", FILE_WRITE_DATA | FILE_READ_ATTRIBUTES, FILE_OPEN_IF, 0, fs->sd_file, h);
 }
 
 static int volume_reparse_aware(HANDLE h)
@@ -940,15 +1018,8 @@ static int volume_reparse_aware(HANDLE h)
     return (u.fi.FileSystemAttributes & FILE_SUPPORTS_REPARSE_POINTS) != 0;
 }
 
-static void free_sds(struct nu_w32fs *fs)
-{
-    LocalFree(fs->sd_file);
-    LocalFree(fs->sd_engine);
-    LocalFree(fs->sd_dir);
-    LocalFree(fs->sd_new);
-}
-
-int nu_fs_win32_open(const WCHAR *sysdir, nu_w32fs **out, nu_fs **iface)
+/* ntpath: the system directory as an NT path ("\\??\\C:\\Windows", "\\SystemRoot"); drive: "X:" or NULL, the volume the block size is asked of */
+static int open_impl(const WCHAR *ntpath, const WCHAR *drive, nu_w32fs **out, nu_fs **iface)
 {
     struct nu_w32fs *fs = calloc(1, sizeof(*fs));
     WCHAR nt[600];
@@ -962,8 +1033,8 @@ int nu_fs_win32_open(const WCHAR *sysdir, nu_w32fs **out, nu_fs **iface)
     {
         /* Under WoW64 the system opens of a path below the system directory are rewritten: system32 becomes SysWOW64, and this backend would trust
          * and change the wrong directory. It never runs there. */
-        BOOL wow = FALSE;
-        int refuse = !IsWow64Process(GetCurrentProcess(), &wow) || wow;
+        PVOID wow = NULL;
+        int refuse = !NT_SUCCESS(NtQueryInformationProcess(NtCurrentProcess(), ProcessWow64Information, &wow, sizeof(wow), NULL)) || wow;
 #ifdef NU_TEST_HOOKS
         if (nu_fs_win32_test_allow_wow64)
             refuse = 0;
@@ -975,26 +1046,16 @@ int nu_fs_win32_open(const WCHAR *sysdir, nu_w32fs **out, nu_fs **iface)
             return NU_E_FS;
         }
     }
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(file_sddl, SDDL_REVISION_1, &fs->sd_file, NULL) ||
-        !ConvertStringSecurityDescriptorToSecurityDescriptorA(engine_sddl, SDDL_REVISION_1, &fs->sd_engine, NULL) ||
-        !ConvertStringSecurityDescriptorToSecurityDescriptorA(dir_sddl, SDDL_REVISION_1, &fs->sd_dir, NULL) ||
-        !ConvertStringSecurityDescriptorToSecurityDescriptorA(new_sddl, SDDL_REVISION_1, &fs->sd_new, NULL))
+    if (!make_sds(fs) || wcslen(ntpath) + 1 > 600)
     {
         free_sds(fs);
         free(fs);
         return NU_E_FS;
     }
-    wcscpy(nt, L"\\??\\");
-    if (wcslen(sysdir) + 5 > 600)
+    wcscpy(nt, ntpath);
+    if (drive && drive[0] && drive[1] == L':')
     {
-        free_sds(fs);
-        free(fs);
-        return NU_E_FS;
-    }
-    wcscat(nt, sysdir);
-    if (sysdir[0] && sysdir[1] == L':')
-    {
-        fs->drive[0] = sysdir[0];
+        fs->drive[0] = drive[0];
         fs->drive[1] = L':';
     }
     us.Buffer = nt;
@@ -1049,4 +1110,20 @@ void nu_fs_win32_close(nu_w32fs *fs)
     CloseHandle(fs->root);
     free_sds(fs);
     free(fs);
+}
+
+int nu_fs_win32_open(const WCHAR *sysdir, nu_w32fs **out, nu_fs **iface)
+{
+    WCHAR nt[600];
+
+    if (wcslen(sysdir) + 5 > 600)
+        return NU_E_FS;
+    wcscpy(nt, L"\\??\\");
+    wcscat(nt, sysdir);
+    return open_impl(nt, sysdir, out, iface);
+}
+
+int nu_fs_win32_open_nt(const WCHAR *ntpath, nu_w32fs **out, nu_fs **iface)
+{
+    return open_impl(ntpath, NULL, out, iface);
 }

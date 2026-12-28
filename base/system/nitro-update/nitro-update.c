@@ -22,6 +22,7 @@
 #include <winsvc.h>
 #include <tlhelp32.h>
 #include <sddl.h>
+#include <aclapi.h>
 #include "nu_txn.h"
 #include "nu_fs_win32.h"
 #include "nu_lock.h"
@@ -127,6 +128,53 @@ static DWORD count_user_programs(void)
     return n;
 }
 
+/* The record key. It is created with its own descriptor (the system and the administrators full access, everyone else read), never by inheritance,
+ * and a key that already exists is used only when the system or the administrators own it: a key that somebody else made first is not written. */
+static int sid_is(PSID sid, const char *text)
+{
+    PSID t = NULL;
+    int eq = 0;
+
+    if (ConvertStringSidToSidA(text, &t))
+    {
+        eq = EqualSid(sid, t);
+        LocalFree(t);
+    }
+    return eq;
+}
+
+static int open_record_key(HKEY *k)
+{
+    SECURITY_ATTRIBUTES sa;
+    DWORD disp = 0;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PSID owner = NULL;
+    int ok;
+
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = FALSE;
+    sa.lpSecurityDescriptor = NULL;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KR;;;BU)", SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL))
+        return 0;
+    ok = RegCreateKeyExW(HKEY_LOCAL_MACHINE, REG_KEY, 0, NULL, 0, KEY_READ | KEY_WRITE | READ_CONTROL, &sa, k, &disp) == ERROR_SUCCESS;
+    LocalFree(sa.lpSecurityDescriptor);
+    if (!ok)
+        return 0;
+    if (disp != REG_CREATED_NEW_KEY)
+    {
+        if (GetSecurityInfo(*k, SE_REGISTRY_KEY, OWNER_SECURITY_INFORMATION, &owner, NULL, NULL, NULL, &sd) != ERROR_SUCCESS ||
+            !owner || (!sid_is(owner, "S-1-5-18") && !sid_is(owner, "S-1-5-32-544")))
+        {
+            say("the record key is not owned by the system or the administrators: not written");
+            if (sd) LocalFree(sd);
+            RegCloseKey(*k);
+            return 0;
+        }
+        LocalFree(sd);
+    }
+    return 1;
+}
+
 /* what the last run found, for `status` and for whoever looks at the machine afterwards (the harness waits for it) */
 static void record_run(const recon *r)
 {
@@ -134,7 +182,7 @@ static void record_run(const recon *r)
     DWORD runs = 0, sz = sizeof(runs), v;
     FILETIME ft;
 
-    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, REG_KEY, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &k, NULL) != ERROR_SUCCESS)
+    if (!open_record_key(&k))
         return;
     RegQueryValueExW(k, L"Runs", NULL, NULL, (LPBYTE)&runs, &sz);
     runs++;
@@ -178,13 +226,6 @@ static void reconcile(DWORD lock_wait_ms, recon *r)
     r->rc = -1;
     g_userprog_names[0] = 0;
     r->userprocs = count_user_programs();
-    lk = nu_lock_acquire(&lock, lock_wait_ms);
-    if (lk != NU_LOCK_OK)
-    {
-        r->exit_code = lk == NU_LOCK_BUSY ? EX_BUSY : EX_FAILED;
-        say("recovery: the engine lock %s", lk == NU_LOCK_BUSY ? "is held by another run" : "cannot be taken");
-        return;
-    }
     if (!GetSystemWindowsDirectoryW(sys, MAX_PATH))
     {
         say("recovery: no system directory");
@@ -195,6 +236,20 @@ static void reconcile(DWORD lock_wait_ms, recon *r)
     {
         r->rc = rc;
         say("recovery: the system directory cannot be opened (%s)", nu_code_name(rc));
+        goto out;
+    }
+    lk = nu_lock_acquire(w, &lock, lock_wait_ms, 0);
+    if (lk == NU_LOCK_NONE)
+    {
+        r->exit_code = EX_CLEAN;
+        r->rc = NU_OK;
+        say("recovery: no engine directory, nothing to do");
+        goto out;
+    }
+    if (lk != NU_LOCK_OK)
+    {
+        r->exit_code = lk == NU_LOCK_BUSY ? EX_BUSY : EX_FAILED;
+        say("recovery: the engine lock %s", lk == NU_LOCK_BUSY ? "is held by another run" : "cannot be taken (the engine directory is not trusted or not readable)");
         goto out;
     }
     memset(&env, 0, sizeof(env));
@@ -217,9 +272,9 @@ static void reconcile(DWORD lock_wait_ms, recon *r)
     else
         say("recovery: %s '%s' (status 0x%08lx)", nu_code_name(rc), res.offender, (unsigned long)nu_fs_win32_last_status());
     nu_txn_result_free(&res);
-    nu_fs_win32_close(w);
 out:
     nu_lock_release(lock);
+    nu_fs_win32_close(w);
     r->ms = GetTickCount() - t0;
 }
 
@@ -247,6 +302,24 @@ static int cmd_status(void)
         say("installed release: %lld%s", (long long)seq, seq ? "" : " (none)");
     rc = nu_hold_get(&env, &held);
     say("hold: %s", rc ? nu_code_name(rc) : held ? "set" : "not set");
+    {
+        uint8_t *d = NULL;
+        size_t n = 0;
+
+        if (fs->read(fs->ctx, NU_P_ENGINE "/bootrec.last", &d, &n, 512) == NU_FS_OK)
+        {
+            char line[520];
+            size_t m = n < sizeof(line) - 1 ? n : sizeof(line) - 1;
+            memcpy(line, d, m);
+            while (m && (line[m - 1] == '\n' || line[m - 1] == '\r'))
+                m--;
+            line[m] = 0;
+            say("boot step (before the logon), last time it had work: %s", line);
+            free(d);
+        }
+        else
+            say("boot step (before the logon): had no work at the last boot, or has not run");
+    }
     nu_fs_win32_close(w);
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, REG_KEY, 0, KEY_READ, &k) == ERROR_SUCCESS)
     {
@@ -268,7 +341,7 @@ static int cmd_status(void)
             GetSystemTimeAsFileTime(&now);
             a.LowPart = since.dwLowDateTime; a.HighPart = since.dwHighDateTime;
             b.LowPart = now.dwLowDateTime; b.HighPart = now.dwHighDateTime;
-            say("%lu file(s) in use, waiting for %llu minute(s). Close the programs that run them (or restart the computer) and run: nitro-update recover",
+            say("%lu file(s) in use, waiting for %llu minute(s). Close the programs that run them (or restart the computer) and, in a command prompt run as administrator, run: nitro-update recover",
                 (unsigned long)pend, (unsigned long long)((b.QuadPart - a.QuadPart) / 600000000ULL));
         }
         RegCloseKey(k);
@@ -287,7 +360,20 @@ static HANDLE g_stop;
 #define RETRY_MAX_MS   (30u * 60u * 1000u)
 #define IDLE_MS        (6u * 60u * 60u * 1000u) /* nothing left to do: look again every six hours */
 
-static recon g_first;                           /* what the run at the start of the service found */
+static recon g_first;
+static HANDLE g_ckpt_stop;
+
+/* during a long first recovery the service manager is told, every few seconds, that the start still makes progress */
+static DWORD WINAPI checkpointer(LPVOID arg)
+{
+    (void)arg;
+    while (WaitForSingleObject(g_ckpt_stop, 5000) == WAIT_TIMEOUT)
+    {
+        g_Status.dwCheckPoint++;
+        SetServiceStatus(g_hStatus, &g_Status);
+    }
+    return 0;
+}                           /* what the run at the start of the service found */
 
 static DWORD WINAPI worker(LPVOID arg)
 {
@@ -353,8 +439,18 @@ static VOID WINAPI ServiceMain(DWORD argc, LPWSTR *argv)
     g_Status.dwWaitHint = 30000;
     g_Status.dwCheckPoint = 1;
     SetServiceStatus(g_hStatus, &g_Status);
+    g_ckpt_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    t = g_ckpt_stop ? CreateThread(NULL, 0, checkpointer, NULL, 0, NULL) : NULL;
     reconcile(10 * 1000, &g_first);
     record_run(&g_first);
+    if (t)
+    {
+        SetEvent(g_ckpt_stop);
+        WaitForSingleObject(t, INFINITE);
+        CloseHandle(t);
+    }
+    if (g_ckpt_stop)
+        CloseHandle(g_ckpt_stop);
     g_Status.dwCurrentState = SERVICE_RUNNING;
     g_Status.dwWaitHint = 0;
     g_Status.dwCheckPoint = 0;

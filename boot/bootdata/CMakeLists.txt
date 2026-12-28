@@ -52,6 +52,12 @@ add_registry_inf(
 
 # The update service: only in an image whose build was given a pinned root (see base/system/nitro-update)
 if(NITRO_UPDATE_ROOT)
+    # hivenitroupd.inf writes the whole BootExecute list: it must still be the one value of hivesys.inf plus the new program
+    file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/hivesys.inf _nu_bootexec REGEX "autocheck autochk")
+    list(LENGTH _nu_bootexec _nu_bootexec_count)
+    if(NOT _nu_bootexec_count EQUAL 1)
+        message(FATAL_ERROR "hivesys.inf BootExecute changed: update the BootExecute line of hivenitroupd.inf")
+    endif()
     add_registry_inf(hivenitroupd.inf)
 endif()
 

@@ -12,6 +12,8 @@ gcc $CF $A/host/nu_host_vectors.c $O/*.o -lz -o $O/nu_host_vectors
 gcc $CF $A/host/nu_dest_scan.c $O/nu_json.o $O/nu_crypto.o $O/nu_verify.o $O/nu_plan.o $O/mb_*.o -lz -o $O/nu_dest_scan
 gcc $CF $A/host/nu_txn_host.c $A/nu_fakefs.c $O/nu_json.o $O/nu_crypto.o $O/nu_verify.o $O/nu_plan.o $O/nu_txn.o $O/mb_*.o -lz -o $O/nu_txn_host
 echo built $O/nu_host_vectors
+gcc $CF $A/host/nu_jfuzz.c $A/nu_fakefs.c $O/nu_json.o $O/nu_crypto.o $O/nu_verify.o $O/nu_plan.o $O/nu_txn.o $O/mb_*.o -lz -o $O/nu_jfuzz
+echo built $O/nu_jfuzz
 if [ "$SAN" = san ]; then
   gcc $CF $A/host/nu_fuzz.c $(ls $O/*.o | grep -v -e nu_verify.o | tr "\n" " ") -lz -o $O/nu_fuzz 2>&1 | head -20
   echo built $O/nu_fuzz
