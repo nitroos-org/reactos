@@ -40,6 +40,7 @@ list(APPEND SOURCE
     NetstatOutput.c
     NetshAddAddress.c
     NetshSetDhcp.c
+    NetshSetNoSource.c
     NslookupErrors.c
     NslookupOutput.c
     NslookupPort.c
