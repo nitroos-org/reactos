@@ -6,6 +6,7 @@ extern void func_ActivateCurrentLayout(void);
 extern void func_AltTabSwitch(void);
 extern void func_AttachThreadInput(void);
 extern void func_AttachPendingInput(void);
+extern void func_AttachedMouseBits(void);
 extern void func_AttachPendingScale(void);
 extern void func_AttachThreadInputGroup(void);
 extern void func_AttachThreadInputQueue(void);
@@ -417,6 +418,7 @@ const struct test winetest_testlist[] =
     { "AltTabSwitch", func_AltTabSwitch },
     { "AttachThreadInput", func_AttachThreadInput },
     { "AttachPendingInput", func_AttachPendingInput },
+    { "AttachedMouseBits", func_AttachedMouseBits },
     { "AttachPendingScale", func_AttachPendingScale },
     { "AttachThreadInputGroup", func_AttachThreadInputGroup },
     { "AttachThreadInputQueue", func_AttachThreadInputQueue },

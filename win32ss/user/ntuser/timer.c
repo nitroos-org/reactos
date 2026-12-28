@@ -515,6 +515,9 @@ ProcessTimers(VOID)
   PTIMER pTmr;
   LONG TimerCount = 0;
 
+  /* A timer that expired wakes its thread, and a wake needs the user lock (co_MsqMsgWait). The user lock comes
+     before TimerLock, as for every caller that destroys timers. */
+  UserEnterExclusive();
   TimerEnterExclusive();
   pLE = TimersListHead.Flink;
   Time = EngGetTickCount32();
@@ -580,6 +583,7 @@ ProcessTimers(VOID)
   TimeLast = Time;
 
   TimerLeave();
+  UserLeave();
   TRACE("TimerCount = %d\n", TimerCount);
 }
 

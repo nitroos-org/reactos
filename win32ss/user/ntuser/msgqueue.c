@@ -90,6 +90,35 @@ IntTopLevelWindowFromPoint(INT x, INT y)
     return pwndDesktop;
 }
 
+/* The thread of the deepest window at a point, from pwnd down through the visible, enabled children that hold the point.
+   No message is sent (no WM_NCHITTEST), so this is where input ends up unless a window says otherwise; the thread that
+   looks at the message routes it in any case. A window of a thread on another queue than pwnd's ends the walk */
+static PTHREADINFO
+IntThreadOfWindowAtPoint(PWND pwnd, INT x, INT y)
+{
+    PWND pwndChild;
+    ULONG Depth;
+
+    for (Depth = 0; Depth < 100 && !(pwnd->style & WS_MINIMIZE) && RECTL_bPointInRect(&pwnd->rcClient, x, y); Depth++)
+    {
+        for (pwndChild = pwnd->spwndChild; pwndChild; pwndChild = pwndChild->spwndNext)
+        {
+            if (!(pwndChild->state2 & WNDS2_INDESTROY || pwndChild->state & WNDS_DESTROYED) &&
+                (pwndChild->style & WS_VISIBLE) && !(pwndChild->style & WS_DISABLED) &&
+                (pwndChild->ExStyle & (WS_EX_LAYERED|WS_EX_TRANSPARENT)) != (WS_EX_LAYERED|WS_EX_TRANSPARENT) &&
+                IntPtInWindow(pwndChild, x, y))
+                break;
+        }
+
+        if (!pwndChild || pwndChild->head.pti->MessageQueue != pwnd->head.pti->MessageQueue)
+            break;
+
+        pwnd = pwndChild;
+    }
+
+    return pwnd->head.pti;
+}
+
 /* The highest level of the windows at a point (for a low-level mouse hook): the top-level window that IntTopLevelWindowFromPoint finds and
    EVERY visible child that holds the point, at every depth below it (not only the topmost one at each depth, as a disabled child or one that
    answers HTTRANSPARENT passes a click to the sibling below it), taken with the same tests of visibility and hit as the top-level walk. Nothing
@@ -520,6 +549,7 @@ co_MsqMsgWait(PMSGWAITINFO pUserInfo)
     UINT WakeMask;
     BOOLEAN HasTimeout, WaitForInput;
     NTSTATUS Status;
+    LONGLONG Timeout = 0, Deadline = 0;
 
     if (pti == NULL || pti->MessageQueue == NULL || pti->pcti == NULL)
         return STATUS_INVALID_PARAMETER;
@@ -531,6 +561,8 @@ co_MsqMsgWait(PMSGWAITINFO pUserInfo)
         WakeMask = LOWORD(pUserInfo->dwWakeMask);
         Flags = pUserInfo->dwFlags;
         HasTimeout = (pUserInfo->bTimeout != FALSE);
+        if (HasTimeout)
+            Timeout = pUserInfo->Timeout.QuadPart;
         /* The queue event follows the caller's handles; a count that leaves no room fails in the wait */
         if (Count < MSGWAIT_MAX_OBJECTS)
             pUserInfo->Handles[Count] = pti->hEventQueueClient;
@@ -550,6 +582,12 @@ co_MsqMsgWait(PMSGWAITINFO pUserInfo)
     }
     else
     {
+        /* The queue event stays signalled after the input that it announced has been seen or taken. The wait is
+           for new input, so it starts clear; a sent message that still awaits this thread keeps its signal.
+           This comes before the hook below, during which input can arrive. */
+        if (IsListEmpty(&pti->SentMessagesListHead))
+            KeClearEvent(pti->pEventQueueServer);
+
         /* Nothing is held here, so a hook that ends the thread leaves nothing behind */
         IdlePing();
         WaitForInput = TRUE;
@@ -558,17 +596,57 @@ co_MsqMsgWait(PMSGWAITINFO pUserInfo)
         pti->pcti->fsWakeMask = WakeMask;
     }
 
-    UserLeaveCo();
-    do
+    /* A negative timeout is relative: a wait that is taken up again gets what is left of it */
+    if (Timeout < 0)
     {
-        Status = NtWaitForMultipleObjects(Count + 1,
-                                          (PHANDLE)pUserInfo->Handles,
-                                          (Flags & MWMO_WAITALL) ? WaitAll : WaitAny,
-                                          (Flags & MWMO_ALERTABLE) != 0,
-                                          HasTimeout ? &pUserInfo->Timeout : NULL);
+        LONGLONG Now = KeQueryInterruptTime();
+
+        /* A system call can give any 64-bit value: a time that lies beyond the last one stays the last one */
+        Deadline = (Timeout < Now - MAXLONGLONG) ? MAXLONGLONG : Now - Timeout;
     }
-    while (Status == STATUS_ALERTED && (Flags & MWMO_ALERTABLE));
-    UserEnterCo();
+
+    for (;;)
+    {
+        UserLeaveCo();
+        do
+        {
+            Status = NtWaitForMultipleObjects(Count + 1,
+                                              (PHANDLE)pUserInfo->Handles,
+                                              (Flags & MWMO_WAITALL) ? WaitAll : WaitAny,
+                                              (Flags & MWMO_ALERTABLE) != 0,
+                                              HasTimeout ? &pUserInfo->Timeout : NULL);
+        }
+        while (Status == STATUS_ALERTED && (Flags & MWMO_ALERTABLE));
+        UserEnterCo();
+
+        /* The queue event is signalled for input of every kind. Input that the wake mask does not ask for does
+           not end the wait; a sent message that awaits this thread still does, and so does a wait for all. */
+        if (!WaitForInput || (Flags & MWMO_WAITALL) || Status != STATUS_WAIT_0 + Count ||
+            (pti->pcti->fsChangeBits & WakeMask) ||
+            !(pti->pcti->fsChangeBits & (QS_ALLINPUT | QS_ALLPOSTMESSAGE)) ||
+            !IsListEmpty(&pti->SentMessagesListHead))
+        {
+            break;
+        }
+
+        if (Timeout < 0)
+        {
+            LONGLONG Left = Deadline - (LONGLONG)KeQueryInterruptTime();
+
+            _SEH2_TRY
+            {
+                pUserInfo->Timeout.QuadPart = Left > 0 ? -Left : 0;
+            }
+            _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+            {
+                Status = _SEH2_GetExceptionCode();
+            }
+            _SEH2_END;
+
+            if (!NT_SUCCESS(Status))
+                break;
+        }
+    }
 
     if (WaitForInput)
     {
@@ -592,6 +670,10 @@ VOID FASTCALL
 MsqWakeQueue(PTHREADINFO pti, DWORD MessageBits, BOOL KeyEvent)
 {
    PUSER_MESSAGE_QUEUE Queue;
+
+   /* A wait clears the queue event under the lock before it looks for new input (co_MsqMsgWait): a wake from
+      outside the lock could be lost */
+   ASSERT(UserIsEnteredExclusive());
 
    Queue = pti->MessageQueue;
 
@@ -653,6 +735,8 @@ MsqWakeQueue(PTHREADINFO pti, DWORD MessageBits, BOOL KeyEvent)
 static VOID FASTCALL
 MsqWakeHardwareTarget(PTHREADINFO ptiTarget, DWORD MessageBits)
 {
+   ASSERT(UserIsEnteredExclusive());
+
    if (ptiTarget->TIF_flags & TIF_INCLEANUP || !ptiTarget->pcti || !ptiTarget->pEventQueueServer)
       return;
 
@@ -663,6 +747,56 @@ MsqWakeHardwareTarget(PTHREADINFO ptiTarget, DWORD MessageBits)
    }
    ptiTarget->pcti->fsChangeBits |= MessageBits;
    KeSetEvent(ptiTarget->pEventQueueServer, IO_MOUSE_INCREMENT, FALSE);
+}
+
+/*
+ * The thread of the window of a mouse message that was posted to the queue owner: it has new input before it looks, as
+ * on Windows 10 (measured). One count for each message, so that a second one stays reported after the first is taken.
+ * Another thread of the queue can take the message instead: the counts go when this thread leaves a message to another
+ * one, or finds the queue without input (co_MsqPeekHardwareMessage).
+ */
+static VOID FASTCALL
+MsqWakeWindowThread(PTHREADINFO ptiTarget, DWORD MessageBits)
+{
+   ASSERT(UserIsEnteredExclusive());
+
+   if (ptiTarget->TIF_flags & TIF_INCLEANUP || !ptiTarget->pcti || !ptiTarget->pEventQueueServer)
+      return;
+
+   MsqWakeQueue(ptiTarget, MessageBits, TRUE);
+}
+
+/* The mouse input that a thread of a shared queue is reported to have, when none of it is for this thread */
+static VOID FASTCALL
+MsqDropMouseBits(PTHREADINFO pti)
+{
+   pti->nCntsQBits[QSRosMouseButton] = 0;
+   ClearMsgBitsMask(pti, QS_MOUSEMOVE | QS_MOUSEBUTTON);
+}
+
+/*
+ * A thread that does not own a shared queue took a mouse move, or passed it to a third one: the owner, which was woken
+ * for it, is not reported to have it any more, as on Windows 10 (measured). Not while the queue holds another move
+ * than the Staying one that was passed on, or a newer one waits to be queued, and not under a capture (not measured)
+ */
+static VOID FASTCALL
+MsqReleaseOwnerMove(PUSER_MESSAGE_QUEUE Queue, ULONG Staying)
+{
+   PTHREADINFO ptiOwner = Queue->ptiMouse;
+   PLIST_ENTRY Entry;
+
+   if (Queue->cThreads <= 1 || Queue->spwndCapture || (Queue->QF_flags & QF_MOUSEMOVED))
+      return;
+
+   /* the one count stands for all the moves of the owner */
+   for (Entry = Queue->HardwareMessagesListHead.Flink; Entry != &Queue->HardwareMessagesListHead; Entry = Entry->Flink)
+   {
+      if (CONTAINING_RECORD(Entry, USER_MESSAGE, ListEntry)->Msg.message == WM_MOUSEMOVE && Staying-- == 0)
+         return;
+   }
+
+   if (ptiOwner && !(ptiOwner->TIF_flags & TIF_INCLEANUP) && ptiOwner->pcti)
+      ClearMsgBitsMask(ptiOwner, QS_MOUSEMOVE);
 }
 
 /* A count that is already zero stays zero, so an extra clear cannot wrap it and leave the bit set for good */
@@ -831,6 +965,7 @@ co_MsqInsertMouseMessageEx(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
    PWND pwnd, pwndDesktop;
    HDC hdcScreen;
    PTHREADINFO pti;
+   PTHREADINFO ptiWindow;
    PUSER_MESSAGE_QUEUE MessageQueue;
    PSYSTEM_CURSORINFO CurInfo;
 
@@ -930,7 +1065,12 @@ co_MsqInsertMouseMessageEx(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
           return TRUE;
        }
 
-       // Check to see if this is attached.
+       /* A queue that several threads share: the message is posted to the thread that owns it (ptiMouse), and the
+          thread of the window the input is for is signalled as well, as the owner may wait with a mask without input
+          and not look. That window is the capture window, else a child at the point */
+       ptiWindow = pti;
+       if (MessageQueue->cThreads > 1 && !IntGetCaptureWindow())
+          ptiWindow = IntThreadOfWindowAtPoint(pwnd, Msg->pt.x, Msg->pt.y);
        if ( pti != MessageQueue->ptiMouse &&
             MessageQueue->cThreads > 1 )
        {
@@ -986,6 +1126,8 @@ co_MsqInsertMouseMessageEx(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
               gdwMouseMoveExtraInfo = dwExtraInfo;
               gdwMouseMoveTimeStamp = Msg->time;
               MsqWakeQueue(pti, QS_MOUSEMOVE, TRUE);
+              if (ptiWindow != pti)
+                 MsqWakeWindowThread(ptiWindow, QS_MOUSEMOVE);
            }
        }
        else if (UserRawInputNoLegacy(pwnd->head.pti->ppi, RIM_TYPEMOUSE))
@@ -1009,6 +1151,8 @@ co_MsqInsertMouseMessageEx(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
 
            TRACE("Posting mouse message to hwnd=%p!\n", UserHMGetHandle(pwnd));
            MsqPostMessage(pti, Msg, TRUE, QS_MOUSEBUTTON, 0, dwExtraInfo);
+           if (ptiWindow != pti)
+              MsqWakeWindowThread(ptiWindow, QS_MOUSEBUTTON);
        }
    }
    else if (hdcScreen)
@@ -2050,7 +2194,9 @@ MsqPostMessage(PTHREADINFO pti,
        InsertTailList(&MessageQueue->HardwareMessagesListHead, &Message->ListEntry);
    }
 
-   MsqWakeQueue(pti, MessageBits, TRUE);
+   /* A posted message is one for QS_ALLPOSTMESSAGE too: a wait that asks for that bit alone, as COM's modal
+      loop does, ends for it */
+   MsqWakeQueue(pti, MessageBits | ((MessageBits & QS_POSTMESSAGE) ? QS_ALLPOSTMESSAGE : 0), TRUE);
    TRACE("Post Message %d\n", PostMsgCount);
    return TRUE;
 }
@@ -2247,6 +2393,14 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
         // This is not for us and we should leave so the other thread can check for messages!!!
         *NotForUs = TRUE;
         *RemoveMessages = FALSE;
+        /* A thread that does not own the queue keeps no mouse wake bit when it has to leave a message: nothing would
+           give it back. Both kinds: a move that this peek put into the queue can wait behind the button left here */
+        if (pti != MessageQueue->ptiMouse)
+        {
+           MsqDropMouseBits(pti);
+           if (msg->message == WM_MOUSEMOVE && pwndMsg->head.pti != MessageQueue->ptiMouse)
+              MsqReleaseOwnerMove(MessageQueue, 1);
+        }
         /* ... which sleeps, if nothing else wakes it: the message was posted to (and woke) another thread of the queue */
         MsqWakeHardwareTarget(pwndMsg->head.pti, msg->message == WM_MOUSEMOVE ? QS_MOUSEMOVE : QS_MOUSEBUTTON);
         return FALSE;
@@ -3051,7 +3205,14 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
 
    if (!filter_contains_hw_range( MsgFilterLow, MsgFilterHigh )) return FALSE;
 
-   if (IsListEmpty(&MessageQueue->HardwareMessagesListHead)) return FALSE;
+   if (IsListEmpty(&MessageQueue->HardwareMessagesListHead))
+   {
+       /* No input waits for any thread of the queue: mouse input that this thread of a shared queue is still
+          reported to have was taken by another one */
+       if (MessageQueue->cThreads > 1 && !(MessageQueue->QF_flags & QF_MOUSEMOVED))
+          MsqDropMouseBits(pti);
+       return FALSE;
+   }
 
    /* A key message is raw input too: PeekMessage with PM_QS_INPUT's QS_RAWINPUT bit alone returns it */
    if (QSflags & QS_RAWINPUT)
@@ -3159,6 +3320,8 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
                 UpdateKeyStateFromMsg(MessageQueue, &CurrentMessage->Msg);
              MsqDestroyHardwareMessage(MessageQueue, CurrentMessage);
              ClearMsgBitsMask(pti, QS_Flags & ~QS_RAWINPUT);
+             if (AcceptMessage && (QS_Flags & QS_MOUSEMOVE) && pti != MessageQueue->ptiMouse)
+                MsqReleaseOwnerMove(MessageQueue, 0);
              if (QS_Flags & QS_RAWINPUT)
                 ClearMsgBitsMask(ptiOwner, QS_RAWINPUT);
          }
