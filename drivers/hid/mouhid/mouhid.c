@@ -623,6 +623,7 @@ MouHid_InternalDeviceControl(
          Attributes = Irp->AssociatedIrp.SystemBuffer;
 
          /* type of mouse */
+         RtlZeroMemory(Attributes, sizeof(MOUSE_ATTRIBUTES));
          Attributes->MouseIdentifier = DeviceExtension->MouseIdentifier;
 
          /* number of buttons */
