@@ -1449,15 +1449,20 @@ IoEnumerateDeviceObjectList(IN  PDRIVER_OBJECT DriverObject,
                             IN  ULONG DeviceObjectListSize,
                             OUT PULONG ActualNumberDeviceObjects)
 {
-    ULONG ActualDevices = 1;
-    PDEVICE_OBJECT CurrentDevice = DriverObject->DeviceObject;
+    ULONG ActualDevices = 0;
+    PDEVICE_OBJECT CurrentDevice;
     KIRQL OldIrql;
 
     /* Lock the device list while we enumerate it */
     OldIrql = KeAcquireQueuedSpinLock(LockQueueIoDatabaseLock);
 
-    /* Find out how many devices we'll enumerate */
-    while ((CurrentDevice = CurrentDevice->NextDevice)) ActualDevices++;
+    /* Find out how many devices we'll enumerate: a driver can have none */
+    for (CurrentDevice = DriverObject->DeviceObject;
+         CurrentDevice;
+         CurrentDevice = CurrentDevice->NextDevice)
+    {
+        ActualDevices++;
+    }
 
     /* Go back to the first */
     CurrentDevice = DriverObject->DeviceObject;
