@@ -768,10 +768,13 @@ CON_API(SrvOpenConsole,
         Object = &Console->InputBuffer.Header;
     }
 
-    if (((DesiredAccess & GENERIC_READ)  && Object->ExclusiveRead  != 0) ||
-        ((DesiredAccess & GENERIC_WRITE) && Object->ExclusiveWrite != 0) ||
-        (!(ShareMode & FILE_SHARE_READ)  && Object->AccessRead     != 0) ||
-        (!(ShareMode & FILE_SHARE_WRITE) && Object->AccessWrite    != 0))
+    /* The host of a pseudoconsole shows the active screen buffer to the terminal, also one that is not shared */
+    if ((((DesiredAccess & GENERIC_READ)  && Object->ExclusiveRead  != 0) ||
+         ((DesiredAccess & GENERIC_WRITE) && Object->ExclusiveWrite != 0) ||
+         (!(ShareMode & FILE_SHARE_READ)  && Object->AccessRead     != 0) ||
+         (!(ShareMode & FILE_SHARE_WRITE) && Object->AccessWrite    != 0)) &&
+        (OpenConsoleRequest->HandleType != HANDLE_OUTPUT ||
+         !ConSrvIsPseudoConsoleHost(Console, ProcessData)))
     {
         DPRINT1("Sharing violation\n");
         Status = STATUS_SHARING_VIOLATION;

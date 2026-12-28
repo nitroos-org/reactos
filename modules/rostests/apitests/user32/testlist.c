@@ -95,6 +95,7 @@ extern void func_DdePostWindowGone(void);
 extern void func_DeferWindowPos(void);
 extern void func_DestroyCursorIcon(void);
 extern void func_DragCursorReference(void);
+extern void func_DragDetect(void);
 extern void func_DestroyCurrentCursor(void);
 extern void func_DM_REPOSITION(void);
 extern void func_DpiFunctions(void);
@@ -507,6 +508,7 @@ const struct test winetest_testlist[] =
     { "DeferWindowPos", func_DeferWindowPos },
     { "DestroyCursorIcon", func_DestroyCursorIcon },
     { "DragCursorReference", func_DragCursorReference },
+    { "DragDetect", func_DragDetect },
     { "DestroyCurrentCursor", func_DestroyCurrentCursor },
     { "DM_REPOSITION", func_DM_REPOSITION },
     { "DpiFunctions", func_DpiFunctions },
