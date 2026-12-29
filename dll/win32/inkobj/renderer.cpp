@@ -345,6 +345,7 @@ static BOOL AddMask(HRGN region, const MASK *mask, LONG top, RUNS *runs)
 static BOOL DrawPlain(HDC hdc, const SWEEP *sweep, const RECT *box, COLORREF color, InkRasterOperation rop)
 {
     LONGLONG width = (LONGLONG)box->right - box->left, height = (LONGLONG)box->bottom - box->top;
+    if (width <= 0 || height <= 0) return TRUE; /* nothing to paint */
     if (width > LONG_MAX - 7) return FALSE;
 
     MASK mask;

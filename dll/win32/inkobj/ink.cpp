@@ -952,7 +952,8 @@ HRESULT CInk::CopyStrokes(const CStrokeList *list, BOOL keep_ids)
 /* Takes a stroke out of the ink; with the lock held */
 void CInk::Delete(CStroke *stroke)
 {
-    m_list.RemoveAt(m_list.Find(stroke));
+    LONG index = m_list.Find(stroke);
+    if (index >= 0) m_list.RemoveAt(index);
     stroke->m_deleted = TRUE;
     m_dirty = TRUE;
     if (!stroke->m_refs) delete stroke;
