@@ -10,6 +10,7 @@ extern void func_AngleArcPixels(void);
 extern void func_AngleArcScaled(void);
 extern void func_ArcFlipDirection(void);
 extern void func_ArcHugeBox(void);
+extern void func_ArcToPosition(void);
 extern void func_BeginPath(void);
 extern void func_BezierExtremeCoords(void);
 extern void func_BitBltBrushOrigin(void);
@@ -205,6 +206,7 @@ const struct test winetest_testlist[] =
     { "AngleArcScaled", func_AngleArcScaled },
     { "ArcFlipDirection", func_ArcFlipDirection },
     { "ArcHugeBox", func_ArcHugeBox },
+    { "ArcToPosition", func_ArcToPosition },
     { "BeginPath", func_BeginPath },
     { "BezierExtremeCoords", func_BezierExtremeCoords },
     { "BitBltBrushOrigin", func_BitBltBrushOrigin },
