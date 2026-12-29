@@ -134,13 +134,15 @@ INT __cdecl _main(INT argc, PCHAR argv[], PCHAR envp[], ULONG debug)
     rc = nu_txn_recover(&env, &res);
     NtQuerySystemTime(&t1);
     ms = (unsigned)((t1.QuadPart - t0.QuadPart) / 10000);
-    if (rc == NU_OK)
+    if (rc == NU_OK && res.set_aside)
+        DbgPrint("NITRO-BOOTREC: the unfinished update belongs to an earlier installation, or the update program was damaged or removed: set aside\n");
+    else if (rc == NU_OK)
         DbgPrint("NITRO-BOOTREC: finished the update in %u ms\n", ms);
     else if (rc == NU_E_PENDING)
         DbgPrint("NITRO-BOOTREC: %u file(s) still in use, left for the service\n", (unsigned)res.npending);
     else
         DbgPrint("NITRO-BOOTREC: recovery stopped: %s '%s'\n", nu_code_name(rc), res.offender);
-    write_result(fs, rc == NU_OK ? "finished" : rc == NU_E_PENDING ? "files in use" : "stopped", rc, ms);
+    write_result(fs, rc == NU_OK && res.set_aside ? "set aside, earlier installation" : rc == NU_OK ? "finished" : rc == NU_E_PENDING ? "files in use" : "stopped", rc, ms);
     nu_txn_result_free(&res);
 out:
     nu_fs_win32_close(w);

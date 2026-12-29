@@ -73,6 +73,7 @@ typedef struct nufs
     unsigned ndirflush;     /* flush_dir calls that happened */
     const char *bad_sd;         /* sd_valid refuses exactly this text */
     const char *sd_fail_path;   /* get_sd and set_sd fail for this path (exact, case-insensitive) */
+    const char *hash_fail_path; /* hash fails for this path (exact) */
     unsigned flushdir_fail_at;  /* the flush_dir call number N (counted by ndirflush, 1 based) fails with an error and flushes nothing */
 } nufs;
 
