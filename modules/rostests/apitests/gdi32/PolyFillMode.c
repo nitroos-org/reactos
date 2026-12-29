@@ -24,6 +24,7 @@ typedef struct
     int Pixels[2]; /* ALTERNATE, WINDING */
     int PixelsWithPen[2];
     ULONG Hash[2];
+    ULONG HashWithPen[2];
     POINT Points[12];
 } FIGURE;
 
@@ -31,16 +32,22 @@ typedef struct
 static const FIGURE Figures[] =
 {
     { "star", { 5 }, 1, { 278, 403 }, { 350, 452 }, { 0xc7603087, 0xddbec7c4 },
+      { 0xf099c531, 0x3a696c75 },
       { { 20, 2 }, { 31, 35 }, { 2, 14 }, { 38, 14 }, { 9, 35 } } },
     { "two squares, same direction", { 4, 4 }, 2, { 680, 824 }, { 768, 889 }, { 0xeef44eed, 0x9f86167d },
+      { 0xdeef7e1d, 0x2565f1f4 },
       { { 4, 4 }, { 26, 4 }, { 26, 26 }, { 4, 26 }, { 14, 14 }, { 36, 14 }, { 36, 36 }, { 14, 36 } } },
     { "two squares, opposite direction", { 4, 4 }, 2, { 680, 680 }, { 768, 768 }, { 0xeef44eed, 0xeef44eed },
+      { 0xdeef7e1d, 0xdeef7e1d },
       { { 4, 4 }, { 26, 4 }, { 26, 26 }, { 4, 26 }, { 14, 14 }, { 14, 36 }, { 36, 36 }, { 36, 14 } } },
     { "square in a square, same direction", { 4, 4 }, 2, { 880, 1024 }, { 968, 1089 }, { 0xb4fe1f35, 0x658fe6c5 },
+      { 0x19f7c19d, 0x19b81cf4 },
       { { 4, 4 }, { 36, 4 }, { 36, 36 }, { 4, 36 }, { 14, 14 }, { 26, 14 }, { 26, 26 }, { 14, 26 } } },
     { "square in a square, opposite direction", { 4, 4 }, 2, { 880, 880 }, { 968, 968 }, { 0xb4fe1f35, 0xb4fe1f35 },
+      { 0x19f7c19d, 0x19f7c19d },
       { { 4, 4 }, { 36, 4 }, { 36, 36 }, { 4, 36 }, { 14, 14 }, { 14, 26 }, { 26, 26 }, { 26, 14 } } },
     { "one outline that runs around twice", { 8 }, 1, { 652, 976 }, { 752, 1041 }, { 0xe23db6c1, 0x42bd21d5 },
+      { 0x17a5fb17, 0x0034bff4 },
       { { 4, 4 }, { 36, 4 }, { 36, 36 }, { 10, 36 }, { 10, 10 }, { 28, 10 }, { 28, 28 }, { 4, 28 } } },
 };
 
@@ -180,6 +187,7 @@ static BOOL Draw(int way, const FIGURE *f, int mode)
 static void Test_Figures(void)
 {
     int figure, way, mode, saved, expected, after;
+    ULONG hash;
     BOOL drawn;
 
     for (figure = 0; figure < ARRAYSIZE(Figures); figure++)
@@ -199,8 +207,8 @@ static void Test_Figures(void)
                 expected = way == 5 ? f->PixelsWithPen[mode - ALTERNATE] : f->Pixels[mode - ALTERNATE];
                 ok(drawn, "%s, mode %d, %s failed\n", f->Name, mode, Ways[way]);
                 ok(Filled() == expected, "%s, mode %d, %s: %d pixels, expected %d\n", f->Name, mode, Ways[way], Filled(), expected);
-                if (way != 5)
-                    ok(Hash() == f->Hash[mode - ALTERNATE], "%s, mode %d, %s: another picture, 0x%08lx\n", f->Name, mode, Ways[way], Hash());
+                hash = way == 5 ? f->HashWithPen[mode - ALTERNATE] : f->Hash[mode - ALTERNATE];
+                ok(Hash() == hash, "%s, mode %d, %s: another picture, 0x%08lx\n", f->Name, mode, Ways[way], Hash());
                 /* The old metafile sets the mode of the target, the enhanced one puts it back */
                 expected = way == 7 ? (mode == WINDING ? ALTERNATE : WINDING) : mode;
                 ok(after == expected, "%s, mode %d, %s: the mode is %d\n", f->Name, mode, Ways[way], after);
