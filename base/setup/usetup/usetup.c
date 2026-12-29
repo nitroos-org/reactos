@@ -4300,6 +4300,19 @@ PrepareCopyPage(PINPUT_RECORD Ir)
         return QUIT_PAGE;
     }
 
+    /* A medium that lacks a file would leave the update half done: stop before the first write */
+    if (RepairUpdateFlag)
+    {
+        WCHAR Path[MAX_PATH];
+        NTSTATUS Status;
+
+        if (SetupQueueFindMissing((HSPFILEQ)USetupData.SetupFileQueue, Path, &Status))
+        {
+            PopupFileError("Setup cannot read this file of the medium", Status, Path, Ir);
+            return QUIT_PAGE;
+        }
+    }
+
     /* An update stops at the first file it cannot replace: find such a file while the old system is whole */
     if (RepairUpdateFlag)
     {

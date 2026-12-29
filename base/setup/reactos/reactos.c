@@ -2235,6 +2235,22 @@ PrepareAndDoCopyThread(
         goto Quit;
     }
 
+    /* A medium that lacks a file would leave the update half done: stop before the first write */
+    if (pSetupData->RepairUpdateFlag)
+    {
+        WCHAR Path[MAX_PATH];
+        NTSTATUS Status;
+
+        if (SetupQueueFindMissing((HSPFILEQ)pSetupData->USetupData.SetupFileQueue, Path, &Status))
+        {
+            Success = FALSE;
+            DisplayMessage(hWndParent, MB_ICONERROR, NULL,
+                           MAKEINTRESOURCEW(IDS_ERROR_UPDATE_SOURCE),
+                           Status, Path);
+            goto Quit;
+        }
+    }
+
     /* An update stops at the first file it cannot replace: find such a file while the old system is whole */
     if (pSetupData->RepairUpdateFlag)
     {

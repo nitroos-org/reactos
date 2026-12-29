@@ -308,6 +308,69 @@ SetupQueueFindBlocked(
 }
 
 /*
+ * The first queued copy whose source cannot be read from the medium: a file that
+ * is not there, a cabinet that does not open or does not hold the file. Its name
+ * in Path (MAX_PATH long). Nothing is written.
+ */
+BOOLEAN
+NTAPI
+SetupQueueFindMissing(
+    IN HSPFILEQ QueueHandle,
+    OUT PWSTR Path,
+    OUT PNTSTATUS Status)
+{
+    PFILEQUEUEHEADER QueueHeader = (PFILEQUEUEHEADER)QueueHandle;
+    PLIST_ENTRY ListEntry;
+    PQUEUEENTRY Entry;
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    FILE_NETWORK_OPEN_INFORMATION Info;
+    WCHAR FileDstPath[MAX_PATH];
+    BOOLEAN Missing = FALSE;
+
+    for (ListEntry = QueueHeader->CopyQueue.Flink;
+         ListEntry != &QueueHeader->CopyQueue && !Missing;
+         ListEntry = ListEntry->Flink)
+    {
+        Entry = CONTAINING_RECORD(ListEntry, QUEUEENTRY, ListEntry);
+        SetupQueueEntryPaths(Entry, Path, FileDstPath);
+
+        if (Entry->SourceCabinet == NULL)
+        {
+            RtlInitUnicodeString(&Name, Path);
+            InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+            *Status = NtQueryFullAttributesFile(&ObjectAttributes, &Info);
+        }
+        else
+        {
+            *Status = SetupFindCabinetFile(QueueHeader, Path, Entry->SourceFileName);
+            if (!NT_SUCCESS(*Status))
+                ConcatPaths(Path, MAX_PATH, 1, Entry->SourceFileName);
+        }
+
+        if (!NT_SUCCESS(*Status))
+        {
+            DPRINT1("'%S' cannot be read: 0x%08lx\n", Path, *Status);
+            Missing = TRUE;
+        }
+    }
+
+    /* The copy opens the cabinet again and searches it from the start */
+    if (QueueHeader->HasCurrentCabinet)
+    {
+        QueueHeader->HasCurrentCabinet = FALSE;
+        CabinetCleanup(&QueueHeader->CabinetContext);
+    }
+
+    if (!Missing)
+    {
+        *Path = UNICODE_NULL;
+        *Status = STATUS_SUCCESS;
+    }
+    return Missing;
+}
+
+/*
  * Whether the volume of Directory has the room for the queued copies, over the files
  * that are there now. Needed is the largest amount that is taken at any point of the
  * copy (the files are replaced one by one, in the order of the queue) plus

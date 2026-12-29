@@ -152,6 +152,17 @@ SetupQueueFindBlocked(
     OUT PNTSTATUS Status);
 
 /*
+ * Defined with the file queue of each front end of Setup: the first queued copy whose
+ * source cannot be read from the medium, in Path (MAX_PATH long). Nothing is written.
+ */
+BOOLEAN
+NTAPI
+SetupQueueFindMissing(
+    IN HSPFILEQ QueueHandle,
+    OUT PWSTR Path,
+    OUT PNTSTATUS Status);
+
+/*
  * Defined with the file queue of each front end of Setup: whether the volume of
  * Directory has the room for the queued copies. Nothing is written.
  */
