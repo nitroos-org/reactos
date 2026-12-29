@@ -399,6 +399,72 @@ static void Test_CharWidthFloatScaleFonts(HDC hDC)
     DeleteObject(hFont);
 }
 
+/* The DC of an enhanced metafile gives the widths of its reference device */
+static void Test_CharWidth32W_EnhMetaFile(HDC hdcRef, const char *what, const WCHAR *face, LONG height)
+{
+    static const WCHAR chars[] = L"ABCDEFGHIijklmW .,1";
+    HENHMETAFILE hemf;
+    HGDIOBJ hOld;
+    HFONT hFont;
+    HDC hDC;
+    UINT i;
+
+    hDC = CreateEnhMetaFileW(hdcRef, NULL, NULL, NULL);
+    ok(hDC != NULL, "%s: CreateEnhMetaFileW failed\n", what);
+    if (!hDC)
+        return;
+
+    hFont = CreateFontW(height, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                        CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, DEFAULT_PITCH, face);
+    hOld = SelectObject(hDC, hFont);
+
+    for (i = 0; i < ARRAYSIZE(chars) - 1; i++)
+    {
+        INT width = -1;
+        SIZE size = { 0, 0 };
+        ABC abc = { 0, 0, 0 };
+        BOOL ret;
+
+        ret = GetCharWidth32W(hDC, chars[i], chars[i], &width);
+        ok(ret, "%s %ld: GetCharWidth32W failed for %u\n", what, height, chars[i]);
+        GetTextExtentPoint32W(hDC, &chars[i], 1, &size);
+        ok(width == size.cx, "%s %ld: width of %u is %d, extent %ld\n", what, height, chars[i], width, size.cx);
+        ok(GetCharABCWidthsW(hDC, chars[i], chars[i], &abc), "%s %ld: GetCharABCWidthsW failed\n", what, height);
+        ok(width == abc.abcA + (INT)abc.abcB + abc.abcC, "%s %ld: width of %u is %d, ABC %d %u %d\n", what, height,
+           chars[i], width, abc.abcA, abc.abcB, abc.abcC);
+    }
+
+    SelectObject(hDC, hOld);
+    DeleteObject(hFont);
+    hemf = CloseEnhMetaFile(hDC);
+    ok(hemf != NULL, "%s: CloseEnhMetaFile failed\n", what);
+    DeleteEnhMetaFile(hemf);
+}
+
+static void Test_CharWidth32W_EnhMetaFiles(void)
+{
+    static const char *names[] = { "no reference", "screen", "CreateDC", "CreateIC", "memory" };
+    HDC refs[ARRAYSIZE(names)];
+    UINT i;
+
+    refs[0] = NULL;
+    refs[1] = GetDC(NULL);
+    refs[2] = CreateDCW(L"DISPLAY", NULL, NULL, NULL);
+    refs[3] = CreateICW(L"DISPLAY", NULL, NULL, NULL);
+    refs[4] = CreateCompatibleDC(NULL);
+
+    for (i = 0; i < ARRAYSIZE(refs); i++)
+    {
+        Test_CharWidth32W_EnhMetaFile(refs[i], names[i], L"Arial", -12);
+        Test_CharWidth32W_EnhMetaFile(refs[i], names[i], L"Courier New", -24);
+    }
+
+    ReleaseDC(NULL, refs[1]);
+    DeleteDC(refs[2]);
+    DeleteDC(refs[3]);
+    DeleteDC(refs[4]);
+}
+
 START_TEST(GetCharWidth)
 {
     HDC hDC = CreateCompatibleDC(NULL);
@@ -410,5 +476,6 @@ START_TEST(GetCharWidth)
     Test_CharWidthFloatA(hDC);
     Test_CharWidthFloatW(hDC);
     Test_CharWidthFloatScaleFonts(hDC);
+    Test_CharWidth32W_EnhMetaFiles();
     DeleteDC(hDC);
 }
