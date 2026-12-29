@@ -7,6 +7,10 @@ HKLM,"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders"
 
 [AddReg]
 
+; A damaged hive fails to load instead of losing what is damaged: the Setup of the live environment
+; must not write a repaired copy over an installed one
+HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\Configuration Manager","SelfHealingEnabled",0x00010001,0x00000000
+
 ; Input Methods
 HKCU,"Control Panel\Input Method","EnableHexNumpad",0x00000000,"1"
 
