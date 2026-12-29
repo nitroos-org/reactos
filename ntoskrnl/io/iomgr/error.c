@@ -216,8 +216,15 @@ IopLogWorker(IN PVOID Parameter)
         ErrorMessage->TimeStamp = LogEntry->TimeStamp;
         ErrorMessage->Type = IO_TYPE_ERROR_MESSAGE;
 
-        /* The driver sets the offset of its strings: a packet whose strings would start after its end has none */
-        HasStrings = (Packet->NumberOfStrings != 0) && (Packet->StringOffset <= PacketLength);
+        /* The driver sets the size of its dump data: it ends where the packet ends */
+        ErrorMessage->EntryData.DumpDataSize =
+            (USHORT)min(Packet->DumpDataSize, PacketLength - FIELD_OFFSET(IO_ERROR_LOG_PACKET, DumpData));
+
+        /* It sets the offset of its strings too: a packet whose strings would start in its header, where the names
+         * would replace the error code, or after its end has none */
+        HasStrings = (Packet->NumberOfStrings != 0) &&
+                     (Packet->StringOffset >= FIELD_OFFSET(IO_ERROR_LOG_PACKET, DumpData)) &&
+                     (Packet->StringOffset <= PacketLength);
         if (!HasStrings) ErrorMessage->EntryData.NumberOfStrings = 0;
 
         /* Check if this message has any strings */
