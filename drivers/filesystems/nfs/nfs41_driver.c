@@ -175,6 +175,10 @@ typedef struct _updowncall_entry {
     DWORD errno;
     BOOLEAN async_op;
     BOOLEAN replied; /* a reply was taken, protected by downcallLock */
+    /* the process that read the request and has its buffer mapped. a process
+     * id can be used again, together with the time of its creation it is not */
+    HANDLE reader;
+    LONGLONG reader_time;
     SECURITY_CLIENT_CONTEXT sec_ctx;
     PSECURITY_CLIENT_CONTEXT psec_ctx;
     HANDLE open_state;
@@ -1554,7 +1558,15 @@ process_upcall:
         entry = (nfs41_updowncall_entry *)CONTAINING_RECORD(pEntry,
                     nfs41_updowncall_entry, next);
         ExAcquireFastMutex(&entry->lock);
-        entry->replied = FALSE; /* an entry can go out more than once */
+        if (entry->replied) {
+            /* it goes out again: with a new number, so that no late reply to
+             * the first time counts for it */
+            entry->xid = InterlockedIncrement64(&xid);
+            entry->replied = FALSE;
+        }
+        entry->reader = PsGetCurrentProcessId();
+        entry->reader_time =
+            PsGetProcessCreateTimeQuadPart(PsGetCurrentProcess());
         nfs41_AddEntry(downcallLock, downcall, entry);
         status = handle_upcall(RxContext, entry, &len);
         if (status == STATUS_SUCCESS &&
@@ -1834,7 +1846,8 @@ static BOOLEAN unmarshal_nfs41_symlink(
     return TRUE;
 }
 
-/* take the buffer of a request out of the address space of the service */
+/* take the buffer of a request out of the address space of the service. to be
+ * called in the process that read the request */
 static void unmap_request_buffer(
     IN nfs41_updowncall_entry *cur)
 {
@@ -1845,14 +1858,17 @@ static void unmap_request_buffer(
     case NFS41_WRITE:
     case NFS41_READ:
         buf = cur->buf;
+        cur->buf = NULL;
         mdl = cur->u.ReadWrite.MdlAddress;
         break;
     case NFS41_DIR_QUERY:
         buf = cur->u.QueryFile.mdl_buf;
+        cur->u.QueryFile.mdl_buf = NULL;
         mdl = cur->u.QueryFile.mdl;
         break;
     case NFS41_OPEN:
         buf = cur->u.Open.EaBuffer;
+        cur->u.Open.EaBuffer = NULL;
         mdl = cur->u.Open.EaMdl;
         break;
     }
@@ -1878,7 +1894,7 @@ NTSTATUS nfs41_downcall(
     };
     PLIST_ENTRY pEntry;
     nfs41_updowncall_entry *tmp, *cur= NULL;
-    BOOLEAN found = 0, complete = TRUE;
+    BOOLEAN complete = TRUE;
 
     print_hexbuf(0, (unsigned char *)"downcall buffer",
         (unsigned char *)reply.buf, reply.len);
@@ -1894,21 +1910,29 @@ NTSTATUS nfs41_downcall(
     }
 
     /* only the first reply is taken. whoever waits for it frees the entry
-     * after that, so a second one must not touch it */
+     * after that, so a second one must not touch it. it has to come from the
+     * process that read the request: the buffer is mapped there */
+    status = STATUS_REQUEST_NOT_ACCEPTED;
     ExAcquireFastMutex(&downcallLock);
     for (pEntry = downcall.head.Flink; pEntry != &downcall.head;
             pEntry = pEntry->Flink) {
         cur = CONTAINING_RECORD(pEntry, nfs41_updowncall_entry, next);
-        if (cur->xid == tmp->xid) {
-            found = !cur->replied;
+        if (cur->xid != tmp->xid)
+            continue;
+        if (cur->reader != PsGetCurrentProcessId() || cur->reader_time !=
+                PsGetProcessCreateTimeQuadPart(PsGetCurrentProcess())) {
+            status = STATUS_ACCESS_DENIED;
+        } else if (!cur->replied) {
             cur->replied = TRUE;
-            break;
+            status = STATUS_SUCCESS;
         }
+        break;
     }
     ExReleaseFastMutex(&downcallLock);
     SeStopImpersonatingClient();
-    if (!found) {
-        print_error("Didn't find xid=%lld entry\n", tmp->xid);
+    if (status) {
+        print_error("No request takes the reply xid=%lld, status %08lx\n",
+            tmp->xid, status);
         goto out_free;
     }
 
