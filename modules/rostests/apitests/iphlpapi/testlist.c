@@ -46,6 +46,7 @@ extern void func_NslookupOutput(void);
 extern void func_NslookupPort(void);
 extern void func_DeleteIPAddressContext(void);
 extern void func_DeleteIpForwardEntry(void);
+extern void func_NetshDhcpAdapter(void);
 extern void func_NotifyAddrChange(void);
 extern void func_NotifyChanges(void);
 extern void func_NotifyIpInterfaceChange(void);
@@ -108,6 +109,7 @@ const struct test winetest_testlist[] =
     { "NslookupPort",               func_NslookupPort },
     { "DeleteIPAddressContext",     func_DeleteIPAddressContext },
     { "DeleteIpForwardEntry",       func_DeleteIpForwardEntry },
+    { "NetshDhcpAdapter",           func_NetshDhcpAdapter },
     { "NotifyAddrChange",          func_NotifyAddrChange },
     { "NotifyChanges",              func_NotifyChanges },
     { "NotifyIpInterfaceChange",    func_NotifyIpInterfaceChange },
