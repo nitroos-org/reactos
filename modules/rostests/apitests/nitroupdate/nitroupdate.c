@@ -527,6 +527,7 @@ static void test_dir_allow_list(void)
         "system32/spool/prtprocs/w32x86/sub/f.dll", "system32/spool/prtprocs/f.dll", "Microsoft.NET/Framework/v1.0.3705/sub/f.dll",
         "Microsoft.NET/Framework/v1.0.1234/sub/fusion.dll", "Microsoft.NET/Other/fusion.dll",
         "system32/geckox/a.dll", "syswow64/other/a.dll",
+        "system32/gecko/1/2/3/4/5/6/7/8/a.dll", "syswow64/gecko/1/2/3/4/5/6/7/8/a.dll",
     };
     static const char *const accepted[] =
     {
