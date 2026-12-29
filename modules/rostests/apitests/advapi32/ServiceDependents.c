@@ -11,7 +11,12 @@
  * number of bytes needed; "The returned services entries are ordered in the reverse order of start order, with group order
  * taken into account".
  * https://learn.microsoft.com/windows/win32/api/winsvc/nf-winsvc-enumdependentservicesw
+ *
+ * What it does not say is checked on ReactOS only (undocumented): no entry is returned with ERROR_MORE_DATA, the size
+ * is that of the entries with their Unicode strings for both functions and does not change with the buffer, it is 0
+ * after a success, a service without a display name is listed with its name, and an empty list needs no buffer.
  */
+static BOOL undocumented;
 
 #define GUARD_SIZE 64
 #define GUARD_BYTE 0xA5
@@ -72,23 +77,28 @@ check_list(BOOL unicode, SC_HANDLE service, DWORD state)
 
     ret = enum_dependents(unicode, service, state, NULL, 0, &needed, &count);
     ok(!ret && GetLastError() == ERROR_MORE_DATA, "%s %lu: no buffer: %d, error %lu\n", kind, state, ret, GetLastError());
-    ok(count == 0, "%s %lu: no buffer: count %lu\n", kind, state, count);
+    if (undocumented)
+        ok(count == 0, "%s %lu: no buffer: count %lu\n", kind, state, count);
 
-    /* Both functions ask for the size of the Unicode strings */
     expected = 0;
     for (j = SVC_FIRST; j < SVC_COUNT; j++)
     {
         expected += sizeof(ENUM_SERVICE_STATUSW);
         expected += (DWORD)(wcslen(names[j]) + 1 + wcslen(displays[j]) + 1) * sizeof(WCHAR);
     }
+    if (undocumented)
+    {
 #ifdef _WIN64
-    ok(needed == expected, "%s %lu: needed %lu, expected %lu\n", kind, state, needed, expected);
+        ok(needed == expected, "%s %lu: needed %lu, expected %lu\n", kind, state, needed, expected);
 #else
-    /* The program can be a 32-bit one on a 64-bit system, where the entries are larger */
-    ok(needed >= expected, "%s %lu: needed %lu, expected %lu or more\n", kind, state, needed, expected);
+        /* The program can be a 32-bit one on a 64-bit system, where the entries are larger */
+        ok(needed >= expected, "%s %lu: needed %lu, expected %lu or more\n", kind, state, needed, expected);
 #endif
+    }
     size = needed;
-    if (size < expected || size > 0x10000)
+    ok(size >= (SVC_COUNT - 1) * sizeof(ENUM_SERVICE_STATUSW) && size <= 0x10000, "%s %lu: needed %lu\n",
+       kind, state, size);
+    if (size < (SVC_COUNT - 1) * sizeof(ENUM_SERVICE_STATUSW) || size > 0x10000)
         return;
 
     buffer = HeapAlloc(GetProcessHeap(), 0, size + GUARD_SIZE);
@@ -99,8 +109,11 @@ check_list(BOOL unicode, SC_HANDLE service, DWORD state)
     memset(buffer, GUARD_BYTE, size + GUARD_SIZE);
     ret = enum_dependents(unicode, service, state, buffer, size / 2, &needed, &count);
     ok(!ret && GetLastError() == ERROR_MORE_DATA, "%s %lu: half: %d, error %lu\n", kind, state, ret, GetLastError());
-    ok(count == 0, "%s %lu: half: count %lu\n", kind, state, count);
-    ok(needed == size, "%s %lu: half: needed %lu, expected %lu\n", kind, state, needed, size);
+    if (undocumented)
+    {
+        ok(count == 0, "%s %lu: half: count %lu\n", kind, state, count);
+        ok(needed == size, "%s %lu: half: needed %lu, expected %lu\n", kind, state, needed, size);
+    }
     for (i = size / 2; i < size + GUARD_SIZE && buffer[i] == GUARD_BYTE; i++);
     ok(i == size + GUARD_SIZE, "%s %lu: half: byte %lu of %lu written\n", kind, state, i, size / 2);
 
@@ -108,7 +121,8 @@ check_list(BOOL unicode, SC_HANDLE service, DWORD state)
     memset(buffer, GUARD_BYTE, size + GUARD_SIZE);
     ret = enum_dependents(unicode, service, state, buffer, size, &needed, &count);
     ok(ret, "%s %lu: error %lu\n", kind, state, GetLastError());
-    ok(needed == 0, "%s %lu: needed %lu\n", kind, state, needed);
+    if (undocumented)
+        ok(needed == 0, "%s %lu: needed %lu\n", kind, state, needed);
     ok(count == SVC_COUNT - 1, "%s %lu: count %lu\n", kind, state, count);
     for (i = size; i < size + GUARD_SIZE && buffer[i] == GUARD_BYTE; i++);
     ok(i == size + GUARD_SIZE, "%s %lu: byte %lu of %lu written\n", kind, state, i, size);
@@ -135,7 +149,8 @@ check_list(BOOL unicode, SC_HANDLE service, DWORD state)
             continue;
         ok(order[j] == 0, "%s %lu: %ls is there twice\n", kind, state, name);
         order[j] = i + 1;
-        ok(!wcscmp(display, displays[j]), "%s %lu: display name %ls, expected %ls\n", kind, state, display, displays[j]);
+        if (services[j].display || undocumented)
+            ok(!wcscmp(display, displays[j]), "%s %lu: display name %ls, expected %ls\n", kind, state, display, displays[j]);
         ok(entry->ServiceStatus.dwCurrentState == SERVICE_STOPPED, "%s %lu: %ls: state %lu\n",
            kind, state, name, entry->ServiceStatus.dwCurrentState);
         ok(entry->ServiceStatus.dwServiceType == SERVICE_WIN32_OWN_PROCESS, "%s %lu: %ls: type 0x%lx\n",
@@ -155,11 +170,14 @@ check_empty(BOOL unicode, SC_HANDLE service, DWORD state, PCSTR what)
     DWORD needed, count;
     BOOL ret;
 
-    ret = enum_dependents(unicode, service, state, NULL, 0, &needed, &count);
-    ok(ret && needed == 0 && count == 0, "%s: no buffer: %d, error %lu, needed %lu, count %lu\n",
-       what, ret, GetLastError(), needed, count);
+    if (undocumented)
+    {
+        ret = enum_dependents(unicode, service, state, NULL, 0, &needed, &count);
+        ok(ret && needed == 0 && count == 0, "%s: no buffer: %d, error %lu, needed %lu, count %lu\n",
+           what, ret, GetLastError(), needed, count);
+    }
     ret = enum_dependents(unicode, service, state, entries, sizeof(entries), &needed, &count);
-    ok(ret && needed == 0 && count == 0, "%s: %d, error %lu, needed %lu, count %lu\n",
+    ok(ret && (needed == 0 || !undocumented) && count == 0, "%s: %d, error %lu, needed %lu, count %lu\n",
        what, ret, GetLastError(), needed, count);
 }
 
@@ -171,6 +189,7 @@ START_TEST(ServiceDependents)
     BOOL unicode;
     int i;
 
+    undocumented = is_reactos();
     scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS);
     if (!scm)
     {
