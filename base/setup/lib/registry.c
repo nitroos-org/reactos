@@ -2545,7 +2545,8 @@ RegInitializeRegistry(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtCreateKey(%wZ) failed (Status 0x%08lx)\n", &KeyName, Status);
-        // return Status;
+        if (UpdateExisting)
+            goto Quit;
     }
     RootKeys[GetPredefKeyIndex(HKEY_LOCAL_MACHINE)].Handle = KeyHandle;
 
@@ -2569,7 +2570,8 @@ RegInitializeRegistry(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtCreateKey(%wZ) failed (Status 0x%08lx)\n", &KeyName, Status);
-        // return Status;
+        if (UpdateExisting)
+            goto Quit;
     }
     RootKeys[GetPredefKeyIndex(HKEY_USERS)].Handle = KeyHandle;
 
@@ -2607,6 +2609,13 @@ RegInitializeRegistry(
             {
                 DPRINT1("CreateSymLinkKey(%S) failed, Status 0x%08lx\n",
                         RegistryHives[i].RegSymLink, Status);
+            }
+            /* At an update the lines of this hive would go nowhere. "Name exists" is no link either */
+            if (UpdateExisting && Status != STATUS_SUCCESS)
+            {
+                if (NT_SUCCESS(Status))
+                    Status = STATUS_OBJECT_NAME_COLLISION;
+                goto Quit;
             }
         }
         else
@@ -2659,9 +2668,14 @@ RegInitializeRegistry(
     Status = NtOpenKey(&KeyHandle,
                        KEY_ALL_ACCESS,
                        &ObjectAttributes);
+    /* an installed key may grant less: what is missing below it is then counted line by line */
+    if (!NT_SUCCESS(Status) && UpdateExisting)
+        Status = NtOpenKey(&KeyHandle, MAXIMUM_ALLOWED, &ObjectAttributes);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtOpenKey(%wZ) failed (Status %lx)\n", &KeyName, Status);
+        if (UpdateExisting)
+            goto Quit;
     }
     RootKeys[GetPredefKeyIndex(HKEY_CURRENT_USER)].Handle = KeyHandle;
 
@@ -2693,9 +2707,16 @@ RegInitializeRegistry(
                          NULL,
                          REG_OPTION_NON_VOLATILE,
                          &Disposition);
+    if (!NT_SUCCESS(Status) && UpdateExisting)
+    {
+        Disposition = REG_OPENED_EXISTING_KEY;
+        Status = NtOpenKey(&KeyHandle, MAXIMUM_ALLOWED, &ObjectAttributes);
+    }
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtCreateKey(%wZ) failed (Status %lx)\n", &KeyName, Status);
+        if (UpdateExisting)
+            goto Quit;
     }
     else
     {
@@ -2717,6 +2738,7 @@ RegInitializeRegistry(
                                OBJ_CASE_INSENSITIVE,
                                RootKeys[GetPredefKeyIndex(HKEY_LOCAL_MACHINE)].Handle,
                                NULL);
+    KeyHandle = NULL; /* the handle of HKCR is still in it */
     Status = NtCreateKey(&KeyHandle,
                          KEY_ALL_ACCESS,
                          &ObjectAttributes,
@@ -2727,7 +2749,8 @@ RegInitializeRegistry(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtCreateKey() failed to create the ControlSet001 key (Status %lx)\n", Status);
-        // return Status;
+        if (UpdateExisting && !RegistryIsThere(&ObjectAttributes, NULL))
+            goto Quit;
     }
     else
     {
@@ -2750,6 +2773,13 @@ RegInitializeRegistry(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("CreateSymLinkKey(CurrentControlSet) failed, Status 0x%08lx\n", Status);
+    }
+    /* an ordinary key of that name would take every line of the control set */
+    if (UpdateExisting && Status != STATUS_SUCCESS)
+    {
+        if (NT_SUCCESS(Status))
+            Status = STATUS_OBJECT_NAME_COLLISION;
+        goto Quit;
     }
 
 
