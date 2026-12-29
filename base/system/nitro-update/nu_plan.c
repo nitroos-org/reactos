@@ -60,20 +60,28 @@ int nu_dest_is_boot_critical_builtin(const char *dest)
  * - it is a driver that is not in the built-in list (a vendor's driver under our file name) and the record does not show that a release put these
  *   bytes there. Without a record nothing tells, and the file is left as it is: it is never replaced either way.
  * Everything else refuses the release: a file of the built-in list the release changes, or one there is no record of, and a driver a release put
- * there that the release changes. */
-static int left_as_it_is(const nu_host *host, const nu_file *f, const uint8_t h[32], int hb)
+ * there that the release changes (also one that was marked as kept and since has the recorded bytes again). */
+static int left_as_it_is(const nu_release *rel, const nu_host *host, const nu_file *f, const uint8_t h[32], int hb)
 {
     uint8_t rec[32];
     int r = host->recorded_hash ? host->recorded_hash(host->ctx, f->dest, rec) : 0;
     size_t n = strlen(f->dest);
 
-    if (r && !memcmp(rec, f->sha256, 32))
-        return 1;
+    if (r && (!memcmp(rec, f->sha256, 32) || nu_release_has_variant(rel, f->dest, rec)))
+        return 1;                               /* also the kernel or HAL variant setup installed, when the release still holds it */
     if (nu_dest_is_boot_critical_builtin(f->dest) || n < 4)
         return 0;
     if (!glob_ci("*.sys", f->dest) && !(hb == 1 && glob_ci("*.dll", f->dest)))
         return 0;
-    return r != 1 || memcmp(rec, h, 32);
+    return !r || memcmp(rec, h, 32);
+}
+
+/* 1 when the record says that this file was left as it was, and it still is not the recorded release's */
+static int marked_as_kept(const nu_host *host, const nu_file *f, const uint8_t h[32])
+{
+    uint8_t rec[32];
+
+    return host->recorded_hash && host->recorded_hash(host->ctx, f->dest, rec) == 2 && memcmp(rec, h, 32);
 }
 
 /* Extensions of files that are run, loaded or interpreted (or that start something): never class config. EVERY extension of the last component
@@ -310,7 +318,7 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
                 plan->nsame++;
                 continue;
             }
-            if (exists && left_as_it_is(host, f, h, hb))
+            if (exists && left_as_it_is(rel, host, f, h, hb))
             {
                 plan->foreign[plan->nforeign++] = f;
                 continue;
@@ -319,6 +327,12 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
                 *offender = f->dest;
             nu_plan_free(plan);
             return NU_E_BOOT_CRITICAL;
+        }
+        if (!f->is_config && exists && marked_as_kept(host, f, h))
+        {
+            /* no list names it today: the record's mark is enough, a file that was left is not written later */
+            plan->foreign[plan->nforeign++] = f;
+            continue;
         }
         if (f->is_config && exists)
         {

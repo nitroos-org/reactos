@@ -186,6 +186,8 @@ typedef struct nu_txn_outlook
     size_t   nremove;
     int      noop;              /* the apply would change nothing and write nothing: no file changes, none goes, the record already is this release */
     char     offender[200];     /* the file a refusal is about when the offender is a removal */
+    size_t   nleft_boot;        /* boot files the release no longer has that stay, because they are not what a release put there */
+    char     left_boot[200];    /* ... the first */
 } nu_txn_outlook;
 int nu_txn_plan(const nu_txn_env *env, const nu_release *rel, nu_plan *plan, const char **offender, nu_txn_outlook *out);
 void nu_txn_outlook_free(nu_txn_outlook *out);

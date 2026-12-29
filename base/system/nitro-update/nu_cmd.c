@@ -415,8 +415,12 @@ static int make_plan(sess *s, int *exit_code)
         say(s->cfg, "  left out: %s", s->plan.absent[i]->dest);
     for (size_t i = 0; i < s->ol.nremove && i < 20; i++)
         say(s->cfg, "  removes: %s", s->ol.remove[i]);
+    if (s->ol.nleft_boot)
+        say(s->cfg, "%u boot file(s) the release no longer has were changed on this system and stay, the first: %s",
+            (unsigned)s->ol.nleft_boot, s->ol.left_boot);
     if (s->plan.nforeign)
-        say(s->cfg, "%u boot file(s) of this system are not the release's and are left as they are", (unsigned)s->plan.nforeign);
+        say(s->cfg, "%u boot file(s) of this system are not the release's and are left as they are: this system runs a driver or system file "
+            "the release was not tested with", (unsigned)s->plan.nforeign);
     for (size_t i = 0; i < s->plan.nforeign && i < 20; i++)
         say(s->cfg, "  kept: %s", s->plan.foreign[i]->dest);
     return NU_OK;

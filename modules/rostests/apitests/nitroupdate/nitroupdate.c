@@ -278,6 +278,15 @@ static int fake_record_ours(void *ctx, const char *dest, uint8_t out[32])
 static int fake_record_other(void *ctx, const char *dest, uint8_t out[32])
 {
     memset(out, 0x77, 32);
+    return 1;
+}
+static int fake_record_ours_marked(void *ctx, const char *dest, uint8_t out[32])
+{
+    return fake_record_ours(ctx, dest, out) ? 2 : 0;
+}
+static int fake_record_marked(void *ctx, const char *dest, uint8_t out[32])
+{
+    memset(out, 0x77, 32);
     return 2;
 }
 static int fake_boot_driver(void *ctx, const char *dest)
@@ -344,6 +353,31 @@ static void test_plan(void)
     host.recorded_hash = NULL;
     ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/ntoskrnl.exe"),
        "a file of the built-in list without a record stays refused\n");
+    {
+        static const char *const named[] = { "system32/win32k.sys", "system32/hal.dll", "system32/ntdll.dll" };
+        for (int i = 0; i < 3; i++)
+        {
+            files[2].dest = named[i];
+            files[2].boot_critical = 0;
+            off = NULL;
+            ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, named[i]),
+               "a changed %s without a record is refused: the built-in list is not a driver to leave\n", named[i]);
+            host.recorded_hash = fake_record_marked;        /* marked as kept, and the release has another one now */
+            ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL, "refused also when marked: %s\n", named[i]);
+            host.recorded_hash = fake_record_ours;
+            ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL, "refused when the release changes what it put there: %s\n", named[i]);
+            host.recorded_hash = NULL;
+        }
+    }
+    files[2].boot_critical = 1;                      /* signed, no driver by its name, not loaded: refused */
+    files[2].dest = "system32/some.dll";
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL, "a signed boot-critical library that is not loaded\n");
+    files[2].dest = "system32/some.exe";
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL, "a signed boot-critical program\n");
+    files[2].dest = "system32/some.sys";
+    host.recorded_hash = fake_record_ours_marked;    /* marked as kept and the recorded bytes are back: ours again */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL, "a driver with the recorded bytes is ours, whatever the mark says\n");
+    host.recorded_hash = NULL;
     files[2].dest = "system32/shell32.dll";
     files[2].boot_critical = 0;
     host.is_boot_critical = NULL;

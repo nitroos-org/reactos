@@ -20,12 +20,15 @@ typedef struct world
     nu_fs   iface;
     nu_txn_env env;
     char    boot[64];                /* the file this machine says is boot-critical ("" = none) */
+    int     boot_unknown;            /* this machine cannot say: its driver list is unreadable */
     unsigned records;
 } world;
 
 static int w_boot(void *ctx, const char *dest)
 {
     const world *w = ctx;
+    if (w->boot_unknown)
+        return 2;
     return w->boot[0] && !strcmp(w->boot, dest);
 }
 
@@ -395,7 +398,145 @@ static void t_kept_boot(void)
     nu_txn_result_free(&res);
     w_free(&w);
 
+    /* marked, then no list names it any more: neither repair nor the next release writes it */
+    w_clone(&w, &s1);
+    strcpy(w.boot, "system32/b.dll");
+    nufs_put(&w.fs, "system32/b.dll", other, strlen(other));
+    b.ctx = &r2;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    nu_txn_result_free(&res);
+    w.boot[0] = 0;
+    w.fs.mutations = 0;
+    rc = nu_txn_repair(&w.env, &r2.rel, &b, &res);
+    f = nufs_find(&w.fs, "system32/b.dll");
+    NUT_CHECK(rc == NU_OK && res.noop && w.fs.mutations == 0 && f && !memcmp(f->data, other, f->len), "repair leaves a marked file no list names: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    rc = nu_txn_apply(&w.env, &r3.rel, &b3, &res);
+    f = nufs_find(&w.fs, "system32/b.dll");
+    NUT_CHECK(rc == NU_OK && f && !memcmp(f->data, other, f->len), "so does the next release: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 0 && rep.nkept == 1, "and the record still says it was left: kept %u bad %u\n", (unsigned)rep.nkept, (unsigned)rep.nbad);
+    nu_txn_report_free(&rep);
+
+    /* a marked file that is gone is a missing file */
+    w.iface.remove(w.iface.ctx, "system32/b.dll");
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 1 && rep.nmissing == 1 && rep.nkept == 0, "a kept file that is gone is reported: missing %u\n", (unsigned)rep.nmissing);
+    nu_txn_report_free(&rep);
+    w_free(&w);
+
+    /* a release that drops a marked file leaves it, and says so */
+    {
+        trel r4;
+        nu_plan plan;
+        nu_txn_outlook ol;
+        const char *off = NULL;
+
+        build_r2(&r4);
+        r4.rel.seq = 4;
+        r4.files[1] = r4.files[--r4.rel.nfiles];                /* b.dll is gone from the release */
+        w_clone(&w, &s1);
+        strcpy(w.boot, "system32/b.dll");
+        nufs_put(&w.fs, "system32/b.dll", other, strlen(other));
+        rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+        nu_txn_result_free(&res);
+        w.boot[0] = 0;
+        rc = nu_txn_plan(&w.env, &r4.rel, &plan, &off, &ol);
+        NUT_CHECK(rc == NU_OK && ol.nleft_boot == 1 && !strcmp(ol.left_boot, "system32/b.dll") && ol.nremove == 0,
+                  "a dropped file that was left stays and is named: %s left %u remove %u\n", nu_code_name(rc), (unsigned)ol.nleft_boot, (unsigned)ol.nremove);
+        nu_plan_free(&plan);
+        nu_txn_outlook_free(&ol);
+        w_free(&w);
+    }
+
+    /* the driver list cannot be read: a repair that would have to write refuses */
+    w_clone(&w, &s1);
+    nufs_put(&w.fs, "system32/a.dll", "damaged", 7);
+    w.boot_unknown = 1;
+    b.ctx = &r1;
+    w.fs.mutations = 0;
+    rc = nu_txn_repair(&w.env, &r1.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_BOOT_LIST && w.fs.mutations == 0, "repair without the driver list refuses: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+
     trel_free(&r1); trel_free(&r2); trel_free(&r3); w_free(&s1);
+}
+
+/* files of the built-in list: the kernel variant setup installed is fine; a damaged one that a release does not change stays a failure */
+static void t_builtin_damaged(void)
+{
+    static const char up[] = "KERNEL-UP" PAD, mp[] = "KERNEL-MP" PAD, bad[] = "BROKEN" PAD;
+    world w;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_report rep;
+    nu_txn_blobs b1, b2;
+    int rc;
+
+    trel_init(&r1, 1);
+    trel_add(&r1, "system32/ntoskrnl.exe", up, 0);
+    trel_add(&r1, "system32/ntkrnlmp.exe", mp, 0);
+    trel_add(&r1, "system32/a.dll", "A1" PAD, 0);
+    trel_init(&r2, 2);
+    trel_add(&r2, "system32/ntoskrnl.exe", up, 0);
+    trel_add(&r2, "system32/ntkrnlmp.exe", mp, 0);
+    trel_add(&r2, "system32/a.dll", "A2" PAD, 0);
+    b1.get = blob_get; b1.ctx = &r1;
+    b2.get = blob_get; b2.ctx = &r2;
+
+    w_init(&w);
+    nufs_put(&w.fs, "system32/ntoskrnl.exe", mp, strlen(mp));       /* setup installed the other kernel under this name */
+    rc = nu_txn_apply(&w.env, &r1.rel, &b1, &res);
+    nu_txn_result_free(&res);
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 0 && rep.nkept == 0, "the installed kernel variant is as recorded: %s bad %u kept %u\n", nu_code_name(rc), (unsigned)rep.nbad, (unsigned)rep.nkept);
+    nu_txn_report_free(&rep);
+    w_free(&w);
+
+    w_init(&w);
+    nufs_put(&w.fs, "system32/ntoskrnl.exe", up, strlen(up));
+    rc = nu_txn_apply(&w.env, &r1.rel, &b1, &res);
+    nu_txn_result_free(&res);
+    nufs_put(&w.fs, "system32/ntoskrnl.exe", bad, strlen(bad));
+    rc = nu_txn_apply(&w.env, &r2.rel, &b2, &res);
+    NUT_CHECK(rc == NU_OK && installed_seq(&w) == 2, "a release that does not change the damaged kernel applies: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 1 && rep.nchanged == 1 && rep.nkept == 0, "verify goes on reporting it: bad %u kept %u\n", (unsigned)rep.nbad, (unsigned)rep.nkept);
+    nu_txn_report_free(&rep);
+    w.fs.mutations = 0;
+    rc = nu_txn_repair(&w.env, &r2.rel, &b2, &res);
+    NUT_CHECK(rc == NU_OK && res.nunrepairable == 1 && !strcmp(res.offender, "system32/ntoskrnl.exe") && w.fs.mutations == 0,
+              "repair says it cannot: %s left %u\n", nu_code_name(rc), (unsigned)res.nunrepairable);
+    nu_txn_result_free(&res);
+    w_free(&w);
+
+    /* the same on a machine with the other kernel: the damaged copy does not stop a release that still holds that variant */
+    w_init(&w);
+    nufs_put(&w.fs, "system32/ntoskrnl.exe", mp, strlen(mp));
+    rc = nu_txn_apply(&w.env, &r1.rel, &b1, &res);
+    nu_txn_result_free(&res);
+    nufs_put(&w.fs, "system32/ntoskrnl.exe", bad, strlen(bad));
+    rc = nu_txn_apply(&w.env, &r2.rel, &b2, &res);
+    NUT_CHECK(rc == NU_OK && installed_seq(&w) == 2, "a damaged kernel variant does not stop it either: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 1 && rep.nkept == 0, "and is reported: bad %u\n", (unsigned)rep.nbad);
+    nu_txn_report_free(&rep);
+    nufs_put(&w.fs, "system32/ntoskrnl.exe", mp, strlen(mp));
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 0, "putting the variant back clears it: bad %u\n", (unsigned)rep.nbad);
+    nu_txn_report_free(&rep);
+    nufs_put(&w.fs, "system32/ntoskrnl.exe", bad, strlen(bad));
+    nu_sha256_buf("OTHER" PAD, strlen("OTHER" PAD), r2.files[1].sha256);      /* a release with another multiprocessor kernel */
+    r2.rel.seq = 3;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b2, &res);
+    NUT_CHECK(rc == NU_E_BOOT_CRITICAL, "a release that changes that variant is refused: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+    trel_free(&r1); trel_free(&r2);
 }
 
 static void t_busy(void)
@@ -3114,6 +3255,7 @@ static void nut_run(int quick)
     t_stuck_journal();
     t_refusals();
     t_kept_boot();
+    t_builtin_damaged();
     t_busy();
     t_journal_damage();
     t_boot_rbstart();
