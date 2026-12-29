@@ -26,6 +26,17 @@ struct nu_net
     int       chain_used_cache;         /* ... and the walk could not do without the persisted chain */
 };
 
+static int open_session(nu_net *n, DWORD type, const char *proxy, DWORD t)
+{
+    n->h = InternetOpenA("NitroOS-update/1", type, proxy, NULL, 0);
+    if (!n->h)
+        return 0;
+    InternetSetOptionA(n->h, INTERNET_OPTION_CONNECT_TIMEOUT, &t, sizeof(t));
+    InternetSetOptionA(n->h, INTERNET_OPTION_RECEIVE_TIMEOUT, &t, sizeof(t));
+    InternetSetOptionA(n->h, INTERNET_OPTION_SEND_TIMEOUT, &t, sizeof(t));
+    return 1;
+}
+
 nu_net *nu_net_new(const char *const *mirrors, size_t nmirrors, int allow_http, DWORD timeout_ms)
 {
     nu_net *n = calloc(1, sizeof(*n));
@@ -55,17 +66,22 @@ nu_net *nu_net_new(const char *const *mirrors, size_t nmirrors, int allow_http, 
         n->base[n->n][l] = 0;
         n->n++;
     }
-    n->h = InternetOpenA("NitroOS-update/1", INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
-    if (!n->h)
+    if (!open_session(n, INTERNET_OPEN_TYPE_PRECONFIG, NULL, t))
     {
         nu_net_free(n);
         return NULL;
     }
-    InternetSetOptionA(n->h, INTERNET_OPTION_CONNECT_TIMEOUT, &t, sizeof(t));
-    InternetSetOptionA(n->h, INTERNET_OPTION_RECEIVE_TIMEOUT, &t, sizeof(t));
-    InternetSetOptionA(n->h, INTERNET_OPTION_SEND_TIMEOUT, &t, sizeof(t));
     return n;
 }
+
+#ifdef NU_TEST_HOOKS
+/* a test run names its own proxy; the installed program uses the one of the account */
+int nu_net_test_proxy(nu_net *n, const char *proxy)
+{
+    InternetCloseHandle(n->h);
+    return open_session(n, INTERNET_OPEN_TYPE_PROXY, proxy, n->timeout_ms);
+}
+#endif
 
 void nu_net_free(nu_net *n)
 {
@@ -150,6 +166,23 @@ static int sink_put(sink *s, const uint8_t *d, DWORD n)
     return NU_OK;
 }
 
+/* Whether the status of an https request is the mirror's own. Through a proxy, wininet first asks for a tunnel in plain text and, when the answer is
+ * not 200, gives that answer's status as the status of the request: nothing was verified then. Only a connection that has TLS was answered by the mirror. */
+static int answered_by_server(HINTERNET r, const char *url)
+{
+    DWORD flags = 0, l = sizeof(flags);
+
+    if (_strnicmp(url, "https:", 6))
+        return 1;                       /* plain http is only used by test roots */
+    if (!InternetQueryOptionA(r, INTERNET_OPTION_REQUEST_FLAGS, &flags, &l))
+        return 0;
+    if (!(flags & INTERNET_REQFLAG_VIA_PROXY))
+        return 1;                       /* a direct request: it is not sent before TLS is set up */
+    flags = 0;
+    l = sizeof(flags);
+    return InternetQueryOptionA(r, INTERNET_OPTION_SECURITY_FLAGS, &flags, &l) && (flags & SECURITY_FLAG_SECURE);
+}
+
 /* one GET, redirects are not followed; deadline_ms is for the whole transfer */
 static int http_get(nu_net *n, const char *url0, DWORD deadline_ms, sink *s, int *transport_failed)
 {
@@ -158,7 +191,10 @@ static int http_get(nu_net *n, const char *url0, DWORD deadline_ms, sink *s, int
 
     *transport_failed = 0;
     if (strlen(url0) >= sizeof(url))
+    {
+        *transport_failed = 1;
         return NU_E_MISSING;
+    }
     strcpy(url, url0);
     for (;;)
     {
@@ -186,6 +222,8 @@ static int http_get(nu_net *n, const char *url0, DWORD deadline_ms, sink *s, int
         }
         if (status == 404 || status == 410)
         {
+            if (!answered_by_server(r, url))
+                *transport_failed = 1;
             InternetCloseHandle(r);
             return NU_E_MISSING;
         }
@@ -250,35 +288,20 @@ int nu_net_fetch_from(nu_net *n, size_t mirror, const char *rel, size_t maxlen, 
     if (!join_url(n, mirror, rel, url, sizeof(url)))
     {
         *transport_failed = 1;
-        return NU_E_MISSING;
+        return NU_E_UNREACHABLE;
     }
     rc = http_get(n, url, 60000 + n->timeout_ms, &s, transport_failed);
     if (rc)
     {
         free(s.buf);
-        return rc;
+        /* only a plain "not there" answer is NU_E_MISSING: the root chain walk ends on it, so a failed transfer must not look like one */
+        return *transport_failed ? NU_E_UNREACHABLE : rc;
     }
     if (!s.buf)
         s.buf = malloc(1);
     *data = s.buf;
     *len = s.len;
     return NU_OK;
-}
-
-int nu_net_fetch(void *ctx, const char *rel, size_t maxlen, uint8_t **data, size_t *len)
-{
-    nu_net *n = ctx;
-    int last = NU_E_MISSING;
-
-    for (size_t i = 0; i < n->n; i++)
-    {
-        int tf, rc = nu_net_fetch_from(n, i, rel, maxlen, data, len, &tf);
-        if (rc == NU_OK)
-            return rc;
-        if (rc == NU_E_TOO_BIG)
-            last = rc;
-    }
-    return last;
 }
 
 typedef struct single { nu_net *n; size_t mirror; } single;
@@ -316,7 +339,7 @@ const nu_rootcache *nu_net_rootchain(const nu_net *n, int *used_cache)
 int nu_net_check(nu_net *n, const uint8_t *pinned_root, size_t pinned_len, const nu_state *st, const char *channel, int64_t now,
                  nu_verified *out, size_t *used_mirror, char *log, size_t logcap)
 {
-    int first = NU_E_MISSING, have_first = 0;
+    int first = NU_E_MISSING;
 
     if (log && logcap)
         log[0] = 0;
@@ -332,6 +355,8 @@ int nu_net_check(nu_net *n, const uint8_t *pinned_root, size_t pinned_len, const
         if (!n->base[i])
         {
             logf_(log, logcap, i, "refused by the transport policy");
+            if (first == NU_E_MISSING)
+                first = NU_E_UNREACHABLE;       /* nobody was asked: that is not "there is no such file" */
             continue;
         }
         nu_chainsrc_init(&cs, &src, n->rootcache);
@@ -362,11 +387,9 @@ int nu_net_check(nu_net *n, const uint8_t *pinned_root, size_t pinned_len, const
         }
         nu_chainsrc_free(&cs);
         logf_(log, logcap, i, nu_code_name(rc));
-        if (!have_first && rc != NU_E_MISSING)
-        {
+        /* a mirror whose answer did not verify says more than one that did not answer */
+        if (rc != NU_E_MISSING && (first == NU_E_MISSING || (first == NU_E_UNREACHABLE && rc != NU_E_UNREACHABLE)))
             first = rc;
-            have_first = 1;
-        }
     }
     return first;
 }

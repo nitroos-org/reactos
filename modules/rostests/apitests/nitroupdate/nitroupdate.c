@@ -234,6 +234,34 @@ static int fake_hash(void *ctx, const char *dest, uint8_t out[32], int *exists)
     return 0;
 }
 
+static int fake_hash_no_kernel(void *ctx, const char *dest, uint8_t out[32], int *exists)
+{
+    fake_hash(ctx, dest, out, exists);
+    if (!strcmp(dest, "system32/ntoskrnl.exe"))
+        *exists = 0;
+    return 0;
+}
+
+/* a missing kernel, with the hash of the release's multiprocessor kernel left in the caller's buffer */
+static const uint8_t *g_left_in_buffer;
+
+static int fake_hash_stale_buffer(void *ctx, const char *dest, uint8_t out[32], int *exists)
+{
+    fake_hash(ctx, dest, out, exists);
+    if (!strcmp(dest, "system32/ntoskrnl.exe"))
+    {
+        memcpy(out, g_left_in_buffer, 32);
+        *exists = 0;
+    }
+    return 0;
+}
+
+static int fake_boot_newfile(void *ctx, const char *dest)
+{
+    (void)ctx;
+    return !strcmp(dest, "system32/newfile.dll");
+}
+
 static int fake_boot_driver(void *ctx, const char *dest)
 {
     (void)ctx;
@@ -297,6 +325,49 @@ static void test_plan(void)
             ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, mapped[i]), "a release that changes %s is refused at plan time\n", mapped[i]);
         }
         files[2].dest = "system32/shell32.dll";
+    }
+    {
+        nu_file four[4];
+        nu_release r4 = rel;
+
+        /* what setup leaves out, and what it installs under another name, is not a change */
+        memcpy(four, files, sizeof(files));
+        memset(&four[3], 0, sizeof(four[3]));
+        memset(four[2].sha256, 0x11, 32);
+        r4.files = four;
+        r4.nfiles = 4;
+        four[2].dest = "system32/newfile.dll";      /* not on the disk (fake_hash) */
+        four[2].boot_critical = 1;
+        four[3].dest = "system32/halmp.dll";
+        memset(four[3].sha256, 0x11, 32);
+        ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_OK && plan.nabsent == 1 && plan.nchange == 0 && !strcmp(plan.absent[0]->dest, "system32/newfile.dll"),
+           "an absent boot-critical file is left out, and named\n");
+        nu_plan_free(&plan);
+        host.is_boot_critical = fake_boot_newfile;
+        ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/newfile.dll"),
+           "a driver the machine starts at boot is not left out when its file is missing\n");
+        host.is_boot_critical = NULL;
+        four[2].dest = "system32/ntoskrnl.exe";
+        four[3].dest = "system32/ntkrnlmp.exe";
+        g_left_in_buffer = four[3].sha256;
+        host.file_hash = fake_hash_stale_buffer;
+        ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/ntoskrnl.exe"),
+           "a missing kernel is refused whatever the hash buffer holds\n");
+        host.file_hash = fake_hash;
+        four[3].dest = "system32/halmp.dll";
+        host.file_hash = fake_hash_no_kernel;
+        four[2].dest = "system32/ntoskrnl.exe";
+        ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/ntoskrnl.exe"),
+           "a file every installation has is not left out when it is missing\n");
+        host.file_hash = fake_hash;
+        four[2].boot_critical = 0;
+        four[2].dest = "system32/hal.dll";
+        memset(four[2].sha256, 0x44, 32);           /* the release's hal.dll differs from the installed bytes, its halmp.dll does not */
+        ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_OK && plan.nchange == 0 && plan.nsame == 4, "an installed hal that is the release's halmp is unchanged\n");
+        nu_plan_free(&plan);
+        memset(four[3].sha256, 0x55, 32);
+        four[3].dest = "system32/halmp.dll";
+        ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/hal.dll"), "a hal that no variant matches is refused\n");
     }
     files[0].dest = "system32/newfile.dll";                  /* not installed: new file */
     ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nchange == 2, "a new file is a change\n");
@@ -449,14 +520,16 @@ static void test_dir_allow_list(void)
         "system32/config/SYSTEM", "system32/en-US/x.mui", "syswow64/x/y.dll", "fonts/sub/x.ttf", "inf/sub/x.inf", "winsxs/a/b/c.dll",
         "bin/a/b/c/x.exe", "unlisted/x.dll", "system32/", "system32x/a.dll", "xsystem32/a.dll", "system3/a.dll", "fontsx/a.ttf", "inf2/a.inf",
         "a/b.dll", "system32/drivers/a/b/c.sys",
-        "system32/spool/printers/f.dll", "system32/spool/drivers/f.dll", "system32/spool/drivers/color/sub/f.dll", "system32/drivers/x/f.dll",
+        "system32/spool/printers/f.dll", "system32/spool/drivers/f.dll", "system32/spool/drivers/color/sub/f.dll",
+        "system32/spool/drivers/x64/3/sub/f.dll", "system32/spool/drivers/x64/f.dll", "system32/drivers/x/f.dll",
         "system32/WindowsPowerShell/v1.0/Modules/a/b/c/d/f.dll", "system32/WindowsPowerShell/v1.0/f.dll", "system32/drivers/etc/x/f.dll",
         "system32/spool/prtprocs/w32x86/sub/f.dll", "system32/spool/prtprocs/f.dll", "Microsoft.NET/Framework/v1.0.3705/sub/f.dll",
         "Microsoft.NET/Framework/v1.0.1234/fusion.dll", "Microsoft.NET/Framework/fusion.dll",
     };
     static const char *const accepted[] =
     {
-        "system32/spool/prtprocs/w32x86/winprint.dll", "System32/Spool/PrtProcs/x64/winprint.dll", "Microsoft.NET/Framework/v1.0.3705/fusion.dll",
+        "system32/spool/prtprocs/w32x86/winprint.dll", "System32/Spool/PrtProcs/x64/winprint.dll",
+        "system32/spool/drivers/w32x86/3/unidrvui.dll", "system32/spool/drivers/x64/3/unidrvui.dll", "Microsoft.NET/Framework/v1.0.3705/fusion.dll",
         "Microsoft.NET/Framework/v1.1.4322/fusion.dll", "Microsoft.NET/Framework/v2.0.50727/fusion.dll",
     };
     char buf[600];
@@ -491,6 +564,55 @@ static void test_dir_allow_list(void)
         ok(nu_dest_dir_check(buf) == NU_E_DIR_REFUSED, "row %s: %s accepted\n", r->dir, buf);
     }
     ok(rows >= 20, "the allow-list has %u rows\n", (unsigned)rows);
+}
+
+/* what a signed release may not say: values the engine would write on unescaped, work it cannot do, sizes it cannot hold */
+static void test_release_limits(void)
+{
+    static const char tmpl[] =
+        "{\"type\":\"release\",\"seq\":7,\"os_version\":\"%s\",\"build_id\":\"%s\",\"registry_ops\":[%s],\"engine\":{\"version\":\"0\"},"
+        "\"files\":[{\"dest\":\"system32/a.dll\",\"sha256\":\"%064d\",\"blob_sha256\":\"%064d\",\"blob\":\"sha256/00/%064d\",\"size\":%lld,"
+        "\"blob_size\":%lld,\"class\":\"user\",\"attrs\":\"\"}]}";
+    static const struct { const char *os, *build, *regops; long long size, bsize; int accept; const char *what; } c[] =
+    {
+        { "2027.01-1", "abc123", "", 10, 10, 1, "a plain release" },
+        { "2027.01-1", "abc123", "", 536870912, 537919488, 1, "the largest sizes" },
+        { "2027\\\"x", "abc123", "", 10, 10, 0, "a quote in os_version" },
+        { "2027\\\\x", "abc123", "", 10, 10, 0, "a backslash in os_version" },
+        { "2027\\nx", "abc123", "", 10, 10, 0, "a control character in os_version" },
+        { "", "abc123", "", 10, 10, 0, "an empty os_version" },
+        { "2027.01-1", "a\\\"b", "", 10, 10, 0, "a quote in build_id" },
+        { "2027.01-1", "abc123", "{}", 10, 10, 0, "a registry operation" },
+        { "2027.01-1", "abc123", "", 536870913, 10, 0, "a file too large" },
+        { "2027.01-1", "abc123", "", 10, 537919489, 0, "a blob too large" },
+    };
+    char buf[1024], name[130];
+    size_t i;
+
+    for (i = 128; i <= 129; i++)
+    {
+        nu_release *r = NULL;
+        int rc;
+
+        memset(name, 'v', sizeof(name));
+        name[i] = 0;
+        sprintf(buf, tmpl, name, "abc", "", 0, 0, 0, 10LL, 10LL);
+        rc = nu_release_parse((const uint8_t *)buf, strlen(buf), &r);
+        ok((rc == NU_OK) == (i == 128), "a name of %u characters: %s\n", (unsigned)i, nu_code_name(rc));
+        if (rc == NU_OK)
+            nu_release_free(r);
+    }
+    for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
+    {
+        nu_release *r = NULL;
+        int rc;
+
+        sprintf(buf, tmpl, c[i].os, c[i].build, c[i].regops, 0, 0, 0, c[i].size, c[i].bsize);
+        rc = nu_release_parse((const uint8_t *)buf, strlen(buf), &r);
+        ok((rc == NU_OK) == c[i].accept, "%s: %s\n", c[i].what, nu_code_name(rc));
+        if (rc == NU_OK)
+            nu_release_free(r);
+    }
 }
 
 static void test_state(void)
@@ -764,6 +886,58 @@ static void test_vectors(void)
                 strcpy(got, "OK");
             ok(!strcmp(got, fl[k].want), "floors, %s: got %s, expected %s\n", fl[k].what, got, fl[k].want);
         }
+
+        /* A clock more than a day behind the signing time kept for the channel is refused: what is accepted was signed no earlier than the kept
+         * time and no later than a day after the local time (the channel of vector 01-good was signed at 2026-11-12T10:00:00Z). */
+        {
+            static const struct { const char *now, *want; } cl[] =
+            {
+                { "2026-11-11T10:00:00Z", "OK" },
+                { "2026-11-11T09:59:59Z", "FAIL:CLOCK_FUTURE" },
+                { "2026-11-01T00:00:00Z", "FAIL:CLOCK_FUTURE" },
+            };
+            static const char kept[] = "{\"channels\":{\"test\":{\"seq\":0,\"signed_at\":\"2026-11-12T10:00:00Z\"}}}";
+            const nu_vec *good = NULL;
+
+            for (k = 0; k < set.n; k++)
+                if (!strcmp(set.v[k].name, "01-good"))
+                    good = &set.v[k];
+            static const char later[] = "{\"channels\":{\"test\":{\"seq\":0,\"signed_at\":\"2026-11-12T10:00:01Z\"}}}";
+
+            ok(good != NULL, "no vector 01-good\n");
+            if (good)
+            {
+                nu_vfile *sf = (nu_vfile *)nu_vec_find(good, "state.json"), keeps = *sf;
+                int rc;
+
+                sf->data = (uint8_t *)later;
+                sf->len = sizeof(later) - 1;
+                rc = nu_vec_run(good);
+                *sf = keeps;
+                ok(rc == NU_E_CLOCK_BACK, "metadata signed before the kept time: %s\n", nu_code_name(rc));
+            }
+            for (k = 0; good && k < sizeof(cl) / sizeof(cl[0]); k++)
+            {
+                nu_vfile *sf = (nu_vfile *)nu_vec_find(good, "state.json"), *rq = (nu_vfile *)nu_vec_find(good, "request.json");
+                nu_vfile keeps = *sf, keepr = *rq;
+                char req[128], got[64];
+                int rc;
+
+                sprintf(req, "{\"channel\":\"test\",\"now\":\"%s\"}", cl[k].now);
+                sf->data = (uint8_t *)kept;
+                sf->len = sizeof(kept) - 1;
+                rq->data = (uint8_t *)req;
+                rq->len = strlen(req);
+                rc = nu_vec_run(good);
+                *sf = keeps;
+                *rq = keepr;
+                if (rc)
+                    sprintf(got, "FAIL:%s", nu_code_name(rc));
+                else
+                    strcpy(got, "OK");
+                ok(!strcmp(got, cl[k].want), "kept signing time, clock %s: got %s, expected %s\n", cl[k].now, got, cl[k].want);
+            }
+        }
     }
 
     /* every key id in a packed root must be named in the test key list and the list must name nothing else */
@@ -901,6 +1075,7 @@ START_TEST(nitroupdate)
     test_plan_config();
     test_dir_allow_list();
     test_dir_before_hash();
+    test_release_limits();
     test_state();
     test_state_channels();
     test_vectors();

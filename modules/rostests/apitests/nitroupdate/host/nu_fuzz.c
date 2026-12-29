@@ -76,7 +76,7 @@ static void one(const uint8_t *in, size_t n)
     if (!nu_json_parse(in, n, &d)) nu_json_free(d);
     if (!root_parse(in, n, &r)) { root_keys(r); root_free(r); }
     { const char *ids[2] = { "0123456789abcdef", "fedcba9876543210" }; (void)nu_root_allows_http(in, n, ids, 2); }
-    if (!release_parse(in, n, &rel)) release_free(rel);
+    if (!nu_release_parse(in, n, &rel)) nu_release_free(rel);
     nu_state_parse(in, n, &st);
     memcpy(z, in, n); z[n] = 0;
     nu_parse_ts(z, &e);

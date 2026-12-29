@@ -4,7 +4,7 @@
  * PURPOSE:     The update program. Commands:
  *                nitro-update recover   finish or undo what an interrupted update left, once
  *                nitro-update status    the installed release, the hold, the result of the last run of the service
- *                nitro-update check [CHANNEL]     verify what the mirrors offer (channel "test" when none), say what would change
+ *                nitro-update check [CHANNEL]     verify what the mirrors offer (the channel of this image when none), say what would change
  *                nitro-update download [CHANNEL]  check, then fetch the changed files into the cache
  *                nitro-update apply [CHANNEL]     check, download, install
  *                nitro-update verify              the installed files against the installed record
@@ -45,6 +45,16 @@
 #else
 #define PINNED_ROOT_BYTES NULL
 #define PINNED_ROOT_LEN   0
+#endif
+
+#ifndef NU_IMAGE_SEQ
+#define NU_IMAGE_SEQ      0             /* a build without a root states no release number: it cannot reach a mirror */
+#endif
+#ifndef NU_IMAGE_CHANNEL
+#define NU_IMAGE_CHANNEL  "stable"
+#endif
+#ifndef NU_IMAGE_TIME
+#define NU_IMAGE_TIME     0             /* a build without a root states no build time */
 #endif
 
 #define SVC_NAME   L"NitroUpdate"
@@ -348,6 +358,10 @@ static int cmd_status(void)
         say("installed release: unreadable (%s)", nu_code_name(rc));
     else
         say("installed release: %lld%s", (long long)seq, seq ? "" : " (none)");
+    if (NU_IMAGE_SEQ)
+        say("release of this system: %lld (nothing older is installed)", (long long)NU_IMAGE_SEQ);
+    if (NU_IMAGE_SEQ)
+        say("update channel of this system: %s", NU_IMAGE_CHANNEL);
     rc = nu_hold_get(&env, &held);
     say("hold: %s", rc ? nu_code_name(rc) : held ? "set" : "not set");
     if (PINNED_ROOT_LEN)
@@ -552,11 +566,17 @@ int wmain(int argc, WCHAR **argv)
         memset(&cfg, 0, sizeof(cfg));
         cfg.root = PINNED_ROOT_BYTES;
         cfg.root_len = PINNED_ROOT_LEN;
+        cfg.image_seq = NU_IMAGE_SEQ;
+        cfg.channel = NU_IMAGE_CHANNEL;
+        cfg.image_time = NU_IMAGE_TIME;
         cfg.lock_wait_ms = 10 * 1000;
         cfg.say = cmd_say;
         channel[0] = 0;
         if (argc == 3 && WideCharToMultiByte(CP_ACP, 0, argv[2], -1, channel, sizeof(channel), NULL, NULL) <= 0)
-            channel[0] = 0;
+        {
+            say("refused: that is not a channel name");
+            return NU_CMD_FAILED;
+        }
         if (argc <= 3 && !_wcsicmp(argv[1], L"check"))
             return nu_cmd_check(&cfg, channel[0] ? channel : NULL);
         if (argc <= 3 && !_wcsicmp(argv[1], L"download"))

@@ -2086,6 +2086,8 @@ static void t_hostile_records(void)
             trel_add(&r3, rr[i].dest, rr[i].content, rr[i].cfg);
             b.get = blob_get; b.ctx = &r3;
             w_clone(&w, &s1);
+            if (nu_dest_is_boot_critical_builtin(rr[i].dest))   /* refused when it is installed with other bytes (an absent one is left out) */
+                nufs_put(&w.fs, rr[i].dest, "installed", 9);
             w.fs.mutations = 0;
             rc = nu_txn_apply(&w.env, &r3.rel, &b, &res);
             nu_txn_result_free(&res);
@@ -2297,6 +2299,70 @@ static void plan_vs_apply(const char *what, world *w, trel *rel)
     }
     nu_txn_result_free(&res);
     w_free(&before);
+}
+
+/* A release made from the whole media against an installation that has the SMP kernel under the name ntoskrnl.exe and no other boot files. */
+static void t_setup_layout(void)
+{
+    world w;
+    trel r, newer;
+    nu_txn_result res;
+    nu_txn_report rep;
+    nu_txn_blobs b;
+    int rc;
+
+    trel_init(&r, 1);
+    trel_add(&r, "system32/a.dll", "A1" PAD, 0);
+    trel_add(&r, "system32/ntoskrnl.exe", "UP kernel" PAD, 0);
+    trel_add(&r, "system32/ntkrnlmp.exe", "MP kernel" PAD, 0);
+    trel_add(&r, "system32/halmp.dll", "MP hal" PAD, 0);
+    b.get = blob_get; b.ctx = &r;
+    w_init(&w);
+    nufs_put(&w.fs, "system32/a.dll", "A1" PAD, strlen("A1" PAD));
+    nufs_put(&w.fs, "system32/ntoskrnl.exe", "MP kernel" PAD, strlen("MP kernel" PAD));
+    rc = nu_txn_apply(&w.env, &r.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && res.state == NU_TX_COMMITTED && !res.nchanged, "the release of this installation is recorded, no file changes: %s %u\n", nu_code_name(rc), (unsigned)res.nchanged);
+    NUT_CHECK(!nufs_find(&w.fs, "system32/ntkrnlmp.exe") && !nufs_find(&w.fs, "system32/halmp.dll"), "no boot file was added\n");
+    nu_txn_result_free(&res);
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && !rep.nbad && rep.nfiles == 2, "verify: the two installed files are as recorded (%s, %u bad of %u)\n", nu_code_name(rc), (unsigned)rep.nbad, (unsigned)rep.nfiles);
+    nu_txn_report_free(&rep);
+    nufs_put(&w.fs, "system32/a.dll", "damaged", 7);
+    rc = nu_txn_repair(&w.env, &r.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && res.nrepaired == 1, "repair puts back the damaged file and leaves the kernel alone: %s %u\n", nu_code_name(rc), (unsigned)res.nrepaired);
+    nu_txn_result_free(&res);
+
+    /* a newer release with another kernel is refused and writes nothing */
+    trel_init(&newer, 2);
+    trel_add(&newer, "system32/a.dll", "A2" PAD, 0);
+    trel_add(&newer, "system32/ntoskrnl.exe", "UP kernel 2" PAD, 0);
+    trel_add(&newer, "system32/ntkrnlmp.exe", "MP kernel 2" PAD, 0);
+    b.ctx = &newer;
+    w.fs.mutations = 0;
+    rc = nu_txn_apply(&w.env, &newer.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_BOOT_CRITICAL && w.fs.mutations == 0, "a release with a changed kernel is refused: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+    trel_free(&r); trel_free(&newer);
+
+    /* a release that no longer lists the update program does not take it away */
+    trel_init(&r, 1);
+    trel_add(&r, "system32/a.dll", "A1" PAD, 0);
+    trel_add(&r, "system32/nitro-update.exe", "engine" PAD, 0);
+    trel_add(&r, "system32/old.dll", "O1" PAD, 0);
+    trel_init(&newer, 2);
+    trel_add(&newer, "system32/a.dll", "A2" PAD, 0);
+    b.get = blob_get; b.ctx = &r;
+    w_init(&w);
+    rc = nu_txn_apply(&w.env, &r.rel, &b, &res);
+    nu_txn_result_free(&res);
+    b.ctx = &newer;
+    rc = rc ? rc : nu_txn_apply(&w.env, &newer.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && nufs_find(&w.fs, "system32/nitro-update.exe") && !nufs_find(&w.fs, "system32/old.dll"),
+              "the unlisted file is removed, the update program stays (%s)\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+    trel_free(&r); trel_free(&newer);
 }
 
 static void t_plan_is_apply(void)
@@ -2536,6 +2602,7 @@ static void nut_run(int quick)
 {
     t_basic();
     t_rootcache();
+    t_setup_layout();
     t_plan_is_apply();
     t_outlook();
     t_rights();
