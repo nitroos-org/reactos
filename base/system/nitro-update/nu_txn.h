@@ -86,8 +86,10 @@ typedef struct nu_fs
 /* The format of what an update leaves on the disk: the journal (its plan record), installed.json, last.json and the record before it. It is written
  * into each and read back. A program leaves a journal or record of another number alone: nothing is finished, undone, rewritten or removed
  * (NU_E_FORMAT). The program that runs before the logon is never replaced by an update, so whatever changes the meaning of these files must take a
- * new number, a wider directory table or another built-in list included. A journal of another number still begins {"k":"PLAN","v":<number>, so that
- * it is known whatever else changed. A program that hands a system back to an older one leaves the records in the older format. */
+ * new number, a wider directory table or another built-in list included. A journal of another number still begins {"k":"PLAN","v": followed by
+ * anything but 1 and a comma, so that it is known whatever else changed. The other records stay JSON of at most NU_TXN_MAX_META bytes with a whole
+ * number "v" at the top level: the step before the logon finishes nothing beside one it cannot read. A program that hands a system back to an
+ * older one leaves the records in the older format. */
 #define NU_TXN_FORMAT   1
 #define NU_FORMAT_TEXT  "the update records of this system are of another format than this update program reads (a newer program wrote them): they are left as they are"
 int nu_txn_format_check(const nu_fs *fs);      /* NU_E_FORMAT, or NU_OK: what is absent or damaged is for the reader of it to say */
@@ -142,7 +144,8 @@ int nu_txn_recover(const nu_txn_env *env, nu_txn_result *res);
 /* Every function that fills a nu_txn_result clears it first: the result passed in must not own allocations (free it with nu_txn_result_free before reuse). */
 
 /* Reads the journal and changes nothing: *needed is 1 when recovery has renames and removals of an already decided transaction to finish (the last
- * record is ARMED, FILESDONE or RBSTART). For the program that runs before the logon. NU_E_JOURNAL when the journal is damaged. */
+ * record is ARMED, FILESDONE or RBSTART). For the program that runs before the logon. NU_E_JOURNAL when the journal is damaged,
+ * NU_E_FORMAT when it is of another format, NU_E_STORE when there is work and a record cannot be read. */
 int nu_txn_boot_pending(const nu_txn_env *env, int *needed);
 
 /* Installs the release. Refuses when hold is set (NU_E_HELD), when the previous transaction cannot be finished, on any rule of the plan

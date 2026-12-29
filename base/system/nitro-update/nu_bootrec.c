@@ -116,8 +116,11 @@ INT __cdecl _main(INT argc, PCHAR argv[], PCHAR envp[], ULONG debug)
     {
         NtQuerySystemTime(&t1);
         ms = (unsigned)((t1.QuadPart - t0.QuadPart) / 10000);
-        DbgPrint("NITRO-BOOTREC: the journal is %s (%s): left alone\n", rc == NU_E_FORMAT ? "of another format" : "damaged", nu_code_name(rc));
-        write_result(fs, rc == NU_E_FORMAT ? "journal of another format, left alone" : "journal damaged, left alone", rc, ms);
+        const char *what = rc == NU_E_FORMAT ? "journal of another format, left alone" :
+                           rc == NU_E_STORE ? "a record cannot be read, left alone" : "journal damaged, left alone";
+
+        DbgPrint("NITRO-BOOTREC: %s (%s)\n", what, nu_code_name(rc));
+        write_result(fs, what, rc, ms);
         goto out;
     }
     if (!needed)

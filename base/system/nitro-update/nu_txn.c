@@ -443,15 +443,15 @@ static void kind_of(const char *body, char *out, size_t cap)
  * another format frames its records is not known here */
 static int jnl_other_format(const uint8_t *buf, size_t len)
 {
+    /* our own number and the comma after it, and nothing else: whatever follows the name otherwise is another format. A first line that a power
+     * cut ended inside these bytes is ours */
     static const char head[] = "{\"k\":\"PLAN\",\"v\":";
-    size_t i = sizeof(head) - 1, first;
-    unsigned v = 0;
+    char own[16];
+    size_t i = sizeof(head) - 1, n = (size_t)snprintf(own, sizeof(own), "%d,", NU_TXN_FORMAT);
 
-    if (len <= i || memcmp(buf, head, i))
+    if (len < i || memcmp(buf, head, i))
         return 0;
-    for (first = i; i < len && buf[i] >= '0' && buf[i] <= '9'; i++)
-        v = v < 100000 ? v * 10 + (buf[i] - '0') : v;
-    return i > first && i < len && (buf[i] == ',' || buf[i] == '}') && v != NU_TXN_FORMAT;
+    return memcmp(buf + i, own, len - i < n ? len - i : n) != 0;
 }
 
 /* a record (JSON) that says it is of another format */
@@ -476,9 +476,32 @@ static int record_format(const nu_fs *fs, const char *path)
     return rc;
 }
 
+static const char *const records[] = { NU_P_INSTALLED, NU_P_LAST, NU_P_PREV, NU_P_REPAIRED };
+
+/* every record that is there can be read and is JSON: one that is not says nothing about its format */
+static int records_readable(const nu_fs *fs)
+{
+    int ok = 1;
+
+    for (size_t i = 0; ok && i < sizeof(records) / sizeof(records[0]); i++)
+    {
+        uint8_t *buf = NULL;
+        size_t len = 0;
+        nu_json_doc *doc;
+        int r = fs->read(fs->ctx, records[i], &buf, &len, NU_TXN_MAX_META);
+
+        if (r == NU_FS_NOENT)
+            continue;
+        ok = !r && !nu_json_parse(buf, len, &doc);
+        if (ok)
+            nu_json_free(doc);
+        free(buf);
+    }
+    return ok;
+}
+
 int nu_txn_format_check(const nu_fs *fs)
 {
-    static const char *const records[] = { NU_P_INSTALLED, NU_P_LAST, NU_P_PREV, NU_P_REPAIRED };
     uint8_t *buf = NULL;
     size_t len = 0;
     int other = 0;
@@ -912,7 +935,7 @@ int nu_txn_installed_seq(const nu_txn_env *env, int64_t *seq)
 
 /* A file of the installed record that the release no longer has and that is not what a release put there: a kept driver, or a boot file somebody
  * changed. Its mark stays in the record, so that a later release which has the name again does not write over it. */
-static int carry_marks(const nu_txn_env *env, const nu_release *rel, const inst *in, sb *b, int *first)
+static void carry_marks(const nu_txn_env *env, const nu_release *rel, const inst *in, sb *b, int *first)
 {
     for (size_t i = 0; in->present && i < in->nf; i++)
     {
@@ -933,19 +956,20 @@ static int carry_marks(const nu_txn_env *env, const nu_release *rel, const inst 
         }
         if (n < rel->nfiles)
             continue;
-        rc = env->fs->hash(env->fs->ctx, r->lc, disk, &ex, &sz);
-        if (rc)
-            return fs2nu(rc);
-        if (!ex)
-            continue;
-        if (r->cls != 'k' && (!memcmp(disk, r->h, 32) ||
-            !(nu_dest_is_boot_critical_builtin(r->lc) || (env->is_boot_critical && env->is_boot_critical(env->boot_ctx, r->lc) == 1))))
-            continue;
+        /* a mark is carried as it is: the file is not read, so one that cannot be read stops nothing. A boot file of class 'u' is read to tell
+         * whether it was changed; one that cannot be read counts as changed */
+        if (r->cls != 'k')
+        {
+            if (!(nu_dest_is_boot_critical_builtin(r->lc) || (env->is_boot_critical && env->is_boot_critical(env->boot_ctx, r->lc) == 1)))
+                continue;
+            rc = env->fs->hash(env->fs->ctx, r->lc, disk, &ex, &sz);
+            if (!rc && (!ex || !memcmp(disk, r->h, 32)))
+                continue;
+        }
         if (!*first) sb_puts(b, ",");
         *first = 0;
         sb_puts(b, "\""); sb_puts(b, r->lc); sb_puts(b, "\":{\"h\":\""); sb_hex(b, r->h); sb_puts(b, "\",\"c\":\"k\",\"g\":1}");
     }
-    return NU_OK;
 }
 
 /* json for the installed record of a release; kept = config files that stay as the user has them (listed by name) */
@@ -1015,12 +1039,7 @@ static int installed_json(const nu_txn_env *env, const nu_release *rel, const nu
         sb_puts(b, "\""); sb_puts(b, f->dest); sb_puts(b, "\":{\"h\":\""); sb_hex(b, h);
         sb_puts(b, "\",\"c\":\""); sb_puts(b, cls); sb_puts(b, "\"}");
     }
-    {
-        int rc = carry_marks(env, rel, in, b, &first);
-
-        if (rc)
-            return rc;
-    }
+    carry_marks(env, rel, in, b, &first);
     sb_puts(b, "}}");
     return b->oom ? NU_E_NOMEM : NU_OK;
 }
@@ -1138,7 +1157,12 @@ static int removals(const nu_txn_env *env, const inst *in, const nu_release *rel
             continue;
         }
         rc = fs_hash(env, dest, h, &ex, &sz);
-        if (rc) { free(dest); goto done; }
+        if (rc)
+        {
+            if (offender && offcap) { strncpy(offender, dest, offcap - 1); offender[offcap - 1] = 0; }
+            free(dest);
+            goto done;
+        }
         if (!ex || memcmp(h, ir->h, 32))                /* gone, or not what a release put there: not ours to remove */
         {
             if (ex && env->is_boot_critical && env->is_boot_critical(env->boot_ctx, dest) == 1)
@@ -1812,6 +1836,11 @@ int nu_txn_boot_pending(const nu_txn_env *env, int *needed)
     if (j.nrec && (!strcmp(j.lastkind, "ARMED") || !strcmp(j.lastkind, "FILESDONE") || !strcmp(j.lastkind, "RBSTART")))
         *needed = 1;
     jnl_free(&j);
+    if (*needed && !records_readable(env->fs))
+    {
+        *needed = 0;
+        return NU_E_STORE;
+    }
     return NU_OK;
 }
 

@@ -610,6 +610,43 @@ static void t_mark_dropped(void)
         w_free(&w);
     }
 
+    /* a kept file that is dropped and cannot be read: the mark is carried without reading it */
+    w_clone(&w, &s1);
+    strcpy(w.boot, "system32/b.dll");
+    nufs_put(&w.fs, "system32/b.dll", other, strlen(other));
+    rc = nu_txn_apply(&w.env, &r2.rel, &b2, &res);
+    nu_txn_result_free(&res);
+    w.fs.hash_fail_path = "system32/b.dll";
+    rc = nu_txn_apply(&w.env, &r4.rel, &b4, &res);
+    NUT_CHECK(rc == NU_OK && installed_seq(&w) == 4, "a dropped kept file that cannot be read stops nothing: %s %s\n", nu_code_name(rc), res.offender);
+    nu_txn_result_free(&res);
+    w.fs.hash_fail_path = NULL;
+    w.boot[0] = 0;                                              /* only the mark speaks for it now */
+    rc = nu_txn_plan(&w.env, &r5.rel, &plan, &off, &ol);
+    NUT_CHECK(rc == NU_OK && plan.nforeign == 1, "and its mark is there: %s %u\n", nu_code_name(rc), (unsigned)plan.nforeign);
+    nu_plan_free(&plan);
+    nu_txn_outlook_free(&ol);
+    r4.rel.seq = 6;
+    rc = nu_txn_plan(&w.env, &r4.rel, &plan, &off, &ol);
+    NUT_CHECK(rc == NU_OK && ol.nleft_boot == 0, "a later release without it does not name it again: %s %u\n", nu_code_name(rc), (unsigned)ol.nleft_boot);
+    nu_plan_free(&plan);
+    nu_txn_outlook_free(&ol);
+    r4.rel.seq = 4;
+    w_free(&w);
+
+    /* a changed file that is no boot file gets no mark when a release drops it */
+    w_clone(&w, &s1);
+    rc = nu_txn_apply(&w.env, &r2.rel, &b2, &res);
+    nu_txn_result_free(&res);
+    nufs_put(&w.fs, "system32/b.dll", other, strlen(other));
+    rc = nu_txn_apply(&w.env, &r4.rel, &b4, &res);
+    nu_txn_result_free(&res);
+    rc = nu_txn_plan(&w.env, &r5.rel, &plan, &off, &ol);
+    NUT_CHECK(rc == NU_OK && plan.nforeign == 0 && plan.nchange >= 1, "an ordinary file that comes back is written: %s %u\n", nu_code_name(rc), (unsigned)plan.nforeign);
+    nu_plan_free(&plan);
+    nu_txn_outlook_free(&ol);
+    w_free(&w);
+
     /* a marked file that has the recorded bytes again is an ordinary file again */
     w_clone(&w, &s1);
     strcpy(w.boot, "system32/b.dll");
@@ -762,6 +799,168 @@ static void t_other_format(void)
         }
         w_free(&w);
     }
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
+static int content_is(const nufs *fs, const char *path, const char *want);
+
+/* the journal with another text in place of its format number ("" takes the whole name out), every record chained again as the engine chains them */
+static int journal_with_number(world *w, const char *text)
+{
+    static const char own[] = "\"v\":1,";
+    const ff_ino *f = nufs_find(&w->fs, NU_P_JOURNAL);
+    char prev[65], hx[65], rep[64];
+    uint8_t *out, h[32];
+    size_t pos = 0, o = 0;
+
+    if (!f)
+        return 0;
+    snprintf(rep, sizeof(rep), text[0] ? "\"v\":%s," : "", text);
+    out = malloc(f->len * 2 + 256);
+    memset(prev, '0', 64);
+    while (pos < f->len)
+    {
+        const uint8_t *nl = memchr(f->data + pos, '\n', f->len - pos);
+        size_t line = nl ? (size_t)(nl - (f->data + pos)) : 0, len = line, tab, n = 0;
+        char *body;
+        nu_sha256 c;
+
+        while (len && f->data[pos + len - 1] == ' ')
+            len--;
+        if (!nl || len < 66)
+            break;
+        tab = len - 65;
+        body = malloc(tab + sizeof(rep) + 1);
+        for (size_t i = 0; i < tab; )
+            if (pos == 0 && i + sizeof(own) - 1 <= tab && !memcmp(f->data + i, own, sizeof(own) - 1))
+            {
+                memcpy(body + n, rep, strlen(rep));
+                n += strlen(rep);
+                i += sizeof(own) - 1;
+            }
+            else
+                body[n++] = (char)f->data[pos + i++];
+        nu_sha256_init(&c);
+        nu_sha256_update(&c, prev, 64);
+        nu_sha256_update(&c, body, n);
+        nu_sha256_final(&c, h);
+        nu_hex(h, 32, hx);
+        memcpy(out + o, body, n); o += n;
+        out[o++] = '\t';
+        memcpy(out + o, hx, 64); o += 64;
+        memset(out + o, ' ', line - len); o += line - len;
+        out[o++] = '\n';
+        memcpy(prev, hx, 65);
+        free(body);
+        pos += line + 1;
+    }
+    nufs_put(&w->fs, NU_P_JOURNAL, out, o);
+    free(out);
+    return pos > 0;
+}
+
+/* the record with another text in place of its number */
+static void record_with_number(world *w, const char *path, const char *text)
+{
+    const ff_ino *f = nufs_find(&w->fs, path);
+    size_t n, i, m;
+    char *d;
+
+    if (!f)
+    {
+        d = malloc(64);
+        n = (size_t)snprintf(d, 64, "{\"v\":%s}", text);
+        nufs_put(&w->fs, path, d, n);
+        free(d);
+        return;
+    }
+    d = malloc(f->len + 64);
+    for (i = 0; i + 5 <= f->len && memcmp(f->data + i, "\"v\":1", 5); i++)
+        ;
+    memcpy(d, f->data, i + 4);
+    m = strlen(text);
+    memcpy(d + i + 4, text, m);
+    memcpy(d + i + 4 + m, f->data + i + 5, f->len - i - 5);
+    nufs_put(&w->fs, path, d, f->len - 1 + m);
+    free(d);
+}
+
+/* what the journal and the records may say instead of the number, and what the step before the logon then does */
+static void t_format_values(void)
+{
+    static const struct { const char *text; int rc; } journal[] =
+    {
+        { "", NU_OK }, { "1", NU_OK },
+        { "0", NU_E_FORMAT }, { "2", NU_E_FORMAT }, { "4294967297", NU_E_FORMAT }, { "-1", NU_E_FORMAT }, { "\"1\"", NU_E_FORMAT },
+        { "\"2\"", NU_E_FORMAT }, { "null", NU_E_FORMAT }, { " 1", NU_E_FORMAT }, { " 2", NU_E_FORMAT }, { "2 ", NU_E_FORMAT },
+        { "1 ", NU_E_FORMAT }, { "01", NU_E_FORMAT }, { "2.0", NU_E_FORMAT }, { "1.0", NU_E_FORMAT }, { "10", NU_E_FORMAT },
+        { "12345678901234567890123", NU_E_FORMAT },
+    };
+    static const struct { const char *text; int rc; } record[] =
+    {
+        { "0", NU_E_FORMAT }, { "2", NU_E_FORMAT }, { "4294967297", NU_E_FORMAT }, { "-1", NU_E_FORMAT }, { "\"2\"", NU_E_FORMAT },
+        { "null", NU_E_FORMAT }, { "01", NU_E_STORE }, { "2.0", NU_E_STORE }, { "12345678901234567890123", NU_E_STORE },
+    };
+    static const char *const paths[] = { NU_P_INSTALLED, NU_P_LAST, NU_P_PREV, NU_P_REPAIRED };
+    static const char *const cut[] = { "{\"k\":\"PLAN\",\"v\":", "{\"k\":\"PLAN\",\"v\":1" };
+    world w, s1, armed;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    int rc, needed;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    w_clone(&armed, &s1);
+    nufs_set_busy(&armed.fs, "system32/b.dll", 1);
+    rc = nu_txn_apply(&armed.env, &r2.rel, &b, &res);
+    nu_txn_result_free(&res);
+    nufs_reboot(&armed.fs, FF_KEPT);
+
+    for (unsigned i = 0; i < sizeof(journal) / sizeof(journal[0]); i++)
+    {
+        w_clone(&w, &armed);
+        NUT_CHECK(journal_with_number(&w, journal[i].text), "journal written\n");
+        w.fs.mutations = 0;
+        rc = nu_txn_boot_pending(&w.env, &needed);
+        NUT_CHECK(rc == journal[i].rc && needed == (journal[i].rc == NU_OK), "journal number [%s]: %s needed %d\n", journal[i].text, nu_code_name(rc), needed);
+        rc = nu_txn_recover(&w.env, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == journal[i].rc && (journal[i].rc == NU_OK ? content_is(&w.fs, "system32/b.dll", "B2" PAD) : w.fs.mutations == 0),
+                  "journal number [%s]: recovery %s\n", journal[i].text, nu_code_name(rc));
+        w_free(&w);
+    }
+    /* a first line that a power cut ended inside the number is ours and is dropped */
+    for (unsigned i = 0; i < sizeof(cut) / sizeof(cut[0]); i++)
+    {
+        w_clone(&w, &s1);
+        nufs_put(&w.fs, NU_P_JOURNAL, cut[i], strlen(cut[i]));
+        rc = nu_txn_recover(&w.env, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == NU_OK && !nufs_find(&w.fs, NU_P_JOURNAL), "a torn first line of ours is removed: %s\n", nu_code_name(rc));
+        w_free(&w);
+    }
+    /* beside a waiting update: a record of another number, or one that cannot be read, and the step finishes nothing */
+    for (unsigned p = 0; p < sizeof(paths) / sizeof(paths[0]); p++)
+        for (unsigned i = 0; i < sizeof(record) / sizeof(record[0]); i++)
+        {
+            w_clone(&w, &armed);
+            record_with_number(&w, paths[p], record[i].text);
+            w.fs.mutations = 0;
+            rc = nu_txn_boot_pending(&w.env, &needed);
+            if (record[i].rc == NU_E_FORMAT)
+            {
+                NUT_CHECK(nu_txn_format_check(w.env.fs) == NU_E_FORMAT, "%s number [%s] is found\n", paths[p], record[i].text);
+                rc = nu_txn_recover(&w.env, &res);
+                nu_txn_result_free(&res);
+            }
+            else
+                NUT_CHECK(!needed, "%s number [%s]: nothing to finish\n", paths[p], record[i].text);
+            NUT_CHECK(rc == record[i].rc && w.fs.mutations == 0, "%s number [%s]: %s\n", paths[p], record[i].text, nu_code_name(rc));
+            w_free(&w);
+        }
+    w_free(&armed);
     trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
 
@@ -3484,6 +3683,7 @@ static void nut_run(int quick)
     t_builtin_damaged();
     t_mark_dropped();
     t_other_format();
+    t_format_values();
     t_busy();
     t_journal_damage();
     t_boot_rbstart();
