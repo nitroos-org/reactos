@@ -95,7 +95,9 @@ typedef struct _LOGICAL_ADAPTER
     ULONG                       MediumHeaderSize;       /* Size of medium header */
     HARDWARE_ADDRESS            Address;                /* Hardware address of adapter */
     ULONG                       AddressLength;          /* Length of hardware address */
-    PMINIPORT_BUGCHECK_CONTEXT  BugcheckContext;        /* Adapter's shutdown handler */
+    PMINIPORT_BUGCHECK_CONTEXT  BugcheckContext;        /* Adapter's shutdown handler. Taken by a shutdown request and by the end of the registration under the miniport lock */
+    PKTHREAD                    ShutdownThread;         /* Runs the shutdown handler for a shutdown request, under the miniport lock */
+    KEVENT                      ShutdownDone;           /* Set while ShutdownThread is NULL */
     BUS_INTERFACE_STANDARD     BusInterface;
     BOOLEAN                    BusInterfaceQueried;
     BOOLEAN                    MiniportBusy;           /* A serialized miniport runs a send, work item or its interrupt DPC */

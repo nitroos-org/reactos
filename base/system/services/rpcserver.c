@@ -558,25 +558,72 @@ ScmIsServiceVisible(
  * image), not from any other process of the same account or logon session. The process id is the one of the pipe
  * the call came over (I_RpcBindingInqLocalClientPID), never anything the client sends. As on Windows, a helper
  * or child process of a service cannot report for it.
+ * Called with the database lock held, shared or exclusive.
  */
+static BOOL
+ScmIsServiceProcess(
+    _In_ PSERVICE lpService,
+    _In_ ULONG ulProcessId)
+{
+    PSERVICE_IMAGE lpImage = lpService->lpImage;
+
+    return ulProcessId != 0 && lpImage != NULL && !lpImage->bProcessEnded && lpImage->dwProcessId == ulProcessId;
+}
+
+
+/* The process id of the RPC client of the current call, 0 if it is not known */
+static ULONG
+ScmGetCallerProcessId(VOID)
+{
+    ULONG ulClientPid = 0;
+
+    if (I_RpcBindingInqLocalClientPID(NULL, &ulClientPid) != RPC_S_OK)
+        return 0;
+    return ulClientPid;
+}
+
+
 static BOOL
 ScmIsCallerServiceProcess(
     _In_ PSERVICE lpService)
 {
-    PSERVICE_IMAGE lpImage;
-    ULONG ulClientPid = 0;
-    BOOL bResult = FALSE;
-
-    if (I_RpcBindingInqLocalClientPID(NULL, &ulClientPid) != RPC_S_OK || ulClientPid == 0)
-        return FALSE;
+    ULONG ulClientPid = ScmGetCallerProcessId();
+    BOOL bResult;
 
     ScmLockDatabaseShared();
-    lpImage = lpService->lpImage;
-    if (lpImage != NULL && !lpImage->bProcessEnded && lpImage->dwProcessId != 0)
-        bResult = (lpImage->dwProcessId == ulClientPid);
+    bResult = ScmIsServiceProcess(lpService, ulClientPid);
     ScmUnlockDatabase();
 
     return bResult;
+}
+
+
+/*
+ * Whether a state that the process reports for the service is taken over: the process is the one of the service, and the
+ * start command of the present run has been sent to it (a service gets its status handle with that). If not, *pdwError is
+ * what the call returns. Called with the database lock held, shared or exclusive.
+ */
+static BOOL
+ScmIsStatusReportAccepted(
+    _In_ PSERVICE lpService,
+    _In_ ULONG ulClientPid,
+    _In_ DWORD dwState,
+    _Out_ PDWORD pdwError)
+{
+    BOOL bServiceProcess = ScmIsServiceProcess(lpService, ulClientPid);
+
+    *pdwError = ERROR_SUCCESS;
+    if (bServiceProcess && lpService->lStartSent)
+        return TRUE;
+
+    /* A stopped service that reports STOPPED again changes nothing */
+    if (dwState != SERVICE_STOPPED || lpService->Status.dwCurrentState != SERVICE_STOPPED ||
+        (lpService->lpImage != NULL && !bServiceProcess))
+    {
+        DPRINT1("No state is taken for %S from process %lu\n", lpService->lpServiceName, ulClientPid);
+        *pdwError = ERROR_INVALID_HANDLE;
+    }
+    return FALSE;
 }
 
 
@@ -1184,11 +1231,13 @@ ScmCanonDriverImagePath(DWORD dwStartType,
 }
 
 
-/* Recursively search for every dependency on every service */
+/* Recursively search for every dependency on every service. bStartingIsActive: a dependent that is being started and has
+   not reported a state yet is active */
 DWORD
 Int_EnumDependentServicesW(HKEY hServicesKey,
                            PSERVICE lpService,
                            DWORD dwServiceState,
+                           BOOL bStartingIsActive,
                            PSERVICE *lpServices,
                            LPDWORD pcbBytesNeeded,
                            LPDWORD lpServicesReturned)
@@ -1284,7 +1333,8 @@ Int_EnumDependentServicesW(HKEY hServicesKey,
                     }
 
                     /* Determine state the service is in */
-                    if (lpCurrentService->Status.dwCurrentState == SERVICE_STOPPED)
+                    if (lpCurrentService->Status.dwCurrentState == SERVICE_STOPPED &&
+                        !(bStartingIsActive && ScmIsServiceShownStarting(lpCurrentService)))
                         dwCurrentServiceState = SERVICE_INACTIVE;
 
                     /* If the ServiceState matches that requested or searching for SERVICE_STATE_ALL */
@@ -1310,6 +1360,7 @@ Int_EnumDependentServicesW(HKEY hServicesKey,
                         Int_EnumDependentServicesW(hServicesKey,
                                                    lpCurrentService,
                                                    dwServiceState,
+                                                   bStartingIsActive,
                                                    lpServices,
                                                    pcbBytesNeeded,
                                                    lpServicesReturned);
@@ -1493,9 +1544,9 @@ RControlService(
         return ERROR_ACCESS_DENIED;
 
     /* Return the current service status information */
-    RtlCopyMemory(lpServiceStatus,
-                  &lpService->Status,
-                  sizeof(SERVICE_STATUS));
+    ScmLockDatabaseShared();
+    ScmGetShownStatus(lpService, lpServiceStatus);
+    ScmUnlockDatabase();
 
     if (dwControl == SERVICE_CONTROL_STOP)
     {
@@ -1518,6 +1569,7 @@ RControlService(
         Int_EnumDependentServicesW(hServicesKey,
                                    lpService,
                                    SERVICE_ACTIVE,
+                                   TRUE,
                                    NULL,
                                    &pcbBytesNeeded,
                                    &dwServicesReturned);
@@ -2218,9 +2270,7 @@ RQueryServiceStatus(
     ScmLockDatabaseShared();
 
     /* Return service status information */
-    RtlCopyMemory(lpServiceStatus,
-                  &lpService->Status,
-                  sizeof(SERVICE_STATUS));
+    ScmGetShownStatus(lpService, lpServiceStatus);
 
     /* Unlock the service database */
     ScmUnlockDatabase();
@@ -2252,6 +2302,8 @@ typedef struct _SCM_STOP_CONTEXT
 {
     PSERVICE lpService;
     PSERVICE_IMAGE lpImage;
+    DWORD dwWin32ExitCode;              /* As reported with SERVICE_STOPPED */
+    DWORD dwServiceSpecificExitCode;
 } SCM_STOP_CONTEXT, *PSCM_STOP_CONTEXT;
 
 /* Called with the database locked exclusively */
@@ -2289,6 +2341,8 @@ ScmStopThread(PVOID pParam)
     PSCM_STOP_CONTEXT Context = (PSCM_STOP_CONTEXT)pParam;
     PSERVICE lpService = Context->lpService;
     PSERVICE_IMAGE lpImage = Context->lpImage;
+    DWORD dwWin32ExitCode = Context->dwWin32ExitCode;
+    DWORD dwServiceSpecificExitCode = Context->dwServiceSpecificExitCode;
     BOOL bStopDispatcher;
     WCHAR szLogBuffer[80];
     LPCWSTR lpLogStrings[2];
@@ -2332,17 +2386,17 @@ ScmStopThread(PVOID pParam)
 
     /* A service that stopped with an error may have failure actions for that (before the image goes) */
     InitializeListHead(&LogQueue);
-    ScmServiceStoppedWithError(lpService, lpImage, &LogQueue);
+    ScmServiceStoppedWithError(lpService, lpImage, dwWin32ExitCode, dwServiceSpecificExitCode, &LogQueue);
 
     /* Release the image the service ran in; a restarted service has its own reference */
     ScmReleaseStoppedImage(lpService, lpImage);
 
     /* Report the results of the status change here */
-    if (lpService->Status.dwWin32ExitCode != ERROR_SUCCESS)
+    if (dwWin32ExitCode != ERROR_SUCCESS)
     {
         /* Log a failed service stop */
         StringCchPrintfW(szLogBuffer, ARRAYSIZE(szLogBuffer),
-                         L"%lu", lpService->Status.dwWin32ExitCode);
+                         L"%lu", dwWin32ExitCode);
         lpLogStrings[0] = lpService->lpDisplayName;
         lpLogStrings[1] = szLogBuffer;
 
@@ -2398,25 +2452,18 @@ ScmSetServiceStatus(
     DWORD dwPreviousType;
     LPCWSTR lpLogStrings[2];
     WCHAR szLogBuffer[80];
+    ULONG ulClientPid;
+    BOOL bAccepted;
+    DWORD dwError;
     UINT uID;
 
     /* Only the service reports its status */
-    if (!ScmIsCallerServiceProcess(lpService))
-    {
-        BOOL bStoppedAgain;
-
-        /* A stopped service that reports STOPPED again changes nothing */
-        ScmLockDatabaseShared();
-        bStoppedAgain = (lpServiceStatus->dwCurrentState == SERVICE_STOPPED &&
-                         lpService->Status.dwCurrentState == SERVICE_STOPPED &&
-                         lpService->lpImage == NULL);
-        ScmUnlockDatabase();
-        if (bStoppedAgain)
-            return ERROR_SUCCESS;
-
-        DPRINT1("SetServiceStatus for %S from a process that is not the service's\n", lpService->lpServiceName);
-        return ERROR_INVALID_HANDLE;
-    }
+    ulClientPid = ScmGetCallerProcessId();
+    ScmLockDatabaseShared();
+    bAccepted = ScmIsStatusReportAccepted(lpService, ulClientPid, lpServiceStatus->dwCurrentState, &dwError);
+    ScmUnlockDatabase();
+    if (!bAccepted)
+        return dwError;
 
     /* Check current state */
     if (!ScmIsValidServiceState(lpServiceStatus->dwCurrentState))
@@ -2456,11 +2503,28 @@ ScmSetServiceStatus(
     /* Lock the service database exclusively */
     ScmLockDatabaseExclusive();
 
+    /* The service can have been stopped and started again since the check above: a report of the old process, or one that
+       is older than the new start command, is not one of the new run */
+    if (!ScmIsStatusReportAccepted(lpService, ulClientPid, lpServiceStatus->dwCurrentState, &dwError))
+    {
+        ScmUnlockDatabase();
+        return dwError;
+    }
+
     /* Save the current service state */
     dwPreviousState = lpService->Status.dwCurrentState;
 
     /* Save the current service type */
     dwPreviousType = lpService->Status.dwServiceType;
+
+    /* A service can stop before its start command is answered: that is the stop of a started service, although the
+       record still says SERVICE_STOPPED, and the stop gives back the reference taken here */
+    if (lpService->bStarting && lpServiceStatus->dwCurrentState == SERVICE_STOPPED)
+    {
+        dwPreviousState = SERVICE_START_PENDING;
+        ScmReferenceService(lpService);
+    }
+    lpService->bStarting = FALSE;
 
     /* Update the service status */
     RtlCopyMemory(&lpService->Status,
@@ -2469,6 +2533,11 @@ ScmSetServiceStatus(
 
     /* Restore the previous service type */
     lpService->Status.dwServiceType = dwPreviousType;
+
+    /* Measured on Windows 10 for a service with a process of its own: a stopped service accepts no controls, whatever it
+       reported */
+    if (lpService->Status.dwCurrentState == SERVICE_STOPPED && (dwPreviousType & SERVICE_WIN32_OWN_PROCESS))
+        lpService->Status.dwControlsAccepted = 0;
 
     DPRINT("Service %S changed state %d to %d\n", lpService->lpServiceName, dwPreviousState, lpServiceStatus->dwCurrentState);
 
@@ -2511,6 +2580,8 @@ ScmSetServiceStatus(
         {
             StopContext->lpService = lpService;
             StopContext->lpImage = lpStoppedImage;
+            StopContext->dwWin32ExitCode = lpServiceStatus->dwWin32ExitCode;
+            StopContext->dwServiceSpecificExitCode = lpServiceStatus->dwServiceSpecificExitCode;
             hStopThread = CreateThread(NULL,
                                        0,
                                        ScmStopThread,
@@ -3610,6 +3681,7 @@ REnumDependentServicesW(
     dwError = Int_EnumDependentServicesW(hServicesKey,
                                          lpService,
                                          dwServiceState,
+                                         TRUE,
                                          NULL,
                                          pcbBytesNeeded,
                                          &dwServicesReturned);
@@ -3640,6 +3712,7 @@ REnumDependentServicesW(
     dwError = Int_EnumDependentServicesW(hServicesKey,
                                          lpService,
                                          dwServiceState,
+                                         TRUE,
                                          lpServicesArray,
                                          pcbBytesNeeded,
                                          &dwServicesReturned);
@@ -3657,9 +3730,7 @@ REnumDependentServicesW(
         lpService = lpServicesArray[dwServiceCount];
 
         /* Copy status info */
-        memcpy(&lpServicesPtr->ServiceStatus,
-               &lpService->Status,
-               sizeof(SERVICE_STATUS));
+        ScmGetShownStatus(lpService, &lpServicesPtr->ServiceStatus);
 
         /* Copy display name */
         wcscpy(lpStr, lpService->lpDisplayName);
@@ -4108,6 +4179,7 @@ RStartServiceW(
     DWORD dwError = ERROR_SUCCESS;
     PSERVICE_HANDLE hSvc;
     PSERVICE lpService = NULL;
+    BOOL bStarting;
 
 #ifndef NDEBUG
     DWORD i;
@@ -4167,6 +4239,13 @@ RStartServiceW(
                 return ERROR_INVALID_PARAMETER;
         }
     }
+
+    /* A service that is being started does not make a second start wait for the first */
+    ScmLockDatabaseShared();
+    bStarting = ScmIsServiceShownStarting(lpService);
+    ScmUnlockDatabase();
+    if (bStarting)
+        return ERROR_SERVICE_ALREADY_RUNNING;
 
     /* Start the service */
     dwError = ScmStartService(lpService, argc, (PCWSTR*)argv);
@@ -4653,6 +4732,7 @@ REnumDependentServicesA(
     dwError = Int_EnumDependentServicesW(hServicesKey,
                                          lpService,
                                          dwServiceState,
+                                         TRUE,
                                          NULL,
                                          pcbBytesNeeded,
                                          &dwServicesReturned);
@@ -4683,6 +4763,7 @@ REnumDependentServicesA(
     dwError = Int_EnumDependentServicesW(hServicesKey,
                                          lpService,
                                          dwServiceState,
+                                         TRUE,
                                          lpServicesArray,
                                          pcbBytesNeeded,
                                          &dwServicesReturned);
@@ -4700,9 +4781,7 @@ REnumDependentServicesA(
         lpService = lpServicesArray[dwServiceCount];
 
         /* Copy the status info */
-        memcpy(&lpServicesPtr->ServiceStatus,
-               &lpService->Status,
-               sizeof(SERVICE_STATUS));
+        ScmGetShownStatus(lpService, &lpServicesPtr->ServiceStatus);
 
         /* Copy display name */
         WideCharToMultiByte(CP_ACP,
@@ -5215,6 +5294,7 @@ RStartServiceA(
     PWSTR* pVector = NULL;
     DWORD i;
     DWORD dwLength;
+    BOOL bStarting;
 
     DPRINT("RStartServiceA() called\n");
 
@@ -5260,6 +5340,13 @@ RStartServiceA(
                 return ERROR_INVALID_PARAMETER;
         }
     }
+
+    /* A service that is being started does not make a second start wait for the first */
+    ScmLockDatabaseShared();
+    bStarting = ScmIsServiceShownStarting(lpService);
+    ScmUnlockDatabase();
+    if (bStarting)
+        return ERROR_SERVICE_ALREADY_RUNNING;
 
     /* Build a Unicode argument vector */
     if (argc > 0)
@@ -5711,7 +5798,8 @@ REnumServiceGroupW(
             continue;
 
         dwState = SERVICE_ACTIVE;
-        if (CurrentService->Status.dwCurrentState == SERVICE_STOPPED)
+        if (CurrentService->Status.dwCurrentState == SERVICE_STOPPED &&
+            !ScmIsServiceShownStarting(CurrentService))
             dwState = SERVICE_INACTIVE;
 
         if ((dwState & dwServiceState) == 0)
@@ -5766,7 +5854,8 @@ REnumServiceGroupW(
             continue;
 
         dwState = SERVICE_ACTIVE;
-        if (CurrentService->Status.dwCurrentState == SERVICE_STOPPED)
+        if (CurrentService->Status.dwCurrentState == SERVICE_STOPPED &&
+            !ScmIsServiceShownStarting(CurrentService))
             dwState = SERVICE_INACTIVE;
 
         if ((dwState & dwServiceState) == 0)
@@ -5823,7 +5912,8 @@ REnumServiceGroupW(
             continue;
 
         dwState = SERVICE_ACTIVE;
-        if (CurrentService->Status.dwCurrentState == SERVICE_STOPPED)
+        if (CurrentService->Status.dwCurrentState == SERVICE_STOPPED &&
+            !ScmIsServiceShownStarting(CurrentService))
             dwState = SERVICE_INACTIVE;
 
         if ((dwState & dwServiceState) == 0)
@@ -5865,9 +5955,7 @@ REnumServiceGroupW(
         lpStringPtr += (wcslen(CurrentService->lpDisplayName) + 1);
 
         /* Copy the status information */
-        memcpy(&lpStatusPtr->ServiceStatus,
-               &CurrentService->Status,
-               sizeof(SERVICE_STATUS));
+        ScmGetShownStatus(CurrentService, &lpStatusPtr->ServiceStatus);
 
         lpStatusPtr++;
         dwRequiredSize += dwSize;
@@ -7727,9 +7815,7 @@ RQueryServiceStatusEx(
     lpStatus = (LPSERVICE_STATUS_PROCESS)lpBuffer;
 
     /* Return service status information */
-    RtlCopyMemory(lpStatus,
-                  &lpService->Status,
-                  sizeof(SERVICE_STATUS));
+    ScmGetShownStatus(lpService, (LPSERVICE_STATUS)lpStatus);
 
     /* Copy the service process ID */
     if ((lpService->Status.dwCurrentState == SERVICE_STOPPED) || (lpService->lpImage == NULL))
@@ -7995,7 +8081,8 @@ REnumServicesStatusExW(
             continue;
 
         dwState = SERVICE_ACTIVE;
-        if (CurrentService->Status.dwCurrentState == SERVICE_STOPPED)
+        if (CurrentService->Status.dwCurrentState == SERVICE_STOPPED &&
+            !ScmIsServiceShownStarting(CurrentService))
             dwState = SERVICE_INACTIVE;
 
         if ((dwState & dwServiceState) == 0)
@@ -8053,7 +8140,8 @@ REnumServicesStatusExW(
             continue;
 
         dwState = SERVICE_ACTIVE;
-        if (CurrentService->Status.dwCurrentState == SERVICE_STOPPED)
+        if (CurrentService->Status.dwCurrentState == SERVICE_STOPPED &&
+            !ScmIsServiceShownStarting(CurrentService))
             dwState = SERVICE_INACTIVE;
 
         if ((dwState & dwServiceState) == 0)
@@ -8117,7 +8205,8 @@ REnumServicesStatusExW(
             continue;
 
         dwState = SERVICE_ACTIVE;
-        if (CurrentService->Status.dwCurrentState == SERVICE_STOPPED)
+        if (CurrentService->Status.dwCurrentState == SERVICE_STOPPED &&
+            !ScmIsServiceShownStarting(CurrentService))
             dwState = SERVICE_INACTIVE;
 
         if ((dwState & dwServiceState) == 0)
@@ -8160,9 +8249,7 @@ REnumServicesStatusExW(
             lpStringPtr += (wcslen(CurrentService->lpDisplayName) + 1);
 
             /* Copy the status information */
-            memcpy(&lpStatusPtr->ServiceStatusProcess,
-                   &CurrentService->Status,
-                   sizeof(SERVICE_STATUS));
+            ScmGetShownStatus(CurrentService, (LPSERVICE_STATUS)&lpStatusPtr->ServiceStatusProcess);
 
             /* Copy the service process ID */
             if ((CurrentService->Status.dwCurrentState == SERVICE_STOPPED) || (CurrentService->lpImage == NULL))

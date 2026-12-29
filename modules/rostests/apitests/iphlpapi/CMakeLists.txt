@@ -49,6 +49,7 @@ list(APPEND SOURCE
     NslookupPort.c
     DeleteIPAddressContext.c
     DeleteIpForwardEntry.c
+    NetshDhcpAdapter.c
     NotifyAddrChange.c
     NotifyChanges.c
     NotifyIpInterfaceChange.c

@@ -72,8 +72,9 @@ typedef struct _SERVICE_IMAGE
     LONG lControlSenders;   /* Threads that took hControlPipe to send a control with the database lock released
                                (ScmAcquireImageForControl); changed under the database lock */
     BOOL bRemovePending;    /* ScmRemoveServiceImage ran while senders were in flight: the last one frees the record and the pipe */
-    CRITICAL_SECTION ControlLock;   /* One control packet at a time through hControlPipe; taken with no other lock held except
-                                       the start critical section (a start sends its start control through the pipe) */
+    CRITICAL_SECTION ControlLock;   /* One operation at a time on hControlPipe, the connect and the read of the process id
+                                       included; taken with no other lock held except the start critical section. The start
+                                       that makes the process holds it from there until its start command is answered. */
 } SERVICE_IMAGE, *PSERVICE_IMAGE;
 
 
@@ -85,6 +86,11 @@ typedef struct _SERVICE
     PSERVICE_GROUP lpGroup;
     PSERVICE_IMAGE lpImage;
     BOOL bDeleted;
+    BOOL bStarting;         /* The image is new with this start (its process was made for it, or is lsass, which connects by
+                               itself), the start command is on its way and the service has not reported a state yet
+                               (changed under the database lock) */
+    LONG lStartSent;        /* The start command of the present run was sent, or is just being sent: the service can report
+                               its state. Cleared under the database lock when a start begins, set without it. */
     DWORD dwResumeCount;
     LONG RefCount;
 
@@ -226,12 +232,20 @@ DWORD ScmStartService(PSERVICE Service,
                       DWORD argc,
                       const PCWSTR* argv);
 
+/* From its start command on, a service with a process of its own is shown as SERVICE_START_PENDING */
+#define SCM_START_WAIT_HINT 2000 /* ms */
+
+BOOL ScmIsServiceShownStarting(_In_ PSERVICE pService);
+VOID ScmSetStartPendingStatus(_Inout_ LPSERVICE_STATUS pStatus);
+VOID ScmGetShownStatus(_In_ PSERVICE pService, _Out_ LPSERVICE_STATUS pStatus);
+
 DWORD ScmReferenceService(PSERVICE lpService);
 DWORD ScmDereferenceService(PSERVICE lpService);
 
 VOID ScmWatchServiceProcess(PSERVICE_IMAGE pServiceImage);
 VOID ScmCheckServiceProcessExited(PSERVICE Service);
-VOID ScmServiceStoppedWithError(PSERVICE Service, PSERVICE_IMAGE Image, PLIST_ENTRY pLogQueue);
+VOID ScmServiceStoppedWithError(PSERVICE Service, PSERVICE_IMAGE Image, DWORD dwWin32ExitCode, DWORD dwServiceSpecificExitCode,
+                                PLIST_ENTRY pLogQueue);
 VOID ScmFlushFailureLog(PLIST_ENTRY pQueue);
 
 VOID ScmRemoveServiceImage(PSERVICE_IMAGE pServiceImage);

@@ -115,242 +115,196 @@ static const signed char LTRBInnerFlat[] = {
 
 HBRUSH WINAPI GetSysColorBrush(int nIndex);
 
-/* Ported from WINE20020904 */
-/* Same as DrawEdge invoked with BF_DIAGONAL */
+/* The steps of a diagonal line through a rectangle, see IntDrawDiagEdge */
+typedef struct
+{
+    BOOL bRows;     /* One step for each row, else one for each column */
+    LONGLONG Steps;
+    LONGLONG cx, cy; /* The size of a step; 0 if the rectangle is empty */
+} DIAG_STEPS;
+
+static void IntGetDiagSteps(const RECT *rc, DIAG_STEPS *Diag)
+{
+    LONGLONG Width = (LONGLONG)rc->right - rc->left;
+    LONGLONG Height = (LONGLONG)rc->bottom - rc->top;
+
+    ZeroMemory(Diag, sizeof(*Diag));
+    if (Width <= 0 || Height <= 0)
+        return;
+
+    Diag->bRows = (Height < 2 * Width);
+    Diag->Steps = min(Width, Height);
+    Diag->cx = max(Width / Height, 1);
+    Diag->cy = max(Height / Width, 1);
+}
+
+/* TRUE if a rectangle of the DC is not one of the device */
+static BOOL IntIsTurnedDC(HDC hdc)
+{
+    XFORM xform;
+
+    return GetGraphicsMode(hdc) == GM_ADVANCED && GetWorldTransform(hdc, &xform) && (xform.eM12 != 0 || xform.eM21 != 0);
+}
+
+/*
+ * Draws the diagonal line of a rectangle or, with bFill, fills the part of the rectangle at one side of it, with the
+ * line. The line starts at the left side: at the top if it goes down, else at the bottom.
+ */
+static void IntPaintDiag(HDC hdc, const RECT *rc, UINT uFlags, BOOL bFill, int Color)
+{
+    UINT Sides = uFlags & BF_RECT;
+    BOOL bDown = (Sides == BF_TOPLEFT || Sides == BF_BOTTOMRIGHT);
+    LONGLONG First = 0, End, x, y, i;
+    HBRUSH hbrOld;
+    HPEN hpenOld = NULL;
+    int OldRop = 0;
+    DIAG_STEPS Diag;
+    RECT Part, Clip;
+    DWORD ObjectType;
+    BOOL bTurned = FALSE;
+
+    IntGetDiagSteps(rc, &Diag);
+    if (Color == -1 || !Diag.Steps)
+        return;
+    End = Diag.Steps;
+
+    /* Leave out the steps that nobody can see. A metafile takes them all, and in a turned DC the box does not tell. */
+    ObjectType = GetObjectType(hdc);
+    if (ObjectType == OBJ_DC || ObjectType == OBJ_MEMDC)
+        bTurned = IntIsTurnedDC(hdc);
+    if ((ObjectType == OBJ_DC || ObjectType == OBJ_MEMDC) && !bTurned && GetClipBox(hdc, &Clip) != ERROR)
+    {
+        /* The box is upside down if the DC is */
+        SetRect(&Clip, min(Clip.left, Clip.right) - 1, min(Clip.top, Clip.bottom) - 1,
+                max(Clip.left, Clip.right) + 1, max(Clip.top, Clip.bottom) + 1);
+        if (!Diag.bRows)
+        {
+            First = (LONGLONG)Clip.left - rc->left;
+            End = (LONGLONG)Clip.right - rc->left;
+        }
+        else if (bDown)
+        {
+            First = ((LONGLONG)Clip.top - rc->top) / Diag.cy;
+            End = ((LONGLONG)Clip.bottom - rc->top) / Diag.cy + 1;
+        }
+        else
+        {
+            First = ((LONGLONG)rc->bottom - Clip.bottom) / Diag.cy;
+            End = ((LONGLONG)rc->bottom - Clip.top) / Diag.cy + 1;
+        }
+        First = max(First, 0);
+        End = min(End, Diag.Steps);
+    }
+
+    hbrOld = SelectObject(hdc, GetSysColorBrush(Color));
+    if (bTurned)
+    {
+        hpenOld = SelectObject(hdc, GetStockObject(NULL_PEN));
+        OldRop = SetROP2(hdc, R2_COPYPEN);
+    }
+    for (i = First; i < End; i++)
+    {
+        x = rc->left + i * Diag.cx;
+        y = bDown ? rc->top + i * Diag.cy : rc->bottom - (i + 1) * Diag.cy;
+        SetRect(&Part, (int)x, (int)y, (int)(x + Diag.cx), (int)(y + Diag.cy));
+        if (bFill)
+        {
+            if (Diag.bRows)
+            {
+                if (Sides & BF_TOP)
+                    Part.right = rc->right;
+                else
+                    Part.left = rc->left;
+            }
+            else
+            {
+                if (Sides & BF_LEFT)
+                    Part.top = rc->top;
+                else
+                    Part.bottom = rc->bottom;
+            }
+        }
+        if (bTurned)
+        {
+            /* PatBlt does not turn the rectangle */
+            POINT Corners[] = { { Part.left, Part.top }, { Part.right, Part.top },
+                                { Part.right, Part.bottom }, { Part.left, Part.bottom } };
+            Polygon(hdc, Corners, _countof(Corners));
+        }
+        else
+        {
+            PatBlt(hdc, Part.left, Part.top, Part.right - Part.left, Part.bottom - Part.top, PATCOPY);
+        }
+    }
+    if (bTurned)
+    {
+        SetROP2(hdc, OldRop);
+        SelectObject(hdc, hpenOld);
+    }
+    SelectObject(hdc, hbrOld);
+}
+
+/*
+ * DrawEdge with BF_DIAGONAL. The outer line goes through the rectangle, which then gets smaller by one step of the line
+ * in both directions; the inner line and the middle do the same with what is left. A step is one pixel in the direction
+ * of the shorter side and as many in the other one as the shorter side fits into the longer one. With BF_ADJUST the
+ * caller gets the rectangle that is left.
+ */
 static BOOL IntDrawDiagEdge(HDC hdc, LPRECT rc, UINT uType, UINT uFlags)
 {
-    POINT Points[4];
-    signed char InnerI, OuterI;
-    HPEN InnerPen, OuterPen;
-    POINT SavePoint;
-    HPEN SavePen;
-    int spx, spy;
-    int epx, epy;
-    int Width = rc->right - rc->left;
-    int Height= rc->bottom - rc->top;
-    int SmallDiam = Width > Height ? Height : Width;
+    UINT Index = uType & (BDR_INNER|BDR_OUTER);
     BOOL retval = !(   ((uType & BDR_INNER) == BDR_INNER
                         || (uType & BDR_OUTER) == BDR_OUTER)
                        && !(uFlags & (BF_FLAT|BF_MONO)) );
-    int add = (LTRBInnerMono[uType & (BDR_INNER|BDR_OUTER)] != -1 ? 1 : 0)
-            + (LTRBOuterMono[uType & (BDR_INNER|BDR_OUTER)] != -1 ? 1 : 0);
+    int Lines = (LTRBInnerMono[Index] != -1 ? 1 : 0) + (LTRBOuterMono[Index] != -1 ? 1 : 0);
+    int Colors[2]; /* The outer and the inner line */
+    DIAG_STEPS Diag;
+    RECT Rest = *rc;
+    int i;
 
-    /* Init some vars */
-    OuterPen = InnerPen = (HPEN)GetStockObject(NULL_PEN);
-    SavePen = (HPEN)SelectObject(hdc, InnerPen);
-    spx = spy = epx = epy = 0; /* Satisfy the compiler... */
-
-    /* Determine the colors of the edges */
     if(uFlags & BF_MONO)
     {
-        InnerI = LTRBInnerMono[uType & (BDR_INNER|BDR_OUTER)];
-        OuterI = LTRBOuterMono[uType & (BDR_INNER|BDR_OUTER)];
+        Colors[0] = LTRBOuterMono[Index];
+        Colors[1] = LTRBInnerMono[Index];
     }
     else if(uFlags & BF_FLAT)
     {
-        InnerI = LTRBInnerFlat[uType & (BDR_INNER|BDR_OUTER)];
-        OuterI = LTRBOuterFlat[uType & (BDR_INNER|BDR_OUTER)];
+        Colors[0] = LTRBOuterFlat[Index];
+        Colors[1] = LTRBInnerFlat[Index];
     }
-    else if(uFlags & BF_SOFT)
+    else if(uFlags & BF_BOTTOM)
     {
-        if(uFlags & BF_BOTTOM)
-        {
-            InnerI = RBInnerSoft[uType & (BDR_INNER|BDR_OUTER)];
-            OuterI = RBOuterSoft[uType & (BDR_INNER|BDR_OUTER)];
-        }
-        else
-        {
-            InnerI = LTInnerSoft[uType & (BDR_INNER|BDR_OUTER)];
-            OuterI = LTOuterSoft[uType & (BDR_INNER|BDR_OUTER)];
-        }
+        Colors[0] = (uFlags & BF_SOFT) ? RBOuterSoft[Index] : RBOuterNormal[Index];
+        Colors[1] = (uFlags & BF_SOFT) ? RBInnerSoft[Index] : RBInnerNormal[Index];
     }
     else
     {
-        if(uFlags & BF_BOTTOM)
-        {
-            InnerI = RBInnerNormal[uType & (BDR_INNER|BDR_OUTER)];
-            OuterI = RBOuterNormal[uType & (BDR_INNER|BDR_OUTER)];
-        }
+        Colors[0] = (uFlags & BF_SOFT) ? LTOuterSoft[Index] : LTOuterNormal[Index];
+        Colors[1] = (uFlags & BF_SOFT) ? LTInnerSoft[Index] : LTInnerNormal[Index];
+    }
+
+    for (i = 0; i < Lines; i++)
+    {
+        IntPaintDiag(hdc, &Rest, uFlags, FALSE, Colors[i]);
+
+        IntGetDiagSteps(&Rest, &Diag);
+        if (uFlags & BF_TOP)
+            Rest.left += (int)Diag.cx;
         else
-        {
-            InnerI = LTInnerNormal[uType & (BDR_INNER|BDR_OUTER)];
-            OuterI = LTOuterNormal[uType & (BDR_INNER|BDR_OUTER)];
-        }
-    }
-
-    if(InnerI != -1) InnerPen = GetStockObject(DC_PEN);
-    if(OuterI != -1) OuterPen = GetStockObject(DC_PEN);
-
-    MoveToEx(hdc, 0, 0, &SavePoint);
-
-    /* Don't ask me why, but this is what is visible... */
-    /* This must be possible to do much simpler, but I fail to */
-    /* see the logic in the MS implementation (sigh...). */
-    /* So, this might look a bit brute force here (and it is), but */
-    /* it gets the job done;) */
-
-    switch(uFlags & BF_RECT)
-    {
-        case 0:
-        case BF_LEFT:
-        case BF_BOTTOM:
-        case BF_BOTTOMLEFT:
-            /* Left bottom endpoint */
-            epx = rc->left-1;
-            spx = epx + SmallDiam;
-            epy = rc->bottom;
-            spy = epy - SmallDiam;
-            break;
-
-        case BF_TOPLEFT:
-        case BF_BOTTOMRIGHT:
-            /* Left top endpoint */
-            epx = rc->left-1;
-            spx = epx + SmallDiam;
-            epy = rc->top-1;
-            spy = epy + SmallDiam;
-            break;
-
-        case BF_TOP:
-        case BF_RIGHT:
-        case BF_TOPRIGHT:
-        case BF_RIGHT|BF_LEFT:
-        case BF_RIGHT|BF_LEFT|BF_TOP:
-        case BF_BOTTOM|BF_TOP:
-        case BF_BOTTOM|BF_TOP|BF_LEFT:
-        case BF_BOTTOMRIGHT|BF_LEFT:
-        case BF_BOTTOMRIGHT|BF_TOP:
-        case BF_RECT:
-            /* Right top endpoint */
-            spx = rc->left;
-            epx = spx + SmallDiam;
-            spy = rc->bottom-1;
-            epy = spy - SmallDiam;
-            break;
-    }
-
-    MoveToEx(hdc, spx, spy, NULL);
-    SelectObject(hdc, OuterPen);
-    SetDCPenColor(hdc, GetSysColor(OuterI));
-    LineTo(hdc, epx, epy);
-
-    SelectObject(hdc, InnerPen);
-    SetDCPenColor(hdc, GetSysColor(InnerI));
-
-    switch(uFlags & (BF_RECT|BF_DIAGONAL))
-    {
-        case BF_DIAGONAL_ENDBOTTOMLEFT:
-        case (BF_DIAGONAL|BF_BOTTOM):
-        case BF_DIAGONAL:
-        case (BF_DIAGONAL|BF_LEFT):
-            MoveToEx(hdc, spx-1, spy, NULL);
-            LineTo(hdc, epx, epy-1);
-            Points[0].x = spx-add;
-            Points[0].y = spy;
-            Points[1].x = rc->left;
-            Points[1].y = rc->top;
-            Points[2].x = epx+1;
-            Points[2].y = epy-1-add;
-            Points[3] = Points[2];
-            break;
-
-        case BF_DIAGONAL_ENDBOTTOMRIGHT:
-            MoveToEx(hdc, spx-1, spy, NULL);
-            LineTo(hdc, epx, epy+1);
-            Points[0].x = spx-add;
-            Points[0].y = spy;
-            Points[1].x = rc->left;
-            Points[1].y = rc->bottom-1;
-            Points[2].x = epx+1;
-            Points[2].y = epy+1+add;
-            Points[3] = Points[2];
-            break;
-
-        case (BF_DIAGONAL|BF_BOTTOM|BF_RIGHT|BF_TOP):
-        case (BF_DIAGONAL|BF_BOTTOM|BF_RIGHT|BF_TOP|BF_LEFT):
-        case BF_DIAGONAL_ENDTOPRIGHT:
-        case (BF_DIAGONAL|BF_RIGHT|BF_TOP|BF_LEFT):
-            MoveToEx(hdc, spx+1, spy, NULL);
-            LineTo(hdc, epx, epy+1);
-            Points[0].x = epx-1;
-            Points[0].y = epy+1+add;
-            Points[1].x = rc->right-1;
-            Points[1].y = rc->top+add;
-            Points[2].x = rc->right-1;
-            Points[2].y = rc->bottom-1;
-            Points[3].x = spx+add;
-            Points[3].y = spy;
-            break;
-
-        case BF_DIAGONAL_ENDTOPLEFT:
-            MoveToEx(hdc, spx, spy-1, NULL);
-            LineTo(hdc, epx+1, epy);
-            Points[0].x = epx+1+add;
-            Points[0].y = epy+1;
-            Points[1].x = rc->right-1;
-            Points[1].y = rc->top;
-            Points[2].x = rc->right-1;
-            Points[2].y = rc->bottom-1-add;
-            Points[3].x = spx;
-            Points[3].y = spy-add;
-            break;
-
-        case (BF_DIAGONAL|BF_TOP):
-        case (BF_DIAGONAL|BF_BOTTOM|BF_TOP):
-        case (BF_DIAGONAL|BF_BOTTOM|BF_TOP|BF_LEFT):
-            MoveToEx(hdc, spx+1, spy-1, NULL);
-            LineTo(hdc, epx, epy);
-            Points[0].x = epx-1;
-            Points[0].y = epy+1;
-            Points[1].x = rc->right-1;
-            Points[1].y = rc->top;
-            Points[2].x = rc->right-1;
-            Points[2].y = rc->bottom-1-add;
-            Points[3].x = spx+add;
-            Points[3].y = spy-add;
-            break;
-
-        case (BF_DIAGONAL|BF_RIGHT):
-        case (BF_DIAGONAL|BF_RIGHT|BF_LEFT):
-        case (BF_DIAGONAL|BF_RIGHT|BF_LEFT|BF_BOTTOM):
-            MoveToEx(hdc, spx, spy, NULL);
-            LineTo(hdc, epx-1, epy+1);
-            Points[0].x = spx;
-            Points[0].y = spy;
-            Points[1].x = rc->left;
-            Points[1].y = rc->top+add;
-            Points[2].x = epx-1-add;
-            Points[2].y = epy+1+add;
-            Points[3] = Points[2];
-            break;
+            Rest.right -= (int)Diag.cx;
+        if (uFlags & BF_RIGHT)
+            Rest.top += (int)Diag.cy;
+        else
+            Rest.bottom -= (int)Diag.cy;
     }
 
     /* Fill the interior if asked */
     if((uFlags & BF_MIDDLE) && retval)
-    {
-        HBRUSH hbsave;
-        HPEN hpsave;
-        hbsave = (HBRUSH)SelectObject(hdc, GetStockObject(DC_BRUSH));
-        hpsave = (HPEN)SelectObject(hdc, GetStockObject(DC_PEN));
-        SetDCBrushColor(hdc, GetSysColor(uFlags & BF_MONO ? COLOR_WINDOW : COLOR_BTNFACE));
-        SetDCPenColor(hdc, GetSysColor(uFlags & BF_MONO ? COLOR_WINDOW : COLOR_BTNFACE));
-        Polygon(hdc, Points, 4);
-        SelectObject(hdc, hbsave);
-        SelectObject(hdc, hpsave);
-    }
+        IntPaintDiag(hdc, &Rest, uFlags, TRUE, (uFlags & BF_MONO) ? COLOR_WINDOW : COLOR_BTNFACE);
 
     /* Adjust rectangle if asked */
     if(uFlags & BF_ADJUST)
-    {
-        if(uFlags & BF_LEFT)   rc->left   += add;
-        if(uFlags & BF_RIGHT)  rc->right  -= add;
-        if(uFlags & BF_TOP)    rc->top    += add;
-        if(uFlags & BF_BOTTOM) rc->bottom -= add;
-    }
-
-    /* Cleanup */
-    SelectObject(hdc, SavePen);
-    MoveToEx(hdc, SavePoint.x, SavePoint.y, NULL);
+        *rc = Rest;
 
     return retval;
 }

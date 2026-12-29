@@ -96,6 +96,10 @@ UnattendedFatal(
 /* Global partition list on the system */
 static PPARTLIST PartitionList = NULL;
 
+/* A partition table may have been written in this run. The list then must not be read again: the disk driver
+ * would report table positions, which are no longer the numbers of the partition devices */
+static BOOLEAN DisksWritten = FALSE;
+
 /* Currently selected partition entry in the list */
 static PPARTENTRY CurrentPartition = NULL;
 static enum {
@@ -2786,6 +2790,64 @@ StartPartitionOperationsPage(PINPUT_RECORD Ir)
                            SystemPartition->DiskEntry->DiskNumber, SystemPartition->OnDiskPartitionNumber);
     }
 
+    /* An EFI system partition that was on the disk before this run and has no file system that can be read may
+     * still hold another system: it is never formatted here. Nothing is on disk yet */
+    if (PartitionList->IsUefi && SystemPartition && SystemPartition != InstallPartition &&
+        SystemVolume && !SystemVolume->New && SystemVolume->FormatState != Formatted)
+    {
+        static CHAR RefusalText[512];
+        PCSTR Advice;
+
+        DPRINT1("Not formatting the EFI system partition %lu of disk %lu: it has no readable file system\n",
+                SystemPartition->OnDiskPartitionNumber, SystemPartition->DiskEntry->DiskNumber);
+
+        /* An update or repair has no partition list to send the user to */
+        if (RepairUpdateFlag)
+        {
+            Advice = "Setup cannot update or repair the installation like this.";
+        }
+        else if (DisksWritten)
+        {
+            Advice = "Setup has already written to a disk and cannot go on. Start Setup\n"
+                     "again. If nothing on that partition is needed, delete it in the\n"
+                     "partition list then.";
+        }
+        else
+        {
+            Advice = "If nothing on it is needed, delete that partition in the partition\n"
+                     "list and select where to install again.";
+        }
+        RtlStringCchPrintfA(RefusalText, ARRAYSIZE(RefusalText),
+                            "The EFI system partition (partition %lu of disk %lu, %I64u MB) has no\n"
+                            "file system that Setup can read. Setup does not format it%s\n"
+                            "\n"
+                            "%s",
+                            SystemPartition->OnDiskPartitionNumber,
+                            SystemPartition->DiskEntry->DiskNumber,
+                            GetPartEntrySizeInBytes(SystemPartition) / MB,
+                            DisksWritten ? "." : ", and\nnothing was written to the disks.",
+                            Advice);
+        PopupError(RefusalText, MUIGetString(STRING_CONTINUE), Ir, POPUP_WAIT_ENTER);
+
+        if (RepairUpdateFlag || DisksWritten)
+            return QUIT_PAGE;
+
+        /* Nothing is on disk yet. Read the disks again: what was prepared for this choice (the installation
+         * partition, and with it anything on a disk that may not be chosen again) is dropped. The list of
+         * installations points into the old partition list and goes with it */
+        if (NtOsInstallsList)
+        {
+            DestroyGenericList(NtOsInstallsList, TRUE);
+            NtOsInstallsList = NULL;
+        }
+        DestroyPartitionList(PartitionList);
+        PartitionList = NULL;
+        CurrentPartition = NULL;
+        InstallPartition = NULL;
+        SystemPartition = NULL;
+        return SELECT_PARTITION_PAGE;
+    }
+
     /* Formatting and copying need a volume for both the system and the installation partition: when one has
      * none (another system's partition) stop with the message of a missing system partition, not a crash */
     if (!SystemVolume || !InstallVolume)
@@ -2802,7 +2864,9 @@ StartPartitionOperationsPage(PINPUT_RECORD Ir)
     CONSOLE_ClearScreen();
     CONSOLE_Flush();
 
-    /* Apply all pending operations on partitions: formatting and checking */
+    /* Apply all pending operations on partitions: formatting and checking.
+     * This writes the partition tables first, and the user can still go back */
+    DisksWritten = TRUE;
     Success = FsVolCommitOpsQueue(PartitionList,
                                   SystemVolume,
                                   InstallVolume,

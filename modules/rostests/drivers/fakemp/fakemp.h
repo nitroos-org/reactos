@@ -98,7 +98,31 @@ typedef struct _FAKEMP_STATS
     ULONG TransfersCompletedAtHalt;
     ULONG FilterFailures;       /* OID_GEN_CURRENT_PACKET_FILTER sets failed (FAKEMP_IOCTL_FAIL_FILTER) */
     ULONG TransfersNever;       /* Transfers pended in FAKEMP_XFER_NEVER mode (forgotten at the halt) */
+    ULONG InitializeFailures;   /* Starts that failed (FAKEMP_IOCTL_FAIL_INITIALIZE) */
+    ULONG ShutdownsKnown;       /* Bug check callbacks that lead to the miniport's shutdown handler, at the last FAKEMP_IOCTL_COUNT_SHUTDOWNS */
+    ULONG ShutdownsCurrent;     /* ... of those, with the context of the last start */
+    ULONG ShutdownsAtHalt;      /* ... and when the halt handler was entered last */
+    ULONG ShutdownCalls;        /* Shutdown handler entries */
+    ULONG ShutdownRunning;      /* The shutdown handler has not returned yet */
+    ULONG HaltsInShutdown;      /* Halt handler entries meanwhile */
 } FAKEMP_STATS, *PFAKEMP_STATS;
+
+/* FAKEMP_IOCTL_SHUTDOWN: a shutdown request to the adapter's device stack, as at a system shutdown */
+typedef struct _FAKEMP_SHUTDOWN
+{
+    ULONG DelayMs;              /* The handler takes that long ... */
+    ULONG Deregister;           /* ... after it has ended its registration, if not 0 */
+} FAKEMP_SHUTDOWN, *PFAKEMP_SHUTDOWN;
+
+/* FAKEMP_IOCTL_STOP_START: PnP requests to the adapter's device stack, as for a rebalance of resources */
+#define FAKEMP_PNP_STOP     1
+#define FAKEMP_PNP_START    2
+
+/* FAKEMP_IOCTL_FAIL_START: what makes NDIS give up the next start after the miniport's initialize handler succeeded */
+#define FAKEMP_START_NO_LIST_SIZE   1   /* The query of OID_802_3_MAXIMUM_LIST_SIZE fails */
+#define FAKEMP_START_BAD_MEDIUM     2   /* The selected medium index is out of range */
+#define FAKEMP_START_NO_MAC_OPTIONS 3   /* The query of OID_GEN_MAC_OPTIONS fails */
+#define FAKEMP_START_NOT_RECOGNIZED 4   /* ... with NDIS_STATUS_NOT_RECOGNIZED, a success code for NT_SUCCESS */
 
 #define FAKEMP_IOCTL_SET_CONFIG     CTL_CODE(FILE_DEVICE_NETWORK, 0x900, METHOD_BUFFERED, FILE_ANY_ACCESS) /* in: FAKEMP_CONFIG */
 #define FAKEMP_IOCTL_GET_STATS      CTL_CODE(FILE_DEVICE_NETWORK, 0x901, METHOD_BUFFERED, FILE_ANY_ACCESS) /* out: FAKEMP_STATS */
@@ -110,6 +134,11 @@ typedef struct _FAKEMP_STATS
 #define FAKEMP_IOCTL_INDICATE       CTL_CODE(FILE_DEVICE_NETWORK, 0x908, METHOD_BUFFERED, FILE_ANY_ACCESS) /* in: FAKEMP_INDICATE */
 #define FAKEMP_IOCTL_COMPLETE_TRANSFERS CTL_CODE(FILE_DEVICE_NETWORK, 0x909, METHOD_BUFFERED, FILE_ANY_ACCESS) /* completes the held transfers */
 #define FAKEMP_IOCTL_FAIL_FILTER    CTL_CODE(FILE_DEVICE_NETWORK, 0x90A, METHOD_BUFFERED, FILE_ANY_ACCESS) /* in: ULONG n: the next n sets of the packet filter fail (kept across a halt and re-add: makes a protocol's bind fail after its media indication) */
+#define FAKEMP_IOCTL_FAIL_INITIALIZE CTL_CODE(FILE_DEVICE_NETWORK, 0x90B, METHOD_BUFFERED, FILE_ANY_ACCESS) /* in: ULONG n: the next n starts fail after NdisMSetAttributesEx */
+#define FAKEMP_IOCTL_STOP_START     CTL_CODE(FILE_DEVICE_NETWORK, 0x90C, METHOD_BUFFERED, FILE_ANY_ACCESS) /* in: ULONG FAKEMP_PNP_*, both: stop, then start */
+#define FAKEMP_IOCTL_SHUTDOWN       CTL_CODE(FILE_DEVICE_NETWORK, 0x90D, METHOD_BUFFERED, FILE_ANY_ACCESS) /* in: FAKEMP_SHUTDOWN */
+#define FAKEMP_IOCTL_COUNT_SHUTDOWNS CTL_CODE(FILE_DEVICE_NETWORK, 0x90F, METHOD_BUFFERED, FILE_ANY_ACCESS) /* updates ShutdownsKnown and ShutdownsCurrent. The kernel's list has no lock: not while an adapter starts or stops */
+#define FAKEMP_IOCTL_FAIL_START     CTL_CODE(FILE_DEVICE_NETWORK, 0x90E, METHOD_BUFFERED, FILE_ANY_ACCESS) /* in: ULONG FAKEMP_START_*, for the next start only */
 #define FAKEMP_IOCTL_COMPLETE_SEND  CTL_CODE(FILE_DEVICE_NETWORK, 0x907, METHOD_BUFFERED, FILE_ANY_ACCESS) /* in: ULONG FAKEMP_COMPLETE_*; out (optional): ULONG sends completed */
 
 

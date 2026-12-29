@@ -133,7 +133,7 @@ static inline C *GetObj(I *p, REFIID self)
 extern const IID IID_CInk, IID_CStroke, IID_CStrokes, IID_CAttributes, IID_CProperties, IID_CProperty, IID_CRectangle, IID_CTransform, IID_CRenderer;
 
 /* All packets of a stroke together have at most this many numbers: the sizes and indexes made from them stay small */
-#define MAX_STROKE_VALUES 0x01000000
+#define MAX_STROKE_VALUES 0x02000000
 
 /* Matrices: a point is a row vector, as in GDI. The objects keep whatever a caller gives them. Before a matrix is used,
  * its elements have to be finite and at most XFORM_LIMIT, so that calculations in double precision stay finite. */
@@ -274,6 +274,7 @@ struct CInk;
 struct FIT
 {
     double from[4], to[4];
+    double pen_scale; /* what the pen is multiplied with */
 };
 
 /* A stroke belongs to its ink object, which frees it. As long as a caller holds a reference to the stroke, the stroke
@@ -289,7 +290,10 @@ struct CStroke : public CObj<IInkStrokeDisp, &IID_IInkStrokeDisp, &IID_CStroke>
     LONG *m_data;
     PACKETPROP *m_desc;
     CAttributes *m_attrs;
-    double m_pen_scale; /* of the transforms that were applied with the pen; the attributes keep their width */
+    /* What the transforms that were applied with the pen make of it. The first caller that asks for the attributes gets
+     * them with this scale in the pen; from then on the object is also that of the callers and keeps its width. */
+    double m_pen_scale;
+    BOOL m_attrs_given;
     CProperties *m_props;
 
     CStroke(CInk *ink, LONG id);
@@ -442,7 +446,7 @@ struct CRenderer : public CObj<IInkRenderer, &IID_IInkRenderer, &IID_CRenderer>
     BOOL GetTransforms(XFORM *all, double *pen_scale);
     HRESULT GetMatrix(const XFORM *from, IInkTransform *transform);
     HRESULT DrawList(HDC hdc, const CStrokeList *list, const INKPEN *pen);
-    HRESULT MeasureList(const CStrokeList *list, const INKPEN *pen, IInkRectangle **rect);
+    HRESULT MeasureList(const CStrokeList *list, const INKPEN *pen, BOOL with_deleted, IInkRectangle **rect);
     HRESULT ConvertPoint(HDC hdc, BOOL to_ink, LONG *x, LONG *y);
     HRESULT ConvertPoints(HDC hdc, BOOL to_ink, VARIANT *points);
 

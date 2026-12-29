@@ -74,6 +74,16 @@ static struct
     } HeldXfers[FAKEMP_MAX_HELD_XFERS];
     ULONG HeldXferCount;
     volatile LONG FailFilter;       /* sets of the packet filter still to fail */
+    volatile LONG FailInitialize;   /* starts still to fail */
+    ULONG FailNextStart;            /* FAKEMP_START_* for the next start */
+    ULONG FailStart;                /* ... for this one */
+    /* The miniport context is one of these, the next one at every start. No handler uses it: it tells which start
+       a registered shutdown handler belongs to */
+    ULONG Contexts[8];
+    ULONG Starts;
+    PDEVICE_OBJECT Pdo;             /* of the last started adapter */
+    NDIS_HANDLE StartedAdapter;     /* ... and its handle */
+    FAKEMP_SHUTDOWN Shutdown;       /* what the shutdown handler does */
 } G;
 
 static const UCHAR AdapterAddress[6] = { 0x02, 0xFA, 0xCE, 0x4D, 0x50, FAKEMP_LAST_BYTE };
@@ -429,7 +439,12 @@ MpQueryInformation(
     *BytesWritten = 0;
     *BytesNeeded = 0;
 
-    if (Oid == FAKEMP_OID_TEST_QUERY)
+    if ((Oid == OID_802_3_MAXIMUM_LIST_SIZE && G.FailStart == FAKEMP_START_NO_LIST_SIZE) ||
+        (Oid == OID_GEN_MAC_OPTIONS && G.FailStart == FAKEMP_START_NO_MAC_OPTIONS))
+        Status = NDIS_STATUS_FAILURE;
+    else if (Oid == OID_GEN_MAC_OPTIONS && G.FailStart == FAKEMP_START_NOT_RECOGNIZED)
+        Status = NDIS_STATUS_NOT_RECOGNIZED;
+    else if (Oid == FAKEMP_OID_TEST_QUERY)
         Status = TestRequest(FALSE, InformationBuffer, InformationBufferLength, BytesWritten, BytesNeeded);
     else
         Status = StandardQuery(Oid, InformationBuffer, InformationBufferLength, BytesWritten, BytesNeeded);
@@ -858,6 +873,133 @@ Indicate(PFAKEMP_INDICATE Ind)
     return STATUS_SUCCESS;
 }
 
+/* Called at a shutdown and after a bug check, there at HIGH_LEVEL */
+static
+VOID
+NTAPI
+MpShutdown(
+    PVOID ShutdownContext)
+{
+    LARGE_INTEGER Delay;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return;
+
+    InterlockedExchange((PLONG)&G.St.ShutdownRunning, 1);
+    InterlockedIncrement((PLONG)&G.St.ShutdownCalls);
+    if (G.Shutdown.Deregister)
+        NdisMDeregisterAdapterShutdownHandler(G.StartedAdapter);
+    if (G.Shutdown.DelayMs)
+    {
+        Delay.QuadPart = -10000LL * G.Shutdown.DelayMs;
+        KeDelayExecutionThread(KernelMode, FALSE, &Delay);
+    }
+    InterlockedExchange((PLONG)&G.St.ShutdownRunning, 0);
+}
+
+static
+VOID
+NTAPI
+OwnBugCheckCallback(
+    PVOID Buffer,
+    ULONG Length)
+{
+}
+
+/* Counts the bug check callbacks whose buffer holds a pointer to one of the miniport's contexts: NDIS registers one
+   for a shutdown handler. A record of our own, inserted at the end of the list, leads to the others. The list has no
+   lock: nobody may register or deregister on another processor meanwhile. */
+static
+VOID
+CountShutdowns(PULONG Known, PULONG Current)
+{
+    KBUGCHECK_CALLBACK_RECORD Own;
+    PKBUGCHECK_CALLBACK_RECORD Record;
+    PLIST_ENTRY Head, Entry;
+    PULONG_PTR Value;
+    ULONG i;
+    KIRQL OldIrql;
+
+    *Known = *Current = 0;
+    KeInitializeCallbackRecord(&Own);
+    /* Nothing else is registered or removed on this processor meanwhile */
+    KeRaiseIrql(HIGH_LEVEL, &OldIrql);
+    if (KeRegisterBugCheckCallback(&Own, OwnBugCheckCallback, NULL, 0, (PUCHAR)"FakeMp"))
+    {
+        Head = Own.Entry.Flink;
+        for (Entry = Head->Flink; Entry != &Own.Entry && Entry != Head; Entry = Entry->Flink)
+        {
+            Record = CONTAINING_RECORD(Entry, KBUGCHECK_CALLBACK_RECORD, Entry);
+            Value = Record->Buffer;
+            for (i = 0; Value && i < Record->Length / sizeof(*Value); i++)
+            {
+                if (Value[i] >= (ULONG_PTR)&G.Contexts[0] && Value[i] < (ULONG_PTR)&G.Contexts[RTL_NUMBER_OF(G.Contexts)])
+                {
+                    (*Known)++;
+                    if (Value[i] == (ULONG_PTR)&G.Contexts[G.Starts % RTL_NUMBER_OF(G.Contexts)])
+                        (*Current)++;
+                    break;
+                }
+            }
+        }
+        KeDeregisterBugCheckCallback(&Own);
+    }
+    KeLowerIrql(OldIrql);
+}
+
+/* One PnP or shutdown request to the top of the adapter's device stack; the PnP and I/O managers do not take part */
+static
+NTSTATUS
+SendRequest(PDEVICE_OBJECT Pdo, UCHAR MajorFunction, UCHAR MinorFunction)
+{
+    PDEVICE_OBJECT Top = IoGetAttachedDeviceReference(Pdo);
+    PIO_STACK_LOCATION IrpSp;
+    IO_STATUS_BLOCK IoStatus;
+    NTSTATUS Status;
+    KEVENT Event;
+    PIRP Irp;
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    Irp = IoBuildSynchronousFsdRequest(MajorFunction, Top, NULL, 0, NULL, &Event, &IoStatus);
+    if (!Irp)
+    {
+        ObDereferenceObject(Top);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    /* A start without resources: the root device has none */
+    IrpSp = IoGetNextIrpStackLocation(Irp);
+    IrpSp->MinorFunction = MinorFunction;
+
+    Status = IoCallDriver(Top, Irp);
+    if (Status == STATUS_PENDING)
+    {
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        Status = IoStatus.Status;
+    }
+    ObDereferenceObject(Top);
+    return Status;
+}
+
+static
+NTSTATUS
+StopStart(ULONG What)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (!G.Pdo)
+        return STATUS_DEVICE_NOT_READY;
+    if (What & FAKEMP_PNP_STOP)
+    {
+        Status = SendRequest(G.Pdo, IRP_MJ_PNP, IRP_MN_QUERY_STOP_DEVICE);
+        if (NT_SUCCESS(Status))
+            Status = SendRequest(G.Pdo, IRP_MJ_PNP, IRP_MN_STOP_DEVICE);
+    }
+    if (NT_SUCCESS(Status) && (What & FAKEMP_PNP_START))
+        Status = SendRequest(G.Pdo, IRP_MJ_PNP, IRP_MN_START_DEVICE);
+    return Status;
+}
+
 static
 VOID
 NTAPI
@@ -866,8 +1008,14 @@ MpHalt(
 {
     KIRQL OldIrql;
     BOOLEAN Cancelled;
+    ULONG Known, Current;
+
+    CountShutdowns(&Known, &Current);
 
     Lock(&OldIrql);
+    G.St.ShutdownsAtHalt = Known;
+    if (G.St.ShutdownRunning)
+        G.St.HaltsInShutdown++;
     G.Halted = TRUE;
     G.St.Halted = 1;
     G.St.Halts++;
@@ -915,12 +1063,30 @@ MpInitialize(
         return NDIS_STATUS_UNSUPPORTED_MEDIA;
     *SelectedMediumIndex = i;
 
+    G.Starts++;
+    G.StartedAdapter = MiniportAdapterHandle;
+    G.FailStart = G.FailNextStart;
+    G.FailNextStart = 0;
+    if (G.FailStart == FAKEMP_START_BAD_MEDIUM)
+        *SelectedMediumIndex = MAXLONG;
+
     /* Check for a hang every second: a test that wants a reset waits at most that */
     NdisMSetAttributesEx(MiniportAdapterHandle,
-                         &G,
+                         &G.Contexts[G.Starts % RTL_NUMBER_OF(G.Contexts)],
                          1,
                          FAKEMP_ATTRIBUTES | NDIS_ATTRIBUTE_IGNORE_PACKET_TIMEOUT,
                          NdisInterfaceInternal);
+    NdisMGetDeviceProperty(MiniportAdapterHandle, &G.Pdo, NULL, NULL, NULL, NULL);
+
+    if (G.FailInitialize > 0)
+    {
+        InterlockedDecrement(&G.FailInitialize);
+        Lock(&OldIrql);
+        G.St.InitializeFailures++;
+        Unlock(OldIrql);
+        /* (a success code for NT_SUCCESS: NDIS must not pass it on to the PnP manager) */
+        return NDIS_STATUS_NOT_RECOGNIZED;
+    }
 
     NdisMInitializeTimer(&G.Timer, MiniportAdapterHandle, TimerFunction, NULL);
     NdisMInitializeTimer(&G.SendTimer, MiniportAdapterHandle, SendTimerFunction, NULL);
@@ -971,6 +1137,7 @@ ControlIoctl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     ULONG Information = 0;
     NDIS_HANDLE Adapter;
     BOOLEAN Finish;
+    ULONG Known, Current;
     KIRQL OldIrql;
 
     switch (IrpSp->Parameters.DeviceIoControl.IoControlCode)
@@ -996,6 +1163,14 @@ ControlIoctl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             *(PFAKEMP_STATS)Buffer = G.St;
             Unlock(OldIrql);
             Information = sizeof(FAKEMP_STATS);
+            break;
+
+        case FAKEMP_IOCTL_COUNT_SHUTDOWNS:
+            CountShutdowns(&Known, &Current);
+            Lock(&OldIrql);
+            G.St.ShutdownsKnown = Known;
+            G.St.ShutdownsCurrent = Current;
+            Unlock(OldIrql);
             break;
 
         case FAKEMP_IOCTL_RESET_STATS:
@@ -1074,6 +1249,43 @@ ControlIoctl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             InterlockedExchange(&G.FailFilter, (LONG)*(PULONG)Buffer);
             break;
 
+        case FAKEMP_IOCTL_FAIL_START:
+            if (InLength < sizeof(ULONG))
+            {
+                Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            G.FailNextStart = *(PULONG)Buffer;
+            break;
+
+        case FAKEMP_IOCTL_FAIL_INITIALIZE:
+        case FAKEMP_IOCTL_STOP_START:
+            if (InLength < sizeof(ULONG))
+            {
+                Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            if (IrpSp->Parameters.DeviceIoControl.IoControlCode == FAKEMP_IOCTL_STOP_START)
+                Status = StopStart(*(PULONG)Buffer);
+            else
+                InterlockedExchange(&G.FailInitialize, (LONG)*(PULONG)Buffer);
+            break;
+
+        case FAKEMP_IOCTL_SHUTDOWN:
+            if (InLength < sizeof(FAKEMP_SHUTDOWN))
+            {
+                Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            if (!G.Pdo)
+            {
+                Status = STATUS_DEVICE_NOT_READY;
+                break;
+            }
+            G.Shutdown = *(PFAKEMP_SHUTDOWN)Buffer;
+            Status = SendRequest(G.Pdo, IRP_MJ_SHUTDOWN, 0);
+            break;
+
         case FAKEMP_IOCTL_COMPLETE_TRANSFERS:
             if (!CompleteTransfers(FALSE))
                 Status = STATUS_NOT_FOUND;
@@ -1148,6 +1360,7 @@ DriverEntry(
     Characteristics.CheckForHangHandler = MpCheckForHang;
     Characteristics.SendHandler = MpSend;
     Characteristics.TransferDataHandler = MpTransferData;
+    Characteristics.AdapterShutdownHandler = MpShutdown;
 
     Status = NdisMRegisterMiniport(G.Wrapper, &Characteristics, sizeof(Characteristics));
     if (Status != NDIS_STATUS_SUCCESS)

@@ -536,7 +536,6 @@ NtGdiSelectClipPath(
     PREGION  RgnPath;
     PPATH pPath, pNewPath;
     BOOL  success = FALSE;
-    PDC_ATTR pdcattr;
     PDC pdc;
 
     pdc = DC_LockDc(hDC);
@@ -545,7 +544,6 @@ NtGdiSelectClipPath(
         EngSetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-    pdcattr = pdc->pdcattr;
 
     pPath = PATH_LockPath(pdc->dclevel.hPath);
     if (!pPath)
@@ -581,7 +579,7 @@ NtGdiSelectClipPath(
         goto Exit;
     }
 
-    success = PATH_PathToRegion(pNewPath, pdcattr->jFillMode, RgnPath);
+    success = PATH_PathToRegion(pNewPath, IntGetFillMode(pdc), RgnPath);
 
     PATH_UnlockPath(pNewPath);
     PATH_Delete(pNewPath->BaseObject.hHmgr);

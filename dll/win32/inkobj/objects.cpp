@@ -120,7 +120,7 @@ HRESULT ReadTransform(IInkTransform *transform, XFORM *xf)
  * One extended property
  */
 
-/* Numbers, dates, booleans and strings, and arrays of numbers and dates; never an object of the caller */
+/* Numbers, dates, booleans and strings, and arrays of numbers, dates and booleans; never an object of the caller */
 static BOOL IsPropertyData(const VARIANT *v)
 {
     VARTYPE type = V_VT(v) & VT_TYPEMASK;
@@ -146,18 +146,47 @@ static BOOL IsPropertyData(const VARIANT *v)
             SafeArrayUnaccessData(V_ARRAY(v));
             return valid;
         }
+        if (type == VT_UI1 && SafeArrayGetDim(V_ARRAY(v)) == 1 && !V_ARRAY(v)->rgsabound[0].cElements) return FALSE;
     }
-    else if (type == VT_BSTR || type == VT_BOOL)
+    else if (type == VT_BSTR)
     {
         return TRUE;
     }
     switch (type)
     {
         case VT_I1: case VT_UI1: case VT_I2: case VT_UI2: case VT_I4: case VT_UI4: case VT_I8: case VT_UI8:
-        case VT_INT: case VT_UINT: case VT_R4: case VT_R8: case VT_CY: case VT_DATE: case VT_DECIMAL:
+        case VT_INT: case VT_UINT: case VT_R4: case VT_R8: case VT_BOOL: case VT_DATE: case VT_DECIMAL:
             return TRUE;
     }
     return FALSE;
+}
+
+/* An array of values that are all of the type VT_I4 becomes an array of numbers */
+static HRESULT ToNumbers(VARIANT *v)
+{
+    VARIANT *items;
+    LONG *numbers;
+
+    if (V_VT(v) != (VT_ARRAY | VT_VARIANT) || SafeArrayGetDim(V_ARRAY(v)) != 1) return S_OK;
+    ULONG count = V_ARRAY(v)->rgsabound[0].cElements;
+    HRESULT hr = SafeArrayAccessData(V_ARRAY(v), (void **)&items);
+    if (FAILED(hr)) return hr;
+    BOOL all = count != 0;
+    for (ULONG i = 0; i < count && all; i++) all = V_VT(&items[i]) == VT_I4;
+    SAFEARRAY *array = all ? SafeArrayCreateVector(VT_I4, V_ARRAY(v)->rgsabound[0].lLbound, count) : NULL;
+    if (array)
+    {
+        SafeArrayAccessData(array, (void **)&numbers);
+        for (ULONG i = 0; i < count; i++) numbers[i] = V_I4(&items[i]);
+        SafeArrayUnaccessData(array);
+    }
+    SafeArrayUnaccessData(V_ARRAY(v));
+    if (!all) return S_OK;
+    if (!array) return E_OUTOFMEMORY;
+    VariantClear(v);
+    V_VT(v) = VT_ARRAY | VT_I4;
+    V_ARRAY(v) = array;
+    return S_OK;
 }
 
 /* Data of a caller may hold objects, whose code runs in a copy: not for use with the lock held */
@@ -170,6 +199,8 @@ static HRESULT CopyPropertyData(VARIANT *copy, const VARIANT *data)
         VariantClear(copy);
         hr = E_INVALIDARG;
     }
+    if (SUCCEEDED(hr)) hr = ToNumbers(copy);
+    if (FAILED(hr)) VariantClear(copy);
     return hr;
 }
 
@@ -470,8 +501,13 @@ CAttributes *CAttributes::Copy() const
     }
 
 GET_VALUE(CAttributes, LONG, Color, m_pen.Color)
-/* The upper byte is the kind of a COLORREF: a color, a palette index or a color of the palette */
-PUT_VALUE(CAttributes, LONG, Color, m_pen.Color, (ULONG)value >> 24 <= 2)
+/* The upper byte is the kind of a COLORREF: a color, a palette index, which has 16 bits, or a color of the palette. The
+ * highest bit alone is taken too. */
+static BOOL IsColor(ULONG value)
+{
+    return value >> 24 == 0 || value >> 16 == 0x100 || value >> 24 == 2 || value == 0x80000000;
+}
+PUT_VALUE(CAttributes, LONG, Color, m_pen.Color, IsColor(value))
 GET_VALUE(CAttributes, float, Width, m_pen.Width)
 GET_VALUE(CAttributes, float, Height, m_pen.Height)
 GET_VALUE(CAttributes, VARIANT_BOOL, FitToCurve, m_pen.FitToCurve)

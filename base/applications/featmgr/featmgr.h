@@ -353,6 +353,7 @@ BOOL   FmFileHashHex(LPCWSTR path, ALG_ID alg, WCHAR *hex, DWORD cch);
  * certificate chain must end in a pinned root (the ISRG roots rapps.reactos.org uses; the same pin rapps had).
  * maxBytes bounds the file. Honours FmOpCancel. */
 HRESULT FmDownloadFile(LPCWSTR url, LPCWSTR dest, BOOL pinned, ULONGLONG maxBytes, FILE *log);
+BOOL   FmMakeSecureDir(LPCWSTR dir);               /* a folder with full access for SYSTEM and Administrators only; an existing one must belong to them */
 BOOL   FmNetProbe(LPCWSTR url, DWORD timeoutMs);   /* TRUE: the server answered (the network is up) */
 BOOL   FmArchListed(LPCWSTR list);                 /* "x86,amd64" (i386 = x86) lists this build's architecture; "" = all */
 BOOL   FmFileSha256(LPCWSTR path, WCHAR hex[65]);  /* lower-case hex SHA-256 of a file */
@@ -374,6 +375,7 @@ void   FmCompInstallLine(const FM_COMPONENT *c, LPCWSTR file, LPWSTR out, DWORD 
 #define FM_FK_ZIP  4
 BOOL   FmNativeIsProvider(LPCWSTR provider);
 BOOL   FmFeatmgrExePath(LPWSTR out, DWORD cch);
+BOOL   FmProgramOfLine(LPCWSTR line, LPWSTR prog, DWORD cch);   /* full path of the program that a command line gives by its bare name; empty: the line has the full path (engine.c) */
 void   FmNativeInvalidate(void);                       /* forget the installed-programs snapshot (after an install, uninstall, refresh) */
 BOOL   FmNativeIsInstalled(LPCWSTR regName, LPCWSTR name);
 BOOL   FmNativePlan(const FM_FEATURE *f, FM_COMPONENT *c);

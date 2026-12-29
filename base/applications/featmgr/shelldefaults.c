@@ -523,7 +523,7 @@ static void RunBchooser(LPCWSTR args, FILE *log)
     StringCchPrintfW(cmd, ARRAYSIZE(cmd), L"\"%s\\bchooser.exe\" %s", sys, args);
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
-    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, sys, &si, &pi))
     {
         LOGF(log, L"  default browser: cannot start %s (error %lu)\n", cmd, GetLastError());
         return;

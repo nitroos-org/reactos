@@ -486,10 +486,16 @@ static int ExeInZip(LPCWSTR archive)
     DWORD code = 1, r;
     int type;
 
-    /* an unpredictable name inside the feature manager's own folder (writable by administrators only), not the user's %TEMP% */
+    /* a new name inside a folder of the feature manager that only SYSTEM and administrators can open, not the user's %TEMP% */
     if (!FmGetRootDir(tmpBase, MAX_PATH)) return 1;
-    StringCchCatW(tmpBase, MAX_PATH, L"\\Temp");
     CreateDirectoryW(tmpBase, NULL);
+    StringCchCatW(tmpBase, MAX_PATH, L"\\Temp");
+    if (!FmMakeSecureDir(tmpBase))
+    {
+        r = GetLastError();
+        wprintf(L"error: %s cannot be made a folder that only administrators can change; if it exists, it must belong to SYSTEM or the Administrators group\n", tmpBase);
+        return Fail(L"cannot create the temporary directory", r ? r : ERROR_ACCESS_DENIED), g_err;
+    }
     if (!GetTempFileNameW(tmpBase, L"fmz", 0, dir)) return Fail(L"cannot name a temporary directory", GetLastError()), g_err;
     DeleteFileW(dir);                           /* GetTempFileName made a file; the name is what we wanted */
     if (!CreateDirectoryW(dir, NULL)) return Fail(L"cannot create a temporary directory", GetLastError()), g_err;

@@ -524,7 +524,7 @@ HRESULT CRenderer::DrawList(HDC hdc, const CStrokeList *list, const INKPEN *pen)
 }
 
 /* The box of the points after both transforms, with half of the pen on each side */
-HRESULT CRenderer::MeasureList(const CStrokeList *list, const INKPEN *pen, IInkRectangle **rect)
+HRESULT CRenderer::MeasureList(const CStrokeList *list, const INKPEN *pen, BOOL with_deleted, IInkRectangle **rect)
 {
     double left = 0, top = 0, right = 0, bottom = 0, pen_scale;
     RECT box = { 0, 0, 0, 0 };
@@ -538,6 +538,7 @@ HRESULT CRenderer::MeasureList(const CStrokeList *list, const INKPEN *pen, IInkR
         {
             const CStroke *stroke = list->m_items[i];
             double half_x, half_y;
+            if (stroke->m_deleted && !with_deleted) continue;
             PenHalf(pen ? pen : &stroke->m_attrs->m_pen, pen ? pen_scale : stroke->m_pen_scale * pen_scale, &half_x, &half_y);
 
             for (LONG j = 0; j < stroke->m_count; j++)
@@ -714,7 +715,7 @@ STDMETHODIMP CRenderer::Measure(IInkStrokes *strokes, IInkRectangle **rect)
     if (!strokes) return E_POINTER;
     CStrokes *obj = GetObj<CStrokes>(strokes, IID_CStrokes);
     if (!obj) return E_INVALIDARG;
-    HRESULT hr = MeasureList(&obj->m_list, NULL, rect);
+    HRESULT hr = MeasureList(&obj->m_list, NULL, FALSE, rect);
     obj->Release();
     return hr;
 }
@@ -725,7 +726,7 @@ STDMETHODIMP CRenderer::MeasureStroke(IInkStrokeDisp *stroke, IInkDrawingAttribu
     *rect = NULL;
     if (!stroke) return E_POINTER;
     CSingle single(stroke, attrs);
-    return SUCCEEDED(single.hr) ? MeasureList(&single.list, single.Pen(), rect) : single.hr;
+    return SUCCEEDED(single.hr) ? MeasureList(&single.list, single.Pen(), TRUE, rect) : single.hr;
 }
 
 STDMETHODIMP CRenderer::PixelToInkSpace(LONG_PTR hdc, LONG *x, LONG *y)

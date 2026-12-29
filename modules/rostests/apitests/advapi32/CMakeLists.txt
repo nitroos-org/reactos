@@ -254,6 +254,8 @@ list(APPEND SOURCE
     ServiceInheritOnlyGeneric.c
     ServiceSharedToken.c
     ServiceProcessIdentity.c
+    ServiceQuickStop.c
+    ServiceStartPending.c
     ServiceTokenSd.c
     SystemVolumeRootControl.c
     ProcessSecurityImpersonating.c

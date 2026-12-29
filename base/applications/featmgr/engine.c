@@ -11,7 +11,6 @@
 #include <strsafe.h>
 #include <tlhelp32.h>
 #include <sddl.h>
-#include <namedobjtrust.h>
 
 /* msiexec exit 1618 (another install running): bounded retry */
 #define MSI_BUSY_RETRIES   6
@@ -187,10 +186,12 @@ static BOOL MultiSzAppend(HKEY k, LPCWSTR name, LPCWSTR line)
         && type == REG_MULTI_SZ && cb >= sizeof(WCHAR))
     {
         old = (BYTE *)HeapAlloc(GetProcessHeap(), 0, cb);
-        if (old && RegQueryValueExW(k, name, NULL, &type, old, &cb) == ERROR_SUCCESS)
-            oldLen = (cb >= sizeof(WCHAR)) ? cb - sizeof(WCHAR) : 0; /* drop final NUL */
-        else
-            oldLen = 0;
+        if (!old || RegQueryValueExW(k, name, NULL, &type, old, &cb) != ERROR_SUCCESS)
+        {
+            if (old) HeapFree(GetProcessHeap(), 0, old);
+            return FALSE;                                            /* the lines that are there stay */
+        }
+        oldLen = (cb >= sizeof(WCHAR)) ? cb - sizeof(WCHAR) : 0;     /* drop final NUL */
     }
 
     buf = (BYTE *)HeapAlloc(GetProcessHeap(), 0, oldLen + addLen + sizeof(WCHAR));
@@ -1143,7 +1144,7 @@ static HKEY HiveFromName(LPCWSTR s)
  * can name a change that was not made, and RevertState tells the two apart (a backup that does not exist was never made, so the
  * file under the real name is the original). "Enabled" is written when all the changes are on the disk. A record with one of the
  * lists and without "Enabled" is an unfinished one: RevertUnfinished runs before anything else is done with it. */
-static const LPCWSTR g_undoLists[] = { L"Files", L"RegUndo", L"Backups", L"Services", L"PathUndo" };
+static const LPCWSTR g_undoLists[] = { L"Files", L"RegUndo", L"Backups", L"NewFiles", L"Services", L"PathUndo" };
 
 /* The state record is on the disk when this returns: the registry writes its files lazily. */
 static void FlushRecord(HKEY state, FILE *log)
@@ -1198,7 +1199,7 @@ static BOOL PayloadDest(LPCWSTR destRaw, LPWSTR dest)
 /* Write the files of [Payload] into the record before the first one is touched: "Files" gets the absolute destination, and for a
  * file that exists there (e.g. the in-box softpipe libgallium_wgl.dll that the lavapipe pack replaces) "Backups" gets "dest|bak".
  * The backup name is a free one, <dest>.fmbak or <dest>.fmbak1 and so on: a .fmbak that exists is somebody's original file and is
- * never replaced or deleted here. */
+ * never replaced or deleted here. "NewFiles" gets "dest|new", the free name (<dest>.fmnew...) that the pack's file is written under. */
 static HRESULT RecordPayload(const FM_FEATURE *f, HKEY state, FILE *log)
 {
     WCHAR *sect, *p, dest[MAX_PATH], bak[MAX_PATH + 16], rec[2 * MAX_PATH + 32];
@@ -1247,6 +1248,10 @@ static HRESULT RecordPayload(const FM_FEATURE *f, HKEY state, FILE *log)
             StringCchPrintfW(rec, ARRAYSIZE(rec), L"%s|%s", dest, bak);
             if (FileExists(bak) || !MultiSzAppend(state, L"Backups", rec)) hr = HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
         }
+        StringCchPrintfW(bak, ARRAYSIZE(bak), L"%s.fmnew", dest);
+        for (n = 1; n < 100 && FileExists(bak); n++) StringCchPrintfW(bak, ARRAYSIZE(bak), L"%s.fmnew%d", dest, n);
+        StringCchPrintfW(rec, ARRAYSIZE(rec), L"%s|%s", dest, bak);
+        if (FileExists(bak) || (SUCCEEDED(hr) && !MultiSzAppend(state, L"NewFiles", rec))) hr = HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
         if (SUCCEEDED(hr) && !MultiSzAppend(state, L"Files", dest)) hr = HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
         if (FAILED(hr)) LOGF(log, L"  ERROR: cannot record the change of %s; it is not made\n", dest);
     }
@@ -1255,13 +1260,15 @@ static HRESULT RecordPayload(const FM_FEATURE *f, HKEY state, FILE *log)
     return hr;
 }
 
-/* Copy one payload file that RecordPayload has recorded. A file that is there is moved to its recorded backup name first, so
- * disable can put the original back instead of just deleting it. */
+/* Copy one payload file that RecordPayload has recorded. It is written under its recorded new name, flushed and checked there; only
+ * then a file that is there is moved to its recorded backup name, so that disable can put the original back instead of just
+ * deleting it, and the complete new file takes the name. */
 static HRESULT ApplyPayloadFile(LPCWSTR payloadDir, LPCWSTR srcRel, LPCWSTR destRaw,
                                 LPCWSTR wantSha, HKEY state, FILE *log)
 {
-    WCHAR src[MAX_PATH], dest[MAX_PATH], destDir[MAX_PATH], bak[MAX_PATH + 16], *baks;
-    BOOL backedUp;
+    WCHAR src[MAX_PATH], dest[MAX_PATH], destDir[MAX_PATH], bak[MAX_PATH + 16], fresh[MAX_PATH + 16], *list;
+    BOOL backedUp, named;
+    DWORD e;
 
     StringCchPrintfW(src, MAX_PATH, L"%s\\%s", payloadDir, srcRel);
     if (!PayloadDest(destRaw, dest)) return E_INVALIDARG;
@@ -1270,38 +1277,48 @@ static HRESULT ApplyPayloadFile(LPCWSTR payloadDir, LPCWSTR srcRel, LPCWSTR dest
     PathRemoveFileSpecW(destDir);
     SHCreateDirectoryExW(NULL, destDir, NULL);
 
-    baks = MultiSzRead(state, L"Backups");
-    backedUp = BackupOf(baks, dest, bak, ARRAYSIZE(bak));
-    if (baks) HeapFree(GetProcessHeap(), 0, baks);
-    if (backedUp && !FileExists(bak))
-    {
-        LOGF(log, L"  backup: %s -> %s\n", dest, bak);
-        if (!MoveFileExW(dest, bak, MOVEFILE_WRITE_THROUGH))
-        {
-            DWORD e = GetLastError();
-
-            LOGF(log, L"  ERROR: cannot back up existing file (%lu)\n", e);
-            return HRESULT_FROM_WIN32(e);
-        }
-    }
+    list = MultiSzRead(state, L"Backups");
+    backedUp = BackupOf(list, dest, bak, ARRAYSIZE(bak));
+    if (list) HeapFree(GetProcessHeap(), 0, list);
+    list = MultiSzRead(state, L"NewFiles");
+    named = BackupOf(list, dest, fresh, ARRAYSIZE(fresh));
+    if (list) HeapFree(GetProcessHeap(), 0, list);
+    if (!named) return HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
 
     LOGF(log, L"  file: %s -> %s\n", src, dest);
-    if (!CopyFileW(src, dest, FALSE))
+    if (!CopyFileW(src, fresh, FALSE))
     {
-        LOGF(log, L"  ERROR: CopyFile failed (%lu)\n", GetLastError());
-        return HRESULT_FROM_WIN32(GetLastError());
+        e = GetLastError();
+        LOGF(log, L"  ERROR: CopyFile failed (%lu)\n", e);
+        return HRESULT_FROM_WIN32(e);
     }
-    FlushFileData(dest);
+    FlushFileData(fresh);
     if (wantSha)
     {
-        /* hosted pack: check what actually landed at the destination against the pinned hash */
+        /* hosted pack: check what actually landed beside the destination against the pinned hash */
         WCHAR got[72];
-        if (!FmFileSha256(dest, got) || _wcsicmp(got, wantSha))
+        if (!FmFileSha256(fresh, got) || _wcsicmp(got, wantSha))
         {
             LOGF(log, L"  ERROR: %s does not match its pinned SHA-256 after the copy (expected %s)\n", dest, wantSha);
             SetLastMsg(L"An installed file of this pack does not match its pinned SHA-256 checksum; the change was undone.");
             return HRESULT_FROM_WIN32(ERROR_CRC);
         }
+    }
+    if (backedUp && !FileExists(bak))
+    {
+        LOGF(log, L"  backup: %s -> %s\n", dest, bak);
+        if (!MoveFileExW(dest, bak, MOVEFILE_WRITE_THROUGH))
+        {
+            e = GetLastError();
+            LOGF(log, L"  ERROR: cannot back up existing file (%lu)\n", e);
+            return HRESULT_FROM_WIN32(e);
+        }
+    }
+    if (!MoveFileExW(fresh, dest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        e = GetLastError();
+        LOGF(log, L"  ERROR: cannot give the new file its name (%lu)\n", e);
+        return HRESULT_FROM_WIN32(e);
     }
     return S_OK;
 }
@@ -1351,6 +1368,7 @@ static HRESULT ApplyRegAction(LPCWSTR spec, HKEY state, FILE *log)
     WCHAR undo[1200];
     WCHAR prev[1024];
     DWORD prevType = 0, prevCb = sizeof(prev);
+    HRESULT hr;
     LONG r;
 
     /* expand %VAR% (value names/data such as the Khronos ICD manifest path) */
@@ -1387,8 +1405,13 @@ static HRESULT ApplyRegAction(LPCWSTR spec, HKEY state, FILE *log)
         {
             if (disp == REG_CREATED_NEW_KEY)
             {
-                StringCchPrintfW(undo, 1200, L"K|%s|%s", tok[0], tok[1]);
-                MultiSzAppend(state, L"RegUndo", undo);
+                if (FAILED(StringCchPrintfW(undo, 1200, L"K|%s|%s", tok[0], tok[1])) || !MultiSzAppend(state, L"RegUndo", undo))
+                {
+                    LOGF(log, L"  ERROR: cannot record the change of %s\\%s; it is not made\n", tok[0], tok[1]);
+                    RegCloseKey(k);
+                    RegDeleteKeyW(hive, tok[1]);
+                    return HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
+                }
             }
             LOGF(log, L"  reg: key %s\\%s (%s)\n", tok[0], tok[1], disp == REG_CREATED_NEW_KEY ? L"created" : L"existed");
             RegCloseKey(k);
@@ -1402,15 +1425,20 @@ static HRESULT ApplyRegAction(LPCWSTR spec, HKEY state, FILE *log)
     {
         WCHAR hex[1100];
         BytesToHex((const BYTE *)prev, prevCb, hex);
-        StringCchPrintfW(undo, 1200, L"R|%s|%s|%s|REG_BINARY|%s", tok[0], tok[1], tok[2], hex);
+        hr = StringCchPrintfW(undo, 1200, L"R|%s|%s|%s|REG_BINARY|%s", tok[0], tok[1], tok[2], hex);
     }
     else if (r == ERROR_SUCCESS && prevType == REG_SZ)
-        StringCchPrintfW(undo, 1200, L"R|%s|%s|%s|REG_SZ|%s", tok[0], tok[1], tok[2], prev);
+        hr = StringCchPrintfW(undo, 1200, L"R|%s|%s|%s|REG_SZ|%s", tok[0], tok[1], tok[2], prev);
     else if (r == ERROR_SUCCESS && prevType == REG_DWORD)
-        StringCchPrintfW(undo, 1200, L"R|%s|%s|%s|REG_DWORD|%lu", tok[0], tok[1], tok[2], *(DWORD*)prev);
+        hr = StringCchPrintfW(undo, 1200, L"R|%s|%s|%s|REG_DWORD|%lu", tok[0], tok[1], tok[2], *(DWORD*)prev);
     else
-        StringCchPrintfW(undo, 1200, L"D|%s|%s|%s", tok[0], tok[1], tok[2]);
-    MultiSzAppend(state, L"RegUndo", undo);
+        hr = StringCchPrintfW(undo, 1200, L"D|%s|%s|%s", tok[0], tok[1], tok[2]);
+    if (FAILED(hr) || !MultiSzAppend(state, L"RegUndo", undo))
+    {
+        LOGF(log, L"  ERROR: cannot record the change of %s\\%s [%s]; it is not made\n", tok[0], tok[1], tok[2]);
+        RegCloseKey(k);
+        return HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
+    }
     /* a value in the file of the record itself (the software hive) reaches the disk together with the record or after it;
      * any other registry file is written on its own */
     if (hive == HKEY_CURRENT_USER || (hive == HKEY_LOCAL_MACHINE && _wcsnicmp(tok[1], L"SOFTWARE\\", 9)))
@@ -1697,7 +1725,12 @@ static HRESULT ApplyServiceAction(LPCWSTR spec, HKEY state, FILE *log)
     if (svc) CloseServiceHandle(svc);
     if (recorded)
     {
-        MultiSzAppend(state, L"Services", tok[0]);
+        if (!MultiSzAppend(state, L"Services", tok[0]))
+        {
+            LOGF(log, L"  ERROR: cannot record the service %s; it is not made\n", tok[0]);
+            CloseServiceHandle(scm);
+            return HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
+        }
         FlushRecord(state, log);
     }
 
@@ -1714,10 +1747,16 @@ static HRESULT ApplyServiceAction(LPCWSTR spec, HKEY state, FILE *log)
              e == ERROR_SERVICE_EXISTS ? L" - already registered by something else" : L"");
         hr = HRESULT_FROM_WIN32(e);
     }
+    else if (!recorded && !MultiSzAppend(state, L"Services", tok[0]))     /* the name became free in between */
+    {
+        LOGF(log, L"  ERROR: cannot record the service %s; it is removed again\n", tok[0]);
+        DeleteService(svc);
+        CloseServiceHandle(svc);
+        hr = HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
+    }
     else
     {
         LOGF(log, L"  service: created %s (type=%s start=%s image=%s)\n", tok[0], tok[1], tok[2], tok[3]);
-        if (!recorded) MultiSzAppend(state, L"Services", tok[0]);      /* the name became free in between */
         if (ti > 5 && _wtoi(tok[5]))
         {
             if (StartServiceW(svc, 0, NULL) || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING)
@@ -2246,7 +2285,82 @@ static void KillChild(HANDLE job, HANDLE proc)
     WaitForSingleObject(proc, 15000);
 }
 
-/* Run a command line, wait, return its exit code in *code. A run that exceeds the
+/* The program that CreateProcessW is to start for a command line. prog is empty when the line names it by its full path
+ * already. A bare name (msiexec.exe) is looked for in System32, the Windows folder and the absolute folders of PATH, never
+ * in the current folder. A relative path, or a name that is in none of these folders: FALSE, with the last error set. */
+BOOL FmProgramOfLine(LPCWSTR line, LPWSTR prog, DWORD cch)
+{
+    WCHAR name[MAX_PATH], dir[MAX_PATH], *path = NULL, *p, *next;
+    BOOL quoted = *line == L'"', ok = FALSE;
+    LPCWSTR e;
+    DWORD n, at, i;
+
+    prog[0] = L'\0';
+    if (quoted) line++;
+    if (line[0] && line[1] == L':' && (line[2] == L'\\' || line[2] == L'/')) return TRUE;
+    if (line[0] == L'\\' && line[1] == L'\\') return TRUE;
+    for (e = line; *e && (quoted ? *e != L'"' : *e != L' ' && *e != L'\t'); e++) ;
+    if (e == line || (size_t)(e - line) >= ARRAYSIZE(name) - 4)
+    {
+        SetLastError(ERROR_BAD_PATHNAME);
+        return FALSE;
+    }
+    StringCchCopyNW(name, ARRAYSIZE(name), line, e - line);
+    if (wcspbrk(name, L"\\/:"))
+    {
+        SetLastError(ERROR_BAD_PATHNAME);
+        return FALSE;
+    }
+    if (!wcschr(name, L'.')) StringCchCatW(name, ARRAYSIZE(name), L".exe");
+
+    n = GetEnvironmentVariableW(L"PATH", NULL, 0);
+    if (n)
+    {
+        path = HeapAlloc(GetProcessHeap(), 0, n * sizeof(WCHAR));
+        if (!path)
+        {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
+        at = GetEnvironmentVariableW(L"PATH", path, n);
+        if (!at || at >= n) path[0] = L'\0';
+    }
+    p = path;
+    for (i = 0; !ok; i++)
+    {
+        if (i < 2)
+        {
+            n = i == 0 ? GetSystemDirectoryW(dir, ARRAYSIZE(dir)) : GetSystemWindowsDirectoryW(dir, ARRAYSIZE(dir));
+            if (!n || n >= ARRAYSIZE(dir)) continue;
+        }
+        else
+        {
+            if (!p || !*p) break;
+            next = wcschr(p, L';');
+            if (next) *next++ = L'\0';
+            if (*p == L'"')
+            {
+                p++;
+                if (wcschr(p, L'"')) *wcschr(p, L'"') = L'\0';
+            }
+            n = SUCCEEDED(StringCchCopyW(dir, ARRAYSIZE(dir), p)) && p[0] && p[1] == L':' && p[2] == L'\\';
+            p = next;
+            if (!n) continue;
+        }
+        if (FAILED(StringCchPrintfW(prog, cch, L"%s%s%s", dir, dir[wcslen(dir) - 1] == L'\\' ? L"" : L"\\", name))) continue;
+        at = GetFileAttributesW(prog);
+        ok = at != INVALID_FILE_ATTRIBUTES && !(at & FILE_ATTRIBUTE_DIRECTORY);
+    }
+    if (path) HeapFree(GetProcessHeap(), 0, path);
+    if (!ok)
+    {
+        prog[0] = L'\0';
+        SetLastError(ERROR_FILE_NOT_FOUND);
+    }
+    return ok;
+}
+
+/* Run a command line in System32, wait, return its exit code in *code. A run that exceeds the
  * timeout is terminated (exact process handle) and reported as ERROR_TIMEOUT. While the GUI has
  * armed cancel (FmOpBegin) the wait also watches the cancel event: FmOpCancel ends the child at
  * once and the result is HRESULT_FROM_WIN32(ERROR_CANCELLED). */
@@ -2255,7 +2369,7 @@ static HRESULT RunAndWait(LPCWSTR cmdline, DWORD timeoutMs, DWORD *code, FILE *l
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     SECURITY_ATTRIBUTES sa;
-    WCHAR cl[2048], tmpDir[MAX_PATH], tmpFile[MAX_PATH];
+    WCHAR cl[2048], prog[MAX_PATH], sysdir[MAX_PATH], tmpDir[MAX_PATH], tmpFile[MAX_PATH];
     HANDLE hOut = INVALID_HANDLE_VALUE, hIn = INVALID_HANDLE_VALUE, hRd = INVALID_HANDLE_VALUE;
     HANDLE job = NULL, wh[2];
     DWORD nwh;
@@ -2299,8 +2413,9 @@ static HRESULT RunAndWait(LPCWSTR cmdline, DWORD timeoutMs, DWORD *code, FILE *l
     /* a cancelable run starts suspended and joins a job first, so cancel reaches the children too */
     if (FmOpCancelHandle() && (job = CreateJobObjectW(NULL, NULL)) != NULL)
         flags |= CREATE_SUSPENDED;
-    ok = CreateProcessW(NULL, cl, NULL, NULL, si.dwFlags & STARTF_USESTDHANDLES ? TRUE : FALSE, flags,
-                        NULL, NULL, &si, &pi);
+    ok = GetSystemDirectoryW(sysdir, ARRAYSIZE(sysdir)) && FmProgramOfLine(cl, prog, ARRAYSIZE(prog)) &&
+         CreateProcessW(prog[0] ? prog : NULL, cl, NULL, NULL, si.dwFlags & STARTF_USESTDHANDLES ? TRUE : FALSE, flags,
+                        NULL, sysdir, &si, &pi);
     if (!ok)
     {
         DWORD e = GetLastError();
@@ -3334,35 +3449,73 @@ static HRESULT SoftwareUninstallRun(const FM_FEATURE *f, HKEY state, FILE *log)
 
 /* ---- cross-process install lock ---------------------------------------------
  * Two featmgr processes (first boot's optfeatures.exe /firstboot window plus a featmgr /install, or two CLI
- * calls) must not run component installers at the same time: a second .NET setup exits 5100 while the first
- * runs. One named mutex in the Global namespace serializes SoftwareInstall/SoftwareUninstall. Its DACL gives
- * full access to SYSTEM and Administrators (installs need admin anyway), so a service, a CLI session and the
- * logon session all open the same object. If the object cannot be created or opened (a foreign DACL), the
- * operation runs unserialized as before rather than failing. */
-#define FM_INSTALL_MUTEX   L"Global\\NitroFeatmgrInstall"
+ * calls) must not change the system at the same time: a second .NET setup exits 5100 while the first runs, and
+ * two changes of the same files mix up their backups and undo lists. One mutex serializes every enable, disable
+ * and uninstall of features, programs and operating system components. It is in a private namespace whose
+ * boundary is the Administrators group, which a service, a CLI session and the logon session all open; a process
+ * outside that group can neither make the namespace first nor open it. Without the lock nothing is changed. */
+#define FM_LOCK_NAMESPACE  L"NitroFeatmgrLock"
+#define FM_INSTALL_MUTEX   FM_LOCK_NAMESPACE L"\\Install"
+
+/* kernel32 functions that our SDK headers do not declare */
+WINBASEAPI HANDLE WINAPI CreateBoundaryDescriptorW(LPCWSTR Name, ULONG Flags);
+WINBASEAPI BOOL WINAPI AddSIDToBoundaryDescriptor(HANDLE *BoundaryDescriptor, PSID RequiredSid);
+WINBASEAPI void WINAPI DeleteBoundaryDescriptor(HANDLE BoundaryDescriptor);
+WINBASEAPI HANDLE WINAPI CreatePrivateNamespaceW(LPSECURITY_ATTRIBUTES Attributes, LPVOID BoundaryDescriptor, LPCWSTR AliasPrefix);
+WINBASEAPI HANDLE WINAPI OpenPrivateNamespaceW(LPVOID BoundaryDescriptor, LPCWSTR AliasPrefix);
+
+/* Makes or opens the namespace of the lock; it stays open until the process ends. Two threads that come here
+ * first at the same time both open the same one. */
+static BOOL OpenLockNamespace(LPSECURITY_ATTRIBUTES sa)
+{
+    static volatile LONG opened;
+    BYTE admins[SECURITY_MAX_SID_SIZE];
+    DWORD cb = sizeof(admins), e;
+    HANDLE bd, ns = NULL;
+    int i;
+
+    if (opened) return TRUE;
+    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, admins, &cb)) return FALSE;
+    bd = CreateBoundaryDescriptorW(FM_LOCK_NAMESPACE, 0);
+    if (!bd) return FALSE;
+    if (AddSIDToBoundaryDescriptor(&bd, admins))
+    {
+        /* it goes away with its last handle, also between "it exists" and the attempt to open it */
+        for (i = 0; i < 20 && !ns; i++)
+        {
+            if (i) Sleep(50);
+            ns = CreatePrivateNamespaceW(sa, bd, FM_LOCK_NAMESPACE);
+            if (!ns && GetLastError() != ERROR_ALREADY_EXISTS) break;
+            if (!ns) ns = OpenPrivateNamespaceW(bd, FM_LOCK_NAMESPACE);
+        }
+    }
+    e = GetLastError();
+    DeleteBoundaryDescriptor(bd);
+    if (ns) InterlockedExchange(&opened, 1);
+    else SetLastError(e);
+    return ns != NULL;
+}
 
 static HANDLE OpenInstallMutex(void)
 {
     SECURITY_ATTRIBUTES sa;
-    HANDLE h;
+    HANDLE h = NULL;
+    DWORD e;
+
     ZeroMemory(&sa, sizeof(sa));
     sa.nLength = sizeof(sa);
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1,
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1,
                                                               &sa.lpSecurityDescriptor, NULL))
-        sa.lpSecurityDescriptor = NULL;
-    h = CreateMutexW(sa.lpSecurityDescriptor ? &sa : NULL, FALSE, FM_INSTALL_MUTEX);
-    if (sa.lpSecurityDescriptor) LocalFree(sa.lpSecurityDescriptor);
-    /* a lock of that name that a process other than SYSTEM or the Administrators made first: not waited for */
-    if (h && GetLastError() == ERROR_ALREADY_EXISTS && !NamedObjectIsTrusted(h, FALSE))
-    {
-        CloseHandle(h);
-        SetLastError(ERROR_INVALID_OWNER);
         return NULL;
-    }
+    if (OpenLockNamespace(&sa)) h = CreateMutexW(&sa, FALSE, FM_INSTALL_MUTEX);
+    e = GetLastError();
+    LocalFree(sa.lpSecurityDescriptor);
+    SetLastError(e);
     return h;
 }
 
-/* S_OK: lock held (*phMutex set, or NULL when running unserialized); ERROR_CANCELLED when cancelled while waiting.
+/* S_OK: lock held (*phMutex set), also when this thread holds it already; ERROR_CANCELLED when cancelled while
+ * waiting; any other error: there is no lock and the caller changes nothing.
  * No timeout: an install can take many minutes. WAIT_ABANDONED (the holder died) counts as acquired. */
 static HRESULT AcquireInstallLock(LPCWSTR what, HANDLE *phMutex, FILE *log)
 {
@@ -3373,8 +3526,10 @@ static HRESULT AcquireInstallLock(LPCWSTR what, HANDLE *phMutex, FILE *log)
     h = OpenInstallMutex();
     if (!h)
     {
-        LOGF(log, L"  note: cannot open the install lock (%lu); running without it\n", GetLastError());
-        return S_OK;
+        r = GetLastError();
+        LOGF(log, L"error: cannot open the install lock (%lu); nothing was changed\n", r);
+        SetLastMsg(L"The lock that keeps two installs apart cannot be opened (error %lu). Nothing was changed.", r);
+        return HRESULT_FROM_WIN32(r ? r : ERROR_LOCK_FAILED);
     }
     r = WaitForSingleObject(h, 0);
     if (r == WAIT_TIMEOUT)
@@ -3407,9 +3562,11 @@ static HRESULT AcquireInstallLock(LPCWSTR what, HANDLE *phMutex, FILE *log)
         LOGF(log, L"  note: the previous holder of the install lock ended without releasing it; continuing\n");
     else if (r != WAIT_OBJECT_0)
     {
-        LOGF(log, L"  note: waiting for the install lock failed (%lu); running without it\n", GetLastError());
+        r = GetLastError();
+        LOGF(log, L"error: waiting for the install lock failed (%lu); nothing was changed\n", r);
+        SetLastMsg(L"Waiting for another install to finish failed (error %lu). Nothing was changed.", r);
         CloseHandle(h);
-        return S_OK;
+        return HRESULT_FROM_WIN32(r ? r : ERROR_LOCK_FAILED);
     }
     *phMutex = h;
     return S_OK;
@@ -3603,7 +3760,12 @@ static HRESULT ApplyPathSection(const FM_FEATURE *f, HKEY state, FILE *log)
         /* asked first, recorded, then added */
         if (FmMachinePathAdd(eq, TRUE, &added, text, ARRAYSIZE(text)) && added)
         {
-            MultiSzAppend(state, L"PathUndo", text);
+            if (!MultiSzAppend(state, L"PathUndo", text))
+            {
+                LOGF(log, L"  ERROR: cannot record the PATH entry %s; it is not added\n", text);
+                hr = HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
+                break;
+            }
             FlushRecord(state, log);
         }
         if (!FmMachinePathAdd(eq, FALSE, &added, text, ARRAYSIZE(text)))
@@ -4039,8 +4201,15 @@ HRESULT FmEnable(LPCWSTR id, FILE *log)
     {
         if (FmOsCompIsComponent(id))
         {
-            result = FmOsCompEnable(id, log);
-            if (SUCCEEDED(result)) EnableOwnFeatures(id, log);
+            HANDLE lock;
+
+            result = AcquireInstallLock(L"installing", &lock, log);
+            if (SUCCEEDED(result))
+            {
+                result = FmOsCompEnable(id, log);
+                if (SUCCEEDED(result)) EnableOwnFeatures(id, log);
+                ReleaseInstallLock(lock);
+            }
         }
         else
             result = FmEnableInner(id, log);
@@ -4109,18 +4278,15 @@ static BOOL InstalledNewerThanPack(const FM_FEATURE *f, LPWSTR found, DWORD cch)
 static BOOL RevertUnfinished(const FM_FEATURE *f, HKEY state, FILE *log);
 static HRESULT EnableLocked(LPCWSTR id, FILE *log);
 
-/* A record that another process is still writing looks like an unfinished one: the whole enable runs under the lock that
- * serializes the installers (a thread that holds it can take it again: EnableDeps, SoftwareInstall). */
+/* A record that another process is still writing looks like an unfinished one: the whole enable runs under the lock, and nothing
+ * that was read before the wait for it is used (a thread that holds it can take it again: EnableDeps, SoftwareInstall). */
 static HRESULT FmEnableInner(LPCWSTR id, FILE *log)
 {
-    HANDLE lock = NULL;
+    HANDLE lock;
     HRESULT hr;
 
-    if (FmGetState(id) != FM_STATE_ENABLED)
-    {
-        hr = AcquireInstallLock(L"installing", &lock, log);
-        if (FAILED(hr)) return hr;
-    }
+    hr = AcquireInstallLock(L"installing", &lock, log);
+    if (FAILED(hr)) return hr;
     hr = EnableLocked(id, log);
     ReleaseInstallLock(lock);
     return hr;
@@ -4373,8 +4539,9 @@ static HRESULT EnableLocked(LPCWSTR id, FILE *log)
     /* everything that was changed is on the disk before the record says so (services and the PATH are in another registry file) */
     RegFlushKey(HKEY_LOCAL_MACHINE);
     UtcNow(now, 32);
-    RegDeleteValueW(state, L"HookStarted");
     SetStateSz(state, L"State", L"Enabled");
+    RegDeleteValueW(state, L"HookStarted");
+    RegDeleteValueW(state, L"NewFiles");
     SetStateSz(state, L"Name", f.Name);
     SetStateSz(state, L"Version", f.Version);
     SetStateSz(state, L"Tier", FmTierStr(f.Tier));
@@ -4446,6 +4613,18 @@ static void RevertState(HKEY state, FILE *log)
         }
         HeapFree(GetProcessHeap(), 0, undo);
     }
+
+    /* new files that did not get their name */
+    files = MultiSzRead(state, L"NewFiles");
+    for (p = files; p && *p; p += wcslen(p) + 1)
+    {
+        LPCWSTR fresh = wcschr(p, L'|');
+
+        if (!fresh || !FileExists(fresh + 1)) continue;
+        LOGF(log, L"  remove file: %s\n", fresh + 1);
+        if (!DeleteFileW(fresh + 1)) LOGF(log, L"  warn: delete failed (%lu)\n", GetLastError());
+    }
+    if (files) HeapFree(GetProcessHeap(), 0, files);
 
     /* delete installed files */
     baks = MultiSzRead(state, L"Backups");
@@ -4588,27 +4767,15 @@ static BOOL RevertUnfinished(const FM_FEATURE *f, HKEY state, FILE *log)
     return TRUE;
 }
 
-/* The same for a request that names a feature which is not enabled (turn it off, uninstall it) */
+/* The same for a request that names a feature which is not enabled (turn it off, uninstall it). The caller holds the lock: a
+ * record that another process is still writing is not an unfinished one. */
 static BOOL RevertUnfinishedId(LPCWSTR id, FILE *log)
 {
     FM_FEATURE f;
     HKEY state;
-    HANDLE lock;
     BOOL done;
 
     if (OpenStateKey(id, FALSE, KEY_READ | KEY_WRITE, &state) != ERROR_SUCCESS) return FALSE;
-    /* not unfinished but being written: wait for the process that does it, and look again */
-    if (!HasUndo(state) || FAILED(AcquireInstallLock(L"undoing the interrupted change", &lock, log)))
-    {
-        RegCloseKey(state);
-        return FALSE;
-    }
-    if (FmGetState(id) == FM_STATE_ENABLED)
-    {
-        ReleaseInstallLock(lock);
-        RegCloseKey(state);
-        return FALSE;
-    }
     if (!FmFindFeature(id, &f))
     {
         ZeroMemory(&f, sizeof(f));                  /* its catalog entry is gone: no hook, the record is enough */
@@ -4620,49 +4787,16 @@ static BOOL RevertUnfinishedId(LPCWSTR id, FILE *log)
         SetStateSz(state, L"State", L"Disabled");
         FlushRecord(state, log);
     }
-    ReleaseInstallLock(lock);
     RegCloseKey(state);
     return done;
 }
 
-/* Does the feature have an unfinished record? */
-static BOOL UndoLeft(LPCWSTR id)
-{
-    HKEY state;
-    BOOL undo;
-
-    if (FmGetState(id) == FM_STATE_ENABLED || OpenStateKey(id, FALSE, KEY_READ, &state) != ERROR_SUCCESS) return FALSE;
-    undo = HasUndo(state);
-    RegCloseKey(state);
-    return undo;
-}
-
-static HRESULT DisableLocked(LPCWSTR id, DWORD flags, FILE *log);
-
-/* Under the lock of the installers, as FmEnableInner: a record that is being undone looks like an unfinished one. */
+/* One feature, without its dependents. The caller holds the lock. */
 static HRESULT DisableOne(LPCWSTR id, DWORD flags, FILE *log)
 {
-    HANDLE lock = NULL;
-    HRESULT hr;
-
-    if (FmGetState(id) != FM_STATE_ENABLED)
-    {
-        if (RevertUnfinishedId(id, log)) return S_OK;
-        if (UndoLeft(id)) return HRESULT_FROM_WIN32(ERROR_CANCELLED);  /* the wait for the lock was cancelled: the record stays */
-    }
-    else
-    {
-        hr = AcquireInstallLock(L"uninstalling", &lock, log);
-        if (FAILED(hr)) return hr;
-    }
-    hr = DisableLocked(id, flags, log);
-    ReleaseInstallLock(lock);
-    return hr;
-}
-
-static HRESULT DisableLocked(LPCWSTR id, DWORD flags, FILE *log)
-{
     HKEY state = NULL;
+
+    if (FmGetState(id) != FM_STATE_ENABLED && RevertUnfinishedId(id, log)) return S_OK;
 
     /* FmGetState includes the installed-state probe: a Scoop app installed with the scoop CLI is
      * Enabled without a record, so the record is created here when it is missing. */
@@ -4785,15 +4919,30 @@ int FmGetDependents(LPCWSTR id, LPWSTR buf, DWORD cch)
     return cnt;
 }
 
+static HRESULT DisableLocked(LPCWSTR id, DWORD flags, FILE *log);
+
+/* The whole disable runs under the lock, as FmEnableInner: the state, the record and the dependents are read after the wait */
 HRESULT FmDisableEx(LPCWSTR id, DWORD flags, FILE *log)
 {
-    WCHAR deps[FM_MAX_DEPS * 2];
-    WCHAR *ctx = NULL, *d;
+    HANDLE lock;
     HRESULT hr;
 
     if (g_OpDepth == 0) { g_LastMsg[0] = L'\0'; g_Tail[0] = L'\0'; }
     hr = FmRequireAdministrator(log);
     if (FAILED(hr)) return hr;
+    hr = AcquireInstallLock(L"uninstalling", &lock, log);
+    if (FAILED(hr)) return hr;
+    hr = DisableLocked(id, flags, log);
+    ReleaseInstallLock(lock);
+    return hr;
+}
+
+static HRESULT DisableLocked(LPCWSTR id, DWORD flags, FILE *log)
+{
+    WCHAR deps[FM_MAX_DEPS * 2];
+    WCHAR *ctx = NULL, *d;
+    HRESULT hr;
+
     if (FmOsCompDisableApplies(id))    /* an operating system component: taken out from what the medium lists for it */
         return FmOsCompDisable(id, flags, log);
     hr = CheckRemovable(id, log);      /* first: base component guard (GFX-FU) */
@@ -4829,7 +4978,23 @@ HRESULT FmUninstall(LPCWSTR id, FILE *log)
     return FmUninstallEx(id, 0, log);
 }
 
+static HRESULT UninstallLocked(LPCWSTR id, DWORD flags, FILE *log);
+
 HRESULT FmUninstallEx(LPCWSTR id, DWORD flags, FILE *log)
+{
+    HANDLE lock;
+    HRESULT hr;
+
+    hr = FmRequireAdministrator(log);
+    if (FAILED(hr)) return hr;
+    hr = AcquireInstallLock(L"uninstalling", &lock, log);
+    if (FAILED(hr)) return hr;
+    hr = UninstallLocked(id, flags, log);
+    ReleaseInstallLock(lock);
+    return hr;
+}
+
+static HRESULT UninstallLocked(LPCWSTR id, DWORD flags, FILE *log)
 {
     HKEY state;
     HRESULT hr;
@@ -4837,8 +5002,6 @@ HRESULT FmUninstallEx(LPCWSTR id, DWORD flags, FILE *log)
     BOOL pending = FALSE;
     LONG rdk;
 
-    hr = FmRequireAdministrator(log);
-    if (FAILED(hr)) return hr;
     hr = CheckRemovable(id, log);
     if (FAILED(hr)) return hr;
 
@@ -4847,7 +5010,6 @@ HRESULT FmUninstallEx(LPCWSTR id, DWORD flags, FILE *log)
     {
         LOGF(log, L"feature '%s' is not installed; nothing to do\n", id);
         if (!_wcsicmp(id, L"scoop")) FmScoopNoteLeftover(log);
-        if (UndoLeft(id)) return HRESULT_FROM_WIN32(ERROR_CANCELLED);  /* the wait for the lock was cancelled: the record stays */
         StringCchPrintfW(sub, 512, L"%s\\%s", STATE_KEY, id);
         RegDeleteKeyW(HKEY_LOCAL_MACHINE, sub);          /* a stale record (app removed outside featmgr) */
         return S_OK;

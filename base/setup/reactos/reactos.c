@@ -1660,7 +1660,31 @@ FsVolCallback(
         VolCreate = FindVolCreateInTreeByVolume(UiContext.hPartList,
                                                 FmtInfo->Volume);
         if (!VolCreate)
-            return FSVOL_SKIP;
+        {
+            static VOL_CREATE_INFO EfiCreate;
+
+            /* The EFI system partition that Setup made itself is not in the
+             * list; without a file system the loader cannot be written to it.
+             * Only a volume this run created (New) is formatted: one that was
+             * on the disk before reads as unformatted too when its file system
+             * cannot be mounted. */
+            if (!FsVolContext->pSetupData->PartitionList->IsUefi ||
+                !SystemPartition || FmtInfo->Volume != SystemVolume ||
+                !FmtInfo->Volume->New ||
+                FmtInfo->Volume->FormatState != Unformatted)
+            {
+                return FSVOL_SKIP;
+            }
+
+            EfiCreate.Volume = FmtInfo->Volume;
+            StringCchCopyW(EfiCreate.FileSystemName,
+                           _countof(EfiCreate.FileSystemName), L"FAT32");
+            EfiCreate.MediaFlag = FMIFS_HARDDISK;
+            EfiCreate.Label = NULL;
+            EfiCreate.QuickFormat = TRUE;
+            EfiCreate.ClusterSize = 0;
+            VolCreate = &EfiCreate;
+        }
         ASSERT(VolCreate->Volume == FmtInfo->Volume);
 
         /* If there is no formatting information, skip it */
@@ -2058,6 +2082,33 @@ PrepareAndDoCopyThread(
         /* Re-enable the Close/Cancel buttons */
         PropSheet_SetCloseCancel(hWndParent, TRUE);
         goto Quit;
+    }
+
+    /*
+     * UEFI: an EFI system partition that was on the disk before and has no
+     * file system that can be read is never formatted, it can hold another
+     * system's loader. Unless the user chose to format it, stop here, before
+     * anything is written to the disk.
+     */
+    if (pSetupData->PartitionList->IsUefi && SystemPartition != InstallPartition)
+    {
+        PVOLENTRY Volume = SystemPartition->Volume;
+        PVOL_CREATE_INFO VolCreate = NULL;
+
+        if (Volume && !Volume->New && Volume->FormatState != Formatted)
+            VolCreate = FindVolCreateInTreeByVolume(UiContext.hPartList, Volume);
+
+        if (!Volume || (!Volume->New && Volume->FormatState != Formatted &&
+                        (!VolCreate || !*VolCreate->FileSystemName)))
+        {
+            DisplayError(hWndParent,
+                         0, // Default to "Error"
+                         IDS_ERROR_SYSTEM_PARTITION_UNREADABLE);
+
+            /* Re-enable the Close/Cancel buttons */
+            PropSheet_SetCloseCancel(hWndParent, TRUE);
+            goto Quit;
+        }
     }
 
 

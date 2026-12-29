@@ -346,8 +346,79 @@ typedef struct
     BRESINITPGON(dmaj, min1, min2, bres.minor_axis, bres.d, \
                      bres.m, bres.m1, bres.incr1, bres.incr2)
 
+/*
+ * The same for an edge between two points (x1, y1) and (x2, y2), y1 < y2, in 1/16 pixel: minor_axis starts as the first
+ * pixel at or right of the edge on the scanline y, the first one at or below y1. The points have to be near the surface
+ * (PATH_PolygonsToRegion cuts them), so that the products fit in 64 bits.
+ */
+static
+VOID
+REGION_InitFixEdge(
+    _Out_ BRESINFO *pbres,
+    _In_ LONGLONG x1,
+    _In_ LONGLONG y1,
+    _In_ LONGLONG x2,
+    _In_ LONGLONG y2,
+    _In_ LONGLONG y)
+{
+    LONGLONG dx = x2 - x1, dy = y2 - y1;
+    LONGLONG num, den, x, m;
+
+    /* The edge is at x = num / den pixels here, and dx / dy further on each next scanline. Both are rounded: x up,
+       the slope down */
+    den = 16 * dy;
+    num = x1 * dy + (16 * y - y1) * dx;
+    x = num / den;
+    if (x * den < num)
+        x++;
+    m = dx / dy;
+    if (m * dy > dx)
+        m--;
+
+    /* d > 0: the step by m falls short of the edge, take one pixel more */
+    pbres->minor_axis = (INT)x;
+    pbres->m = m;
+    pbres->m1 = m + 1;
+    pbres->incr2 = 16 * (dx - m * dy);
+    pbres->incr1 = pbres->incr2 - den;
+    pbres->d = pbres->incr2 - (x * den - num);
+
+    /* BRESINCRPGON tests d >= 0 for the slopes to the left */
+    if (pbres->m1 <= 0)
+        pbres->d--;
+}
+
+/* The first pixel, or scanline, at or behind a coordinate in 1/16 pixel */
+#define FIXCEIL(v) ((INT)(((LONGLONG)(v) + 15) >> 4))
+
 #define BRESINCRPGONSTRUCT(bres) \
         BRESINCRPGON(bres.d, bres.minor_axis, bres.m, bres.m1, bres.incr1, bres.incr2)
+
+/*
+ * The state of an edge n scanlines further on, as n times BRESINCRPGON leave it. Each step adds incr2 to d, and the steps
+ * that take m1 instead of m also subtract incr2 - incr1. That keeps d above incr1 and not above incr2 (for the slopes to the
+ * left: not below incr1 and below incr2), so there is only one possible number of them. n and the edge have to be near
+ * the surface, so that the products fit in 64 bits.
+ */
+static
+VOID
+REGION_SkipScanlines(
+    _Inout_ BRESINFO *pbres,
+    _In_ LONGLONG n)
+{
+    LONGLONG range = pbres->incr2 - pbres->incr1;
+    LONGLONG sum = pbres->d + (n - 1) * pbres->incr2;
+    LONGLONG k;
+
+    /* sum / range, rounded up; one more than rounded down for the slopes to the left. sum is above -range (not below it) */
+    if (pbres->m1 > 0)
+        k = (sum + range - 1) / range;
+    else
+        k = (sum + range) / range;
+
+    pbres->minor_axis = (INT)(pbres->minor_axis + n * pbres->m + k * (pbres->m1 - pbres->m));
+    pbres->d += n * pbres->incr2 - k * range;
+}
 
 /*
  *     These are the data structures needed to scan
@@ -3424,6 +3495,11 @@ REGION_PtsToRegion(
  *     and there is one SCANLINE_LIST per scanline at
  *     which an edge is initially entered.
  *
+ *     Only the scanlines from iTop up to, not including, iBottom
+ *     are needed: an edge that starts above them is entered at iTop
+ *     in the state that it has there, and the edges that do not
+ *     reach these scanlines are left out.
+ *
  */
 static
 BOOL
@@ -3432,12 +3508,16 @@ REGION_CreateETandAET(
     const ULONG *Count,
     INT nbpolygons,
     const POINT *pts,
+    BOOL bFix,
+    INT iTop,
+    INT iBottom,
     EDGE_TABLE *ET,
     EDGE_TABLE_ENTRY *AET,
     EDGE_TABLE_ENTRY *pETEs,
     SCANLINE_LISTBLOCK *pSLLBlock)
 {
     const POINT *top, *bottom;
+    INT ytop, ybottom;
     const POINT *PrevPt, *CurrPt, *EndPt;
     INT poly, count;
     EDGE_TABLE_ENTRY *pList = NULL;
@@ -3484,27 +3564,42 @@ REGION_CreateETandAET(
                 pETEs->ClockWise = 1;
             }
 
-            /* Don't add horizontal edges to the Edge table. */
-            if (bottom->y != top->y)
+            ytop = bFix ? FIXCEIL(top->y) : top->y;
+            ybottom = bFix ? FIXCEIL(bottom->y) : bottom->y;
+
+            /* Don't add horizontal edges, those between two scanlines and those outside, to the Edge table. */
+            if (ybottom != ytop && ybottom > iTop && ytop < iBottom)
             {
                 /* -1 so we don't get last scanline */
-                pETEs->ymax = bottom->y - 1;
+                pETEs->ymax = ybottom - 1;
 
-                /*  Initialize integer edge algorithm */
-                dy = (LONGLONG)bottom->y - top->y;
-                BRESINITPGONSTRUCT(dy, top->x, bottom->x, pETEs->bres);
+                if (bFix)
+                {
+                    REGION_InitFixEdge(&pETEs->bres, top->x, top->y, bottom->x, bottom->y, ytop);
+                }
+                else
+                {
+                    /*  Initialize integer edge algorithm */
+                    dy = (LONGLONG)bottom->y - top->y;
+                    BRESINITPGONSTRUCT(dy, top->x, bottom->x, pETEs->bres);
+                }
 
-                pETEs->ytop = top->y;
+                if (ytop < iTop)
+                {
+                    REGION_SkipScanlines(&pETEs->bres, (LONGLONG)iTop - ytop);
+                    ytop = iTop;
+                }
+                pETEs->ytop = ytop;
 
                 /* Collect the edges in the reverse of their order: the sort is stable and the edges that start
                    at the same place were always entered last first */
                 pETEs->next = pList;
                 pList = pETEs;
 
-                if (PrevPt->y > ET->ymax)
-                    ET->ymax = PrevPt->y;
-                if (PrevPt->y < ET->ymin)
-                    ET->ymin = PrevPt->y;
+                if (ybottom > ET->ymax)
+                    ET->ymax = ybottom;
+                if (ytop < ET->ymin)
+                    ET->ymin = ytop;
                 pETEs++;
             }
 
@@ -3574,15 +3669,24 @@ REGION_FreeEdgeCache(VOID)
         ExFreePoolWithTag(pv, TAG_REGION);
 }
 
+/*
+ * bFix: the points are in 1/16 pixel, near the surface (see REGION_InitFixEdge).
+ * iTop, iBottom: the region gets the scanlines from iTop up to, not including, iBottom. The others cost nothing and do not
+ * count for the limit of the point blocks. MINLONG and MAXLONG take them all; else the points are near these scanlines.
+ */
 BOOL
 FASTCALL
-REGION_SetPolyPolygonRgn(
+REGION_SetPolyPolygonRgnEx(
     _Inout_ PREGION prgn,
     _In_ const POINT *ppt,
     _In_ const ULONG *pcPoints,
     _In_ ULONG cPolygons,
-    _In_ INT iMode)
+    _In_ INT iMode,
+    _In_ BOOL bFix,
+    _In_ INT iTop,
+    _In_ INT iBottom)
 {
+    RECTL rcl;
     EDGE_TABLE_ENTRY *pAET;               /* Active Edge Table        */
     INT y;                                /* Current scanline         */
     INT iPts = 0;                         /* Number of pts in buffer  */
@@ -3598,7 +3702,8 @@ REGION_SetPolyPolygonRgn(
     POINTBLOCK FirstPtBlock, *curPtBlock; /* PtBlock buffers          */
     POINTBLOCK *tmpPtBlock;
     UINT numFullPtBlocks = 0;
-    UINT poly, total;
+    UINT poly;
+    ULONG total;
     BOOL bResult = FALSE;
     BOOLEAN bCachedEdges;
 
@@ -3621,16 +3726,22 @@ REGION_SetPolyPolygonRgn(
           (ppt[2].x == ppt[3].x) &&
           (ppt[3].y == ppt[0].y))))
     {
-        REGION_SetRectRgn(prgn,
-                          min(ppt[0].x, ppt[2].x),
-                          min(ppt[0].y, ppt[2].y),
-                          max(ppt[0].x, ppt[2].x),
-                          max(ppt[0].y, ppt[2].y));
+        RECTL_vSetRect(&rcl,
+                       min(ppt[0].x, ppt[2].x),
+                       min(ppt[0].y, ppt[2].y),
+                       max(ppt[0].x, ppt[2].x),
+                       max(ppt[0].y, ppt[2].y));
+        if (bFix)
+            RECTL_vSetRect(&rcl, FIXCEIL(rcl.left), FIXCEIL(rcl.top), FIXCEIL(rcl.right), FIXCEIL(rcl.bottom));
+        REGION_SetRectRgn(prgn, rcl.left, rcl.top, rcl.right, rcl.bottom);
         return TRUE;
     }
 
     for (poly = total = 0; poly < cPolygons; poly++)
-        total += pcPoints[poly];
+    {
+        if (!NT_SUCCESS(RtlULongAdd(total, pcPoints[poly], &total)))
+            return FALSE;
+    }
 
     pETEs = REGION_AllocEdges(total, &bCachedEdges);
     if (pETEs == NULL)
@@ -3640,7 +3751,7 @@ REGION_SetPolyPolygonRgn(
     }
 
     pts = FirstPtBlock.pts;
-    if (!REGION_CreateETandAET(pcPoints, cPolygons, ppt, &ET, &AET, pETEs, &SLLBlock))
+    if (!REGION_CreateETandAET(pcPoints, cPolygons, ppt, bFix, iTop, iBottom, &ET, &AET, pETEs, &SLLBlock))
         goto Cleanup;
     pSLL = ET.scanlines.next;
     curPtBlock = &FirstPtBlock;
@@ -3648,7 +3759,7 @@ REGION_SetPolyPolygonRgn(
     if (iMode != WINDING)
     {
         /*  For each scanline */
-        for (y = ET.ymin; y < ET.ymax; y++)
+        for (y = ET.ymin; y < min(ET.ymax, iBottom); y++)
         {
             /*  Add a new edge to the active edge table when we
              *  get to the next edge. */
@@ -3700,7 +3811,7 @@ REGION_SetPolyPolygonRgn(
     else
     {
         /* For each scanline */
-        for (y = ET.ymin; y < ET.ymax; y++)
+        for (y = ET.ymin; y < min(ET.ymax, iBottom); y++)
         {
             /*  Add a new edge to the active edge table when we
              *  get to the next edge. */
@@ -3787,6 +3898,18 @@ Cleanup:
 
     REGION_FreeEdges(pETEs, bCachedEdges);
     return bResult;
+}
+
+BOOL
+FASTCALL
+REGION_SetPolyPolygonRgn(
+    _Inout_ PREGION prgn,
+    _In_ const POINT *ppt,
+    _In_ const ULONG *pcPoints,
+    _In_ ULONG cPolygons,
+    _In_ INT iMode)
+{
+    return REGION_SetPolyPolygonRgnEx(prgn, ppt, pcPoints, cPolygons, iMode, FALSE, MINLONG, MAXLONG);
 }
 
 HRGN
