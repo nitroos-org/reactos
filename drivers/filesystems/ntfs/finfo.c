@@ -257,6 +257,8 @@ NtfsGetNetworkOpenInformation(PNTFS_FCB Fcb,
     if (*BufferLength < sizeof(FILE_NETWORK_OPEN_INFORMATION))
         return STATUS_BUFFER_TOO_SMALL;
 
+    RtlZeroMemory(NetworkInfo, sizeof(FILE_NETWORK_OPEN_INFORMATION));
+
     NetworkInfo->CreationTime.QuadPart = FileName->CreationTime;
     NetworkInfo->LastAccessTime.QuadPart = FileName->LastAccessTime;
     NetworkInfo->LastWriteTime.QuadPart = FileName->LastWriteTime;

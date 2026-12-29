@@ -3383,6 +3383,7 @@ Return Value:
     {
         PDISK_CACHE_SETTING cacheSetting = (PDISK_CACHE_SETTING)Irp->AssociatedIrp.SystemBuffer;
 
+        RtlZeroMemory(cacheSetting, sizeof(DISK_CACHE_SETTING));
         cacheSetting->Version = sizeof(DISK_CACHE_SETTING);
         cacheSetting->State   = DiskCacheNormal;
 
@@ -3762,6 +3763,7 @@ Return Value:
     //
 
     geometryEx = (PDISK_GEOMETRY_EX_INTERNAL)Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(geometryEx, min (OutputBufferLength, sizeof (DISK_GEOMETRY_EX_INTERNAL)));
     geometryEx->Geometry = fdoExtension->DiskGeometry;
     if (geometryEx->Geometry.BytesPerSector == 0) {
         geometryEx->Geometry.BytesPerSector = 512;
@@ -4327,6 +4329,7 @@ Return Value:
     //
 
     checkFailure = (PSTORAGE_PREDICT_FAILURE)Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(checkFailure, sizeof(STORAGE_PREDICT_FAILURE));
 
     if (diskData->FailurePredictionCapability == FailurePredictionSense) {
         ULONG readBufferSize;
@@ -5524,6 +5527,7 @@ Return Value:
 
             PVOLUME_DISK_EXTENTS pVolExt = (PVOLUME_DISK_EXTENTS)Irp->AssociatedIrp.SystemBuffer;
 
+            RtlZeroMemory(pVolExt, sizeof(VOLUME_DISK_EXTENTS));
             pVolExt->NumberOfDiskExtents = 1;
             pVolExt->Extents[0].DiskNumber     = commonExtension->PartitionZeroExtension->DeviceNumber;
             pVolExt->Extents[0].StartingOffset = commonExtension->StartingOffset;
@@ -5804,6 +5808,8 @@ Return Value:
         return  STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    RtlZeroMemory(srbControl, sizeof(SRB_IO_CONTROL) + length);
+
     //
     // fill in srbControl fields
     //
@@ -6061,6 +6067,8 @@ Return Value:
         TracePrint((TRACE_LEVEL_ERROR, TRACE_FLAG_IOCTL, "DiskIoctlSmartSendDriveCommand: Unable to allocate memory.\n"));
         return  STATUS_INSUFFICIENT_RESOURCES;
     }
+
+    RtlZeroMemory(srbControl, sizeof(SRB_IO_CONTROL) + length);
 
     //
     // fill in srbControl fields

@@ -1797,6 +1797,8 @@ InquiryCompletion (
     // update data transfer length
     Srb->DataTransferLength = INQUIRYDATABUFFERSIZE;
 
+    AhciZeroMemory((PCHAR)InquiryData, INQUIRYDATABUFFERSIZE);
+
     // prepare data to send
     InquiryData->Versions = 2;
     InquiryData->Wide32Bit = 1;

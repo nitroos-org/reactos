@@ -1019,10 +1019,6 @@ NTSTATUS marshal_nfs41_filequery(
     RtlCopyMemory(tmp, &entry->u.QueryFile.InfoClass, sizeof(ULONG));
     tmp += sizeof(ULONG);
     RtlCopyMemory(tmp, &entry->buf_len, sizeof(ULONG));
-    tmp += sizeof(ULONG);
-    RtlCopyMemory(tmp, &entry->session, sizeof(HANDLE));
-    tmp += sizeof(HANDLE);
-    RtlCopyMemory(tmp, &entry->open_state, sizeof(HANDLE));
     *len = header_len;
 
 #ifdef DEBUG_MARSHAL_DETAIL
@@ -1336,6 +1332,9 @@ NTSTATUS handle_upcall(
         print_error("SeImpersonateClientEx failed %x\n", status);
         goto out;
     }
+
+    /* The message is marshalled into a zeroed buffer */
+    RtlZeroMemory(pbOut, cbOut);
 
     switch(entry->opcode) {
     case NFS41_SHUTDOWN:

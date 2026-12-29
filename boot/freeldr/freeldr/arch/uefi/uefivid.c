@@ -18,6 +18,21 @@ extern EFI_HANDLE GlobalImageHandle;
 EFI_GUID EfiGraphicsOutputProtocol = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
 EFI_GUID AppleGraphInfoProtocol = APPLE_GRAPH_INFO_PROTOCOL_GUID;
 
+/* The EDID protocols of the UEFI specification (Graphics Output Protocol chapter); both have this layout */
+static EFI_GUID EfiEdidActiveProtocol =
+    {0xbd8c1056, 0x9f36, 0x44ec, {0x92, 0xa8, 0xa6, 0x33, 0x7f, 0x81, 0x79, 0x86}};
+static EFI_GUID EfiEdidDiscoveredProtocol =
+    {0x1c0c34f6, 0xd380, 0x41fa, {0xa0, 0x49, 0x8a, 0xd0, 0x6c, 0x1a, 0x66, 0xaa}};
+
+typedef struct _UEFI_EDID_PROTOCOL
+{
+    UINT32 SizeOfEdid;
+    UINT8* Edid;
+} UEFI_EDID_PROTOCOL;
+
+/* The resolution of the mode the firmware had set, 0 if not known */
+static ULONG FirmwareWidth, FirmwareHeight;
+
 ULONG_PTR VramAddress;
 ULONG VramSize;
 PCM_FRAMEBUF_DEVICE_DATA FrameBufferData = NULL;
@@ -381,7 +396,11 @@ UefiInitializeBgrtLogo(VOID)
 
     UefiGetRotatedLogoSize(&UefiBgrtLogo, &RotatedWidth, &RotatedHeight);
 
+    /* The offsets of the table belong to the firmware's resolution: in another one the logo is centered */
     UseFirmwarePlacement =
+        ((FirmwareWidth == 0) ||
+         ((FirmwareWidth == FrameBufferData->ScreenWidth) &&
+          (FirmwareHeight == FrameBufferData->ScreenHeight))) &&
         (RotatedWidth <= FrameBufferData->ScreenWidth) &&
         (RotatedHeight <= FrameBufferData->ScreenHeight) &&
         (BgrtTable->OffsetX <= FrameBufferData->ScreenWidth - RotatedWidth) &&
@@ -520,10 +539,11 @@ UefiDrawBgrtLogo(VOID)
  * when no display driver of the hardware takes over (the firmware framebuffer
  * driver lfbmp.sys, the boot screen and text-mode Setup draw into it), and it
  * can only be chosen here, while the firmware's boot services still run.
- * By default the mode the firmware set stays (its preferred one: the native
- * resolution of a panel, the configured resolution of a virtual machine), as
- * long as it has a framebuffer and is at least 640x480. Otherwise the mode
- * closest to 1024x768 is chosen. freeldr.ini can name another one:
+ * By default it is a mode of the display's preferred resolution (the first
+ * detailed timing of its EDID), when the firmware has a usable one. Else the
+ * mode the firmware set stays, as long as it has a framebuffer and is at least
+ * 640x480, and else the mode closest to 1024x768 is chosen. freeldr.ini can
+ * name another one:
  *   [Display]
  *   DisplayMode=1280x1024      (a resolution of the GOP mode list)
  *   DisplayMode=GOP3           (a GOP mode number)
@@ -762,6 +782,122 @@ UefiGopSetMode(
     return UefiGopUseCurrentMode();
 }
 
+/*
+ * The resolution of the first detailed timing descriptor of an EDID base block
+ * (VESA E-EDID: header, checksum, descriptors of 18 bytes from offset 54), the
+ * display's preferred timing. FALSE for a block that does not give one of at
+ * least 640x480.
+ */
+static
+BOOLEAN
+UefiGopParseEdid(
+    _In_ const UEFI_EDID_PROTOCOL* Protocol,
+    _Out_ PULONG Width,
+    _Out_ PULONG Height)
+{
+    static const UINT8 Header[8] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
+    const UINT8* Edid = Protocol->Edid;
+    const UINT8* Timing;
+    UINT8 Sum = 0;
+    ULONG i;
+
+    if (!Edid || (Protocol->SizeOfEdid < 128) ||
+        (RtlCompareMemory(Edid, Header, sizeof(Header)) != sizeof(Header)))
+    {
+        return FALSE;
+    }
+
+    for (i = 0; i < 128; i++)
+        Sum += Edid[i];
+    if (Sum != 0)
+        return FALSE;
+
+    /* No pixel clock: not a timing. Bit 7 of the last byte: interlaced, the height is that of a field */
+    Timing = Edid + 54;
+    if (((Timing[0] == 0) && (Timing[1] == 0)) || (Timing[17] & 0x80))
+        return FALSE;
+
+    *Width = Timing[2] | ((Timing[4] & 0xF0) << 4);
+    *Height = Timing[5] | ((Timing[7] & 0xF0) << 4);
+    return (*Width >= GOP_MIN_WIDTH) && (*Height >= GOP_MIN_HEIGHT);
+}
+
+/*
+ * The preferred resolution from an EDID protocol of the display behind UefiGop.
+ * The protocol is on the handle of the GOP instance, or, when UefiGop is the
+ * console splitter's instance, on that of the instance with the same
+ * framebuffer.
+ */
+static
+BOOLEAN
+UefiGopGetEdidSize(
+    _In_ EFI_GUID* EdidGuid,
+    _Out_ PULONG Width,
+    _Out_ PULONG Height)
+{
+    EFI_BOOT_SERVICES* BootServices = GlobalSystemTable->BootServices;
+    EFI_GRAPHICS_OUTPUT_PROTOCOL* Gop;
+    UEFI_EDID_PROTOCOL* Edid;
+    EFI_HANDLE* Handles = NULL;
+    UINTN Count = 0, i;
+    BOOLEAN Found = FALSE;
+
+    if (BootServices->LocateHandleBuffer(ByProtocol, &EfiGraphicsOutputProtocol,
+                                         NULL, &Count, &Handles) != EFI_SUCCESS)
+    {
+        return FALSE;
+    }
+
+    for (i = 0; (i < Count) && !Found; i++)
+    {
+        if (BootServices->HandleProtocol(Handles[i], &EfiGraphicsOutputProtocol,
+                                         (VOID**)&Gop) != EFI_SUCCESS)
+        {
+            continue;
+        }
+        if ((Gop != UefiGop) &&
+            ((Gop->Mode->FrameBufferBase == 0) ||
+             (Gop->Mode->FrameBufferBase != UefiGop->Mode->FrameBufferBase)))
+        {
+            continue;
+        }
+        if (BootServices->HandleProtocol(Handles[i], EdidGuid, (VOID**)&Edid) == EFI_SUCCESS)
+            Found = UefiGopParseEdid(Edid, Width, Height);
+    }
+
+    BootServices->FreePool(Handles);
+    return Found;
+}
+
+/* Switches to a usable mode of the display's preferred resolution, if there is an EDID and such a mode */
+static
+VOID
+UefiGopSetPreferredMode(VOID)
+{
+    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION* Info = UefiGop->Mode->Info;
+    ULONG Width, Height;
+    UINT32 Mode;
+
+    if (!UefiGopGetEdidSize(&EfiEdidActiveProtocol, &Width, &Height) &&
+        !UefiGopGetEdidSize(&EfiEdidDiscoveredProtocol, &Width, &Height))
+    {
+        TRACE("GOP: no preferred resolution from an EDID\n");
+        return;
+    }
+    TRACE("GOP: the EDID prefers %lux%lu\n", Width, Height);
+
+    /* The firmware's mode already has it */
+    if (Info && UefiGopIsModeUsable(Info) &&
+        (Info->HorizontalResolution == Width) && (Info->VerticalResolution == Height))
+    {
+        return;
+    }
+
+    Mode = UefiGopFindMode(Width, Height);
+    if (Mode != GOP_NO_MODE)
+        UefiGopSetMode(Mode);
+}
+
 /* Tells the user, through the firmware's text console, that nothing can be drawn */
 static
 VOID
@@ -805,7 +941,13 @@ UefiInitializeGop(VOID)
     UefiGopTraceModes(FALSE);
 #endif
 
-    /* Keep the firmware's mode if it has a framebuffer and is at least 640x480 */
+    Info = UefiGop->Mode->Info;
+    FirmwareWidth = Info ? Info->HorizontalResolution : 0;
+    FirmwareHeight = Info ? Info->VerticalResolution : 0;
+
+    UefiGopSetPreferredMode();
+
+    /* Keep the current mode if it has a framebuffer and is at least 640x480 */
     Info = UefiGop->Mode->Info;
     if (Info && UefiGopIsModeUsable(Info) &&
         (Info->HorizontalResolution >= GOP_MIN_WIDTH) &&
@@ -840,6 +982,9 @@ UefiInitializeAppleGraphics(VOID)
 
     UINT64 BaseAddress, FrameBufferSize;
     UINT32 BytesPerRow, Width, Height, Depth;
+
+    /* No mode of a GOP is in use here */
+    FirmwareWidth = FirmwareHeight = 0;
 
     Status = GlobalSystemTable->BootServices->LocateProtocol(&AppleGraphInfoProtocol, 0, (VOID**)&AppleGraph);
     if (Status != EFI_SUCCESS)

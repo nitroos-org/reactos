@@ -745,6 +745,7 @@ RamdiskGetPartitionInfo(IN PIRP Irp,
 
     /* Fill out the information */
     PartitionInfo = Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(PartitionInfo, sizeof(PARTITION_INFORMATION));
     PartitionInfo->StartingOffset.QuadPart = DeviceExtension->BytesPerSector;
     PartitionInfo->PartitionLength.QuadPart = DeviceExtension->BytesPerSector *
                                               DeviceExtension->SectorsPerTrack *

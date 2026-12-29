@@ -800,6 +800,18 @@ Ext2DeviceControl (IN PEXT2_IRP_CONTEXT IrpContext)
     code = irpSp->Parameters.DeviceIoControl.IoControlCode;
     length = irpSp->Parameters.DeviceIoControl.OutputBufferLength;
 
+    if ((code == IOCTL_APP_VOLUME_PROPERTY ||
+         code == IOCTL_APP_QUERY_PERFSTAT ||
+         code == IOCTL_APP_MOUNT_POINT) &&
+        Irp->AssociatedIrp.SystemBuffer != NULL &&
+        length > irpSp->Parameters.DeviceIoControl.InputBufferLength) {
+
+        /* the system buffer holds the caller's input only */
+        RtlZeroMemory((PUCHAR)Irp->AssociatedIrp.SystemBuffer +
+                      irpSp->Parameters.DeviceIoControl.InputBufferLength,
+                      length - irpSp->Parameters.DeviceIoControl.InputBufferLength);
+    }
+
     switch (code) {
 
     case IOCTL_APP_VOLUME_PROPERTY:

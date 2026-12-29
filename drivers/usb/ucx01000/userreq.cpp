@@ -771,6 +771,7 @@ UcxHandleLegacyName(
         Fits = OutputBufferLength >= ActualLength;
     }
 
+    RtlZeroMemory(Output, sizeof(*Output));
     Output->ActualLength = ActualLength;
 
     if (Fits)

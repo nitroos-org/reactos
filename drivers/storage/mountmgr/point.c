@@ -561,6 +561,8 @@ QueryPointsFromSymbolicLinkName(IN PDEVICE_EXTENSION DeviceExtension,
     TotalLength = DeviceInformation->UniqueId->UniqueIdLength +
                   SymlinkInformation->Name.Length + DeviceInformation->DeviceName.Length;
 
+    RtlZeroMemory(MountPoints, Stack->Parameters.DeviceIoControl.OutputBufferLength);
+
     /* Give length to allow reallocation */
     MountPoints->Size = sizeof(MOUNTMGR_MOUNT_POINTS) + TotalLength;
     MountPoints->NumberOfMountPoints = 1;

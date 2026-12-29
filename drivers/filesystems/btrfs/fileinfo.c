@@ -5402,6 +5402,23 @@ static NTSTATUS query_info(device_extension* Vcb, PFILE_OBJECT FileObject, PIRP 
         return STATUS_INVALID_PARAMETER;
     }
 
+    if (Irp->AssociatedIrp.SystemBuffer && length > 0) {
+        if (IrpSp->Parameters.QueryFile.FileInformationClass == FileAllInformation &&
+            length >= (LONG)offsetof(FILE_ALL_INFORMATION, NameInformation)) {
+            // the I/O manager has filled in the access, mode and alignment parts
+            FILE_ALL_INFORMATION* all = Irp->AssociatedIrp.SystemBuffer;
+            FILE_ACCESS_INFORMATION access = all->AccessInformation;
+            FILE_MODE_INFORMATION mode = all->ModeInformation;
+            FILE_ALIGNMENT_INFORMATION alignment = all->AlignmentInformation;
+
+            RtlZeroMemory(all, length);
+            all->AccessInformation = access;
+            all->ModeInformation = mode;
+            all->AlignmentInformation = alignment;
+        } else
+            RtlZeroMemory(Irp->AssociatedIrp.SystemBuffer, length);
+    }
+
     switch (IrpSp->Parameters.QueryFile.FileInformationClass) {
         case FileAllInformation:
         {

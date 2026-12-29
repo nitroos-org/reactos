@@ -358,6 +358,7 @@ static NTSTATUS vol_query_device_name(volume_device_extension* vde, PIRP Irp) {
     }
 
     name = Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(name, sizeof(MOUNTDEV_NAME));
     name->NameLength = vde->name.Length;
 
     if (IrpSp->Parameters.DeviceIoControl.OutputBufferLength < offsetof(MOUNTDEV_NAME, Name[0]) + name->NameLength) {
@@ -383,6 +384,7 @@ static NTSTATUS vol_query_unique_id(volume_device_extension* vde, PIRP Irp) {
     }
 
     mduid = Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(mduid, sizeof(MOUNTDEV_UNIQUE_ID));
     mduid->UniqueIdLength = BTRFS_UUID_SIZE;
 
     if (IrpSp->Parameters.DeviceIoControl.OutputBufferLength < offsetof(MOUNTDEV_UNIQUE_ID, UniqueId[0]) + mduid->UniqueIdLength) {
@@ -477,6 +479,7 @@ static NTSTATUS vol_get_disk_extents(volume_device_extension* vde, PIRP Irp) {
     }
 
     ext = Irp->AssociatedIrp.SystemBuffer;
+    RtlZeroMemory(ext, offsetof(VOLUME_DISK_EXTENTS, Extents[0]));
 
     if (IrpSp->Parameters.DeviceIoControl.OutputBufferLength < offsetof(VOLUME_DISK_EXTENTS, Extents[0]) + (num_extents * sizeof(DISK_EXTENT))) {
         Irp->IoStatus.Information = offsetof(VOLUME_DISK_EXTENTS, Extents[0]);

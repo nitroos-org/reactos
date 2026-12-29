@@ -547,6 +547,7 @@ static NDIS_STATUS NTAPI MiniportQueryInformation(
         GenericULONG = DRIVER_BLOCK_SIZE;
         break;
     case OID_GEN_VENDOR_ID:
+        GenericULONG = 0;
         NdisMoveMemory(&GenericULONG, &Adapter->PermanentAddress, 3);
         GenericULONG &= 0xFFFFFF00;
         GenericULONG |= 0x01;

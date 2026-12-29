@@ -107,6 +107,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/IoCreateFile.c
     ntos_io/IoDeviceInterface.c
     ntos_io/IoDeviceProperty.c
+    ntos_io/IoEnumerateDeviceObjectList.c
     ntos_io/IoErrorLogPort.c
     ntos_io/IoEvent.c
     ntos_io/IoFilesystem.c
