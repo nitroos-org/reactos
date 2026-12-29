@@ -1621,7 +1621,15 @@ static BOOLEAN unmarshal_nfs41_header(
     return TRUE;
 }
 
-/* the functions below give FALSE for a reply that is not as long as it says */
+/* the functions below give FALSE for a reply that is not as long as it says, or
+ * that says something that cannot be true */
+
+/* a link target comes with its terminator */
+static BOOLEAN is_link_length(
+    IN USHORT len)
+{
+    return len >= sizeof(WCHAR) && len % sizeof(WCHAR) == 0;
+}
 
 static BOOLEAN unmarshal_nfs41_mount(
     nfs41_updowncall_entry *cur,
@@ -1656,9 +1664,14 @@ static BOOLEAN unmarshal_nfs41_rw(
     nfs41_updowncall_entry *cur,
     nfs41_reply *reply)
 {
-    if (!reply_read(reply, &cur->buf_len, sizeof(cur->buf_len)) ||
+    ULONG buf_len;
+
+    /* not more than was asked for */
+    if (!reply_read(reply, &buf_len, sizeof(buf_len)) ||
+            buf_len > cur->buf_len ||
             !reply_read(reply, &cur->ChangeTime, sizeof(ULONGLONG)))
         return FALSE;
+    cur->buf_len = buf_len;
 #ifdef DEBUG_MARSHAL_DETAIL
     DbgP("unmarshal_nfs41_rw: returned len %lu ChangeTime %llu\n",
         cur->buf_len, cur->ChangeTime);
@@ -1683,7 +1696,7 @@ static BOOLEAN unmarshal_nfs41_open(
 
         if (!reply_read(reply, &cur->u.Open.symlink_embedded, sizeof(BOOLEAN)) ||
                 !reply_read(reply, &len, sizeof(USHORT)) ||
-                len > reply->len)
+                !is_link_length(len) || len > reply->len)
             return FALSE;
         cur->u.Open.symlink.MaximumLength = len;
         cur->u.Open.symlink.Length = len - sizeof(WCHAR);
@@ -1747,12 +1760,17 @@ static BOOLEAN unmarshal_nfs41_eaget(
     nfs41_updowncall_entry *cur,
     nfs41_reply *reply)
 {
+    ULONG buf_len;
+
     if (!reply_read(reply, &cur->u.QueryEa.Overflow, sizeof(ULONG)) ||
-            !reply_read(reply, &cur->buf_len, sizeof(ULONG)))
+            !reply_read(reply, &buf_len, sizeof(ULONG)))
         return FALSE;
-    if (cur->u.QueryEa.Overflow == ERROR_INSUFFICIENT_BUFFER)
-        return TRUE;
-    return reply_read(reply, cur->buf, cur->buf_len);
+    /* without room for the attributes it is only the length they need */
+    if (cur->u.QueryEa.Overflow != ERROR_INSUFFICIENT_BUFFER &&
+            (buf_len > cur->buf_len || !reply_read(reply, cur->buf, buf_len)))
+        return FALSE;
+    cur->buf_len = buf_len;
+    return TRUE;
 }
 
 static BOOLEAN unmarshal_nfs41_getattr(
@@ -1803,7 +1821,7 @@ static BOOLEAN unmarshal_nfs41_symlink(
     if (cur->u.Symlink.set)
         return TRUE;
 
-    if (!reply_read(reply, &len, sizeof(USHORT)))
+    if (!reply_read(reply, &len, sizeof(USHORT)) || !is_link_length(len))
         return FALSE;
     target->Length = len;
     if (len > target->MaximumLength) {
@@ -3929,15 +3947,22 @@ retry_on_link:
         UNICODE_STRING AbsPath;
         PCHAR buf;
         BOOLEAN ReparseRequired;
+        const ULONG AbsPathLen = DeviceObject->DeviceName.Length +
+            VNetRootPrefix->Length + entry->u.Open.symlink.Length;
 
         /* allocate the string for RxPrepareToReparseSymbolicLink(), and
          * format an absolute path "DeviceName+VNetRootName+symlink" */
-        AbsPath.Length = DeviceObject->DeviceName.Length +
-            VNetRootPrefix->Length + entry->u.Open.symlink.Length;
+        if (AbsPathLen > UNICODE_STRING_MAX_BYTES - sizeof(UNICODE_NULL)) {
+            RxFreePool(entry->u.Open.symlink.Buffer);
+            status = STATUS_NAME_TOO_LONG;
+            goto out_free;
+        }
+        AbsPath.Length = (USHORT)AbsPathLen;
         AbsPath.MaximumLength = AbsPath.Length + sizeof(UNICODE_NULL);
         AbsPath.Buffer = RxAllocatePoolWithTag(NonPagedPool,
             AbsPath.MaximumLength, NFS41_MM_POOLTAG);
         if (AbsPath.Buffer == NULL) {
+            RxFreePool(entry->u.Open.symlink.Buffer);
             status = STATUS_INSUFFICIENT_RESOURCES;
             goto out_free;
         }
