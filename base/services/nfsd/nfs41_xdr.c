@@ -1704,6 +1704,27 @@ static bool_t encode_op_getattr(
     return xdr_bitmap4(xdr, args->attr_request);
 }
 
+/* decode_file_attrs() writes some attributes through pointers that a caller sets
+ * only when it asks for them, so nothing else may be in the reply. attributes
+ * that were asked for and are missing are no error here */
+static bool_t attrs_were_requested(
+    const bitmap4 *attr_request,
+    const bitmap4 *attrmask)
+{
+    uint32_t i, requested;
+
+    for (i = 0; i < attrmask->count; i++) {
+        requested = attr_request && i < attr_request->count ?
+            attr_request->arr[i] : 0;
+        if (attrmask->arr[i] & ~requested) {
+            eprintf("reply with attributes 0x%x in arr[%u] that were not "
+                "requested!\n", attrmask->arr[i] & ~requested, i);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 static bool_t decode_file_attrs(
     XDR *xdr,
     fattr4 *attrs,
@@ -1878,6 +1899,7 @@ static bool_t decode_op_getattr(
     XDR *xdr,
     nfs_resop4 *resop)
 {
+    const nfs41_getattr_args *args = (const nfs41_getattr_args*)resop->arg;
     nfs41_getattr_res *res = (nfs41_getattr_res*)resop->res;
 
     if (unexpected_op(resop->op, OP_GETATTR))
@@ -1891,6 +1913,9 @@ static bool_t decode_op_getattr(
         XDR attr_xdr;
 
         if (!xdr_fattr4(xdr, &res->obj_attributes))
+            return FALSE;
+        if (!attrs_were_requested(args ? args->attr_request : NULL,
+                &res->obj_attributes.attrmask))
             return FALSE;
         xdrmem_create(&attr_xdr, (char *)res->obj_attributes.attr_vals, res->obj_attributes.attr_vals_len, XDR_DECODE);
         return  decode_file_attrs(&attr_xdr, &res->obj_attributes, res->info);
@@ -2276,6 +2301,7 @@ static bool_t encode_op_readdir(
 }
 
 typedef struct __readdir_entry_iterator {
+    const bitmap4   *attr_request;
     unsigned char   *buf_pos;
     uint32_t        remaining_len;
     uint32_t        *last_entry_offset;
@@ -2307,6 +2333,9 @@ static bool_t decode_readdir_entry(
         return FALSE;
 
     if (!xdr_fattr4(xdr, &attrs))
+        return FALSE;
+
+    if (!attrs_were_requested(it->attr_request, &attrs.attrmask))
         return FALSE;
 
     if (!xdr_bool(xdr, &it->has_next_entry))
@@ -2348,9 +2377,11 @@ static bool_t decode_readdir_entry(
 
 static bool_t decode_readdir_list(
     XDR *xdr,
+    const bitmap4 *attr_request,
     nfs41_readdir_list *dirs)
 {
     readdir_entry_iterator iter;
+    iter.attr_request = attr_request;
     iter.buf_pos = dirs->entries;
     iter.remaining_len = dirs->entries_len;
     iter.last_entry_offset = NULL;
@@ -2383,6 +2414,7 @@ static bool_t decode_op_readdir(
     XDR *xdr,
     nfs_resop4 *resop)
 {
+    const nfs41_readdir_args *args = (const nfs41_readdir_args*)resop->arg;
     nfs41_readdir_res *res = (nfs41_readdir_res*)resop->res;
 
     if (unexpected_op(resop->op, OP_READDIR))
@@ -2394,7 +2426,8 @@ static bool_t decode_op_readdir(
     if (res->status == NFS4_OK) {
         if (!xdr_opaque(xdr, (char *)res->cookieverf, NFS4_VERIFIER_SIZE))
             return FALSE;
-        return decode_readdir_list(xdr, &res->reply);
+        return decode_readdir_list(xdr, args ? args->attr_request : NULL,
+            &res->reply);
     }
     return TRUE;
 }
