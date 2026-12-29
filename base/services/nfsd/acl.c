@@ -33,7 +33,7 @@
 //#define DEBUG_ACLS
 #define ACLLVL 2 /* dprintf level for acl logging */
 
-extern char localdomain_name[NFS41_HOSTNAME_LEN];
+extern char localdomain_name[NFS41_DOMAIN_LEN];
 
 static int parse_getacl(unsigned char *buffer, uint32_t length, 
                         nfs41_upcall *upcall)
@@ -535,6 +535,7 @@ static void map_acemask(ACCESS_MASK mask, int file_type, uint32_t *nfs4_mask)
     print_nfs_access_mask(0, *nfs4_mask);
 }
 
+/* who_out has NFS4_OPAQUE_LIMIT bytes */
 static int map_nfs4ace_who(PSID sid, PSID owner_sid, PSID group_sid, char *who_out, char *domain)
 {
     int status = ERROR_INTERNAL_ERROR;
@@ -597,8 +598,14 @@ static int map_nfs4ace_who(PSID sid, PSID owner_sid, PSID group_sid, char *who_o
                 GetLastError());
         goto out_free_who;
     }
-    memcpy(who_out, who, size);
 add_domain:
+    if (size + 1 + strlen(domain) >= NFS4_OPAQUE_LIMIT) {
+        eprintf("map_nfs4ace_who: the name with its domain is too long\n");
+        free(who);
+        status = ERROR_INSUFFICIENT_BUFFER;
+        goto out;
+    }
+    if (who) memcpy(who_out, who, size);
     memcpy(who_out+size, "@", sizeof(char));
     memcpy(who_out+size+1, domain, strlen(domain)+1);
     dprintf(ACLLVL, "map_nfs4ace_who: who=%s\n", who_out);

@@ -46,6 +46,8 @@
 #define NFS41_MAX_PATH_LEN          1280
 
 #define NFS41_HOSTNAME_LEN          64
+/* the longest dns name (255 characters) with its terminator */
+#define NFS41_DOMAIN_LEN            256
 #define NFS41_ADDRS_PER_SERVER      4
 
 /* max length of ipv6 address       48
