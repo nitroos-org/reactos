@@ -1755,11 +1755,12 @@ PATH_AllocPoints(ULONGLONG n)
 /* Fills Rgn like REGION_SetPolyPolygonRgn, from the polygons cut to the rectangle prc (what lies outside the
  * rectangle is not painted: the region would only be cut to the clip box later). The cut edges run outside the box,
  * the rounding of their end points (half a pixel at the rectangle) is far from it. Returns FALSE when it fails,
- * *pbEmpty is set when nothing is left. */
+ * *pbEmpty is set when nothing is left. The region has the scanlines from iTop up to, not including,
+ * iBottom. */
 static
 BOOL
 PATH_PolygonsToRegionClipped(const POINT *pPoints, const ULONG *pcPoints, ULONG cPolygons, INT Mode, PREGION Rgn,
-                             const RECTL *prc, BOOL bFix, PBOOL pbEmpty)
+                             const RECTL *prc, BOOL bFix, INT iTop, INT iBottom, PBOOL pbEmpty)
 {
     POINT *pAll = NULL, *pA = NULL, *pB = NULL, *pTmp;
     PULONG pCounts = NULL;
@@ -1859,7 +1860,7 @@ PATH_PolygonsToRegionClipped(const POINT *pPoints, const ULONG *pcPoints, ULONG 
         ret = TRUE;
         goto Fail;
     }
-    ret = REGION_SetPolyPolygonRgnEx(Rgn, pAll, pCounts, nPoly, Mode, bFix);
+    ret = REGION_SetPolyPolygonRgnEx(Rgn, pAll, pCounts, nPoly, Mode, bFix, iTop, iBottom);
     goto Fail;
 
 NoMem:
@@ -1874,8 +1875,8 @@ Fail:
 }
 
 /* The region of polygons in device coordinates, for painting inside the clip box: polygons that reach far past the box
- * are cut near it. With bFix the points and their bounds are in 1/16 pixel, the clip box is in pixels. *pbEmpty is set when
- * there is nothing to paint. */
+ * are cut near it, and the region has no scanlines outside the box. With bFix the points and their bounds are in 1/16
+ * pixel, the clip box is in pixels. *pbEmpty is set when there is nothing to paint. */
 BOOL
 FASTCALL
 PATH_PolygonsToRegion(
@@ -1909,8 +1910,9 @@ PATH_PolygonsToRegion(
     rc.right = rcClip.right + margin;
     rc.bottom = rcClip.bottom + margin;
     if (prcBounds->left < rc.left || prcBounds->right > rc.right || prcBounds->top < rc.top || prcBounds->bottom > rc.bottom)
-        return PATH_PolygonsToRegionClipped(pPoints, pcPoints, cPolygons, Mode, Rgn, &rc, bFix, pbEmpty);
-    return REGION_SetPolyPolygonRgnEx(Rgn, pPoints, pcPoints, cPolygons, Mode, bFix);
+        return PATH_PolygonsToRegionClipped(pPoints, pcPoints, cPolygons, Mode, Rgn, &rc, bFix, prcClip->top, prcClip->bottom,
+                                            pbEmpty);
+    return REGION_SetPolyPolygonRgnEx(Rgn, pPoints, pcPoints, cPolygons, Mode, bFix, prcClip->top, prcClip->bottom);
 }
 
 /* PATH_PathToRegion
@@ -1959,7 +1961,7 @@ PATH_PathToRegionEx(
     /* Fill the region with the strokes */
     if (prcClip)
     {
-        Ret = PATH_PolygonsToRegionClipped(pPath->pPoints, counts, polygons, Mode, Rgn, prcClip, FALSE, pbEmpty);
+        Ret = PATH_PolygonsToRegionClipped(pPath->pPoints, counts, polygons, Mode, Rgn, prcClip, FALSE, MINLONG, MAXLONG, pbEmpty);
     }
     else
     {
