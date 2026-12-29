@@ -3,8 +3,8 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     netsh interface ip refuses an address or a gateway metric with other text after it, and the
  *              interface stays as it was. A list of DNS servers in one argument is still taken. Only exit codes,
- *              the address and route tables and the registry are looked at. The interface is given back to DHCP
- *              at the end.
+ *              the address and route tables and the registry are looked at. At the end the interface is given back
+ *              to DHCP and has the name servers it had before.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -75,7 +75,9 @@ static void GetState(STATE *State)
     {
         GetValue(Key, L"EnableDHCP", (PBYTE)&State->Dhcp, sizeof(State->Dhcp), &ValueSize);
         GetValue(Key, L"DefaultGateway", State->Gateways, sizeof(State->Gateways), &State->GatewaysSize);
-        GetValue(Key, L"NameServer", State->NameServers, sizeof(State->NameServers), &State->NameServersSize);
+        /* read as a string as well: the last character stays zero */
+        GetValue(Key, L"NameServer", State->NameServers, sizeof(State->NameServers) - sizeof(WCHAR),
+                 &State->NameServersSize);
         RegCloseKey(Key);
     }
 }
@@ -221,6 +223,22 @@ static BOOL FindAdapter(void)
     return Name[0] != 0;
 }
 
+/* The NameServer value of the interface as it was at the start (an empty Value: there was none). Written to the
+   registry directly, which needs no netsh and no time */
+static void PutNameServers(const BYTE *Value)
+{
+    PCWSTR Servers = (PCWSTR)Value;
+    HKEY Key;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, KeyName, 0, KEY_SET_VALUE, &Key) != ERROR_SUCCESS)
+        return;
+    if (Servers[0])
+        RegSetValueExW(Key, L"NameServer", 0, REG_SZ, Value, (wcslen(Servers) + 1) * sizeof(WCHAR));
+    else
+        RegDeleteValueW(Key, L"NameServer");
+    RegCloseKey(Key);
+}
+
 typedef struct _CASE
 {
     PCWSTR Command;
@@ -252,7 +270,7 @@ START_TEST(NetshAddressText)
     WCHAR Temp[MAX_PATH], Arguments[256];
     char Other[16], MaskText[16], GatewayText[16];
     DWORD_PTR Values[3];
-    STATE Before, After;
+    STATE Initial, Before, After;
     struct in_addr In;
     BOOL Ended;
     ULONG i;
@@ -274,7 +292,8 @@ START_TEST(NetshAddressText)
     Values[0] = (DWORD_PTR)Other;
     Values[1] = (DWORD_PTR)MaskText;
     Values[2] = (DWORD_PTR)GatewayText;
-    GetState(&Before);
+    GetState(&Initial);
+    Before = Initial;
 
     for (i = 0; i < ARRAYSIZE(Cases); i++)
     {
@@ -332,6 +351,17 @@ START_TEST(NetshAddressText)
     ok(After.HasAddress && After.Dhcp && After.DefaultRoutes,
        "the adapter is not back: address %d, EnableDHCP %lu, default routes %lu\n",
        After.HasAddress, After.Dhcp, After.DefaultRoutes);
+
+    /* the test name servers must not stay: where netsh did not take them away it is a failure, and they are removed */
+    ok(!wcsstr((PCWSTR)After.NameServers, L"192.0.2."), "the test name servers are still set: %S\n",
+       (PCWSTR)After.NameServers);
+    if (wcscmp((PCWSTR)After.NameServers, (PCWSTR)Initial.NameServers))
+    {
+        PutNameServers(Initial.NameServers);
+        GetState(&After);
+    }
+    ok(!wcscmp((PCWSTR)After.NameServers, (PCWSTR)Initial.NameServers), "the name servers are not as they were: %S\n",
+       (PCWSTR)After.NameServers);
 
     DeleteFileW(Output);
 }
