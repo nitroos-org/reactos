@@ -1249,8 +1249,14 @@ send_discover(void *ipp)
 		if (!ip->client->interval)
 			ip->client->interval =
 			    ip->client->config->initial_interval;
-		else {
-			ip->client->interval += (rand() >> 2) %
+		else if (ip->client->interval == ip->client->config->initial_interval &&
+		    interval <= ip->client->config->timeout) {
+			/* The first round, until the panic timeout: after 0, 5 and 10 seconds, and the
+			   next look when the time is over */
+			if (interval >= 2 * ip->client->config->initial_interval)
+				ip->client->interval = ip->client->config->timeout - interval + 1;
+		} else {
+			ip->client->interval += (DhcpRandomXid() >> 2) %
 			    (2 * ip->client->interval);
 		}
 
@@ -1259,7 +1265,7 @@ send_discover(void *ipp)
 		    ip->client->config->backoff_cutoff)
 			ip->client->interval =
 				((ip->client->config->backoff_cutoff / 2)
-				 + ((rand() >> 2) %
+				 + ((DhcpRandomXid() >> 2) %
 				    ip->client->config->backoff_cutoff));
 	} else if (!ip->client->interval)
 		ip->client->interval =
@@ -1869,11 +1875,15 @@ send_request(void *ipp)
             return;
 	}
 
-	/* Do the exponential backoff... */
+	/* Do the exponential backoff... A request in INIT-REBOOT or for an offer has reboot_timeout seconds: it is
+	   sent after 0, 5 and 10 of them, and given up after as many again */
 	if (!ip->client->interval)
 		ip->client->interval = ip->client->config->initial_interval;
-	else
-		ip->client->interval += ((rand() >> 2) %
+	else if (ip->client->state == S_REBOOTING || ip->client->state == S_REQUESTING) {
+		if (interval >= 2 * ip->client->config->initial_interval)
+			ip->client->interval = 2 * ip->client->config->reboot_timeout + 1 - interval;
+	} else
+		ip->client->interval += ((DhcpRandomXid() >> 2) %
 		    (2 * ip->client->interval));
 
 	/* Don't backoff past cutoff. */
@@ -1881,7 +1891,7 @@ send_request(void *ipp)
 	    ip->client->config->backoff_cutoff)
 		ip->client->interval =
 		    ((ip->client->config->backoff_cutoff / 2) +
-		    ((rand() >> 2) % ip->client->interval));
+		    ((DhcpRandomXid() >> 2) % ip->client->interval));
 
 	/* If the backoff would take us to the expiry time, just set the
 	   timeout to the expiry time. */
