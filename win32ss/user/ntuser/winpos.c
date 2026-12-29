@@ -1671,7 +1671,7 @@ co_WinPosDoNCCALCSize(PWND Window, PWINDOWPOS WinPos, RECTL* WindowRect, RECTL* 
       }
 
       params.lppos = &winposCopy;
-      winposCopy = *WinPos;
+      RtlCopyMemory(&winposCopy, WinPos, sizeof(winposCopy));
 
       /* The parent is read after the message (its client origin turns the answer into screen coordinates): the
          window's procedure can reparent the window and destroy the parent, so the reference is held until the
