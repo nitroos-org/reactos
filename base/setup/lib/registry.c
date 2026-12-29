@@ -862,6 +862,16 @@ C_ASSERT(_countof(SecurityRegistryHives) == NUMBER_OF_SECURITY_REGISTRY_HIVES);
 
 static const PCWSTR HiveExtensions[] = { L"", L".LOG", L".ALT" };
 
+/* The end of the first block of a hive file (HBASE_BLOCK in cmlib/hivedata.h), and its flag of a repair */
+typedef struct _HBASE_BLOCK_TAIL
+{
+    UCHAR Start[4088];
+    ULONG BootType;
+    ULONG BootRecover;
+} HBASE_BLOCK_TAIL;
+C_ASSERT(sizeof(HBASE_BLOCK_TAIL) == 4096);
+#define HIVE_BOOT_TYPE_SELF_HEAL 4
+
 /* <system root>\System32\config\<Directory>\<Name><Suffix><Extension>; a path that does not fit is an error */
 static NTSTATUS
 BuildConfigPath(
@@ -1622,6 +1632,53 @@ IsHiveDamage(
  * the hive itself failed with and is returned if there is no alternate copy.
  */
 static NTSTATUS
+VerifyTrialHive(
+    _In_ PUNICODE_STRING NtSystemRoot,
+    _In_ PCWSTR TrialName)
+{
+    LARGE_INTEGER Offset;
+    IO_STATUS_BLOCK IoStatusBlock;
+    WCHAR Path[MAX_PATH];
+    ULONG BootType = 0;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    /* A hive the system healed once keeps the mark of it: only one set by this load counts */
+    Status = BuildConfigPath(Path, NtSystemRoot, L"", TrialName, L"", L"");
+    if (NT_SUCCESS(Status))
+        Status = OpenPath(&Handle, Path, FILE_READ_DATA | FILE_WRITE_DATA, FILE_NON_DIRECTORY_FILE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Offset.QuadPart = FIELD_OFFSET(HBASE_BLOCK_TAIL, BootType);
+    if (GetPathSize(Path) >= sizeof(HBASE_BLOCK_TAIL))
+        Status = NtWriteFile(Handle, NULL, NULL, NULL, &IoStatusBlock, &BootType, sizeof(BootType), &Offset, NULL);
+    NtClose(Handle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = VerifyRegistryHive(NtSystemRoot, TrialName);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* The kernel can repair what it loads, by dropping keys or values: that hive is damaged as well */
+    Status = OpenPath(&Handle, Path, FILE_READ_DATA, FILE_NON_DIRECTORY_FILE);
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtReadFile(Handle, NULL, NULL, NULL, &IoStatusBlock, &BootType, sizeof(BootType), &Offset, NULL);
+        NtClose(Handle);
+    }
+    /* No answer is not a damaged hive, and not a sound one */
+    if (!NT_SUCCESS(Status) || IoStatusBlock.Information != sizeof(BootType))
+        return STATUS_FILES_OPEN;
+    if (BootType & HIVE_BOOT_TYPE_SELF_HEAL)
+    {
+        DPRINT1("The hive '%S' was repaired while it was loaded\n", TrialName);
+        return STATUS_REGISTRY_CORRUPT;
+    }
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
 VerifyAlternateHive(
     _In_ PUNICODE_STRING NtSystemRoot,
     _In_ PCWSTR HiveName,
@@ -1642,7 +1699,7 @@ VerifyAlternateHive(
     if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_MAPPED_FILE_SIZE_ZERO)
         return FailedStatus;
     if (NT_SUCCESS(Status))
-        Status = VerifyRegistryHive(NtSystemRoot, TrialName);
+        Status = VerifyTrialHive(NtSystemRoot, TrialName);
     return Status;
 }
 
@@ -1804,7 +1861,7 @@ VerifyRegistryHives(
         Status = CopyRegistryHive(NtSystemRoot, HIVE_BACKUP_NEW, L"", Hive->HiveName, L".chk");
         if (NT_SUCCESS(Status))
         {
-            Status = VerifyRegistryHive(NtSystemRoot, TrialName);
+            Status = VerifyTrialHive(NtSystemRoot, TrialName);
             /*
              * An update writes into the installed hive. A log brings the other
              * hives up to date as at boot; SYSTEM has none that the amd64 loader
