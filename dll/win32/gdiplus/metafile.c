@@ -488,6 +488,9 @@ typedef struct EmfPlusPoint
     short Y;
 } EmfPlusPoint;
 
+/* ImageAttributesID of a record that draws an image without image attributes */
+#define NO_IMAGE_ATTRIBUTES 0xffffffff
+
 typedef struct EmfPlusDrawImage
 {
     EmfPlusRecordHeader Header;
@@ -3370,6 +3373,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
         case EmfPlusRecordTypeDrawImagePoints:
         {
             EmfPlusDrawImagePoints *draw = (EmfPlusDrawImagePoints *)header;
+            const GpImageAttributes *attributes = NULL;
             static const UINT fixed_part_size = FIELD_OFFSET(EmfPlusDrawImagePoints, PointData) -
                 FIELD_OFFSET(EmfPlusDrawImagePoints, ImageAttributesID);
             BYTE image = flags & 0xff;
@@ -3384,9 +3388,13 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                 return InvalidParameter;
             dataSize -= fixed_part_size;
 
-            if (draw->ImageAttributesID >= EmfPlusObjectTableSize ||
-                    real_metafile->objtable[draw->ImageAttributesID].type != ObjectTypeImageAttributes)
-                return InvalidParameter;
+            if (draw->ImageAttributesID != NO_IMAGE_ATTRIBUTES)
+            {
+                if (draw->ImageAttributesID >= EmfPlusObjectTableSize ||
+                        real_metafile->objtable[draw->ImageAttributesID].type != ObjectTypeImageAttributes)
+                    return InvalidParameter;
+                attributes = real_metafile->objtable[draw->ImageAttributesID].u.image_attributes;
+            }
 
             if (draw->count != 3)
                 return InvalidParameter;
@@ -3427,7 +3435,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
 
             return GdipDrawImagePointsRect(real_metafile->playback_graphics, real_metafile->objtable[image].u.image,
                 points, 3, draw->SrcRect.X, draw->SrcRect.Y, draw->SrcRect.Width, draw->SrcRect.Height, draw->SrcUnit,
-                real_metafile->objtable[draw->ImageAttributesID].u.image_attributes, NULL, NULL);
+                attributes, NULL, NULL);
         }
         case EmfPlusRecordTypeFillPath:
         {
