@@ -481,9 +481,12 @@ AppendMultiSz(
     if (!NT_SUCCESS(Status) || Info->Type != REG_MULTI_SZ)
     {
         Success = TRUE; /* not a list: left alone */
+        if (NT_SUCCESS(Status))
+            DPRINT1("'%wZ' is not a list (type %lu): nothing is added to it\n", ValueName, Info->Type);
         goto Quit;
     }
-    SpInfGetMultiSzField(Context, 5, Add, AddSize, NULL);
+    if (!SpInfGetMultiSzField(Context, 5, Add, AddSize, NULL))
+        goto Quit;
 
     List = RtlAllocateHeap(ProcessHeap, HEAP_ZERO_MEMORY, Info->DataLength + (AddSize + 2) * sizeof(WCHAR));
     if (!List)

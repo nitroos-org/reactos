@@ -4194,7 +4194,8 @@ PrepareCopyPage(PINPUT_RECORD Ir)
             CHAR Text[200];
 
             sprintf(Text, "The registry hive %s is missing or damaged.\n"
-                          "No system file and nothing in the registry was changed.",
+                          "No system file and nothing in the registry was changed.\n"
+                          "If the system starts: start it, shut it down and try again.",
                     HiveNames[Error - ERROR_UPDATE_HIVE_DAMAGED]);
             PopupError(Text, "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
         }
