@@ -3,6 +3,7 @@
 
 extern void func_ConvertToEmfPlus(void);
 extern void func_EmfPlusPens(void);
+extern void func_EmfPlusPlayback(void);
 extern void func_EmfPlusRecords(void);
 extern void func_FillSmoothing(void);
 extern void func_PixelOffset(void);
@@ -11,6 +12,7 @@ const struct test winetest_testlist[] =
 {
     { "ConvertToEmfPlus", func_ConvertToEmfPlus },
     { "EmfPlusPens", func_EmfPlusPens },
+    { "EmfPlusPlayback", func_EmfPlusPlayback },
     { "EmfPlusRecords", func_EmfPlusRecords },
     { "FillSmoothing", func_FillSmoothing },
     { "PixelOffset", func_PixelOffset },

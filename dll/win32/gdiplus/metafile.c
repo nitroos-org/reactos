@@ -4441,9 +4441,9 @@ GpStatus WINGDIPAPI GdipCreateMetafileFromEmf(HENHMETAFILE hemf, BOOL delete,
     (*metafile)->metafile_type = header.Type;
     (*metafile)->hemf = hemf;
     (*metafile)->preserve_hemf = !delete;
-    /* If the 31th bit of EmfPlusFlags was set, metafile was recorded with a DC for a video display.
-     * If clear, metafile was recorded with a DC for a printer */
-    (*metafile)->printer_display = !(header.EmfPlusFlags & (1u << 31));
+    /* If the lowest bit of EmfPlusFlags is set, the metafile was recorded with a DC for a video
+     * display. If it is clear, it was recorded with a DC for a printer. */
+    (*metafile)->printer_display = !(header.EmfPlusFlags & 1);
     (*metafile)->logical_dpix = header.LogicalDpiX;
     (*metafile)->logical_dpiy = header.LogicalDpiY;
     list_init(&(*metafile)->containers);

@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     ConvertToEmfPlus.c
     EmfPlusPens.c
+    EmfPlusPlayback.c
     EmfPlusRecords.c
     FillSmoothing.c
     PixelOffset.c
