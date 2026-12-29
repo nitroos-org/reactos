@@ -155,6 +155,9 @@ GetInterfaceProperties(
     if (hr != S_OK)
     {
         DPRINT1("AcquireWriteLock failed\n");
+        /* S_FALSE: another process holds the lock. There are no properties then, which is a failure here */
+        if (hr == S_FALSE)
+            hr = NETCFG_E_NO_WRITE_LOCK;
         goto exit;
     }
 
@@ -520,6 +523,16 @@ DeleteParameterValue(
     return TRUE;
 }
 
+/* netcfgx gets an argument as it was typed, inside a string of "Key=value;" entries. After the address or the
+   number at its start only what a list of addresses or a prefix length is written with may follow */
+static
+BOOL
+HasOtherText(
+    PCWSTR pszRest)
+{
+    return pszRest[wcsspn(pszRest, L"0123456789.,/ ")] != UNICODE_NULL;
+}
+
 /* The address is one of the comma separated addresses of the list */
 static
 BOOL
@@ -644,7 +657,7 @@ IpAddAddress(
                                                  TRUE,
                                                  &Term,
                                                  &Address);
-                if (Status != 0 /*STATUS_SUCCESS*/)
+                if (Status != 0 /*STATUS_SUCCESS*/ || HasOtherText(Term))
                 {
                     DPRINT("RtlIpv4StringToAddressW() failed (Status 0x%08lx)\n", Status);
                     PrintMessageFromModule(hDllInstance,
@@ -667,7 +680,7 @@ IpAddAddress(
                                                  TRUE,
                                                  &Term,
                                                  &Mask);
-                if (Status != 0 /*STATUS_SUCCESS*/)
+                if (Status != 0 /*STATUS_SUCCESS*/ || HasOtherText(Term))
                 {
                     DPRINT("RtlIpv4StringToAddressW() failed (Status 0x%08lx)\n", Status);
                     PrintMessageFromModule(hDllInstance,
@@ -690,7 +703,7 @@ IpAddAddress(
                                                  TRUE,
                                                  &Term,
                                                  &Gateway);
-                if (Status != 0 /*STATUS_SUCCESS*/)
+                if (Status != 0 /*STATUS_SUCCESS*/ || HasOtherText(Term))
                 {
                     DPRINT("RtlIpv4StringToAddressW() failed (Status 0x%08lx)\n", Status);
                     PrintMessageFromModule(hDllInstance,
@@ -711,7 +724,7 @@ IpAddAddress(
                 dwMetric = wcstoul(argv[i + dwCurrentIndex],
                                    (wchar_t**)&Term,
                                    10);
-                if (dwMetric > 9999)
+                if (dwMetric > 9999 || HasOtherText(Term))
                 {
                     dwError = ERROR_INVALID_PARAMETER;
                     break;
@@ -940,7 +953,7 @@ IpAddDns(
                                                  TRUE,
                                                  &Term,
                                                  &Address);
-                if (Status != 0 /*STATUS_SUCCESS*/)
+                if (Status != 0 /*STATUS_SUCCESS*/ || HasOtherText(Term))
                 {
                     DPRINT1("RtlIpv4StringToAddressW() failed (Status 0x%08lx)\n", Status);
                     PrintMessageFromModule(hDllInstance,
@@ -1121,7 +1134,7 @@ IpDeleteAddress(
                                                  TRUE,
                                                  &Term,
                                                  &Address);
-                if (Status != 0 /*STATUS_SUCCESS*/)
+                if (Status != 0 /*STATUS_SUCCESS*/ || HasOtherText(Term))
                 {
                     DPRINT("RtlIpv4StringToAddressW() failed (Status 0x%08lx)\n", Status);
                     PrintMessageFromModule(hDllInstance,
@@ -1144,7 +1157,7 @@ IpDeleteAddress(
                                                  TRUE,
                                                  &Term,
                                                  &Gateway);
-                if (Status != 0 /*STATUS_SUCCESS*/)
+                if (Status != 0 /*STATUS_SUCCESS*/ || HasOtherText(Term))
                 {
                     DPRINT("RtlIpv4StringToAddressW() failed (Status 0x%08lx)\n", Status);
                     PrintMessageFromModule(hDllInstance,
@@ -1481,7 +1494,7 @@ IpDeleteDns(
                                                      TRUE,
                                                      &Term,
                                                      &Address);
-                    if (Status != 0 /*STATUS_SUCCESS*/)
+                    if (Status != 0 /*STATUS_SUCCESS*/ || HasOtherText(Term))
                     {
                         DPRINT1("RtlIpv4StringToAddressW() failed (Status 0x%08lx)\n", Status);
                         PrintMessageFromModule(hDllInstance,
@@ -1684,7 +1697,7 @@ IpSetAddress(
                                                  TRUE,
                                                  &Term,
                                                  &Address);
-                if (Status != 0 /*STATUS_SUCCESS*/)
+                if (Status != 0 /*STATUS_SUCCESS*/ || HasOtherText(Term))
                 {
                     DPRINT("RtlIpv4StringToAddressW() failed (Status 0x%08lx)\n", Status);
                     PrintMessageFromModule(hDllInstance,
@@ -1707,7 +1720,7 @@ IpSetAddress(
                                                  TRUE,
                                                  &Term,
                                                  &Mask);
-                if (Status != 0 /*STATUS_SUCCESS*/)
+                if (Status != 0 /*STATUS_SUCCESS*/ || HasOtherText(Term))
                 {
                     DPRINT("RtlIpv4StringToAddressW() failed (Status 0x%08lx)\n", Status);
                     PrintMessageFromModule(hDllInstance,
@@ -1743,7 +1756,7 @@ IpSetAddress(
                                                     TRUE,
                                                     &Term,
                                                     &Gateway);
-                    if (Status != 0 /*STATUS_SUCCESS*/)
+                    if (Status != 0 /*STATUS_SUCCESS*/ || HasOtherText(Term))
                     {
                         DPRINT("RtlIpv4StringToAddressW() failed (Status 0x%08lx)\n", Status);
                         PrintMessageFromModule(hDllInstance,
@@ -1765,7 +1778,7 @@ IpSetAddress(
                 dwMetric = wcstoul(argv[i + dwCurrentIndex],
                                    (wchar_t**)&Term,
                                    10);
-                if (dwMetric > 9999)
+                if (dwMetric > 9999 || HasOtherText(Term))
                 {
                     dwError = ERROR_INVALID_PARAMETER;
                     break;
@@ -1813,8 +1826,9 @@ IpSetAddress(
     if ((dwSource == SOURCE_STATIC) && !bHaveAddress && !bHaveGateway)
         return ERROR_INVALID_SYNTAX;
 
+    /* A fixed configuration does not read the properties: with the lock held it goes on, to a set that fails */
     hr = GetInterfaceProperties(&InterfaceGUID, &pProperties);
-    if (FAILED(hr))
+    if (FAILED(hr) && !(hr == NETCFG_E_NO_WRITE_LOCK && dwSource == SOURCE_STATIC))
     {
         PrintMessageFromModule(hDllInstance,
                                IDS_ERROR_GET_PROPERTIES,
@@ -2024,7 +2038,7 @@ IpSetDns(
                                                  TRUE,
                                                  &Term,
                                                  &Address);
-                if (Status != 0 /*STATUS_SUCCESS*/)
+                if (Status != 0 /*STATUS_SUCCESS*/ || HasOtherText(Term))
                 {
                     DPRINT("RtlIpv4StringToAddressW() failed (Status 0x%08lx)\n", Status);
                     PrintMessageFromModule(hDllInstance,

@@ -11,8 +11,9 @@
 #include <iphlpapi.h>
 #include <stdio.h>
 
-#define RUN_MAX     6000    /* ms one netsh may take */
-#define STEPS_LIMIT 40000   /* ms after the start: no further netsh of the cases begins */
+#define RUN_MAX     6000    /* ms one netsh of a case may take, then it is stopped */
+#define STEPS_LIMIT 35000   /* ms after the start: no further netsh of the cases begins */
+#define BACK_MAX    10000   /* ms the netsh of the way back is waited for; it is not stopped */
 
 static WCHAR Name[256];
 static WCHAR KeyName[200];
@@ -62,8 +63,9 @@ static void GetState(STATE *State)
     }
 }
 
-/* Runs netsh with its output in a file. FALSE when it did not start or did not end in Wait ms; it is stopped then */
-static BOOL Netsh(PCWSTR Arguments, ULONG Wait, DWORD *Code, DWORD *Printed)
+/* Runs netsh with its output in a file. FALSE when it did not start or did not end in Wait ms; it is stopped then,
+   unless Stop is FALSE: a netsh that configures the interface, stopped half way, would leave it half configured */
+static BOOL Netsh(PCWSTR Arguments, ULONG Wait, BOOL Stop, DWORD *Code, DWORD *Printed)
 {
     SECURITY_ATTRIBUTES Inherit = { sizeof(Inherit), NULL, TRUE };
     WCHAR Line[768];
@@ -88,10 +90,14 @@ static BOOL Netsh(PCWSTR Arguments, ULONG Wait, DWORD *Code, DWORD *Printed)
     {
         Ended = WaitForSingleObject(pi.hProcess, Wait) == WAIT_OBJECT_0;
         if (Ended)
+        {
             GetExitCodeProcess(pi.hProcess, Code);
-        else
+        }
+        else if (Stop)
+        {
             TerminateProcess(pi.hProcess, 99);
-        WaitForSingleObject(pi.hProcess, 2000);
+            WaitForSingleObject(pi.hProcess, 2000);
+        }
         CloseHandle(pi.hProcess);
         CloseHandle(pi.hThread);
     }
@@ -176,7 +182,7 @@ START_TEST(NetshSetNoSource)
         _snwprintf(Arguments, ARRAYSIZE(Arguments), Cases[i], inet_ntoa(In));
         Arguments[ARRAYSIZE(Arguments) - 1] = 0;
 
-        Ended = Netsh(Arguments, RUN_MAX, &Code, &Printed);
+        Ended = Netsh(Arguments, RUN_MAX, TRUE, &Code, &Printed);
         ok(Ended, "'%S': netsh did not end\n", Arguments);
         ok(Code == 0, "'%S': exit code %lx\n", Arguments, Code);
         ok(Printed != 0, "'%S': netsh said nothing\n", Arguments);
@@ -190,7 +196,12 @@ START_TEST(NetshSetNoSource)
     /* none of the commands should have changed anything; give the interface back to DHCP if one did */
     GetState(&After);
     if (memcmp(&Before, &After, sizeof(Before)) != 0)
-        Netsh(L"source=dhcp", 10000, &Code, &Printed);
+    {
+        BOOL Ended = Netsh(L"source=dhcp", BACK_MAX, FALSE, &Code, &Printed);
+
+        GetState(&After);
+        ok(Ended && memcmp(&Before, &After, sizeof(Before)) == 0, "the interface is not as it was\n");
+    }
 
     DeleteFileW(Output);
 }
