@@ -1924,8 +1924,8 @@ FinishSetup(
     SpInfCloseInfFile(pSetupData->SetupInf);
 }
 
-/* Set between the check of an installed registry and the update that relies on it */
-static BOOLEAN RegistryUpdatePrepared = FALSE;
+/* The installation whose registry was checked, for the update that relies on it; empty if none */
+static WCHAR PreparedPath[MAX_PATH];
 
 /*
  * An update keeps the installed hives. This checks that it can: a copy of each
@@ -1940,26 +1940,31 @@ PrepareRegistryUpdate(
     IN OUT PUSETUP_DATA pSetupData)
 {
     NTSTATUS Status;
-    LONG DamagedHive;
+    LONG DamagedHive, ForeignName;
 
-    RegistryUpdatePrepared = FALSE;
+    PreparedPath[0] = UNICODE_NULL;
 
-    Status = VerifyRegistryHives(&pSetupData->DestinationPath, &DamagedHive);
+    Status = VerifyRegistryHives(&pSetupData->DestinationPath, &DamagedHive, &ForeignName);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("The installed registry cannot be updated (Status 0x%08lx)\n", Status);
         if (DamagedHive >= 0)
             return ERROR_UPDATE_HIVE_DAMAGED + DamagedHive;
+        if (ForeignName >= 0)
+            return ERROR_UPDATE_HIVE_FOREIGN + ForeignName;
         if (Status == STATUS_DISK_FULL)
             return ERROR_UPDATE_HIVE_ROOM;
         if (Status == STATUS_NAME_TOO_LONG)
             return ERROR_UPDATE_HIVE_PATH;
-        if (Status == STATUS_NOT_FOUND)
+        if (Status == STATUS_HIVES_NO_SECURITY)
             return ERROR_UPDATE_HIVE_UNFINISHED;
+        if (Status == STATUS_VOLUME_DIRTY)
+            return ERROR_UPDATE_HIVE_UNCLEAN;
         return ERROR_INITIALIZE_REGISTRY;
     }
 
-    RegistryUpdatePrepared = TRUE;
+    /* A path too long to be remembered has not passed the check above */
+    RtlStringCchCopyW(PreparedPath, ARRAYSIZE(PreparedPath), pSetupData->DestinationPath.Buffer);
     return ERROR_SUCCESS;
 }
 
@@ -1992,14 +1997,19 @@ UpdateRegistry(
 
     if (RepairUpdateFlag)
     {
-        /* Not done yet if the caller has not asked for it before it copied the files */
-        if (!RegistryUpdatePrepared)
+        /* Not done yet if the caller has not asked for it, for this installation, before it copied the files */
+        if (!PreparedPath[0] || _wcsicmp(PreparedPath, pSetupData->DestinationPath.Buffer))
         {
             ErrorNumber = PrepareRegistryUpdate(pSetupData);
             if (ErrorNumber != ERROR_SUCCESS)
                 return ErrorNumber;
         }
-        RegistryUpdatePrepared = FALSE;
+        PreparedPath[0] = UNICODE_NULL;
+    }
+    else
+    {
+        PreparedPath[0] = UNICODE_NULL;
+        RegResetHiveStates();
     }
 
     ErrorNumber = ERROR_SUCCESS;

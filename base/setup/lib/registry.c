@@ -806,9 +806,15 @@ DeleteCopyFile(
         return STATUS_SUCCESS;
     if (NT_SUCCESS(Status))
     {
-        SetNormalAttributes(Handle);
         Status = NtSetInformationFile(Handle, &IoStatusBlock, &Disposition, sizeof(Disposition),
                                       FileDispositionInformation);
+        /* Only then: through a second name the attributes would be those of another file */
+        if (Status == STATUS_CANNOT_DELETE)
+        {
+            SetNormalAttributes(Handle);
+            Status = NtSetInformationFile(Handle, &IoStatusBlock, &Disposition, sizeof(Disposition),
+                                          FileDispositionInformation);
+        }
         NtClose(Handle);
     }
     if (!NT_SUCCESS(Status))
@@ -1201,10 +1207,20 @@ CheckHivePaths(
     return STATUS_SUCCESS;
 }
 
+/* Something that Setup did not put there is in the way */
+static BOOLEAN
+IsForeignEntry(
+    _In_ NTSTATUS Status)
+{
+    return Status == STATUS_REPARSE_POINT_ENCOUNTERED || Status == STATUS_NOT_A_DIRECTORY ||
+           Status == STATUS_DIRECTORY_NOT_EMPTY || Status == STATUS_FILE_IS_A_DIRECTORY;
+}
+
 /* Every name a set can have is free or an ordinary directory */
 static NTSTATUS
 CheckHiveCopyDirectories(
-    _In_ PUNICODE_STRING NtSystemRoot)
+    _In_ PUNICODE_STRING NtSystemRoot,
+    _Inout_ PLONG ForeignName)
 {
     static const PCWSTR Directories[] =
     {
@@ -1222,6 +1238,8 @@ CheckHiveCopyDirectories(
         if (!NT_SUCCESS(Status) && Status != STATUS_OBJECT_NAME_NOT_FOUND)
         {
             DPRINT1("'%S' is not an ordinary directory (Status 0x%08lx)\n", Path, Status);
+            if (IsForeignEntry(Status))
+                *ForeignName = i;
             return Status;
         }
     }
@@ -1233,7 +1251,9 @@ CheckHiveCopyDirectories(
  * one becomes the previous set, and the previous set goes only after that. The
  * renames are on the disk when this returns success. Whatever step it stops
  * at, the sets it did not remove are whole, and calling it again while
- * upg.ready is there finishes the work.
+ * upg.ready is there finishes the work. A flush that fails after a rename that
+ * worked takes the way back too; the renames back then meet names that are
+ * taken and fail, which loses nothing.
  */
 static NTSTATUS
 PutHiveCopiesInPlace(
@@ -1288,19 +1308,64 @@ Undo:
     return Status;
 }
 
+VOID
+RegResetHiveStates(VOID)
+{
+    UINT i;
+
+    for (i = 0; i < ARRAYSIZE(RegistryHives) + ARRAYSIZE(SecurityRegistryHives); ++i)
+        GetInstalledHive(i)->State = Create;
+}
+
+/*
+ * Whether the base block of a hive says that its last write was completed: the
+ * two sequence numbers are equal and the checksum holds.
+ */
+static BOOLEAN
+IsHiveClean(
+    _In_ PCWSTR Path)
+{
+    DECLSPEC_ALIGN(4) UCHAR Block[512];
+    PULONG Value = (PULONG)Block;
+    IO_STATUS_BLOCK IoStatusBlock;
+    LARGE_INTEGER Offset = {{0}};
+    HANDLE Handle;
+    NTSTATUS Status;
+    ULONG Sum = 0;
+    UINT i;
+
+    if (!NT_SUCCESS(OpenPath(&Handle, Path, FILE_READ_DATA, FILE_NON_DIRECTORY_FILE)))
+        return FALSE;
+    Status = NtReadFile(Handle, NULL, NULL, NULL, &IoStatusBlock, Block, sizeof(Block), &Offset, NULL);
+    NtClose(Handle);
+    if (!NT_SUCCESS(Status) || IoStatusBlock.Information != sizeof(Block))
+        return FALSE;
+
+    for (i = 0; i < 127; ++i)
+        Sum ^= Value[i];
+    if (Sum == MAXULONG)
+        --Sum;
+    else if (Sum == 0)
+        ++Sum;
+
+    /* "regf", Sequence1, Sequence2 ... CheckSum */
+    return Value[0] == 0x66676572 && Value[1] == Value[2] && Value[127] == Sum;
+}
+
 /* A hive the check could not load, as opposed to a check that could not be made */
 static BOOLEAN
 IsHiveDamage(
     _In_ NTSTATUS Status)
 {
     return !NT_SUCCESS(Status) && Status != STATUS_FILES_OPEN && Status != STATUS_DISK_FULL &&
+           Status != STATUS_VOLUME_DIRTY &&
            Status != STATUS_INSUFFICIENT_RESOURCES && Status != STATUS_NO_MEMORY;
 }
 
 /*
  * The loader starts a system whose SYSTEM hive it cannot use, after a stop in
- * the middle of a write, from the alternate copy: it does not recover that hive
- * from a log. This tries that copy, as config\SYSTEM.chk. FailedStatus is what
+ * the middle of a write, from the alternate copy: the amd64 loader does not
+ * recover that hive from a log. This tries that copy, as config\SYSTEM.chk. FailedStatus is what
  * the hive itself failed with and is returned if there is no alternate copy.
  */
 static NTSTATUS
@@ -1358,17 +1423,22 @@ IsHiveAbsent(
  * written into the hives it was copied from.
  *
  * Fails when there is no room for the copies (STATUS_DISK_FULL), when the
- * installation path is too long (STATUS_NAME_TOO_LONG), when the installation
- * was never finished (STATUS_NOT_FOUND: no SAM and no SECURITY), or when a hive
- * cannot be copied or does not load. SYSTEM passes if its alternate copy loads. DamagedHive is then the index (SYSTEM, SOFTWARE,
- * DEFAULT, SAM, SECURITY) of a hive that is missing, empty or does not load,
- * and -1 for any other failure. The hive states change only when all five
- * passed. Nothing stays loaded, unless unloading a further copy failed.
+ * installation path is too long (STATUS_NAME_TOO_LONG), when SAM and SECURITY
+ * are both absent (STATUS_HIVES_NO_SECURITY), when a hive cannot be copied or
+ * does not load, or when SYSTEM is not to be written before the installed
+ * system was started and shut down (STATUS_VOLUME_DIRTY). DamagedHive is the
+ * index (SYSTEM, SOFTWARE, DEFAULT, SAM, SECURITY) of a hive that is missing,
+ * empty or does not load, and -1 for any other failure. ForeignName is the index
+ * (upg, upg.new, upg.ready, upg.old, upg.del) of a name that holds something
+ * Setup did not put there, and -1 for any other failure. The hive states change
+ * only when all five passed. Nothing stays loaded, unless unloading a further
+ * copy failed.
  */
 NTSTATUS
 VerifyRegistryHives(
     IN PUNICODE_STRING NtSystemRoot,
-    OUT PLONG DamagedHive)
+    OUT PLONG DamagedHive,
+    OUT PLONG ForeignName)
 {
     const UINT Count = ARRAYSIZE(RegistryHives) + ARRAYSIZE(SecurityRegistryHives);
     WCHAR TrialName[MAX_PATH];
@@ -1378,6 +1448,8 @@ VerifyRegistryHives(
     UINT i;
 
     *DamagedHive = -1;
+    *ForeignName = -1;
+    RegResetHiveStates();
 
     /* Acquire restore privilege */
     Status = RtlAdjustPrivilege(SE_RESTORE_PRIVILEGE, TRUE, FALSE, &PrivilegeSet[0]);
@@ -1400,7 +1472,7 @@ VerifyRegistryHives(
 
     Status = CheckHivePaths(NtSystemRoot);
     if (NT_SUCCESS(Status))
-        Status = CheckHiveCopyDirectories(NtSystemRoot);
+        Status = CheckHiveCopyDirectories(NtSystemRoot, ForeignName);
     if (NT_SUCCESS(Status))
         Status = BuildConfigPath(New, NtSystemRoot, HIVE_BACKUP_NEW, L"", L"", L"");
     if (NT_SUCCESS(Status))
@@ -1408,13 +1480,26 @@ VerifyRegistryHives(
     if (!NT_SUCCESS(Status))
         goto Quit;
 
-    /* LSASS makes these two when the installation is finished: without both it never was */
+    /* LSASS makes these two when the installation is finished: if neither is there, it never was */
     if (IsHiveAbsent(NtSystemRoot, SecurityRegistryHives[0].HiveName) &&
         IsHiveAbsent(NtSystemRoot, SecurityRegistryHives[1].HiveName))
     {
-        Status = STATUS_NOT_FOUND;
+        Status = STATUS_HIVES_NO_SECURITY;
         goto Quit;
     }
+
+    /* What earlier runs left behind, before the room is measured */
+    Status = DeleteHiveCopies(NtSystemRoot, HIVE_BACKUP_NEW);
+    if (IsForeignEntry(Status))
+        *ForeignName = 1;
+    if (NT_SUCCESS(Status))
+    {
+        Status = DeleteHiveCopies(NtSystemRoot, HIVE_BACKUP_DEL);
+        if (IsForeignEntry(Status))
+            *ForeignName = 4;
+    }
+    if (!NT_SUCCESS(Status))
+        goto Quit;
 
     /* A finished set that an earlier run did not get into its place */
     if (NT_SUCCESS(QueryCopyDirectory(Ready)))
@@ -1424,10 +1509,6 @@ VerifyRegistryHives(
             goto Quit;
     }
 
-    /* What else earlier runs left behind, before the room is measured */
-    Status = DeleteHiveCopies(NtSystemRoot, HIVE_BACKUP_NEW);
-    if (NT_SUCCESS(Status))
-        Status = DeleteHiveCopies(NtSystemRoot, HIVE_BACKUP_DEL);
     for (i = 0; NT_SUCCESS(Status) && i < Count; ++i)
         Status = DeleteRegistryHiveCopy(NtSystemRoot, L"", GetInstalledHive(i)->HiveName, L".chk");
     if (NT_SUCCESS(Status))
@@ -1467,8 +1548,25 @@ VerifyRegistryHives(
         if (NT_SUCCESS(Status))
         {
             Status = VerifyRegistryHive(NtSystemRoot, TrialName);
-            if (IsHiveDamage(Status) && !_wcsicmp(Hive->HiveName, L"SYSTEM"))
-                Status = VerifyAlternateHive(NtSystemRoot, Hive->HiveName, TrialName, Status);
+            /*
+             * An update writes into the installed hive. A log brings the other
+             * hives up to date as at boot; SYSTEM has none that the amd64 loader
+             * would use, so it is written only if it is whole by itself.
+             */
+            if (!_wcsicmp(Hive->HiveName, L"SYSTEM"))
+            {
+                WCHAR Copy[MAX_PATH];
+                BOOLEAN Whole = NT_SUCCESS(Status) &&
+                                NT_SUCCESS(BuildConfigPath(Copy, NtSystemRoot, HIVE_BACKUP_NEW,
+                                                           Hive->HiveName, L"", L"")) &&
+                                IsHiveClean(Copy);
+
+                if (IsHiveDamage(Status))
+                    Status = VerifyAlternateHive(NtSystemRoot, Hive->HiveName, TrialName, Status);
+                /* The system starts, but has to be started before it is written */
+                if (NT_SUCCESS(Status) && !Whole)
+                    Status = STATUS_VOLUME_DIRTY;
+            }
             /* A hive that stays loaded, or running out of room or memory, says nothing about the hive */
             if (IsHiveDamage(Status))
             {

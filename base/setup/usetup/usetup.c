@@ -4198,6 +4198,18 @@ PrepareCopyPage(PINPUT_RECORD Ir)
                     HiveNames[Error - ERROR_UPDATE_HIVE_DAMAGED]);
             PopupError(Text, "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
         }
+        else if (Error >= ERROR_UPDATE_HIVE_FOREIGN && Error <= ERROR_UPDATE_HIVE_FOREIGN_LAST)
+        {
+            static const PCSTR Names[] = { "upg", "upg.new", "upg.ready", "upg.old", "upg.del" };
+            CHAR Text[300];
+
+            sprintf(Text, "System32\\config\\%s of this installation holds something that\n"
+                          "Setup did not put there.\n"
+                          "No system file and nothing in the registry was changed.\n"
+                          "Move or remove it, then run the update again.",
+                    Names[Error - ERROR_UPDATE_HIVE_FOREIGN]);
+            PopupError(Text, "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
+        }
         else if (Error == ERROR_UPDATE_HIVE_PATH)
         {
             PopupError("The path of this installation is too long to keep a copy\n"
@@ -4207,7 +4219,16 @@ PrepareCopyPage(PINPUT_RECORD Ir)
         }
         else if (Error == ERROR_UPDATE_HIVE_UNFINISHED)
         {
-            PopupError("This installation was never finished; install anew.\n"
+            PopupError("The registry hives SAM and SECURITY are missing: the installation\n"
+                       "was never finished, or they were lost.\n"
+                       "Save your personal files before you install anew.\n"
+                       "No system file and nothing in the registry was changed.",
+                       "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
+        }
+        else if (Error == ERROR_UPDATE_HIVE_UNCLEAN)
+        {
+            PopupError("The installed system was not shut down cleanly.\n"
+                       "Start it once, shut it down, then run the update again.\n"
                        "No system file and nothing in the registry was changed.",
                        "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
         }

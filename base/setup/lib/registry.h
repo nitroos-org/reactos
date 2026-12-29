@@ -71,10 +71,18 @@ SetRegistryValue(
     IN PVOID Data,
     IN ULONG Size);
 
+/* VerifyRegistryHives(): neither SAM nor SECURITY is there */
+#define STATUS_HIVES_NO_SECURITY ((NTSTATUS)0xE0000001L)
+
+/* Forgets what a check of an installed system left: the hives are to be made */
+VOID
+RegResetHiveStates(VOID);
+
 NTSTATUS
 VerifyRegistryHives(
     IN PUNICODE_STRING NtSystemRoot,
-    OUT PLONG DamagedHive);
+    OUT PLONG DamagedHive,
+    OUT PLONG ForeignName);
 
 NTSTATUS
 RegInitializeRegistry(

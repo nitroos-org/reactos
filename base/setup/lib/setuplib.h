@@ -284,7 +284,11 @@ LoadSetupInf(
 #define ERROR_UPDATE_HIVE_DAMAGED           (ERROR_LAST_ERROR_CODE + 3)
 #define ERROR_UPDATE_HIVE_DAMAGED_LAST      (ERROR_UPDATE_HIVE_DAMAGED + 4)
 #define ERROR_UPDATE_HIVE_PATH              (ERROR_UPDATE_HIVE_DAMAGED_LAST + 1) /* the installation path is too long */
-#define ERROR_UPDATE_HIVE_UNFINISHED        (ERROR_UPDATE_HIVE_DAMAGED_LAST + 2) /* never finished: no SAM, no SECURITY */
+#define ERROR_UPDATE_HIVE_UNFINISHED        (ERROR_UPDATE_HIVE_DAMAGED_LAST + 2) /* no SAM and no SECURITY */
+#define ERROR_UPDATE_HIVE_UNCLEAN           (ERROR_UPDATE_HIVE_DAMAGED_LAST + 3) /* to be started and shut down first */
+/* plus the index of the name in System32\config that holds something else: upg, upg.new, upg.ready, upg.old, upg.del */
+#define ERROR_UPDATE_HIVE_FOREIGN           (ERROR_UPDATE_HIVE_DAMAGED_LAST + 4)
+#define ERROR_UPDATE_HIVE_FOREIGN_LAST      (ERROR_UPDATE_HIVE_FOREIGN + 4)
 
 BOOLEAN
 NTAPI
@@ -352,6 +356,12 @@ typedef enum _REGISTRY_STATUS
 typedef VOID
 (__cdecl *PREGISTRY_STATUS_ROUTINE)(IN REGISTRY_STATUS, ...);
 
+/*
+ * At an update, to be called before the first system file is replaced. It keeps
+ * copies of the installed hives and checks them. UpdateRegistry() calls it
+ * itself unless it succeeded for the same DestinationPath. A fresh installation
+ * afterwards is supported: UpdateRegistry() then forgets the check.
+ */
 ERROR_NUMBER
 NTAPI
 PrepareRegistryUpdate(
