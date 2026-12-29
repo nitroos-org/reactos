@@ -12,6 +12,15 @@ static const LONG s_Heights[] = { 0, -11, -13, 16, -40 };
 static const BYTE s_Families[] = { FF_SWISS, FF_MODERN, FF_SCRIPT, FF_DECORATIVE };
 static const BYTE s_Pitches[] = { DEFAULT_PITCH, FIXED_PITCH, VARIABLE_PITCH };
 
+typedef struct
+{
+    LONG Weight;
+    BYTE Italic;
+    BYTE OutPrecision;
+} REQUEST_KIND;
+
+static REQUEST_KIND s_Kind; /* All 0: nothing but the charset, the pitch and family, and the height */
+
 static void
 GetFace(HDC hdc, const LOGFONTW *plf, WCHAR *Face, INT cchFace)
 {
@@ -38,6 +47,9 @@ InitLogFont(LOGFONTW *plf, const WCHAR *Name, BYTE CharSet, BYTE PitchAndFamily,
     plf->lfHeight = Height;
     plf->lfCharSet = CharSet;
     plf->lfPitchAndFamily = PitchAndFamily;
+    plf->lfWeight = s_Kind.Weight;
+    plf->lfItalic = s_Kind.Italic;
+    plf->lfOutPrecision = s_Kind.OutPrecision;
     lstrcpynW(plf->lfFaceName, Name, _countof(plf->lfFaceName));
 }
 
@@ -50,8 +62,8 @@ CheckFace(HDC hdc, BYTE CharSet, BYTE PitchAndFamily, LONG Height, const WCHAR *
 
     InitLogFont(&lf, L"invalid", CharSet, PitchAndFamily, Height);
     GetFace(hdc, &lf, Face, _countof(Face));
-    ok((lstrcmpiW(Face, Expected) == 0) == Equal, "charset %u pf %02x height %ld: '%S', expected %s'%S'\n",
-       CharSet, PitchAndFamily, Height, Face, Equal ? "" : "not ", Expected);
+    ok((lstrcmpiW(Face, Expected) == 0) == Equal, "weight %ld italic %u precision %u charset %u pf %02x height %ld: '%S', expected %s'%S'\n",
+       s_Kind.Weight, s_Kind.Italic, s_Kind.OutPrecision, CharSet, PitchAndFamily, Height, Face, Equal ? "" : "not ", Expected);
 }
 
 static void
@@ -101,6 +113,65 @@ Test_UnknownName(HDC hdc)
     }
 }
 
+static void
+Test_Kinds(HDC hdc)
+{
+    static const REQUEST_KIND Kinds[] =
+    {
+        { FW_DONTCARE, FALSE, OUT_DEFAULT_PRECIS },
+        { FW_NORMAL, FALSE, OUT_DEFAULT_PRECIS },
+        { FW_BOLD, FALSE, OUT_DEFAULT_PRECIS },
+        { FW_DONTCARE, TRUE, OUT_DEFAULT_PRECIS },
+        { FW_NORMAL, TRUE, OUT_DEFAULT_PRECIS },
+        { FW_DONTCARE, FALSE, OUT_TT_PRECIS },
+    };
+    static const BYTE CharSets[] = { TURKISH_CHARSET, VIETNAMESE_CHARSET, EASTEUROPE_CHARSET };
+    UINT k, h, c, p, f;
+
+    for (k = 0; k < _countof(Kinds); ++k)
+    {
+        s_Kind = Kinds[k];
+
+        for (h = 0; h < 2; ++h)
+        {
+            LONG Height = h ? -13 : 0;
+
+            for (c = 0; c < _countof(CharSets); ++c)
+            {
+                for (p = 0; p < _countof(s_Pitches); ++p)
+                    CheckFace(hdc, CharSets[c], FF_MODERN | s_Pitches[p], Height, L"Courier New", TRUE);
+                CheckFace(hdc, CharSets[c], FF_ROMAN | DEFAULT_PITCH, Height, L"Times New Roman", TRUE);
+                CheckFace(hdc, CharSets[c], FF_ROMAN | VARIABLE_PITCH, Height, L"Times New Roman", TRUE);
+                CheckFace(hdc, CharSets[c], FF_ROMAN | FIXED_PITCH, Height, L"Times New Roman", FALSE);
+            }
+
+            for (p = 0; p < _countof(s_Pitches); ++p)
+            {
+                CheckFace(hdc, SYMBOL_CHARSET, FF_ROMAN | s_Pitches[p], Height, L"Symbol", TRUE);
+                for (f = 0; f < _countof(s_Families) && s_Kind.Weight != FW_BOLD; ++f)
+                    CheckFace(hdc, SYMBOL_CHARSET, s_Families[f] | s_Pitches[p], Height, L"Wingdings", TRUE);
+            }
+            if (s_Kind.Weight == FW_BOLD)
+                CheckFace(hdc, SYMBOL_CHARSET, FF_SWISS | VARIABLE_PITCH, Height, L"Marlett", FALSE);
+
+            /* Without a weight, Windows has bitmap fonts */
+            for (c = 0; c < 2 && s_Kind.Weight != FW_DONTCARE; ++c)
+            {
+                BYTE CharSet = c ? DEFAULT_CHARSET : ANSI_CHARSET;
+
+                CheckFace(hdc, CharSet, FF_ROMAN | DEFAULT_PITCH, Height, L"Times New Roman", TRUE);
+                CheckFace(hdc, CharSet, FF_ROMAN | VARIABLE_PITCH, Height, L"Times New Roman", TRUE);
+                CheckFace(hdc, CharSet, FF_DONTCARE | FIXED_PITCH, Height, L"Courier New", TRUE);
+                CheckFace(hdc, CharSet, FF_MODERN | DEFAULT_PITCH, Height, L"Courier New", TRUE);
+                for (f = 0; f < _countof(s_Families); ++f)
+                    CheckFace(hdc, CharSet, s_Families[f] | FIXED_PITCH, Height, L"Courier New", TRUE);
+            }
+        }
+    }
+
+    ZeroMemory(&s_Kind, sizeof(s_Kind));
+}
+
 /*
  * The rules are for unknown names only. A request with the name of an installed font that does not fit, or without a
  * name, gets the same face as with OUT_OUTLINE_PRECIS, which the rules are not applied to. Windows has bitmap fonts,
@@ -146,8 +217,13 @@ START_TEST(UnknownFaceName)
         return;
 
     Test_UnknownName(hdc);
+    Test_Kinds(hdc);
     if (is_reactos())
+    {
         Test_OtherNames(hdc);
+        s_Kind.Weight = FW_NORMAL;
+        Test_OtherNames(hdc);
+    }
     else
         skip("Known and empty names are compared on ReactOS only\n");
 
