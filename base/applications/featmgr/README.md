@@ -65,7 +65,9 @@ accessories, net-legacy, tests) are features of group "Components" (`featmgr /li
   form (every component `Installed=1`, `RecordedByFeatmgr=1`; no `MediumId`, so the medium is not checked against the install).
 - What an entry of components.inf may name: an entry is never turned into a path. A `Files` entry is a pattern matched against the
   destination paths that the cabinet's own file lists give (the folder of `[Directories]` plus the name, relative to the installation
-  directory); a path that leaves the installation directory is dropped (`RelPathOk`). Before anything is added or removed (for every
+  directory). Each of those paths is brought to one form first (`RelPathForm`, `RelPathOnDisk`: `\` between the elements, no dot or
+  blank at the end of an element, the long name for the 8.3 name of a file that exists); the patterns, the list of protected files,
+  the copy and the removal all read that form. A path that leaves the installation directory or does not fit is dropped. Before anything is added or removed (for every
   component that goes, so before the first one of a `/cascade`), `CheckComponent` refuses, with nothing changed (error 13, one
   message): a `Files` entry with a colon (drive or stream), a rooted path, a `.` or `..` element, an empty element, a trailing
   separator or a first character that is a wildcard; a `Registry` entry that does not start with HKLM, HKCR or HKCU (below HKLM the

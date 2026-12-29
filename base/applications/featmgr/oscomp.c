@@ -49,28 +49,73 @@ void FmOsCompSetForce(BOOL force)
     g_force = force;
 }
 
-/* A path from the medium (the cabinet inf of a disc or folder that anybody can have made) that stays inside the system
- * folder: no ".." element, no drive or stream colon, not rooted, no empty element. */
-static BOOL RelPathOk(LPCWSTR rel)
+/* A path from the medium (the cabinet inf of a disc or folder that anybody can have made), brought to the one form that every
+ * check and every file operation here uses: '\' between the elements, no '.' or ' ' at the end of an element (the system drops
+ * them when it opens the file). FALSE when it is not the path of a file inside the system folder: rooted, an empty element (so
+ * also a "." or ".." one), a separator at the end, a character that no file name holds (a drive or stream colon, a wildcard, a
+ * control character), or too long for out. */
+static BOOL RelPathForm(LPCWSTR in, LPWSTR out, size_t cch)
 {
-    LPCWSTR p = rel;
+    LPCWSTR p = in;
+    size_t o = 0;
 
-    if (!*p || *p == L'\\' || *p == L'/') return FALSE;
-    while (*p)
+    for (;;)
     {
-        LPCWSTR e = p;
-        size_t n;
+        LPCWSTR e = p, end;
 
-        while (*e && *e != L'\\' && *e != L'/') e++;
-        n = (size_t)(e - p);
-        if (!n) return FALSE;
-        if (n == 2 && p[0] == L'.' && p[1] == L'.') return FALSE;
-        if (n == 1 && p[0] == L'.') return FALSE;
-        for (; p < e; p++)
-            if (*p == L':') return FALSE;
-        p = *e ? e + 1 : e;
+        for (; *e && *e != L'\\' && *e != L'/'; e++)
+            if (*e < L' ' || wcschr(L":*?\"<>|", *e)) return FALSE;
+        for (end = e; end > p && (end[-1] == L'.' || end[-1] == L' '); end--) ;
+        if (end == p) return FALSE;
+        if (o + (size_t)(end - p) + 2 > cch) return FALSE;
+        if (o) out[o++] = L'\\';
+        while (p < end) out[o++] = *p++;
+        if (!*e) break;
+        p = e + 1;
     }
+    out[o] = L'\0';
     return TRUE;
+}
+
+/* The same path with the names that the disk has for the elements that exist: an 8.3 name becomes the long name of its file. Only
+ * a path with a '~' or a character outside ASCII can be another name of something; every other path is left as it is. FALSE when
+ * a name cannot be looked up, or when the path does not fit below the Windows folder (cut off, it would name another file). */
+static BOOL RelPathOnDisk(LPCWSTR win, LPWSTR rel, size_t cch)
+{
+    WCHAR full[MAX_PATH], out[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    LPCWSTR p;
+    WCHAR *q, *next;
+    HANDLE h;
+    DWORD e;
+
+    if (FAILED(StringCchPrintfW(full, ARRAYSIZE(full), L"%s\\%s", win, rel))) return FALSE;
+    for (p = rel; *p && *p != L'~' && *p < 0x80; p++) ;
+    if (!*p) return TRUE;
+
+    out[0] = L'\0';
+    StringCchCopyW(full, ARRAYSIZE(full), win);
+    for (q = rel; q; q = next)
+    {
+        next = wcschr(q, L'\\');
+        if (next) *next++ = L'\0';
+        if (FAILED(StringCchCatW(full, ARRAYSIZE(full), L"\\")) || FAILED(StringCchCatW(full, ARRAYSIZE(full), q))) return FALSE;
+        h = FindFirstFileW(full, &fd);
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            FindClose(h);
+            q = fd.cFileName;
+            PathRemoveFileSpecW(full);
+            if (FAILED(StringCchCatW(full, ARRAYSIZE(full), L"\\")) || FAILED(StringCchCatW(full, ARRAYSIZE(full), q))) return FALSE;
+        }
+        else
+        {
+            e = GetLastError();
+            if (e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND && e != ERROR_NO_MORE_FILES) return FALSE;
+        }
+        if ((out[0] && FAILED(StringCchCatW(out, ARRAYSIZE(out), L"\\"))) || FAILED(StringCchCatW(out, ARRAYSIZE(out), q))) return FALSE;
+    }
+    return SUCCEEDED(StringCchCopyW(rel, cch, out));
 }
 
 /* ---- the record ---------------------------------------------------------- */
@@ -301,7 +346,7 @@ static void ReadFields(HINF inf, LPCWSTR section, LPCWSTR key, PATLIST *out)
 
 /* How an entry becomes a path: it does not. A "Files" entry is a pattern that is matched (Glob) against the destination paths
  * that the cabinet's own file lists give (folder of [Directories] + name, relative to the installation directory, BuildMap); an
- * entry only chooses among those paths, and a path that leaves the installation directory (RelPathOk) is dropped. An entry can
+ * entry only chooses among those paths, and a path that leaves the installation directory (RelPathForm) is dropped. An entry can
  * therefore not name a file that the medium's cabinet does not list under the installation directory. Even so an entry that
  * cannot mean "files of this component" is refused before anything is changed, because components.inf of a medium is data that
  * anybody can have made: a drive or stream colon, a rooted path, a '.' or '..' element, an empty element, a trailing
@@ -361,7 +406,8 @@ static LPCWSTR RegPatternProblem(LPCWSTR p)
 
 /* Files that a component entry must never be able to remove or replace: what the system needs to start and to log on, and the
  * feature manager itself. components.inf says in its own header that such files are not a component; this is the check that
- * holds even when an entry does choose one. Only the native system folder: SysWOW64 holds the 32-bit copies by design. */
+ * holds even when an entry does choose one. Only the native system folder: SysWOW64 holds the 32-bit copies by design. rel is in
+ * the form that BuildMap makes (RelPathForm, RelPathOnDisk): one spelling for each file. */
 static BOOL ProtectedRel(LPCWSTR rel)
 {
     static const LPCWSTR names[] = {
@@ -375,6 +421,8 @@ static BOOL ProtectedRel(LPCWSTR rel)
 
     for (i = 0; i < ARRAYSIZE(names); i++)
         if (!_wcsicmp(rel, names[i])) return TRUE;
+    /* the folders themselves: a file of the component cannot have their names */
+    if (!_wcsicmp(rel, L"system32") || !_wcsicmp(rel, L"system32\\config") || !_wcsicmp(rel, L"system32\\drivers")) return TRUE;
     if (!_wcsnicmp(rel, L"system32\\config\\", 16)) return TRUE;
     if (!_wcsnicmp(rel, L"system32\\drivers\\", 17) && _wcsnicmp(rel, L"system32\\drivers\\etc\\", 21)) return TRUE;
     return FALSE;
@@ -568,15 +616,17 @@ static void MapFree(FILEMAP *m)
     ZeroMemory(m, sizeof(*m));
 }
 
-/* The files of the cabinets of the medium that belong to `mine` and to no pattern of `others`. */
+/* The files of the cabinets of the medium that belong to `mine` and to no pattern of `others`. The paths in the map are in the one
+ * form of RelPathForm and RelPathOnDisk; the patterns are matched against that form too. */
 static BOOL BuildMap(LPCWSTR medium, const PATLIST *mine, const PATLIST *others, FILEMAP *m, FILE *log)
 {
-    WCHAR path[MAX_PATH], cab[MAX_PATH], *dot;
+    WCHAR path[MAX_PATH], cab[MAX_PATH], win[MAX_PATH], *dot;
     HINF txt, inf;
     INFCONTEXT c, fc, dc;
     UINT err;
     int cabIndex = 0;
 
+    if (!GetWindowsDirectoryW(win, ARRAYSIZE(win))) return FALSE;
     StringCchPrintfW(path, ARRAYSIZE(path), L"%s\\txtsetup.sif", medium);
     txt = SetupOpenInfFileW(path, NULL, INF_STYLE_WIN4, &err);
     if (txt == INVALID_HANDLE_VALUE) { LOGF(log, L"error: cannot read %s (%lu)\n", path, GetLastError()); return FALSE; }
@@ -588,8 +638,9 @@ static BOOL BuildMap(LPCWSTR medium, const PATLIST *mine, const PATLIST *others,
     }
     do
     {
-        WCHAR dirId[32], dirv[MAX_PATH], src[MAX_PATH], tgt[MAX_PATH], rel[MAX_PATH], sizeText[32];
+        WCHAR dirId[32], dirv[MAX_PATH], src[MAX_PATH], tgt[MAX_PATH], given[2 * MAX_PATH], rel[MAX_PATH], sizeText[32];
         LPCWSTR d;
+        BOOL ok;
         NAMECOUNTS seen = {0};
         int ord, cabNo;
 
@@ -622,15 +673,17 @@ static BOOL BuildMap(LPCWSTR medium, const PATLIST *mine, const PATLIST *others,
                     continue;
                 d = dirv;
                 while (*d == L'\\') d++;
-                if (*d) StringCchPrintfW(rel, ARRAYSIZE(rel), L"%s\\%s", d, tgt[0] ? tgt : src);
-                else StringCchCopyW(rel, ARRAYSIZE(rel), tgt[0] ? tgt : src);
+                if (*d) StringCchPrintfW(given, ARRAYSIZE(given), L"%s\\%s", d, tgt[0] ? tgt : src);
+                else StringCchCopyW(given, ARRAYSIZE(given), tgt[0] ? tgt : src);
 
-                if (!PatAny(mine, rel) || PatAny(others, rel)) continue;
-                if (!RelPathOk(rel))
+                ok = RelPathForm(given, rel, ARRAYSIZE(rel));
+                if (!PatAny(mine, ok ? rel : given) || PatAny(others, ok ? rel : given)) continue;
+                if (!ok || !RelPathOnDisk(win, rel, ARRAYSIZE(rel)))
                 {
-                    LOGF(log, L"warn: ignored, its destination leaves the system folder: %s\n", rel);
+                    LOGF(log, L"warn: ignored, its destination leaves the system folder: %s\n", given);
                     continue;
                 }
+                if (PatAny(others, rel)) continue;      /* another component's file under its 8.3 name */
                 MapAdd(m, src, rel, cabNo, ord);
                 if (SetupGetStringFieldW(&fc, 3, sizeText, ARRAYSIZE(sizeText), NULL))
                     m->bytes += _wcstoui64(sizeText, NULL, 10);
@@ -2069,7 +2122,8 @@ static int DeleteOneFile(LPCWSTR id, LPCWSTR path, FILE *log)
     int n;
     BOOL moved = FALSE;
 
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return 0;
+    e = GetFileAttributesW(path);
+    if (e == INVALID_FILE_ATTRIBUTES || (e & FILE_ATTRIBUTE_DIRECTORY)) return 0;      /* a folder is not a file of the component */
     SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL);
     if (DeleteFileW(path)) return 1;
     e = GetLastError();
