@@ -3017,6 +3017,10 @@ IntGetFontRenderMode(LOGFONTW *logfont)
 #define NATURAL_WIDTH_PLAIN     1
 #define NATURAL_WIDTH_EMU_BOLD  2
 #define NATURAL_WIDTH_EMU_BOLD_IN_PIXELS 3 /* the same in a DC whose units are pixels */
+/* The other qualities give the exact widths, rounded once, to a font without glyph programs: the hinter of FreeType, which
+ * fits its outlines, would make other ones. That holds in a DC whose units are pixels, for a font that asks for no other
+ * width than its own and is not turned or by a multiple of 90 degrees. */
+#define NATURAL_WIDTH_NO_PROGRAMS 4
 
 /* The table 'maxp' has version 1.0 in a font with TrueType outlines, and 0.5 in one with CFF outlines */
 static BOOL
@@ -3058,6 +3062,14 @@ IntGetEmuBoldShrink(
     return (Shrink != 0 && !bNatural && !IntHasGlyphPrograms(Face)) ? 0 : Shrink;
 }
 
+/* Whether the widths of a font are the exact ones at every quality. A font that has bitmaps too has the widths of those */
+static BOOL
+IntHasExactWidths(_In_ FT_Face Face)
+{
+    return FT_IS_SCALABLE(Face) && !FT_HAS_FIXED_SIZES(Face) &&
+           IntHasTrueTypeOutlines(Face) && !IntHasGlyphPrograms(Face);
+}
+
 /* Whether the units of the DC are pixels: no scale, no turn. Moving does not matter */
 static BOOL
 IntIsDcInPixels(_In_ PDC dc)
@@ -3083,6 +3095,12 @@ IntGetNaturalWidthMode(
         dc->dctype == DCTYPE_INFO ||
         (dc->dctype == DCTYPE_MEMORY && (!psurf || BitsPerFormat(psurf->SurfObj.iBitmapFormat) < 16)))
     {
+        if (plf->lfWidth == 0 && plf->lfEscapement == plf->lfOrientation && plf->lfEscapement % 900 == 0 &&
+            !EMUBOLD_NEEDED(FontGDI->OriginalWeight, plf->lfWeight) &&
+            IntIsDcInPixels(dc) && IntHasExactWidths(FontGDI->SharedFace->Face))
+        {
+            return NATURAL_WIDTH_NO_PROGRAMS;
+        }
         return NATURAL_WIDTH_NONE;
     }
 
@@ -3094,7 +3112,8 @@ IntGetNaturalWidthMode(
 
 /* The natural advance (26.6) of the glyph that the last FT_Load_Glyph loaded with FT_LOAD_LINEAR_DESIGN: the exact
  * one is rounded to 1/64 pixel, that to 1/16 pixel, and that to a whole pixel, halves up each time. In a font with
- * CFF outlines the exact one is rounded to a whole pixel at once. */
+ * CFF outlines the exact one is rounded to a whole pixel at once. For NATURAL_WIDTH_NO_PROGRAMS it is rounded to 1/64
+ * pixel and that to a whole pixel. */
 static FT_Pos
 IntGetNaturalAdvance(
     _In_ FT_Face Face,
@@ -3122,6 +3141,11 @@ IntGetNaturalAdvance(
     {
         Advance = (Advance + 32 * Face->units_per_EM) / (64 * Face->units_per_EM);
     }
+    else if (NaturalWidth == NATURAL_WIDTH_NO_PROGRAMS)
+    {
+        Advance = (Advance + Face->units_per_EM / 2) / Face->units_per_EM;
+        Advance = (Advance + 32) >> 6;
+    }
     else
     {
         Advance = (Advance + Face->units_per_EM / 2) / Face->units_per_EM;
@@ -3130,7 +3154,7 @@ IntGetNaturalAdvance(
     }
 
     /* A glyph without a width, such as a combining mark, stays without one */
-    if (NaturalWidth != NATURAL_WIDTH_PLAIN && Advance != 0)
+    if ((NaturalWidth == NATURAL_WIDTH_EMU_BOLD || NaturalWidth == NATURAL_WIDTH_EMU_BOLD_IN_PIXELS) && Advance != 0)
         Advance++;
 
     /* The advance comes from a font file that a program can supply. FreeType makes no glyph of a wider one. */
@@ -5837,8 +5861,8 @@ IntIsGlyphTransformed(IN const FONT_CACHE_ENTRY *Cache)
 }
 
 /* How GetCharABCWidths finds the box of a glyph: from the hinted outline, from it and a pixel, the whole width of the
-   glyph, or, any other value, from the smaller glyph of emulated bold drawn with that many samples per pixel in each
-   direction, and the pixels by which it is made wider */
+   glyph, or, any other value, from the glyph drawn with that many samples per pixel in each direction, for emulated bold
+   the smaller one and the pixels by which it is made wider */
 #define ABCBOX_OUTLINE      0
 #define ABCBOX_CELL         0xFE
 #define ABCBOX_OUTLINE_BOLD 0xFF
@@ -5847,7 +5871,7 @@ IntIsGlyphTransformed(IN const FONT_CACHE_ENTRY *Cache)
 #define MAX_SAMPLED_EM 300
 
 static BYTE
-IntGetEmuBoldBoxMode(
+IntGetSampledBoxMode(
     _In_ PFONTGDI FontGDI,
     _In_ LOGFONTW *plf)
 {
@@ -5863,7 +5887,15 @@ IntGetEmuBoldBoxMode(
         case FT_RENDER_MODE_LCD:
             return 5;
         default:
+        {
+            FT_Face Face = FontGDI->SharedFace->Face;
+            FT_UInt Em = Face->size->metrics.y_ppem;
+
+            /* Without a table 'gasp' the boxes of these sizes are those of text without smoothing */
+            if (IntHasTrueTypeOutlines(Face) && FT_Get_Gasp(Face, Em) == FT_GASP_NO_TABLE && Em >= 9 && Em <= 17)
+                return 1;
             return 4;
+        }
     }
 }
 
@@ -5960,7 +5992,9 @@ IntLoadGlyphAdvance(
 
     *pAdvanceX = Face->glyph->advance.x;
     *pAdvanceY = Face->glyph->advance.y;
-    if (Cache->Hashed.Aspect.NaturalWidth && FT_IS_SCALABLE(Face))
+    /* The glyph can be one of a linked font, which has its own programs */
+    if (Cache->Hashed.Aspect.NaturalWidth && FT_IS_SCALABLE(Face) &&
+        (Cache->Hashed.Aspect.NaturalWidth != NATURAL_WIDTH_NO_PROGRAMS || IntHasExactWidths(Face)))
     {
         FT_Vector vec;
 
@@ -6089,6 +6123,13 @@ IntGetRealGlyph(
     {
         /* A strike would be drawn at its own size on transformed advances */
         LoadFlags = FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP;
+    }
+
+    /* Text without smoothing is drawn from the outlines of a font without glyph programs as they are */
+    if (RenderMode == FT_RENDER_MODE_MONO && Cache->Hashed.Aspect.NaturalWidth == NATURAL_WIDTH_NO_PROGRAMS &&
+        IntHasExactWidths(Cache->Hashed.Face))
+    {
+        LoadFlags |= FT_LOAD_NO_AUTOHINT;
     }
 
     /* IntAddEmuBoldAdvance reads the linear advance */
@@ -9731,6 +9772,8 @@ GreGetCharABCWidthsW(
     INT NaturalWidth = NATURAL_WIDTH_NONE;
     BOOL bInPixels;
     BYTE BoxMode = ABCBOX_OUTLINE;
+    BOOL bEmuBold;
+    FT_Int32 LoadFlags = FT_LOAD_DEFAULT | FT_LOAD_LINEAR_DESIGN;
     HFONT hFont = NULL;
 
     dc = DC_LockDc(hDC);
@@ -9774,8 +9817,18 @@ GreGetCharABCWidthsW(
     FT_Set_Transform(face, NULL, NULL);
     lfHeight = TextObj->logfont.elfEnumLogfontEx.elfLogFont.lfHeight;
     lfWidth = TextObj->logfont.elfEnumLogfontEx.elfLogFont.lfWidth;
-    if (IntGetEmuBoldMode(FontGDI, &TextObj->logfont.elfEnumLogfontEx.elfLogFont, bInPixels) == EMUBOLD_PIXELS)
-        BoxMode = IntGetEmuBoldBoxMode(FontGDI, &TextObj->logfont.elfEnumLogfontEx.elfLogFont);
+    bEmuBold = IntGetEmuBoldMode(FontGDI, &TextObj->logfont.elfEnumLogfontEx.elfLogFont, bInPixels) == EMUBOLD_PIXELS;
+    if (bEmuBold || (NaturalWidth == NATURAL_WIDTH_NO_PROGRAMS &&
+                     (!TextObj->logfont.elfEnumLogfontEx.elfLogFont.lfItalic || FontGDI->OriginalItalic)))
+    {
+        BoxMode = IntGetSampledBoxMode(FontGDI, &TextObj->logfont.elfEnumLogfontEx.elfLogFont);
+    }
+    /* The box of a font without glyph programs is that of its outlines as they are */
+    if (BoxMode != ABCBOX_OUTLINE && BoxMode < ABCBOX_CELL && face->size->metrics.y_ppem <= MAX_SAMPLED_EM &&
+        IntHasExactWidths(face))
+    {
+        LoadFlags |= FT_LOAD_NO_AUTOHINT;
+    }
 
     if (!fl)
         SafeBuffF = SafeBuffer;
@@ -9804,13 +9857,13 @@ GreGetCharABCWidthsW(
         }
         else
         {
-            FT_Error error = FT_Load_Glyph(face, glyph_index, FT_LOAD_DEFAULT | FT_LOAD_LINEAR_DESIGN);
+            FT_Error error = FT_Load_Glyph(face, glyph_index, LoadFlags);
 
             if (error == FT_Err_Ok)
             {
                 left = (INT)face->glyph->metrics.horiBearingX  & -64;
                 right = (INT)((face->glyph->metrics.horiBearingX + face->glyph->metrics.width) + 63) & -64;
-                if (BoxMode != ABCBOX_OUTLINE)
+                if (bEmuBold)
                     IntAddEmuBoldAdvance(face, &identityMat, &face->glyph->advance);
                 if (NaturalWidth)
                     adv = IntGetNaturalAdvance(face, NaturalWidth) >> 6;
@@ -9839,15 +9892,16 @@ GreGetCharABCWidthsW(
                 }
                 else if (BoxMode != ABCBOX_OUTLINE)
                 {
-                    /* Every box with ink grows, also the one of a glyph without a width */
-                    INT Shrink = IntGetEmuBoldShrink(face, NaturalWidth != NATURAL_WIDTH_NONE);
+                    INT Shrink = bEmuBold ? IntGetEmuBoldShrink(face, NaturalWidth != NATURAL_WIDTH_NONE) : 0;
 
                     if (IntGetSampledColumns(face, Shrink, BoxMode, &left, &right))
                     {
                         lsb = left;
                         bbx = right - left + Shrink;
                     }
-                    bbx++;
+                    /* Every box of emulated bold with ink grows, also the one of a glyph without a width */
+                    if (bEmuBold)
+                        bbx++;
                 }
 
                 pAbc->bValid = TRUE;
