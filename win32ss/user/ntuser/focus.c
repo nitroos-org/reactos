@@ -1384,6 +1384,7 @@ co_IntSetActiveWindowInFrame(
    IntMarkBeingActivated(Frame);
 
    /* Call CBT hook chain */
+   RtlZeroMemory(&cbt, sizeof(cbt));
    cbt.fMouse     = bMouse;
    /* Windows gives the hook the window that is being activated, not the one that was active */
    cbt.hWndActive = hWnd;

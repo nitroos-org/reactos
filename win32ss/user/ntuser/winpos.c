@@ -1227,6 +1227,7 @@ IntRefitMaximizedPass(PWND pwnd)
     {
         WINDOWPOS WinPos;
 
+        RtlZeroMemory(&WinPos, sizeof(WinPos));
         WinPos.hwnd = UserHMGetHandle(pwnd);
         WinPos.hwndInsertAfter = NULL;
         WinPos.x = Pos.x;
@@ -2476,6 +2477,7 @@ co_WinPosSetWindowPosEx(
 
    bPointerInWindow = IntPtInWindow(Window, gpsi->ptCursor.x, gpsi->ptCursor.y);
 
+   RtlZeroMemory(&WinPos, sizeof(WinPos));
    WinPos.hwnd = UserHMGetHandle(Window);
    WinPos.hwndInsertAfter = WndInsertAfter;
    WinPos.x = x;
@@ -3617,6 +3619,7 @@ co_WinPosSendNcCalcSizeStateChanged(PWND Wnd)
         RECTL_vOffsetRect(&params.rgrc[2], -Parent->rcClient.left, -Parent->rcClient.top);
     }
 
+    RtlZeroMemory(&wp, sizeof(wp));
     wp.hwnd = UserHMGetHandle(Wnd);
     wp.hwndInsertAfter = NULL;
     wp.x = Wnd->rcWindow.left;

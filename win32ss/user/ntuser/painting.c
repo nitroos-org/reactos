@@ -1358,7 +1358,8 @@ IntGetPaintMessage(
       Window = Window->spwndParent;
    }
 
-   Message->wParam = Message->lParam = 0;
+   RtlZeroMemory(Message, sizeof(*Message));
+   Message->hwnd = UserHMGetHandle(PaintWnd);
    Message->message = WM_PAINT;
    return TRUE;
 }

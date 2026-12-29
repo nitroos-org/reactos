@@ -775,6 +775,8 @@ NtUserScrollWindowEx(
       goto Cleanup; // Return ERROR
    }
 
+   /* Not set by a call that scrolls nothing */
+   RECTL_vSetEmptyRect(&rcUpdate);
    Result = IntScrollWindowEx(Window,
                               dx, dy,
                               prcUnsafeScroll ? &rcScroll : NULL,

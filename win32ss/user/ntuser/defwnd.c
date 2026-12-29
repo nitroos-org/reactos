@@ -953,6 +953,7 @@ IntDefWindowProc(
          HELPINFO hi;
          HMENU hMenu = UlongToHandle(Wnd->IDMenu);
          PWND pwndActive = MENU_IsMenuActive();
+         RtlZeroMemory(&hi, sizeof(hi));
          hi.cbSize = sizeof(HELPINFO);
          hi.MousePos = gpsi->ptCursor;
          hi.iContextType = HELPINFO_MENUITEM;

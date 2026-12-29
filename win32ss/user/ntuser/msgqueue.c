@@ -932,6 +932,7 @@ IntCoalesceMouseMove(PTHREADINFO pti)
     }
 
     // Build mouse move message.
+    RtlZeroMemory(&Msg, sizeof(Msg));
     Msg.hwnd    = NULL;
     Msg.message = WM_MOUSEMOVE;
     Msg.wParam  = 0;
@@ -1177,7 +1178,13 @@ MsqCreateMessage(LPMSG Msg)
    }
 
    RtlZeroMemory(Message, sizeof(*Message));
-   RtlMoveMemory(&Message->Msg, Msg, sizeof(MSG));
+   /* Field by field: the padding of the queued message stays zero */
+   Message->Msg.hwnd = Msg->hwnd;
+   Message->Msg.message = Msg->message;
+   Message->Msg.wParam = Msg->wParam;
+   Message->Msg.lParam = Msg->lParam;
+   Message->Msg.time = Msg->time;
+   Message->Msg.pt = Msg->pt;
    PostMsgCount++;
    return Message;
 }
