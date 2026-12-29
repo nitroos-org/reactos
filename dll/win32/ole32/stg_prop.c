@@ -54,6 +54,7 @@
 #include "dictionary.h"
 #include "storage32.h"
 #include "oleauto.h"
+#include "streamread.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(storage);
 

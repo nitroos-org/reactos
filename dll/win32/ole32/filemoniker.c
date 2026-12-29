@@ -33,6 +33,7 @@
 #include "moniker.h"
 
 #include "compobj_private.h"
+#include "streamread.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(ole);
 

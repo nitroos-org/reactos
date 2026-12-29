@@ -250,7 +250,7 @@ struct StorageBaseImplVtbl {
   HRESULT (*WriteDirEntry)(StorageBaseImpl*,DirRef,const DirEntry*);
   HRESULT (*ReadDirEntry)(StorageBaseImpl*,DirRef,DirEntry*);
   HRESULT (*DestroyDirEntry)(StorageBaseImpl*,DirRef);
-  HRESULT (*StreamReadAt)(StorageBaseImpl*,DirRef,ULARGE_INTEGER,ULONG,void*,ULONG*);
+  HRESULT (*StreamReadAt)(StorageBaseImpl*,DirRef,ULARGE_INTEGER,ULONG,void*,ULONG*,BOOL);
   HRESULT (*StreamWriteAt)(StorageBaseImpl*,DirRef,ULARGE_INTEGER,ULONG,const void*,ULONG*);
   HRESULT (*StreamSetSize)(StorageBaseImpl*,DirRef,ULARGE_INTEGER);
   HRESULT (*StreamLink)(StorageBaseImpl*,DirRef,DirRef);
@@ -305,11 +305,15 @@ static inline HRESULT StorageBaseImpl_DestroyDirEntry(StorageBaseImpl *This,
   return This->baseVtbl->DestroyDirEntry(This, index);
 }
 
-/* Read up to size bytes from this directory entry's stream at the given offset. */
+/* Read up to size bytes from this directory entry's stream at the given offset.
+ * With stop_at_end_of_file, a file that ends inside the stream shortens bytesRead;
+ * without it, the rest of the last sector reads as zeros. */
 static inline HRESULT StorageBaseImpl_StreamReadAt(StorageBaseImpl *This,
-  DirRef index, ULARGE_INTEGER offset, ULONG size, void *buffer, ULONG *bytesRead)
+  DirRef index, ULARGE_INTEGER offset, ULONG size, void *buffer, ULONG *bytesRead,
+  BOOL stop_at_end_of_file)
 {
-  return This->baseVtbl->StreamReadAt(This, index, offset, size, buffer, bytesRead);
+  return This->baseVtbl->StreamReadAt(This, index, offset, size, buffer, bytesRead,
+                                      stop_at_end_of_file);
 }
 
 /* Write size bytes to this directory entry's stream at the given offset,

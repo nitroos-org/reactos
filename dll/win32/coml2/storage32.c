@@ -47,6 +47,7 @@
 
 #include "winreg.h"
 #include "wine/wingdi16.h"
+#include "../ole32/streamread.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(storage);
 

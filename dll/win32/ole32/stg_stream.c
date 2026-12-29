@@ -36,6 +36,7 @@
 #include "wine/debug.h"
 
 #include "storage32.h"
+#include "streamread.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(storage);
 
@@ -123,11 +124,12 @@ static ULONG WINAPI StgStreamImpl_Release(
  *
  * See the documentation of ISequentialStream for more info.
  */
-static HRESULT WINAPI StgStreamImpl_Read(
+static HRESULT StgStreamImpl_ReadStream(
 		  IStream*     iface,
-		  void*          pv,        /* [length_is][size_is][out] */
-		  ULONG          cb,        /* [in] */
-		  ULONG*         pcbRead)   /* [out] */
+		  void*          pv,
+		  ULONG          cb,
+		  ULONG*         pcbRead,
+		  BOOL           stop_at_end_of_file)
 {
   StgStreamImpl* This = impl_from_IStream(iface);
 
@@ -154,7 +156,8 @@ static HRESULT WINAPI StgStreamImpl_Read(
                                      This->currentPosition,
                                      cb,
                                      pv,
-                                     pcbRead);
+                                     pcbRead,
+                                     stop_at_end_of_file);
 
   if (SUCCEEDED(res))
   {
@@ -166,6 +169,15 @@ static HRESULT WINAPI StgStreamImpl_Read(
 
   TRACE("<-- %#lx\n", res);
   return res;
+}
+
+static HRESULT WINAPI StgStreamImpl_Read(
+		  IStream*     iface,
+		  void*          pv,        /* [length_is][size_is][out] */
+		  ULONG          cb,        /* [in] */
+		  ULONG*         pcbRead)   /* [out] */
+{
+  return StgStreamImpl_ReadStream(iface, pv, cb, pcbRead, TRUE);
 }
 
 /***
@@ -708,4 +720,12 @@ StgStreamImpl* StgStreamImpl_Construct(
   }
 
   return newStream;
+}
+
+HRESULT WINAPI StgStream_ReadFilled(IStream *stream, void *buffer, ULONG size, ULONG *read)
+{
+  if (stream->lpVtbl == &StgStreamVtbl)
+    return StgStreamImpl_ReadStream(stream, buffer, size, read, FALSE);
+
+  return stream->lpVtbl->Read(stream, buffer, size, read);
 }

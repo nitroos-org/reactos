@@ -282,6 +282,7 @@ UINT read_stream_data( IStorage *stg, LPCWSTR stname, BOOL table,
     {
         free(data);
         WARN("read stream failed r = %#lx!\n", r);
+        ret = ERROR_READ_FAULT;
         goto end;
     }
 
@@ -401,8 +402,9 @@ static UINT read_table_from_storage( MSIDATABASE *db, MSITABLE *t, IStorage *stg
     row_size = table_get_row_size( db, t->colinfo, t->col_count, db->bytes_per_strref );
     row_size_mem = table_get_row_size( db, t->colinfo, t->col_count, LONG_STR_BYTES );
 
-    /* if we can't read the table, just assume that it's empty */
-    read_stream_data( stg, t->name, TRUE, &rawdata, &rawsize );
+    /* if we can't open the table, just assume that it's empty */
+    if (read_stream_data( stg, t->name, TRUE, &rawdata, &rawsize ) == ERROR_READ_FAULT)
+        return ERROR_FUNCTION_FAILED; /* its rows are there, but not all of them can be read */
     if( !rawdata )
         return ERROR_SUCCESS;
 
