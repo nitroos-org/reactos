@@ -184,7 +184,7 @@ SetFilePointerEx(HANDLE hFile,
     FILE_POSITION_INFORMATION FilePosition;
     FILE_STANDARD_INFORMATION FileStandard;
 
-    if (IsConsoleHandle(hFile))
+    if (BasepIsConsoleHandle(hFile))
     {
         BaseSetLastNTError(STATUS_INVALID_HANDLE);
         return FALSE;
@@ -890,7 +890,7 @@ GetFileTime(IN HANDLE hFile,
     IO_STATUS_BLOCK IoStatusBlock;
     FILE_BASIC_INFORMATION FileBasic;
 
-    if(IsConsoleHandle(hFile))
+    if(BasepIsConsoleHandle(hFile))
     {
         BaseSetLastNTError(STATUS_INVALID_HANDLE);
         return FALSE;
@@ -942,7 +942,7 @@ SetFileTime(IN HANDLE hFile,
     IO_STATUS_BLOCK IoStatusBlock;
     FILE_BASIC_INFORMATION FileBasic;
 
-    if(IsConsoleHandle(hFile))
+    if(BasepIsConsoleHandle(hFile))
     {
         BaseSetLastNTError(STATUS_INVALID_HANDLE);
         return FALSE;
@@ -997,7 +997,7 @@ SetEndOfFile(HANDLE hFile)
 	FILE_POSITION_INFORMATION		 FilePosInfo;
 	NTSTATUS Status;
 
-	if(IsConsoleHandle(hFile))
+	if(BasepIsConsoleHandle(hFile))
 	{
 		SetLastError(ERROR_INVALID_HANDLE);
 		return FALSE;

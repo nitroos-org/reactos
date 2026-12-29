@@ -33,7 +33,7 @@ LockFile(IN HANDLE hFile,
     LARGE_INTEGER BytesToLock, Offset;
 
     /* Is this a console handle? */
-    if (IsConsoleHandle(hFile))
+    if (BasepIsConsoleHandle(hFile))
     {
         /* Can't "lock" a console! */
         BaseSetLastNTError(STATUS_INVALID_HANDLE);
@@ -90,7 +90,7 @@ LockFileEx(IN HANDLE hFile,
     NTSTATUS Status;
 
     /* Is this a console handle? */
-    if (IsConsoleHandle(hFile))
+    if (BasepIsConsoleHandle(hFile))
     {
         /* Can't "lock" a console! */
         BaseSetLastNTError(STATUS_INVALID_HANDLE);
@@ -190,7 +190,7 @@ UnlockFileEx(IN HANDLE hFile,
     NTSTATUS Status;
 
     /* Is this a console handle? */
-    if (IsConsoleHandle(hFile))
+    if (BasepIsConsoleHandle(hFile))
     {
         /* Can't "unlock" a console! */
         BaseSetLastNTError(STATUS_INVALID_HANDLE);

@@ -85,7 +85,7 @@ SetHandleInformation(IN HANDLE hObject,
 
     hObject = TranslateStdHandle(hObject);
 
-    if (IsConsoleHandle(hObject))
+    if (BasepIsConsoleHandle(hObject))
     {
         if (!SetConsoleHandleInformation(hObject, dwMask, dwFlags))
             return FALSE;

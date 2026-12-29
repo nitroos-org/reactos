@@ -325,6 +325,7 @@ static void CheckDeadFile(PCSTR What, HANDLE Dead, BOOL Pool)
     FILE_BASIC_INFORMATION Basic;
     WCHAR Path[MAX_PATH];
     OVERLAPPED Overlapped;
+    FILETIME Time;
     CHAR Buffer[16];
     DWORD Bytes, Serial;
     USHORT Compression;
@@ -340,6 +341,18 @@ static void CheckDeadFile(PCSTR What, HANDLE Dead, BOOL Pool)
     ok_dead(pGetVolumeInformationByHandleW(Dead, NULL, 0, &Serial, NULL, NULL, NULL, 0), FALSE);
     ok_dead(pReOpenFile(Dead, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0), INVALID_HANDLE_VALUE);
     ok_dead(DeviceIoControl(Dead, FSCTL_GET_COMPRESSION, NULL, 0, &Compression, sizeof(Compression), &Bytes, NULL), FALSE);
+    Size.QuadPart = 0;
+    ok_dead(SetFilePointerEx(Dead, Size, NULL, FILE_BEGIN), FALSE);
+    ok_dead(SetEndOfFile(Dead), FALSE);
+    ok_dead(LockFile(Dead, 0, 0, 1, 0), FALSE);
+    ok_dead(UnlockFile(Dead, 0, 0, 1, 0), FALSE);
+    ZeroMemory(&Overlapped, sizeof(Overlapped));
+    ok_dead(LockFileEx(Dead, LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &Overlapped), FALSE);
+    ok_dead(UnlockFileEx(Dead, 0, 1, 0, &Overlapped), FALSE);
+    ok_dead(GetFileTime(Dead, NULL, NULL, &Time), FALSE);
+    ZeroMemory(&Time, sizeof(Time));
+    ok_dead(SetFileTime(Dead, NULL, NULL, &Time), FALSE);
+    ok_dead(SetFileShortNameW(Dead, L"CWHSHORT.TMP"), FALSE);
     ok_dead(CancelIo(Dead), FALSE);
     ZeroMemory(&Overlapped, sizeof(Overlapped));
     ok_dead(pCancelIoEx(Dead, &Overlapped), FALSE);
@@ -440,6 +453,46 @@ static void CheckDeadWaits(PCSTR What, HANDLE Dead, HANDLE Signal, HANDLE Done, 
     ResetEvent(Signal);
 }
 
+/* The calls that change or lock a file, for a live handle with its low bits set: they answer as for the handle itself */
+static void CheckLiveFile(HANDLE Object, int Bits)
+{
+    HANDLE Handle = (HANDLE)((ULONG_PTR)Object | Bits);
+    LARGE_INTEGER Ten, Size;
+    FILETIME Set = {0, 0x01d00000 + Bits}, Read;
+    OVERLAPPED Overlapped;
+    BOOL Plain, Marked;
+    DWORD Error, Value;
+
+    Ten.QuadPart = 10;
+    ok(SetFilePointerEx(Handle, Ten, NULL, FILE_BEGIN) && SetFilePointer(Object, 0, NULL, FILE_CURRENT) == 10,
+       "bits %d: SetFilePointerEx: error %lu\n", Bits, GetLastError());
+    ok(SetEndOfFile(Handle) && GetFileSizeEx(Object, &Size) && Size.QuadPart == 10, "bits %d: SetEndOfFile: error %lu\n", Bits, GetLastError());
+    ok(LockFile(Handle, 0, 0, 4, 0), "bits %d: LockFile: error %lu\n", Bits, GetLastError());
+    ok(UnlockFile(Handle, 0, 0, 4, 0), "bits %d: UnlockFile: error %lu\n", Bits, GetLastError());
+    ZeroMemory(&Overlapped, sizeof(Overlapped));
+    ok(LockFileEx(Handle, LOCKFILE_FAIL_IMMEDIATELY | LOCKFILE_EXCLUSIVE_LOCK, 0, 4, 0, &Overlapped),
+       "bits %d: LockFileEx: error %lu\n", Bits, GetLastError());
+    ZeroMemory(&Overlapped, sizeof(Overlapped));
+    ok(UnlockFileEx(Handle, 0, 4, 0, &Overlapped), "bits %d: UnlockFileEx: error %lu\n", Bits, GetLastError());
+    ok(SetFileTime(Handle, NULL, NULL, &Set), "bits %d: SetFileTime: error %lu\n", Bits, GetLastError());
+    ok(GetFileTime(Handle, NULL, NULL, &Read) && !CompareFileTime(&Read, &Set), "bits %d: GetFileTime: error %lu\n", Bits, GetLastError());
+    /* It needs a file system with short names, and a right */
+    SetLastError(0xdeadbeef);
+    Plain = SetFileShortNameW(Object, L"CWHSHORT.TMP");
+    Error = GetLastError();
+    SetLastError(0xdeadbeef);
+    Marked = SetFileShortNameW(Handle, L"CWHSHORT.TMP");
+    ok(Marked == Plain && GetLastError() == Error, "bits %d: SetFileShortNameW: %d, error %lu, expected %d, %lu\n",
+       Bits, Marked, GetLastError(), Plain, Error);
+    SetLastError(0xdeadbeef);
+    Marked = SetFileShortNameA(Handle, "CWHSHORT.TMP");
+    ok(Marked == Plain && GetLastError() == Error, "bits %d: SetFileShortNameA: %d, error %lu, expected %d, %lu\n",
+       Bits, Marked, GetLastError(), Plain, Error);
+    ok(SetHandleInformation(Handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) && GetHandleInformation(Object, &Value) &&
+       Value == HANDLE_FLAG_INHERIT, "bits %d: SetHandleInformation: error %lu\n", Bits, GetLastError());
+    ok(SetHandleInformation(Handle, HANDLE_FLAG_INHERIT, 0), "bits %d: SetHandleInformation: error %lu\n", Bits, GetLastError());
+}
+
 /* a live handle with its two low bits set is the same handle, although it looks like the value of a console handle */
 static void TestLiveHandles(void)
 {
@@ -473,6 +526,8 @@ static void TestLiveHandles(void)
     ok(GetHandleInformation(Handle, &Value) && !Value, "file: GetHandleInformation: error %lu\n", GetLastError());
     ok(DuplicateHandle(GetCurrentProcess(), Handle, GetCurrentProcess(), &Copy, 0, FALSE, DUPLICATE_SAME_ACCESS) &&
        GetFileType(Copy) == FILE_TYPE_DISK && CloseHandle(Copy), "file: DuplicateHandle: error %lu\n", GetLastError());
+    for (Value = 1; Value <= 3; ++Value)
+        CheckLiveFile(Object, Value);
     /* it closes the file, which is not open under its own value then */
     ok(CloseHandle(Handle), "file: CloseHandle: error %lu\n", GetLastError());
     SetLastError(0xdeadbeef);
@@ -484,6 +539,12 @@ static void TestLiveHandles(void)
     ok(PeekNamedPipe(Handle, NULL, 0, NULL, &Value, NULL), "pipe: PeekNamedPipe: error %lu\n", GetLastError());
     ok(GetNamedPipeInfo(Handle, &Value, NULL, NULL, NULL), "pipe: GetNamedPipeInfo: error %lu\n", GetLastError());
     ok(GetNamedPipeHandleStateA(Handle, &Value, NULL, NULL, NULL, NULL, 0), "pipe: GetNamedPipeHandleState: error %lu\n", GetLastError());
+    Handle = (HANDLE)((ULONG_PTR)Write | 3);
+    SetLastError(0xdeadbeef);
+    ok(!SetEndOfFile(Handle) && GetLastError() == ERROR_INVALID_PARAMETER, "pipe: SetEndOfFile: error %lu\n", GetLastError());
+    SetLastError(0xdeadbeef);
+    ok(!LockFile(Handle, 0, 0, 4, 0) && GetLastError() == ERROR_INVALID_FUNCTION, "pipe: LockFile: error %lu\n", GetLastError());
+    ok(SetHandleInformation(Handle, HANDLE_FLAG_INHERIT, 0), "pipe: SetHandleInformation: error %lu\n", GetLastError());
     CloseHandle(Read);
     CloseHandle(Write);
 }
