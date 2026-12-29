@@ -849,12 +849,14 @@ C_ASSERT(_countof(SecurityRegistryHives) == NUMBER_OF_SECURITY_REGISTRY_HIVES);
  *   upg        the set that is kept
  *   upg.old    the set before it
  *   upg.del    an older set on its way out
+ *   upg.now    while an update is unfinished: the hives as the last run found them
  */
 #define HIVE_BACKUP_DIR   L"upg"
 #define HIVE_BACKUP_NEW   L"upg.new"
 #define HIVE_BACKUP_READY L"upg.ready"
 #define HIVE_BACKUP_OLD   L"upg.old"
 #define HIVE_BACKUP_DEL   L"upg.del"
+#define HIVE_BACKUP_NOW   L"upg.now"
 /* A file that is there from before an update writes into a hive until all it wrote is on the disk */
 #define HIVE_UPDATE_MARK  L"upg.begun"
 
@@ -1439,7 +1441,8 @@ CheckHivePaths(
     static const PCWSTR Places[][2] =
     {
         { L"", L"" }, { L"", L".chk" }, { HIVE_BACKUP_DIR, L"" }, { HIVE_BACKUP_NEW, L"" },
-        { HIVE_BACKUP_READY, L"" }, { HIVE_BACKUP_OLD, L"" }, { HIVE_BACKUP_DEL, L"" }
+        { HIVE_BACKUP_READY, L"" }, { HIVE_BACKUP_OLD, L"" }, { HIVE_BACKUP_DEL, L"" },
+        { HIVE_BACKUP_NOW, L"" }
     };
     WCHAR Path[MAX_PATH];
     UINT i, j, k;
@@ -1479,7 +1482,8 @@ CheckHiveCopyDirectories(
 {
     static const PCWSTR Directories[] =
     {
-        HIVE_BACKUP_DIR, HIVE_BACKUP_NEW, HIVE_BACKUP_READY, HIVE_BACKUP_OLD, HIVE_BACKUP_DEL
+        HIVE_BACKUP_DIR, HIVE_BACKUP_NEW, HIVE_BACKUP_READY, HIVE_BACKUP_OLD, HIVE_BACKUP_DEL,
+        HIVE_BACKUP_NOW
     };
     WCHAR Path[MAX_PATH];
     NTSTATUS Status;
@@ -1661,6 +1665,39 @@ CheckHivesWritable(
     return STATUS_SUCCESS;
 }
 
+/*
+ * While an update is unfinished, the kept set is the one from before it and
+ * stays. The new set becomes upg.now, in place of the one of an earlier run.
+ */
+static NTSTATUS
+PutCurrentCopiesInPlace(
+    _In_ PUNICODE_STRING NtSystemRoot)
+{
+    WCHAR New[MAX_PATH], Now[MAX_PATH], Del[MAX_PATH];
+    NTSTATUS Status;
+
+    Status = BuildConfigPath(New, NtSystemRoot, HIVE_BACKUP_NEW, L"", L"", L"");
+    if (NT_SUCCESS(Status))
+        Status = BuildConfigPath(Now, NtSystemRoot, HIVE_BACKUP_NOW, L"", L"", L"");
+    if (NT_SUCCESS(Status))
+        Status = BuildConfigPath(Del, NtSystemRoot, HIVE_BACKUP_DEL, L"", L"", L"");
+    if (NT_SUCCESS(Status))
+        Status = FlushSystemVolume(NtSystemRoot);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (NT_SUCCESS(QueryCopyDirectory(Now)))
+    {
+        Status = RenameCopyDirectory(NtSystemRoot, Now, Del);
+        if (!NT_SUCCESS(Status))
+            return Status;
+    }
+    Status = RenameCopyDirectory(NtSystemRoot, New, Now);
+    if (NT_SUCCESS(Status))
+        DeleteHiveCopies(NtSystemRoot, HIVE_BACKUP_DEL);
+    return Status;
+}
+
 VOID
 RegResetHiveStates(VOID)
 {
@@ -1821,8 +1858,9 @@ IsHiveAbsent(
  * upg.old). A run that was stopped on the way is finished by the next one; only
  * a set that never got to upg.ready is thrown away, at a time when nothing has
  * written into the hives it was copied from. While the mark of an update that
- * began to write is there, upg is the set from before it and stays: the new
- * set only serves the check.
+ * began to write is there, upg is the set from before it and stays, and the new
+ * set becomes upg.now: there is a copy of the hives as they are before any run
+ * writes into them.
  *
  * Fails when there is no room for the copies (STATUS_DISK_FULL), when the
  * installation path is too long (STATUS_NAME_TOO_LONG), when SAM and SECURITY
@@ -1833,7 +1871,8 @@ IsHiveAbsent(
  * empty or does not load, and -1 for any other failure. BlockedHive is the index
  * of a hive that loads but of which a file cannot be opened for writing, and -1
  * for any other failure. ForeignName is the index
- * (upg, upg.new, upg.ready, upg.old, upg.del, upg.begun) of a name that holds something
+ * (upg, upg.new, upg.ready, upg.old, upg.del, upg.now,
+ * upg.begun) of a name that holds something
  * Setup did not put there, and -1 for any other failure. The hive states change
  * only when all five passed. Nothing stays loaded, unless unloading a further
  * copy failed.
@@ -1998,9 +2037,9 @@ VerifyRegistryHives(
     if (NT_SUCCESS(QueryUpdateMark(NtSystemRoot)) && NT_SUCCESS(QueryCopyDirectory(Kept)))
     {
         DPRINT1("An update began to write the registry and did not finish: the kept set stays\n");
-        Status = DeleteHiveCopies(NtSystemRoot, HIVE_BACKUP_NEW);
+        Status = PutCurrentCopiesInPlace(NtSystemRoot);
         if (!NT_SUCCESS(Status))
-            goto Quit;
+            goto Cleanup;
     }
     else
     {

@@ -286,9 +286,9 @@ LoadSetupInf(
 #define ERROR_UPDATE_HIVE_PATH              (ERROR_UPDATE_HIVE_DAMAGED_LAST + 1) /* the installation path is too long */
 #define ERROR_UPDATE_HIVE_UNFINISHED        (ERROR_UPDATE_HIVE_DAMAGED_LAST + 2) /* no SAM and no SECURITY */
 #define ERROR_UPDATE_HIVE_UNCLEAN           (ERROR_UPDATE_HIVE_DAMAGED_LAST + 3) /* to be started and shut down first */
-/* plus the index of the name in System32\config that holds something else: upg, upg.new, upg.ready, upg.old, upg.del, upg.begun */
+/* plus the index of the name in System32\config that holds something else: upg, upg.new, upg.ready, upg.old, upg.del, upg.now, upg.begun */
 #define ERROR_UPDATE_HIVE_FOREIGN           (ERROR_UPDATE_HIVE_DAMAGED_LAST + 4)
-#define ERROR_UPDATE_HIVE_FOREIGN_LAST      (ERROR_UPDATE_HIVE_FOREIGN + 5)
+#define ERROR_UPDATE_HIVE_FOREIGN_LAST      (ERROR_UPDATE_HIVE_FOREIGN + 6)
 /* plus the index of the hive of which a file cannot be opened for writing: SYSTEM, SOFTWARE, DEFAULT */
 #define ERROR_UPDATE_HIVE_ACCESS            (ERROR_UPDATE_HIVE_FOREIGN + 7)
 #define ERROR_UPDATE_HIVE_ACCESS_LAST       (ERROR_UPDATE_HIVE_ACCESS + 2)
