@@ -275,6 +275,31 @@ BuildFullDirectoryPath(
 
 
 /*
+ * The files of drivers\etc that the user edits: an update leaves the ones that are
+ * there as they are.
+ */
+static BOOLEAN
+IsUsersFile(
+    _In_ PCWSTR TargetDirectory,    /* Relative to the installation directory */
+    _In_ PCWSTR FileName)
+{
+    static const PCWSTR Files[] = { L"hosts", L"networks", L"services", L"protocol" };
+    ULONG i;
+
+    while (*TargetDirectory == L'\\')
+        ++TargetDirectory;
+    if (_wcsicmp(TargetDirectory, L"system32\\drivers\\etc") != 0)
+        return FALSE;
+
+    for (i = 0; i < ARRAYSIZE(Files); ++i)
+    {
+        if (!_wcsicmp(FileName, Files[i]))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/*
  * This code enumerates the list of files in reactos.dff / reactos.inf
  * that need to be extracted from reactos.cab and be installed in their
  * respective directories.
@@ -393,6 +418,22 @@ AddSectionToCopyQueueCab(
                               TargetDir);
         UNREFERENCED_PARAMETER(Status);
         DPRINT("  --> FileDstPath = '%S'\n", FileDstPath);
+
+        if (pSetupData->UpdateFiles &&
+            IsUsersFile(TargetDir, TargetFileName ? TargetFileName : SourceFileName))
+        {
+            WCHAR UsersFile[MAX_PATH];
+
+            CombinePaths(UsersFile, ARRAYSIZE(UsersFile), 2,
+                         FileDstPath, TargetFileName ? TargetFileName : SourceFileName);
+            if (DoesFileExist(NULL, UsersFile))
+            {
+                INF_FreeData(TargetDir);
+                INF_FreeData(TargetFileName);
+                INF_FreeData(SourceFileName);
+                continue;
+            }
+        }
 
         INF_FreeData(TargetDir);
 
