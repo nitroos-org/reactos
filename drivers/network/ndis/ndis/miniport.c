@@ -1901,6 +1901,9 @@ MiniShutdownAdapter(
         RtlFreeUnicodeString(&Adapter->NdisMiniportBlock.SymbolicLinkName);
     }
 
+    /* The halt frees the context that the shutdown handler gets */
+    MiniFreeShutdownRegistration(Adapter);
+
     /* Halt the miniport before unbinding: its in-flight sends complete here */
     MiniSetHalted(Adapter, TRUE);
     MiniCloseTransfers(Adapter);
@@ -1917,9 +1920,6 @@ MiniShutdownAdapter(
 
     /* The sends, requests, transfers and resets have been completed or failed: the protocols' unbind drains at once */
     ProUnbindAdapter(Adapter);
-
-    /* A shutdown handler the miniport registered and did not deregister */
-    MiniFreeShutdownRegistration(Adapter);
 
     /* The DMA adapter NdisMInitializeScatterGatherDma (or a map register or DMA channel
        call the miniport did not undo) got from the HAL; the miniport is halted */
@@ -2661,18 +2661,30 @@ NdisMDeregisterAdapterShutdownHandler(
 }
 
 /* Takes the shutdown handler registration back and frees what NdisMRegisterAdapterShutdownHandler
-   allocated for it (the context and the bugcheck callback record); does nothing if there is none */
+   allocated for it (the context and the bugcheck callback record); does nothing if there is none.
+   A handler that runs for a shutdown request has returned when this returns: the miniport may free the
+   handler's context then. No lock is held while waiting for it. */
 static
 VOID
 MiniFreeShutdownRegistration(
   PLOGICAL_ADAPTER Adapter)
 {
-  PMINIPORT_BUGCHECK_CONTEXT Context = Adapter->BugcheckContext;
+  PMINIPORT_BUGCHECK_CONTEXT Context;
+  PKTHREAD ShutdownThread;
+  KIRQL OldIrql;
+
+  KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+  Context = Adapter->BugcheckContext;
+  Adapter->BugcheckContext = NULL;
+  ShutdownThread = Adapter->ShutdownThread;
+  KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+
+  /* A handler that ends its own registration must not wait for itself */
+  if (ShutdownThread && ShutdownThread != KeGetCurrentThread() && OldIrql < DISPATCH_LEVEL)
+    KeWaitForSingleObject(&Adapter->ShutdownDone, Executive, KernelMode, FALSE, NULL);
 
   if (!Context)
     return;
-
-  Adapter->BugcheckContext = NULL;
 
   if (Context->ShutdownHandler) {
     KeDeregisterBugCheckCallback(Context->CallbackRecord);
@@ -3034,6 +3046,12 @@ NdisICreateClose(
 
 NTSTATUS
 NTAPI
+NdisIPnPStopDevice(
+    IN PDEVICE_OBJECT DeviceObject,
+    PIRP Irp);
+
+NTSTATUS
+NTAPI
 NdisIPnPStartDevice(
     IN PDEVICE_OBJECT DeviceObject,
     PIRP Irp)
@@ -3265,6 +3283,10 @@ NdisIPnPStartDevice(
     &OpenErrorStatus, &SelectedMediumIndex, &MediaArray[0],
     MEDIA_ARRAY_SIZE, Adapter, (NDIS_HANDLE)&WrapperContext);
 
+  /* A miniport that fails to start has freed the context that its shutdown handler gets */
+  if (NdisStatus != NDIS_STATUS_SUCCESS)
+      MiniFreeShutdownRegistration(Adapter);
+
   ZwClose(WrapperContext.RegistryHandle);
 
   if (NdisStatus != NDIS_STATUS_SUCCESS)
@@ -3293,8 +3315,8 @@ NdisIPnPStartDevice(
   if (SelectedMediumIndex >= MEDIA_ARRAY_SIZE)
     {
       NDIS_DbgPrint(MIN_TRACE, ("MiniportInitialize() selected a bad index\n"));
-      ExInterlockedRemoveEntryList( &Adapter->ListEntry, &AdapterListLock );
-      return NDIS_STATUS_UNSUPPORTED_MEDIA;
+      NdisStatus = NDIS_STATUS_UNSUPPORTED_MEDIA;
+      goto HaltMiniport;
     }
 
   Adapter->NdisMiniportBlock.MediaType = MediaArray[SelectedMediumIndex];
@@ -3313,9 +3335,8 @@ NdisIPnPStartDevice(
 
             if (NdisStatus != NDIS_STATUS_SUCCESS)
             {
-               ExInterlockedRemoveEntryList( &Adapter->ListEntry, &AdapterListLock );
                NDIS_DbgPrint(MIN_TRACE, ("MiniQueryInformation failed (%x)\n", NdisStatus));
-               return NdisStatus;
+               goto HaltMiniport;
             }
 
             Success = EthCreateFilter(MaxMulticastAddresses,
@@ -3332,14 +3353,14 @@ NdisIPnPStartDevice(
         /* FIXME: Support other types of media */
         NDIS_DbgPrint(MIN_TRACE, ("error: unsupported media\n"));
         ASSERT(FALSE);
-	ExInterlockedRemoveEntryList( &Adapter->ListEntry, &AdapterListLock );
-        return STATUS_UNSUCCESSFUL;
+        NdisStatus = NDIS_STATUS_FAILURE;
+        goto HaltMiniport;
     }
 
   if (NdisStatus != NDIS_STATUS_SUCCESS)
     {
       NDIS_DbgPrint(MIN_TRACE, ("couldn't create filter (%x)\n", NdisStatus));
-      return NdisStatus;
+      goto HaltMiniport;
     }
 
   /* Check for a hang every two seconds if it wasn't set in MiniportInitialize */
@@ -3373,6 +3394,11 @@ NdisIPnPStartDevice(
   }
 
   return STATUS_SUCCESS;
+
+HaltMiniport:
+  /* The miniport runs, but the adapter cannot: the same as for a stop. A later remove finds it halted. */
+  NdisIPnPStopDevice(DeviceObject, Irp);
+  return NdisStatus;
 }
 
 NTSTATUS
@@ -3405,6 +3431,9 @@ NdisIPnPStopDevice(
   /* Set this here so MiniportISR will be forced to run for interrupts generated in MiniportHalt */
   Adapter->NdisMiniportBlock.OldPnPDeviceState = Adapter->NdisMiniportBlock.PnPDeviceState;
   Adapter->NdisMiniportBlock.PnPDeviceState = NdisPnPDeviceStopped;
+
+  /* The halt frees the context that the shutdown handler gets; the next start registers it again */
+  MiniFreeShutdownRegistration(Adapter);
 
   (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.HaltHandler)(Adapter->NdisMiniportBlock.MiniportAdapterContext);
 
@@ -3459,12 +3488,34 @@ NdisIShutdown(
     PIRP Irp)
 {
   PLOGICAL_ADAPTER Adapter = DeviceObject->DeviceExtension;
-  PMINIPORT_BUGCHECK_CONTEXT Context = Adapter->BugcheckContext;
-  ADAPTER_SHUTDOWN_HANDLER ShutdownHandler = Context->ShutdownHandler;
+  ADAPTER_SHUTDOWN_HANDLER ShutdownHandler = NULL;
+  PVOID DriverContext = NULL;
+  KIRQL OldIrql;
 
-  ASSERT(ShutdownHandler);
+  /* The I/O manager sends the request after it took the device off its list: the registration can have
+     ended meanwhile. From here on its end waits for the handler (MiniFreeShutdownRegistration). */
+  KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+  if (Adapter->BugcheckContext && !Adapter->ShutdownThread)
+    {
+      ShutdownHandler = Adapter->BugcheckContext->ShutdownHandler;
+      DriverContext = Adapter->BugcheckContext->DriverContext;
+      if (ShutdownHandler)
+        {
+          Adapter->ShutdownThread = KeGetCurrentThread();
+          KeClearEvent(&Adapter->ShutdownDone);
+        }
+    }
+  KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
 
-  ShutdownHandler(Context->DriverContext);
+  if (ShutdownHandler)
+    {
+      ShutdownHandler(DriverContext);
+
+      KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+      Adapter->ShutdownThread = NULL;
+      KeSetEvent(&Adapter->ShutdownDone, IO_NO_INCREMENT, FALSE);
+      KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+    }
 
   Irp->IoStatus.Status = STATUS_SUCCESS;
   Irp->IoStatus.Information = 0;
@@ -3833,6 +3884,7 @@ NdisIAddDevice(
 
   Adapter = (PLOGICAL_ADAPTER)DeviceObject->DeviceExtension;
   KeInitializeSpinLock(&Adapter->NdisMiniportBlock.Lock);
+  KeInitializeEvent(&Adapter->ShutdownDone, NotificationEvent, TRUE);
   InitializeListHead(&Adapter->ProtocolListHead);
   InitializeListHead(&Adapter->ResetWaiters);
   KeInitializeSpinLock(&Adapter->TransferLock);
