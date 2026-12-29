@@ -239,6 +239,23 @@ BOOL ScmIsServiceShownStarting(_In_ PSERVICE pService);
 VOID ScmSetStartPendingStatus(_Inout_ LPSERVICE_STATUS pStatus);
 VOID ScmGetShownStatus(_In_ PSERVICE pService, _Out_ LPSERVICE_STATUS pStatus);
 
+/* The services that depend on a service, directly or through others. The ones that depend on an entry come before it. The
+   services have no reference of their own: the list is valid while the database lock is held. */
+typedef struct _SCM_DEPENDENTS
+{
+    BOOL bCollect;          /* FALSE: only count them, Services stays NULL */
+    PSERVICE *Services;     /* Count entries, from the process heap */
+    DWORD dwAllocated;
+    DWORD dwCount;
+    DWORD dwBytesNeeded;    /* For their ENUM_SERVICE_STATUSW structures and strings */
+} SCM_DEPENDENTS, *PSCM_DEPENDENTS;
+
+DWORD Int_EnumDependentServices(_In_ HKEY hServicesKey,
+                                _In_ PSERVICE lpService,
+                                _In_ DWORD dwServiceState,
+                                _In_ BOOL bStartingIsActive,
+                                _Inout_ PSCM_DEPENDENTS pDependents);
+
 DWORD ScmReferenceService(PSERVICE lpService);
 DWORD ScmDereferenceService(PSERVICE lpService);
 

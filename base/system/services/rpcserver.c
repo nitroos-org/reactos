@@ -1231,16 +1231,53 @@ ScmCanonDriverImagePath(DWORD dwStartType,
 }
 
 
+/* Counts a service in the list, with the bytes its entry takes, and puts it there when the caller wants the services */
+static DWORD
+ScmAddDependent(
+    _Inout_ PSCM_DEPENDENTS pDependents,
+    _In_ PSERVICE lpService,
+    _In_ DWORD dwBytes)
+{
+    PSERVICE *Services;
+    DWORD dwAllocated;
+
+    if (pDependents->dwBytesNeeded > MAXDWORD - dwBytes)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    if (pDependents->bCollect)
+    {
+        if (pDependents->dwCount == pDependents->dwAllocated)
+        {
+            dwAllocated = pDependents->dwAllocated + max(pDependents->dwAllocated, 16);
+            if (pDependents->Services == NULL)
+                Services = HeapAlloc(GetProcessHeap(), 0, dwAllocated * sizeof(PSERVICE));
+            else
+                Services = HeapReAlloc(GetProcessHeap(), 0, pDependents->Services, dwAllocated * sizeof(PSERVICE));
+            if (Services == NULL)
+                return ERROR_NOT_ENOUGH_MEMORY;
+
+            pDependents->Services = Services;
+            pDependents->dwAllocated = dwAllocated;
+        }
+        pDependents->Services[pDependents->dwCount] = lpService;
+    }
+
+    pDependents->dwCount++;
+    pDependents->dwBytesNeeded += dwBytes;
+    return ERROR_SUCCESS;
+}
+
+
 /* Recursively search for every dependency on every service. bStartingIsActive: a dependent that is being started and has
-   not reported a state yet is active */
+   not reported a state yet is active. The caller holds the database lock, shared or exclusive, for as long as it uses the
+   result; ERROR_NOT_ENOUGH_MEMORY is returned from every level, so that a list that is not complete is not used. */
 DWORD
-Int_EnumDependentServicesW(HKEY hServicesKey,
-                           PSERVICE lpService,
-                           DWORD dwServiceState,
-                           BOOL bStartingIsActive,
-                           PSERVICE *lpServices,
-                           LPDWORD pcbBytesNeeded,
-                           LPDWORD lpServicesReturned)
+Int_EnumDependentServices(
+    _In_ HKEY hServicesKey,
+    _In_ PSERVICE lpService,
+    _In_ DWORD dwServiceState,
+    _In_ BOOL bStartingIsActive,
+    _Inout_ PSCM_DEPENDENTS pDependents)
 {
     DWORD dwError = ERROR_SUCCESS;
     WCHAR szNameBuf[MAX_PATH];
@@ -1350,26 +1387,19 @@ Int_EnumDependentServicesW(HKEY hServicesKey,
                         dwRequiredSize += (DWORD)((wcslen(lpCurrentService->lpServiceName) + 1) * sizeof(WCHAR));
                         dwRequiredSize += (DWORD)((wcslen(lpCurrentService->lpDisplayName) + 1) * sizeof(WCHAR));
 
-                        /* increase the BytesNeeded size */
-                        *pcbBytesNeeded = *pcbBytesNeeded + dwRequiredSize;
-
-                        /* Don't fill callers buffer yet, as MSDN read that the last service with dependency
-                           comes first */
-
-                        /* Recursive call to check for its dependencies */
-                        Int_EnumDependentServicesW(hServicesKey,
-                                                   lpCurrentService,
-                                                   dwServiceState,
-                                                   bStartingIsActive,
-                                                   lpServices,
-                                                   pcbBytesNeeded,
-                                                   lpServicesReturned);
-
-                        /* If the lpServices is valid set the service pointer */
-                        if (lpServices)
-                            lpServices[*lpServicesReturned] = lpCurrentService;
-
-                        *lpServicesReturned = *lpServicesReturned + 1;
+                        /* The service whose dependency it is comes after the ones that depend on it: list those first */
+                        dwError = Int_EnumDependentServices(hServicesKey,
+                                                            lpCurrentService,
+                                                            dwServiceState,
+                                                            bStartingIsActive,
+                                                            pDependents);
+                        if (dwError != ERROR_NOT_ENOUGH_MEMORY)
+                            dwError = ScmAddDependent(pDependents, lpCurrentService, dwRequiredSize);
+                        if (dwError != ERROR_SUCCESS)
+                        {
+                            RegCloseKey(hServiceEnumKey);
+                            return dwError;
+                        }
                     }
                 }
 
@@ -1478,8 +1508,7 @@ RControlService(
     PSERVICE lpService;
     ACCESS_MASK DesiredAccess;
     DWORD dwError = ERROR_SUCCESS;
-    DWORD pcbBytesNeeded = 0;
-    DWORD dwServicesReturned = 0;
+    SCM_DEPENDENTS Dependents = { FALSE };
     DWORD dwControlsAccepted;
     DWORD dwCurrentState;
     PSERVICE_IMAGE lpImage;
@@ -1565,20 +1594,14 @@ RControlService(
             return dwError;
         }
 
-        /* Call the internal function with NULL, just to get bytes we need */
-        Int_EnumDependentServicesW(hServicesKey,
-                                   lpService,
-                                   SERVICE_ACTIVE,
-                                   TRUE,
-                                   NULL,
-                                   &pcbBytesNeeded,
-                                   &dwServicesReturned);
+        ScmLockDatabaseShared();
+        Int_EnumDependentServices(hServicesKey, lpService, SERVICE_ACTIVE, TRUE, &Dependents);
+        ScmUnlockDatabase();
 
         RegCloseKey(hServicesKey);
 
-        /* If pcbBytesNeeded is not zero then there are services running that
-           are dependent on this service */
-        if (pcbBytesNeeded != 0)
+        /* Services that depend on this service are running */
+        if (Dependents.dwCount != 0)
         {
             DPRINT("Service has running dependencies. Failed to stop service\n");
             return ERROR_DEPENDENT_SERVICES_RUNNING;
@@ -3636,12 +3659,11 @@ REnumDependentServicesW(
     LPBOUNDED_DWORD_256K lpServicesReturned)
 {
     DWORD dwError = ERROR_SUCCESS;
-    DWORD dwServicesReturned = 0;
     DWORD dwServiceCount;
     HKEY hServicesKey = NULL;
     PSERVICE_HANDLE hSvc;
     PSERVICE lpService = NULL;
-    PSERVICE *lpServicesArray = NULL;
+    SCM_DEPENDENTS Dependents = { TRUE };
     LPENUM_SERVICE_STATUSW lpServicesPtr = NULL;
     LPWSTR lpStr;
 
@@ -3677,57 +3699,29 @@ REnumDependentServicesW(
     if (dwError != ERROR_SUCCESS)
         return dwError;
 
-    /* First determine the bytes needed and get the number of dependent services */
-    dwError = Int_EnumDependentServicesW(hServicesKey,
-                                         lpService,
-                                         dwServiceState,
-                                         TRUE,
-                                         NULL,
-                                         pcbBytesNeeded,
-                                         &dwServicesReturned);
+    /* The list, the size it needs and the copy belong to one state of the database: it stays locked until the copy is
+       done */
+    ScmLockDatabaseShared();
+
+    dwError = Int_EnumDependentServices(hServicesKey, lpService, dwServiceState, TRUE, &Dependents);
+    *pcbBytesNeeded = Dependents.dwBytesNeeded;
     if (dwError != ERROR_SUCCESS)
         goto Done;
 
     /* If buffer size is less than the bytes needed or pointer is null */
-    if ((!lpServices) || (cbBufSize < *pcbBytesNeeded))
+    if ((!lpServices) || (cbBufSize < Dependents.dwBytesNeeded))
     {
         dwError = ERROR_MORE_DATA;
         goto Done;
     }
 
-    /* Allocate memory for array of service pointers */
-    lpServicesArray = HeapAlloc(GetProcessHeap(),
-                                HEAP_ZERO_MEMORY,
-                                (dwServicesReturned + 1) * sizeof(PSERVICE));
-    if (!lpServicesArray)
-    {
-        DPRINT1("Could not allocate buffer\n");
-        dwError = ERROR_NOT_ENOUGH_MEMORY;
-        goto Done;
-    }
-
-    dwServicesReturned = 0;
-    *pcbBytesNeeded = 0;
-
-    dwError = Int_EnumDependentServicesW(hServicesKey,
-                                         lpService,
-                                         dwServiceState,
-                                         TRUE,
-                                         lpServicesArray,
-                                         pcbBytesNeeded,
-                                         &dwServicesReturned);
-    if (dwError != ERROR_SUCCESS)
-    {
-        goto Done;
-    }
-
     lpServicesPtr = (LPENUM_SERVICE_STATUSW)lpServices;
-    lpStr = (LPWSTR)(lpServices + (dwServicesReturned * sizeof(ENUM_SERVICE_STATUSW)));
+    lpStr = (LPWSTR)(lpServices + (Dependents.dwCount * sizeof(ENUM_SERVICE_STATUSW)));
 
     /* Copy EnumDepenedentService to Buffer */
-    for (dwServiceCount = 0; dwServiceCount < dwServicesReturned; dwServiceCount++)
+    for (dwServiceCount = 0; dwServiceCount < Dependents.dwCount; dwServiceCount++)
     {
-        lpService = lpServicesArray[dwServiceCount];
+        lpService = Dependents.Services[dwServiceCount];
 
         /* Copy status info */
         ScmGetShownStatus(lpService, &lpServicesPtr->ServiceStatus);
@@ -3745,14 +3739,16 @@ REnumDependentServicesW(
         lpServicesPtr++;
     }
 
-    *lpServicesReturned = dwServicesReturned;
+    *lpServicesReturned = Dependents.dwCount;
 
     /* Nothing is left to be fetched */
     *pcbBytesNeeded = 0;
 
 Done:
-    if (lpServicesArray != NULL)
-        HeapFree(GetProcessHeap(), 0, lpServicesArray);
+    ScmUnlockDatabase();
+
+    if (Dependents.Services != NULL)
+        HeapFree(GetProcessHeap(), 0, Dependents.Services);
 
     RegCloseKey(hServicesKey);
 
@@ -4682,12 +4678,11 @@ REnumDependentServicesA(
     LPBOUNDED_DWORD_256K lpServicesReturned)
 {
     DWORD dwError = ERROR_SUCCESS;
-    DWORD dwServicesReturned = 0;
     DWORD dwServiceCount;
     HKEY hServicesKey = NULL;
     PSERVICE_HANDLE hSvc;
     PSERVICE lpService = NULL;
-    PSERVICE *lpServicesArray = NULL;
+    SCM_DEPENDENTS Dependents = { TRUE };
     LPENUM_SERVICE_STATUSA lpServicesPtr = NULL;
     LPSTR lpStr;
 
@@ -4728,62 +4723,35 @@ REnumDependentServicesA(
              both EnumDependentServicesA and EnumDependentServicesW. So returned pcbBytesNeeded
              are the same for both. Verified in WINXP. */
 
-    /* First determine the bytes needed and get the number of dependent services*/
-    dwError = Int_EnumDependentServicesW(hServicesKey,
-                                         lpService,
-                                         dwServiceState,
-                                         TRUE,
-                                         NULL,
-                                         pcbBytesNeeded,
-                                         &dwServicesReturned);
+    /* The list, the size it needs and the copy belong to one state of the database: it stays locked until the copy is
+       done */
+    ScmLockDatabaseShared();
+
+    dwError = Int_EnumDependentServices(hServicesKey, lpService, dwServiceState, TRUE, &Dependents);
+    *pcbBytesNeeded = Dependents.dwBytesNeeded;
     if (dwError != ERROR_SUCCESS)
         goto Done;
 
-    /* If buffer size is less than the bytes needed or pointer is null*/
-    if ((!lpServices) || (cbBufSize < *pcbBytesNeeded))
+    /* If buffer size is less than the bytes needed or pointer is null */
+    if ((!lpServices) || (cbBufSize < Dependents.dwBytesNeeded))
     {
         dwError = ERROR_MORE_DATA;
         goto Done;
     }
 
-    /* Allocate memory for array of service pointers */
-    lpServicesArray = HeapAlloc(GetProcessHeap(),
-                                HEAP_ZERO_MEMORY,
-                                (dwServicesReturned + 1) * sizeof(PSERVICE));
-    if (!lpServicesArray)
-    {
-        DPRINT("Could not allocate buffer\n");
-        dwError = ERROR_NOT_ENOUGH_MEMORY;
-        goto Done;
-    }
-
-    dwServicesReturned = 0;
-    *pcbBytesNeeded = 0;
-
-    dwError = Int_EnumDependentServicesW(hServicesKey,
-                                         lpService,
-                                         dwServiceState,
-                                         TRUE,
-                                         lpServicesArray,
-                                         pcbBytesNeeded,
-                                         &dwServicesReturned);
-    if (dwError != ERROR_SUCCESS)
-    {
-        goto Done;
-    }
-
     lpServicesPtr = (LPENUM_SERVICE_STATUSA)lpServices;
-    lpStr = (LPSTR)(lpServices + (dwServicesReturned * sizeof(ENUM_SERVICE_STATUSA)));
+    lpStr = (LPSTR)(lpServices + (Dependents.dwCount * sizeof(ENUM_SERVICE_STATUSA)));
 
     /* Copy EnumDepenedentService to Buffer */
-    for (dwServiceCount = 0; dwServiceCount < dwServicesReturned; dwServiceCount++)
+    for (dwServiceCount = 0; dwServiceCount < Dependents.dwCount; dwServiceCount++)
     {
-        lpService = lpServicesArray[dwServiceCount];
+        lpService = Dependents.Services[dwServiceCount];
 
         /* Copy the status info */
         ScmGetShownStatus(lpService, &lpServicesPtr->ServiceStatus);
 
-        /* Copy display name */
+        /* Copy display name: at most as many bytes as it has characters, and a zero behind them */
+        ZeroMemory(lpStr, wcslen(lpService->lpDisplayName) + 1);
         WideCharToMultiByte(CP_ACP,
                             0,
                             lpService->lpDisplayName,
@@ -4795,7 +4763,8 @@ REnumDependentServicesA(
         lpServicesPtr->lpDisplayName = (LPSTR)((ULONG_PTR)lpStr - (ULONG_PTR)lpServices);
         lpStr += strlen(lpStr) + 1;
 
-        /* Copy service name */
+        /* Copy service name: at most as many bytes as it has characters, and a zero behind them */
+        ZeroMemory(lpStr, wcslen(lpService->lpServiceName) + 1);
         WideCharToMultiByte(CP_ACP,
                             0,
                             lpService->lpServiceName,
@@ -4810,14 +4779,16 @@ REnumDependentServicesA(
         lpServicesPtr++;
     }
 
-    *lpServicesReturned = dwServicesReturned;
+    *lpServicesReturned = Dependents.dwCount;
 
     /* Nothing is left to be fetched */
     *pcbBytesNeeded = 0;
 
 Done:
-    if (lpServicesArray)
-        HeapFree(GetProcessHeap(), 0, lpServicesArray);
+    ScmUnlockDatabase();
+
+    if (Dependents.Services != NULL)
+        HeapFree(GetProcessHeap(), 0, Dependents.Services);
 
     RegCloseKey(hServicesKey);
 
