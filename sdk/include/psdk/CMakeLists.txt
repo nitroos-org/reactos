@@ -135,6 +135,7 @@ list(APPEND SOURCE
     mscoree.idl
     msctf.idl
     msdadc.idl
+    msdasc.idl
     mshtmhst.idl
     mshtml.idl
     msinkaut.idl
