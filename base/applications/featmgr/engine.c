@@ -11,7 +11,6 @@
 #include <strsafe.h>
 #include <tlhelp32.h>
 #include <sddl.h>
-#include <namedobjtrust.h>
 
 /* msiexec exit 1618 (another install running): bounded retry */
 #define MSI_BUSY_RETRIES   6
@@ -3293,35 +3292,73 @@ static HRESULT SoftwareUninstallRun(const FM_FEATURE *f, HKEY state, FILE *log)
 
 /* ---- cross-process install lock ---------------------------------------------
  * Two featmgr processes (first boot's optfeatures.exe /firstboot window plus a featmgr /install, or two CLI
- * calls) must not run component installers at the same time: a second .NET setup exits 5100 while the first
- * runs. One named mutex in the Global namespace serializes SoftwareInstall/SoftwareUninstall. Its DACL gives
- * full access to SYSTEM and Administrators (installs need admin anyway), so a service, a CLI session and the
- * logon session all open the same object. If the object cannot be created or opened (a foreign DACL), the
- * operation runs unserialized as before rather than failing. */
-#define FM_INSTALL_MUTEX   L"Global\\NitroFeatmgrInstall"
+ * calls) must not change the system at the same time: a second .NET setup exits 5100 while the first runs, and
+ * two changes of the same files mix up their backups and undo lists. One mutex serializes every enable, disable
+ * and uninstall of features, programs and operating system components. It is in a private namespace whose
+ * boundary is the Administrators group, which a service, a CLI session and the logon session all open; a process
+ * outside that group can neither make the namespace first nor open it. Without the lock nothing is changed. */
+#define FM_LOCK_NAMESPACE  L"NitroFeatmgrLock"
+#define FM_INSTALL_MUTEX   FM_LOCK_NAMESPACE L"\\Install"
+
+/* kernel32 functions that our SDK headers do not declare */
+WINBASEAPI HANDLE WINAPI CreateBoundaryDescriptorW(LPCWSTR Name, ULONG Flags);
+WINBASEAPI BOOL WINAPI AddSIDToBoundaryDescriptor(HANDLE *BoundaryDescriptor, PSID RequiredSid);
+WINBASEAPI void WINAPI DeleteBoundaryDescriptor(HANDLE BoundaryDescriptor);
+WINBASEAPI HANDLE WINAPI CreatePrivateNamespaceW(LPSECURITY_ATTRIBUTES Attributes, LPVOID BoundaryDescriptor, LPCWSTR AliasPrefix);
+WINBASEAPI HANDLE WINAPI OpenPrivateNamespaceW(LPVOID BoundaryDescriptor, LPCWSTR AliasPrefix);
+
+/* Makes or opens the namespace of the lock; it stays open until the process ends. Two threads that come here
+ * first at the same time both open the same one. */
+static BOOL OpenLockNamespace(LPSECURITY_ATTRIBUTES sa)
+{
+    static volatile LONG opened;
+    BYTE admins[SECURITY_MAX_SID_SIZE];
+    DWORD cb = sizeof(admins), e;
+    HANDLE bd, ns = NULL;
+    int i;
+
+    if (opened) return TRUE;
+    if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, admins, &cb)) return FALSE;
+    bd = CreateBoundaryDescriptorW(FM_LOCK_NAMESPACE, 0);
+    if (!bd) return FALSE;
+    if (AddSIDToBoundaryDescriptor(&bd, admins))
+    {
+        /* it goes away with its last handle, also between "it exists" and the attempt to open it */
+        for (i = 0; i < 20 && !ns; i++)
+        {
+            if (i) Sleep(50);
+            ns = CreatePrivateNamespaceW(sa, bd, FM_LOCK_NAMESPACE);
+            if (!ns && GetLastError() != ERROR_ALREADY_EXISTS) break;
+            if (!ns) ns = OpenPrivateNamespaceW(bd, FM_LOCK_NAMESPACE);
+        }
+    }
+    e = GetLastError();
+    DeleteBoundaryDescriptor(bd);
+    if (ns) InterlockedExchange(&opened, 1);
+    else SetLastError(e);
+    return ns != NULL;
+}
 
 static HANDLE OpenInstallMutex(void)
 {
     SECURITY_ATTRIBUTES sa;
-    HANDLE h;
+    HANDLE h = NULL;
+    DWORD e;
+
     ZeroMemory(&sa, sizeof(sa));
     sa.nLength = sizeof(sa);
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1,
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1,
                                                               &sa.lpSecurityDescriptor, NULL))
-        sa.lpSecurityDescriptor = NULL;
-    h = CreateMutexW(sa.lpSecurityDescriptor ? &sa : NULL, FALSE, FM_INSTALL_MUTEX);
-    if (sa.lpSecurityDescriptor) LocalFree(sa.lpSecurityDescriptor);
-    /* a lock of that name that a process other than SYSTEM or the Administrators made first: not waited for */
-    if (h && GetLastError() == ERROR_ALREADY_EXISTS && !NamedObjectIsTrusted(h, FALSE))
-    {
-        CloseHandle(h);
-        SetLastError(ERROR_INVALID_OWNER);
         return NULL;
-    }
+    if (OpenLockNamespace(&sa)) h = CreateMutexW(&sa, FALSE, FM_INSTALL_MUTEX);
+    e = GetLastError();
+    LocalFree(sa.lpSecurityDescriptor);
+    SetLastError(e);
     return h;
 }
 
-/* S_OK: lock held (*phMutex set, or NULL when running unserialized); ERROR_CANCELLED when cancelled while waiting.
+/* S_OK: lock held (*phMutex set), also when this thread holds it already; ERROR_CANCELLED when cancelled while
+ * waiting; any other error: there is no lock and the caller changes nothing.
  * No timeout: an install can take many minutes. WAIT_ABANDONED (the holder died) counts as acquired. */
 static HRESULT AcquireInstallLock(LPCWSTR what, HANDLE *phMutex, FILE *log)
 {
@@ -3332,8 +3369,10 @@ static HRESULT AcquireInstallLock(LPCWSTR what, HANDLE *phMutex, FILE *log)
     h = OpenInstallMutex();
     if (!h)
     {
-        LOGF(log, L"  note: cannot open the install lock (%lu); running without it\n", GetLastError());
-        return S_OK;
+        r = GetLastError();
+        LOGF(log, L"error: cannot open the install lock (%lu); nothing was changed\n", r);
+        SetLastMsg(L"The lock that keeps two installs apart cannot be opened (error %lu). Nothing was changed.", r);
+        return HRESULT_FROM_WIN32(r ? r : ERROR_LOCK_FAILED);
     }
     r = WaitForSingleObject(h, 0);
     if (r == WAIT_TIMEOUT)
@@ -3366,9 +3405,11 @@ static HRESULT AcquireInstallLock(LPCWSTR what, HANDLE *phMutex, FILE *log)
         LOGF(log, L"  note: the previous holder of the install lock ended without releasing it; continuing\n");
     else if (r != WAIT_OBJECT_0)
     {
-        LOGF(log, L"  note: waiting for the install lock failed (%lu); running without it\n", GetLastError());
+        r = GetLastError();
+        LOGF(log, L"error: waiting for the install lock failed (%lu); nothing was changed\n", r);
+        SetLastMsg(L"Waiting for another install to finish failed (error %lu). Nothing was changed.", r);
         CloseHandle(h);
-        return S_OK;
+        return HRESULT_FROM_WIN32(r ? r : ERROR_LOCK_FAILED);
     }
     *phMutex = h;
     return S_OK;
@@ -3998,8 +4039,15 @@ HRESULT FmEnable(LPCWSTR id, FILE *log)
     {
         if (FmOsCompIsComponent(id))
         {
-            result = FmOsCompEnable(id, log);
-            if (SUCCEEDED(result)) EnableOwnFeatures(id, log);
+            HANDLE lock;
+
+            result = AcquireInstallLock(L"installing", &lock, log);
+            if (SUCCEEDED(result))
+            {
+                result = FmOsCompEnable(id, log);
+                if (SUCCEEDED(result)) EnableOwnFeatures(id, log);
+                ReleaseInstallLock(lock);
+            }
         }
         else
             result = FmEnableInner(id, log);
@@ -4068,18 +4116,15 @@ static BOOL InstalledNewerThanPack(const FM_FEATURE *f, LPWSTR found, DWORD cch)
 static BOOL RevertUnfinished(const FM_FEATURE *f, HKEY state, FILE *log);
 static HRESULT EnableLocked(LPCWSTR id, FILE *log);
 
-/* A record that another process is still writing looks like an unfinished one: the whole enable runs under the lock that
- * serializes the installers (a thread that holds it can take it again: EnableDeps, SoftwareInstall). */
+/* A record that another process is still writing looks like an unfinished one: the whole enable runs under the lock, and nothing
+ * that was read before the wait for it is used (a thread that holds it can take it again: EnableDeps, SoftwareInstall). */
 static HRESULT FmEnableInner(LPCWSTR id, FILE *log)
 {
-    HANDLE lock = NULL;
+    HANDLE lock;
     HRESULT hr;
 
-    if (FmGetState(id) != FM_STATE_ENABLED)
-    {
-        hr = AcquireInstallLock(L"installing", &lock, log);
-        if (FAILED(hr)) return hr;
-    }
+    hr = AcquireInstallLock(L"installing", &lock, log);
+    if (FAILED(hr)) return hr;
     hr = EnableLocked(id, log);
     ReleaseInstallLock(lock);
     return hr;
@@ -4547,27 +4592,15 @@ static BOOL RevertUnfinished(const FM_FEATURE *f, HKEY state, FILE *log)
     return TRUE;
 }
 
-/* The same for a request that names a feature which is not enabled (turn it off, uninstall it) */
+/* The same for a request that names a feature which is not enabled (turn it off, uninstall it). The caller holds the lock: a
+ * record that another process is still writing is not an unfinished one. */
 static BOOL RevertUnfinishedId(LPCWSTR id, FILE *log)
 {
     FM_FEATURE f;
     HKEY state;
-    HANDLE lock;
     BOOL done;
 
     if (OpenStateKey(id, FALSE, KEY_READ | KEY_WRITE, &state) != ERROR_SUCCESS) return FALSE;
-    /* not unfinished but being written: wait for the process that does it, and look again */
-    if (!HasUndo(state) || FAILED(AcquireInstallLock(L"undoing the interrupted change", &lock, log)))
-    {
-        RegCloseKey(state);
-        return FALSE;
-    }
-    if (FmGetState(id) == FM_STATE_ENABLED)
-    {
-        ReleaseInstallLock(lock);
-        RegCloseKey(state);
-        return FALSE;
-    }
     if (!FmFindFeature(id, &f))
     {
         ZeroMemory(&f, sizeof(f));                  /* its catalog entry is gone: no hook, the record is enough */
@@ -4579,49 +4612,16 @@ static BOOL RevertUnfinishedId(LPCWSTR id, FILE *log)
         SetStateSz(state, L"State", L"Disabled");
         FlushRecord(state, log);
     }
-    ReleaseInstallLock(lock);
     RegCloseKey(state);
     return done;
 }
 
-/* Does the feature have an unfinished record? */
-static BOOL UndoLeft(LPCWSTR id)
-{
-    HKEY state;
-    BOOL undo;
-
-    if (FmGetState(id) == FM_STATE_ENABLED || OpenStateKey(id, FALSE, KEY_READ, &state) != ERROR_SUCCESS) return FALSE;
-    undo = HasUndo(state);
-    RegCloseKey(state);
-    return undo;
-}
-
-static HRESULT DisableLocked(LPCWSTR id, DWORD flags, FILE *log);
-
-/* Under the lock of the installers, as FmEnableInner: a record that is being undone looks like an unfinished one. */
+/* One feature, without its dependents. The caller holds the lock. */
 static HRESULT DisableOne(LPCWSTR id, DWORD flags, FILE *log)
 {
-    HANDLE lock = NULL;
-    HRESULT hr;
-
-    if (FmGetState(id) != FM_STATE_ENABLED)
-    {
-        if (RevertUnfinishedId(id, log)) return S_OK;
-        if (UndoLeft(id)) return HRESULT_FROM_WIN32(ERROR_CANCELLED);  /* the wait for the lock was cancelled: the record stays */
-    }
-    else
-    {
-        hr = AcquireInstallLock(L"uninstalling", &lock, log);
-        if (FAILED(hr)) return hr;
-    }
-    hr = DisableLocked(id, flags, log);
-    ReleaseInstallLock(lock);
-    return hr;
-}
-
-static HRESULT DisableLocked(LPCWSTR id, DWORD flags, FILE *log)
-{
     HKEY state = NULL;
+
+    if (FmGetState(id) != FM_STATE_ENABLED && RevertUnfinishedId(id, log)) return S_OK;
 
     /* FmGetState includes the installed-state probe: a Scoop app installed with the scoop CLI is
      * Enabled without a record, so the record is created here when it is missing. */
@@ -4744,15 +4744,30 @@ int FmGetDependents(LPCWSTR id, LPWSTR buf, DWORD cch)
     return cnt;
 }
 
+static HRESULT DisableLocked(LPCWSTR id, DWORD flags, FILE *log);
+
+/* The whole disable runs under the lock, as FmEnableInner: the state, the record and the dependents are read after the wait */
 HRESULT FmDisableEx(LPCWSTR id, DWORD flags, FILE *log)
 {
-    WCHAR deps[FM_MAX_DEPS * 2];
-    WCHAR *ctx = NULL, *d;
+    HANDLE lock;
     HRESULT hr;
 
     if (g_OpDepth == 0) { g_LastMsg[0] = L'\0'; g_Tail[0] = L'\0'; }
     hr = FmRequireAdministrator(log);
     if (FAILED(hr)) return hr;
+    hr = AcquireInstallLock(L"uninstalling", &lock, log);
+    if (FAILED(hr)) return hr;
+    hr = DisableLocked(id, flags, log);
+    ReleaseInstallLock(lock);
+    return hr;
+}
+
+static HRESULT DisableLocked(LPCWSTR id, DWORD flags, FILE *log)
+{
+    WCHAR deps[FM_MAX_DEPS * 2];
+    WCHAR *ctx = NULL, *d;
+    HRESULT hr;
+
     if (FmOsCompDisableApplies(id))    /* an operating system component: taken out from what the medium lists for it */
         return FmOsCompDisable(id, flags, log);
     hr = CheckRemovable(id, log);      /* first: base component guard (GFX-FU) */
@@ -4788,7 +4803,23 @@ HRESULT FmUninstall(LPCWSTR id, FILE *log)
     return FmUninstallEx(id, 0, log);
 }
 
+static HRESULT UninstallLocked(LPCWSTR id, DWORD flags, FILE *log);
+
 HRESULT FmUninstallEx(LPCWSTR id, DWORD flags, FILE *log)
+{
+    HANDLE lock;
+    HRESULT hr;
+
+    hr = FmRequireAdministrator(log);
+    if (FAILED(hr)) return hr;
+    hr = AcquireInstallLock(L"uninstalling", &lock, log);
+    if (FAILED(hr)) return hr;
+    hr = UninstallLocked(id, flags, log);
+    ReleaseInstallLock(lock);
+    return hr;
+}
+
+static HRESULT UninstallLocked(LPCWSTR id, DWORD flags, FILE *log)
 {
     HKEY state;
     HRESULT hr;
@@ -4796,8 +4827,6 @@ HRESULT FmUninstallEx(LPCWSTR id, DWORD flags, FILE *log)
     BOOL pending = FALSE;
     LONG rdk;
 
-    hr = FmRequireAdministrator(log);
-    if (FAILED(hr)) return hr;
     hr = CheckRemovable(id, log);
     if (FAILED(hr)) return hr;
 
@@ -4806,7 +4835,6 @@ HRESULT FmUninstallEx(LPCWSTR id, DWORD flags, FILE *log)
     {
         LOGF(log, L"feature '%s' is not installed; nothing to do\n", id);
         if (!_wcsicmp(id, L"scoop")) FmScoopNoteLeftover(log);
-        if (UndoLeft(id)) return HRESULT_FROM_WIN32(ERROR_CANCELLED);  /* the wait for the lock was cancelled: the record stays */
         StringCchPrintfW(sub, 512, L"%s\\%s", STATE_KEY, id);
         RegDeleteKeyW(HKEY_LOCAL_MACHINE, sub);          /* a stale record (app removed outside featmgr) */
         return S_OK;

@@ -100,6 +100,8 @@ What an enable changes is in the record of the feature (HKLM\SOFTWARE\ReactOS\Ni
 - The record can name a change that was not made. A file whose recorded backup does not exist is the original: it stays.
 - A backup gets a free name (`.fmbak`, `.fmbak1`, ...). An enable never deletes or replaces an existing `.fmbak`. When only the
   `.fmbak` of a file exists and not the file, it is moved back first.
+- One lock for the machine: enables, disables and uninstalls of features, programs and operating system components wait for each
+  other. The lock is in a private namespace of the Administrators group. When it cannot be opened, nothing is changed.
 
 ## Hosted payloads (OS-tier packs downloaded at enable time)
 
