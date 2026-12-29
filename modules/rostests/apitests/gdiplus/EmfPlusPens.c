@@ -30,6 +30,7 @@ static const struct PenCase Cases[] =
     { "two lengths, wide", 6.0f, 2, { 3.0f, 2.0f } },
     { "four lengths, wide", 4.0f, 4, { 5.0f, 2.0f, 1.0f, 2.0f } },
     { "three lengths, wide", 4.0f, 3, { 3.0f, 1.0f, 2.0f } },
+    { "one length, wide", 6.0f, 1, { 2.0f } },
     { "two lengths, thin", 1.0f, 2, { 8.0f, 4.0f } },
     { "custom caps", 4.0f, 2, { 3.0f, 2.0f }, TRUE },
     { "no lengths, wide", 6.0f, -1 },
@@ -121,7 +122,16 @@ TestPen(HDC Reference, const struct PenCase *Case, GpCustomLineCap *Cap, ARGB *D
     i = Compare(Direct, Played);
     ok(!i, "%s: %d pixels differ after playback\n", Case->Name, i);
 
-    /* a pen with a pattern leaves gaps, one without draws what a solid pen draws */
+    /* the third of three lengths runs on into the first one of the repeat */
+    if (Case->Count == 3)
+    {
+        ok(Direct[15 * SIDE + 24] == 0xffffffff, "%s: the first gap is painted\n", Case->Name);
+        ok(Direct[15 * SIDE + 30] == 0xff000000, "%s: the third dash is missing\n", Case->Name);
+        ok(Direct[15 * SIDE + 40] == 0xff000000, "%s: the repeat does not follow on\n", Case->Name);
+    }
+
+    /* A pen with a pattern leaves gaps. One without draws what a solid pen
+     * draws, and so does one whose single length runs on into itself. */
     if (!Case->Caps && (Case->Count < 0 || (Case->Dashes[0] >= 1.0f && Case->Dashes[0] < SIDE)))
     {
         GpPen *Solid = NULL;
@@ -131,7 +141,7 @@ TestPen(HDC Reference, const struct PenCase *Case, GpCustomLineCap *Cap, ARGB *D
         Draw(Graphics, Solid);
         Read(Bitmap, Played);
         i = Compare(Direct, Played);
-        ok((Case->Count < 0) == !i, "%s: %d pixels differ from a solid line\n", Case->Name, i);
+        ok((Case->Count < 0 || Case->Count == 1) == !i, "%s: %d pixels differ from a solid line\n", Case->Name, i);
         GdipDeletePen(Solid);
     }
 

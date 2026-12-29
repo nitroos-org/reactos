@@ -2470,10 +2470,14 @@ static void widen_dashed_figure(GpPath *path, int start, int end, int closed,
             {
                 if ((dash_index % 2) == 0)
                 {
-                    /* start dash */
-                    num_tmp_points = 1;
-                    tmp_points[0].X = path->pathdata.Points[i].X + segment_dx * segment_pos / segment_length;
-                    tmp_points[0].Y = path->pathdata.Points[i].Y + segment_dy * segment_pos / segment_length;
+                    /* start dash, unless a pattern with an odd number of entries
+                     * has just repeated: its last dash goes on into the first */
+                    if (!num_tmp_points)
+                    {
+                        num_tmp_points = 1;
+                        tmp_points[0].X = path->pathdata.Points[i].X + segment_dx * segment_pos / segment_length;
+                        tmp_points[0].Y = path->pathdata.Points[i].Y + segment_dy * segment_pos / segment_length;
+                    }
                 }
                 else
                 {
