@@ -375,6 +375,7 @@ SetupQueueFindMissing(
  * that are there now. Needed is the largest amount that is taken at any point of the
  * copy (the files are replaced one by one, in the order of the queue) plus
  * SETUP_SPACE_RESERVE; Free is what the volume has. Nothing is written.
+ * FALSE with Needed 0: the volume does not tell how much room it has.
  * PrepareRegistryUpdate() has made its copies of the hives by then.
  */
 #define SETUP_SPACE_RESERVE (64 * 1024 * 1024)
@@ -403,7 +404,6 @@ SetupQueueHasRoom(
 
     *Needed = *Free = 0;
 
-    /* A volume that does not tell its free space is not refused here: a copy that fails stops the update */
     RtlInitUnicodeString(&Name, Directory);
     InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
     Status = NtOpenFile(&Handle,
@@ -415,7 +415,7 @@ SetupQueueHasRoom(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtOpenFile(%S) failed: 0x%08lx\n", Directory, Status);
-        return TRUE;
+        return FALSE;
     }
     Status = NtQueryVolumeInformationFile(Handle,
                                           &IoStatusBlock,
@@ -427,7 +427,7 @@ SetupQueueHasRoom(
     if (!ClusterSize)
     {
         DPRINT1("No size of the volume of %S: 0x%08lx\n", Directory, Status);
-        return TRUE;
+        return FALSE;
     }
 
     for (ListEntry = QueueHeader->CopyQueue.Flink;
@@ -933,7 +933,7 @@ SetupCommitFileQueueW(
 {
     BOOL Success = TRUE; // Suppose success
     UINT Result;
-    NTSTATUS Status;
+    NTSTATUS Status = STATUS_SUCCESS;
     PFILEQUEUEHEADER QueueHeader;
     PLIST_ENTRY ListEntry;
     PQUEUEENTRY Entry;

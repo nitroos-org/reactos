@@ -4293,6 +4293,8 @@ PrepareCopyPage(PINPUT_RECORD Ir)
             return QUIT_PAGE;
     }
 
+    USetupData.UpdateFiles = RepairUpdateFlag;
+
     /* ErrorNumber = */ Success = PrepareFileCopy(&USetupData, NULL);
     if (/*ErrorNumber != ERROR_SUCCESS*/ !Success)
     {
@@ -4336,6 +4338,14 @@ PrepareCopyPage(PINPUT_RECORD Ir)
                                &Needed, &Free))
         {
             CHAR Message[256];
+
+            if (!Needed)
+            {
+                PopupError("Setup cannot tell how much room the update needs.\n\n"
+                           "The installation was not updated.",
+                           MUIGetString(STRING_REBOOTCOMPUTER), Ir, POPUP_WAIT_ENTER);
+                return QUIT_PAGE;
+            }
 
             RtlStringCbPrintfA(Message, sizeof(Message),
                                "There is not enough free space to update this installation:\n"

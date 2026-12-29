@@ -163,6 +163,10 @@ typedef struct _USETUP_DATA
     ULONG RequiredPartitionDiskSpace;
     WCHAR InstallationDirectory[MAX_PATH];
 
+    /* Set for an update or repair before PrepareFileCopy(): a list of files that cannot be read whole
+     * is an error then, since the installation would be left partly old */
+    BOOLEAN UpdateFiles;
+
     /* Optional components of the answer file's [Components] section (components.c); NULL = install everything */
     PVOID Components; // PCOMPONENTS_STATE
 

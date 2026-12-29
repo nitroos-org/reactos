@@ -300,6 +300,7 @@ AddSectionToCopyQueueCab(
     PCWSTR TargetDir;
     PCWSTR TargetFileName;
     WCHAR FileDstPath[MAX_PATH];
+    BOOLEAN Complete = TRUE; /* Every line of the section was queued */
 
     /* Search for the SectionName section */
     if (!SpInfFindFirstLine(InfFile, SectionName, NULL, &FilesContext))
@@ -319,12 +320,14 @@ AddSectionToCopyQueueCab(
         {
             /* FIXME: Handle error! */
             DPRINT1("Failed to get cabinet source file name\n");
+            Complete = FALSE;
             break;
         }
         if (!INF_GetDataField(&FilesContext, 1, &TargetDirId))
         {
             INF_FreeData(SourceFileName);
             DPRINT1("Failed to get cabinet target directory id\n");
+            Complete = FALSE;
             break;
         }
 
@@ -347,6 +350,7 @@ AddSectionToCopyQueueCab(
             /* FIXME: Handle error! */
             INF_FreeData(TargetFileName);
             INF_FreeData(SourceFileName);
+            Complete = FALSE;
             break;
         }
 
@@ -405,6 +409,7 @@ AddSectionToCopyQueueCab(
         {
             /* FIXME: Handle error! */
             DPRINT1("SpFileQueueCopy() failed\n");
+            Complete = FALSE;
         }
 
         INF_FreeData(TargetFileName);
@@ -412,7 +417,7 @@ AddSectionToCopyQueueCab(
 
     } while (SpInfFindNextLine(&FilesContext, &FilesContext));
 
-    return TRUE;
+    return Complete || !pSetupData->UpdateFiles;
 }
 
 // Note: Modeled after the SetupQueueCopySection() API
@@ -443,6 +448,7 @@ AddSectionToCopyQueue(
     PCWSTR TargetFileName;
     WCHAR FileSrcRootPath[MAX_PATH];
     WCHAR FileDstPath[MAX_PATH];
+    BOOLEAN Complete = TRUE; /* Every line of the section was queued */
 
     /*
      * This code enumerates the list of files in txtsetup.sif
@@ -466,6 +472,7 @@ AddSectionToCopyQueue(
         {
             /* FIXME: Handle error! */
             DPRINT1("INF_GetData() failed\n");
+            Complete = FALSE;
             break;
         }
 
@@ -540,6 +547,7 @@ AddSectionToCopyQueue(
         {
             /* FIXME: Handle error! */
             DPRINT1("SpFileQueueCopy() failed\n");
+            Complete = FALSE;
         }
 
         INF_FreeData(TargetFileName);
@@ -548,6 +556,13 @@ AddSectionToCopyQueue(
 
     } while (SpInfFindNextLine(&FilesContext, &FilesContext));
 
+    if (!Complete && pSetupData->UpdateFiles)
+    {
+        pSetupData->LastErrorNumber = ERROR_TXTSETUP_SECTION;
+        if (pSetupData->ErrorRoutine)
+            pSetupData->ErrorRoutine(pSetupData, SectionName);
+        return FALSE;
+    }
     return TRUE;
 }
 
@@ -575,6 +590,14 @@ PrepareCopyInfFile(
         if (!Success)
         {
             DPRINT1("AddSectionToCopyQueue(%S) failed!\n", L"SourceDisksFiles." INF_ARCH);
+            /* The boot drivers, ntdll.dll and the kernel are listed there */
+            if (pSetupData->UpdateFiles)
+            {
+                pSetupData->LastErrorNumber = ERROR_TXTSETUP_SECTION;
+                if (pSetupData->ErrorRoutine)
+                    pSetupData->ErrorRoutine(pSetupData, L"SourceDisksFiles." INF_ARCH);
+                return FALSE;
+            }
         }
         /* Search in the global section */
         Success = AddSectionToCopyQueue(pSetupData, InfFile,
@@ -707,6 +730,8 @@ PrepareCopyInfFile(
         if (!INF_GetData(&DirContext, NULL, &DirKeyValue))
         {
             DPRINT1("break\n");
+            if (pSetupData->UpdateFiles)
+                return FALSE;
             break;
         }
 
@@ -946,8 +971,9 @@ PrepareFileCopy(
     /* Search for the 'Cabinets' section */
     if (!SpInfFindFirstLine(pSetupData->SetupInf, L"Cabinets", NULL, &CabinetsContext))
     {
-        /* Skip this step and return success if no cabinet file is listed */
-        return TRUE;
+        /* Skip this step and return success if no cabinet file is listed: not at an update,
+         * which would replace a few files of the installation only */
+        return !pSetupData->UpdateFiles;
     }
 
     /*
@@ -957,7 +983,11 @@ PrepareFileCopy(
     do
     {
         if (!INF_GetData(&CabinetsContext, NULL, &CabinetName))
+        {
+            if (pSetupData->UpdateFiles)
+                return FALSE;
             break;
+        }
 
         CombinePaths(PathBuffer, ARRAYSIZE(PathBuffer), 2,
                      pSetupData->SourcePath.Buffer, CabinetName);

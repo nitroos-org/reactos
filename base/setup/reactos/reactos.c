@@ -2220,6 +2220,8 @@ PrepareAndDoCopyThread(
     SetWindowLongPtrW(hWndProgress, GWL_STYLE, dwStyle | PBS_MARQUEE);
     SendMessageW(hWndProgress, PBM_SETMARQUEE, TRUE, 0);
 
+    pSetupData->USetupData.UpdateFiles = pSetupData->RepairUpdateFlag;
+
     /* Prepare the list of files */
     /* ErrorNumber = */ Success = PrepareFileCopy(&pSetupData->USetupData, NULL);
 
@@ -2278,7 +2280,7 @@ PrepareAndDoCopyThread(
         {
             Success = FALSE;
             DisplayMessage(hWndParent, MB_ICONERROR, NULL,
-                           MAKEINTRESOURCEW(IDS_ERROR_UPDATE_NO_SPACE),
+                           MAKEINTRESOURCEW(Needed ? IDS_ERROR_UPDATE_NO_SPACE : IDS_ERROR_UPDATE_ROOM_UNKNOWN),
                            (Needed + 0xFFFFF) >> 20, Free >> 20);
             goto Quit;
         }
