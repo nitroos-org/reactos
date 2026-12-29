@@ -594,7 +594,10 @@ R8168StartPhy(
         Bmcr = R8168PhyRead(Adapter, R8168_PHY_MII(MII_BMCR));
     }
     if (Adapter->AccessFailed)
+    {
+        DbgPrint("rtl8168: the PHY does not answer\n");
         return NDIS_STATUS_HARD_ERRORS;
+    }
     if (Bmcr & MII_BMCR_POWERDOWN)
     {
         R8168PhyWrite(Adapter, R8168_PHY_MII(MII_BMCR), Bmcr & ~MII_BMCR_POWERDOWN);
