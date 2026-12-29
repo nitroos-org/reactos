@@ -2,6 +2,7 @@
 include_directories(${REACTOS_SOURCE_DIR}/modules/rostests/apitests/include)
 
 add_executable(libtirpc_unittest
+    CutReply.c
     ReservedPort.c
     testlist.c)
 
