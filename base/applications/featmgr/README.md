@@ -236,7 +236,8 @@ Everything it did for us is done here:
   neither is refused and not imported), then installs silently: `msiexec /i ... /qn /norestart <MsiProperties>`, Inno / NSIS
   switches (from `Installer=` or detected from the file), the entry's `SilentParameters`, or `Installer=Generate` (unpack a zip or
   cab, move the `[Generate] Files`, write the Add/Remove Programs record and the Start menu shortcut) / `Installer=ExeInZip`.
-  Generate and ExeInZip run in a `featmgr /nat-install` child; archive entry names are checked (no `..`, no drive), files are
+  ExeInZip unpacks below `%SystemRoot%\Featmgr\Temp`, which only SYSTEM and Administrators can open (an existing folder of another
+  owner is refused). Generate and ExeInZip run in a `featmgr /nat-install` child; archive entry names are checked (no `..`, no drive), files are
   created `CREATE_NEW`, and an existing reparse point is never written through.
 - **Uninstall**: the recorded line is `featmgr /nat-uninstall <RegName|-> <name> <tag>`: it finds the program's Uninstall key
   (HKCU, HKLM, HKLM WoW64; key name = RegName or name, or DisplayName), then removes what a Generate install recorded, or runs
