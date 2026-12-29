@@ -1975,7 +1975,8 @@ done:
 
 
 static DWORD
-ScmCreateOrReferenceServiceImage(PSERVICE pService)
+ScmCreateOrReferenceServiceImage(PSERVICE pService,
+                                 PBOOL pbNewImage)
 {
     RTL_QUERY_REGISTRY_TABLE QueryTable[3];
     UNICODE_STRING ImagePath;
@@ -1988,6 +1989,9 @@ ScmCreateOrReferenceServiceImage(PSERVICE pService)
     BOOL bSecurityService;
 
     DPRINT("ScmCreateOrReferenceServiceImage(%p)\n", pService);
+
+    /* A new image has no process yet: the start makes it (or, for the security service, waits for its connect) */
+    *pbNewImage = FALSE;
 
     RtlInitUnicodeString(&ImagePath, NULL);
     RtlInitUnicodeString(&ObjectName, NULL);
@@ -2036,6 +2040,7 @@ ScmCreateOrReferenceServiceImage(PSERVICE pService)
             goto done;
         }
 
+        *pbNewImage = TRUE;
         pServiceImage->dwImageRunCount = 1;
         pServiceImage->bSharedProcess = (pService->Status.dwServiceType & SERVICE_WIN32_SHARE_PROCESS) != 0;
         pServiceImage->hControlPipe = INVALID_HANDLE_VALUE;
@@ -2595,17 +2600,21 @@ ScmProcessServiceFailure(PSERVICE Service, PSERVICE_IMAGE Image, PLIST_ENTRY pLo
 /*
  * A service that reported itself stopped with an error: its failure actions run only when it asked for
  * that (the FailureActionsOnNonCrashFailures value). Called with the database lock held exclusively,
- * before the service gives up its image.
+ * before the service gives up its image. The exit codes are those of the report: a new start can have changed the ones of
+ * the service.
  */
 VOID
-ScmServiceStoppedWithError(PSERVICE Service, PSERVICE_IMAGE Image, PLIST_ENTRY pLogQueue)
+ScmServiceStoppedWithError(PSERVICE Service,
+                           PSERVICE_IMAGE Image,
+                           DWORD dwWin32ExitCode,
+                           DWORD dwServiceSpecificExitCode,
+                           PLIST_ENTRY pLogQueue)
 {
     if (ScmShutdown || Service->bDeleted)
         return;
 
-    if (Service->Status.dwWin32ExitCode == ERROR_SUCCESS ||
-        (Service->Status.dwWin32ExitCode == ERROR_SERVICE_SPECIFIC_ERROR &&
-         Service->Status.dwServiceSpecificExitCode == 0))
+    if (dwWin32ExitCode == ERROR_SUCCESS ||
+        (dwWin32ExitCode == ERROR_SERVICE_SPECIFIC_ERROR && dwServiceSpecificExitCode == 0))
         return;
 
     /* Only a service that asked for it has failure actions to run: no registry access for the others */
@@ -3035,8 +3044,7 @@ ScmCreateNewServiceRecord(LPCWSTR lpServiceName,
         (dwStartType == SERVICE_DISABLED) ? ERROR_SERVICE_DISABLED : ERROR_SERVICE_NEVER_STARTED;
     lpService->Status.dwServiceSpecificExitCode = 0;
     lpService->Status.dwCheckPoint = 0;
-    lpService->Status.dwWaitHint =
-        (dwServiceType & SERVICE_DRIVER) ? 0 : 2000; /* 2 seconds */
+    lpService->Status.dwWaitHint = 0;
 
     return ERROR_SUCCESS;
 }
@@ -3125,6 +3133,7 @@ DWORD
 Int_EnumDependentServicesW(HKEY hServicesKey,
                            PSERVICE lpService,
                            DWORD dwServiceState,
+                           BOOL bStartingIsActive,
                            PSERVICE *lpServices,
                            LPDWORD pcbBytesNeeded,
                            LPDWORD lpServicesReturned);
@@ -3154,6 +3163,7 @@ DWORD ScmDeleteService(PSERVICE lpService)
     Int_EnumDependentServicesW(hServicesKey,
                                lpService,
                                SERVICE_ACTIVE,
+                               FALSE,
                                NULL,
                                &pcbBytesNeeded,
                                &dwServicesReturned);
@@ -3704,6 +3714,47 @@ ScmGetBootAndSystemDriverState(VOID)
 
 
 /*
+ * The end of an operation on the control pipe that was started with an event of its own in Overlapped. bResult is what the
+ * call that started it returned, with its last error. Waits for the event at most for the pipe timeout; an operation that is
+ * not done by then is cancelled and gives ERROR_SERVICE_REQUEST_TIMEOUT. In every case the operation has ended when the
+ * function returns, and nothing is written to Overlapped, to the count or to the buffers of the caller after that.
+ */
+static DWORD
+ScmFinishPipeOperation(
+    _In_ HANDLE hControlPipe,
+    _In_ BOOL bResult,
+    _Inout_ LPOVERLAPPED Overlapped,
+    _Inout_ LPDWORD pdwBytes)
+{
+    DWORD dwError, dwWait;
+
+    if (bResult)
+        return ERROR_SUCCESS;
+
+    /* Anything but a pending operation has ended */
+    dwError = GetLastError();
+    if (dwError != ERROR_IO_PENDING)
+        return dwError;
+
+    dwWait = WaitForSingleObject(Overlapped->hEvent, PipeTimeout);
+    if (dwWait != WAIT_OBJECT_0)
+    {
+        DPRINT1("No end of the operation on the control pipe (%lu)\n", dwWait);
+        if (!CancelIo(hControlPipe))
+            DPRINT1("CancelIo() failed (Error %lu)\n", GetLastError());
+    }
+
+    if (GetOverlappedResult(hControlPipe, Overlapped, pdwBytes, TRUE))
+        return ERROR_SUCCESS;
+
+    dwError = GetLastError();
+    if (dwWait != WAIT_OBJECT_0 && dwError == ERROR_OPERATION_ABORTED)
+        dwError = ERROR_SERVICE_REQUEST_TIMEOUT;
+    return dwError;
+}
+
+
+/*
  * ScmSendControlPacket must never be called with the database lock being held.
  * The service passed must always be referenced instead.
  */
@@ -3725,6 +3776,10 @@ ScmSendControlPacket(
     DPRINT("ScmSendControlPacket(%p, %lu, %p) called\n",
            hControlPipe, dwControlPacketSize, pControlPacket);
 
+    Overlapped.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (Overlapped.hEvent == NULL)
+        return GetLastError();
+
     /* Acquire the control lock of the image, to synchronize the requests on its pipe: the controls of
      * the services of other images do not wait for this one */
     EnterCriticalSection(&pImage->ControlLock);
@@ -3736,47 +3791,14 @@ ScmSendControlPacket(
                                 sizeof(ReplyPacket),
                                 &dwReadCount,
                                 &Overlapped);
-    if (!bResult)
-    {
-        /* Fail for any error other than pending IO */
-        dwError = GetLastError();
-        if (dwError != ERROR_IO_PENDING)
-        {
-            DPRINT1("TransactNamedPipe(%S, %d) failed (Error %lu)\n", pServiceName, dwControl, dwError);
-            goto Done;
-        }
+    dwError = ScmFinishPipeOperation(hControlPipe, bResult, &Overlapped, &dwReadCount);
+    if (dwError != ERROR_SUCCESS)
+        DPRINT1("Control %lu to %S failed (Error %lu)\n", dwControl, pServiceName, dwError);
 
-        DPRINT("TransactNamedPipe(%S, %d) returned ERROR_IO_PENDING\n", pServiceName, dwControl);
-
-        dwError = WaitForSingleObject(hControlPipe, PipeTimeout);
-        DPRINT("WaitForSingleObject(%S, %d) returned %lu\n", pServiceName, dwControl, dwError);
-
-        if (dwError == WAIT_TIMEOUT)
-        {
-            DPRINT1("WaitForSingleObject(%S, %d) timed out\n", pServiceName, dwControl);
-            bResult = CancelIo(hControlPipe);
-            if (!bResult)
-                DPRINT1("CancelIo(%S, %d) failed (Error %lu)\n", pServiceName, dwControl, GetLastError());
-
-            dwError = ERROR_SERVICE_REQUEST_TIMEOUT;
-        }
-        else if (dwError == WAIT_OBJECT_0)
-        {
-            bResult = GetOverlappedResult(hControlPipe,
-                                          &Overlapped,
-                                          &dwReadCount,
-                                          TRUE);
-            if (!bResult)
-            {
-                dwError = GetLastError();
-                DPRINT1("GetOverlappedResult(%S, %d) failed (Error %lu)\n", pServiceName, dwControl, dwError);
-            }
-        }
-    }
-
-Done:
     /* Release the control lock of the image */
     LeaveCriticalSection(&pImage->ControlLock);
+
+    CloseHandle(Overlapped.hEvent);
 
     if (dwReadCount == sizeof(ReplyPacket))
         dwError = ReplyPacket.dwError;
@@ -4016,13 +4038,17 @@ done:
 }
 
 
+/* Called with the control lock of the image held: nobody else has an operation open on the pipe */
 static DWORD
-ScmWaitForServiceConnect(PSERVICE Service)
+ScmWaitForServiceConnect(PSERVICE Service,
+                         PSERVICE_IMAGE pImage)
 {
     DWORD dwRead = 0;
     DWORD dwProcessId = 0;
     DWORD dwError = ERROR_SUCCESS;
     DWORD dwRefused = 0;
+    ULONG ulClientPid;
+    BOOL bFirstConnect;
     BOOL bResult;
     OVERLAPPED Overlapped = {0};
 #if 0
@@ -4033,169 +4059,82 @@ ScmWaitForServiceConnect(PSERVICE Service)
 
     DPRINT("ScmWaitForServiceConnect()\n");
 
-reconnect:
-    RtlZeroMemory(&Overlapped, sizeof(Overlapped));
-    bResult = ConnectNamedPipe(Service->lpImage->hControlPipe,
-                               &Overlapped);
-    if (bResult == FALSE)
+    Overlapped.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (Overlapped.hEvent == NULL)
+        return GetLastError();
+
+    for (;;)
     {
-        DPRINT("ConnectNamedPipe() returned FALSE\n");
-
-        dwError = GetLastError();
-        if (dwError == ERROR_IO_PENDING)
+        bResult = ConnectNamedPipe(pImage->hControlPipe, &Overlapped);
+        dwError = ScmFinishPipeOperation(pImage->hControlPipe, bResult, &Overlapped, &dwRead);
+        if (dwError != ERROR_SUCCESS && dwError != ERROR_PIPE_CONNECTED)
         {
-            DPRINT("dwError: ERROR_IO_PENDING\n");
-
-            dwError = WaitForSingleObject(Service->lpImage->hControlPipe,
-                                          PipeTimeout);
-            DPRINT("WaitForSingleObject() returned %lu\n", dwError);
-
-            if (dwError == WAIT_TIMEOUT)
-            {
-                DPRINT("WaitForSingleObject() returned WAIT_TIMEOUT\n");
-
-                bResult = CancelIo(Service->lpImage->hControlPipe);
-                if (bResult == FALSE)
-                {
-                    DPRINT1("CancelIo() failed (Error: %lu)\n", GetLastError());
-                }
-
 #if 0
-                _ultow(PipeTimeout, szBuffer1, 10);
-                lpLogStrings[0] = Service->lpDisplayName;
-                lpLogStrings[1] = szBuffer1;
+            _ultow(PipeTimeout, szBuffer1, 10);
+            lpLogStrings[0] = Service->lpDisplayName;
+            lpLogStrings[1] = szBuffer1;
 
-                ScmLogEvent(EVENT_CONNECTION_TIMEOUT,
-                            EVENTLOG_ERROR_TYPE,
-                            2,
-                            lpLogStrings);
+            ScmLogEvent(EVENT_CONNECTION_TIMEOUT,
+                        EVENTLOG_ERROR_TYPE,
+                        2,
+                        lpLogStrings);
 #endif
-                DPRINT1("Log EVENT_CONNECTION_TIMEOUT by %S\n", Service->lpDisplayName);
-
-                return ERROR_SERVICE_REQUEST_TIMEOUT;
-            }
-            else if (dwError == WAIT_OBJECT_0)
-            {
-                bResult = GetOverlappedResult(Service->lpImage->hControlPipe,
-                                              &Overlapped,
-                                              &dwRead,
-                                              TRUE);
-                if (bResult == FALSE)
-                {
-                    dwError = GetLastError();
-                    DPRINT1("GetOverlappedResult failed (Error %lu)\n", dwError);
-
-                    return dwError;
-                }
-            }
+            DPRINT1("%S did not connect to the control pipe (Error %lu)\n", Service->lpDisplayName, dwError);
+            goto Done;
         }
-        else if (dwError != ERROR_PIPE_CONNECTED)
+
+        DPRINT("Control pipe connected\n");
+
+        /* Not the service's process: drop it and wait for the service again. The security service runs in a process
+         * that this controller did not start (lsass is started by winlogon): until its process id is recorded, the
+         * first connect from a process in the logon session of its account (SYSTEM) is accepted and that process
+         * id (from the pipe) is recorded here, so that the status of the service reports it; after that, a second
+         * process on this path is refused like any other. */
+        ulClientPid = 0;
+        bFirstConnect = (pImage->dwProcessId == 0);
+        if (ScmIsControlPipeClientValid(pImage, &ulClientPid))
+            break;
+
+        DisconnectNamedPipe(pImage->hControlPipe);
+        if (++dwRefused == 4)
         {
-            DPRINT1("ConnectNamedPipe failed (Error %lu)\n", dwError);
-            return dwError;
+            dwError = ERROR_SERVICE_REQUEST_TIMEOUT;
+            goto Done;
         }
     }
 
-    DPRINT("Control pipe connected\n");
-
-    /* Not the service's process: drop it and wait for the service again. The security service runs in a process
-     * that this controller did not start (lsass is started by winlogon): until its process id is recorded, the
-     * first connect from a process in the logon session of its account (SYSTEM) is accepted and that process
-     * id (from the pipe) is recorded here, so that the status of the service reports it; after that, a second
-     * process on this path is refused like any other. */
-    {
-        ULONG ulClientPid = 0;
-        BOOL bFirstConnect = (Service->lpImage->dwProcessId == 0);
-
-        if (!ScmIsControlPipeClientValid(Service->lpImage, &ulClientPid))
-        {
-            DisconnectNamedPipe(Service->lpImage->hControlPipe);
-            if (++dwRefused < 4)
-                goto reconnect;
-            return ERROR_SERVICE_REQUEST_TIMEOUT;
-        }
-
-        if (bFirstConnect && ScmIsSecurityService(Service->lpImage) != FALSE && ulClientPid != 0)
-            Service->lpImage->dwProcessId = ulClientPid;
-    }
-
-    Overlapped.hEvent = NULL;
+    if (bFirstConnect && ScmIsSecurityService(pImage) != FALSE && ulClientPid != 0)
+        pImage->dwProcessId = ulClientPid;
 
     /* Read the process id from pipe */
-    bResult = ReadFile(Service->lpImage->hControlPipe,
+    bResult = ReadFile(pImage->hControlPipe,
                        (LPVOID)&dwProcessId,
                        sizeof(DWORD),
                        &dwRead,
                        &Overlapped);
-    if (bResult == FALSE)
+    dwError = ScmFinishPipeOperation(pImage->hControlPipe, bResult, &Overlapped, &dwRead);
+    if (dwError != ERROR_SUCCESS)
     {
-        DPRINT("ReadFile() returned FALSE\n");
-
-        dwError = GetLastError();
-        if (dwError == ERROR_IO_PENDING)
-        {
-            DPRINT("dwError: ERROR_IO_PENDING\n");
-
-            dwError = WaitForSingleObject(Service->lpImage->hControlPipe,
-                                          PipeTimeout);
-            if (dwError == WAIT_TIMEOUT)
-            {
-                DPRINT("WaitForSingleObject() returned WAIT_TIMEOUT\n");
-
-                bResult = CancelIo(Service->lpImage->hControlPipe);
-                if (bResult == FALSE)
-                {
-                    DPRINT1("CancelIo() failed (Error: %lu)\n", GetLastError());
-                }
-
 #if 0
-                _ultow(PipeTimeout, szBuffer1, 10);
-                lpLogStrings[0] = szBuffer1;
+        _ultow(PipeTimeout, szBuffer1, 10);
+        lpLogStrings[0] = szBuffer1;
 
-                ScmLogEvent(EVENT_READFILE_TIMEOUT,
-                            EVENTLOG_ERROR_TYPE,
-                            1,
-                            lpLogStrings);
+        ScmLogEvent(EVENT_READFILE_TIMEOUT,
+                    EVENTLOG_ERROR_TYPE,
+                    1,
+                    lpLogStrings);
 #endif
-                DPRINT1("Log EVENT_READFILE_TIMEOUT by %S\n", Service->lpDisplayName);
-
-                return ERROR_SERVICE_REQUEST_TIMEOUT;
-            }
-            else if (dwError == WAIT_OBJECT_0)
-            {
-                DPRINT("WaitForSingleObject() returned WAIT_OBJECT_0\n");
-
-                DPRINT("Process Id: %lu\n", dwProcessId);
-
-                bResult = GetOverlappedResult(Service->lpImage->hControlPipe,
-                                              &Overlapped,
-                                              &dwRead,
-                                              TRUE);
-                if (bResult == FALSE)
-                {
-                    dwError = GetLastError();
-                    DPRINT1("GetOverlappedResult() failed (Error %lu)\n", dwError);
-
-                    return dwError;
-                }
-            }
-            else
-            {
-                DPRINT1("WaitForSingleObject() returned %lu\n", dwError);
-            }
-        }
-        else
-        {
-            DPRINT1("ReadFile() failed (Error %lu)\n", dwError);
-            return dwError;
-        }
+        DPRINT1("No process id from %S (Error %lu)\n", Service->lpDisplayName, dwError);
+        goto Done;
     }
 
-    if ((ScmIsSecurityService(Service->lpImage) == FALSE)&&
-        (dwProcessId != Service->lpImage->dwProcessId))
+    DPRINT("Process Id: %lu\n", dwProcessId);
+
+    if ((ScmIsSecurityService(pImage) == FALSE)&&
+        (dwProcessId != pImage->dwProcessId))
     {
 #if 0
-        _ultow(Service->lpImage->dwProcessId, szBuffer1, 10);
+        _ultow(pImage->dwProcessId, szBuffer1, 10);
         _ultow(dwProcessId, szBuffer2, 10);
 
         lpLogStrings[0] = Service->lpDisplayName;
@@ -4211,9 +4150,11 @@ reconnect:
         DPRINT1("Log EVENT_SERVICE_DIFFERENT_PID_CONNECTED by %S\n", Service->lpDisplayName);
     }
 
-    DPRINT("ScmWaitForServiceConnect() done\n");
+Done:
+    CloseHandle(Overlapped.hEvent);
 
-    return ERROR_SUCCESS;
+    DPRINT("ScmWaitForServiceConnect() done (Error %lu)\n", dwError);
+    return dwError;
 }
 
 
@@ -4345,9 +4286,9 @@ done:
  */
 static VOID
 ScmEnableServiceSidInProcess(
-    _In_ PSERVICE pService)
+    _In_ PSERVICE pService,
+    _In_ PSERVICE_IMAGE pImage)
 {
-    PSERVICE_IMAGE pImage = pService->lpImage;
     SCM_TOKEN_CONFIG Config;
     TOKEN_GROUPS Groups;
     HANDLE hToken;
@@ -4371,8 +4312,94 @@ ScmEnableServiceSidInProcess(
 }
 
 
+/*
+ * The status of a service that is being started and has not reported one. Measured on Windows 10 for a service with a
+ * process of its own: no exit code, no checkpoint and a wait hint of two seconds, whatever the last run left there.
+ */
+VOID
+ScmSetStartPendingStatus(
+    _Inout_ LPSERVICE_STATUS pStatus)
+{
+    pStatus->dwCurrentState = SERVICE_START_PENDING;
+    pStatus->dwControlsAccepted = 0;
+    pStatus->dwWaitHint = SCM_START_WAIT_HINT;
+    if (pStatus->dwServiceType & SERVICE_WIN32_OWN_PROCESS)
+    {
+        pStatus->dwWin32ExitCode = ERROR_SUCCESS;
+        pStatus->dwCheckPoint = 0;
+    }
+}
+
+
+/*
+ * Whether a start that waits for the service's first report shows in the status of the service: only for a service with a
+ * process of its own (database lock held).
+ */
+BOOL
+ScmIsServiceShownStarting(
+    _In_ PSERVICE pService)
+{
+    return pService->bStarting && (pService->Status.dwServiceType & SERVICE_WIN32_OWN_PROCESS) != 0;
+}
+
+
+/*
+ * The status the queries, the lists and the controls return. The process id that goes with it is that of the record: 0
+ * while the start command is on its way.
+ */
+VOID
+ScmGetShownStatus(
+    _In_ PSERVICE pService,
+    _Out_ LPSERVICE_STATUS pStatus)
+{
+    *pStatus = pService->Status;
+    if (ScmIsServiceShownStarting(pService))
+        ScmSetStartPendingStatus(pStatus);
+}
+
+
+/*
+ * The service is about to get its start command. Its record stays SERVICE_STOPPED until it reports a state or the start
+ * command is answered; the flag tells a report of SERVICE_STOPPED that ends this start from one that changes nothing.
+ * Only a start with a new image gets the flag: a process that runs already may still report the end of the
+ * previous run of the service.
+ */
+static VOID
+ScmBeginServiceStart(
+    _In_ PSERVICE Service,
+    _In_ PSERVICE_IMAGE pImage)
+{
+    ScmLockDatabaseExclusive();
+    if (Service->Status.dwCurrentState == SERVICE_STOPPED && Service->lpImage == pImage)
+        Service->bStarting = TRUE;
+    ScmUnlockDatabase();
+}
+
+
+static DWORD
+ScmSendStartCommand(
+    _In_ PSERVICE Service,
+    _In_ PSERVICE_IMAGE pImage,
+    _In_ DWORD argc,
+    _In_reads_opt_(argc) const PCWSTR* argv)
+{
+    /* The service can report as soon as it has the command. No database lock: the control lock can be held here. */
+    InterlockedExchange(&Service->lStartSent, TRUE);
+
+    return ScmControlServiceEx(pImage,
+                               Service->lpServiceName,
+                               (Service->Status.dwServiceType & SERVICE_WIN32_OWN_PROCESS)
+                                  ? SERVICE_CONTROL_START_OWN : SERVICE_CONTROL_START_SHARE,
+                               Service->dwStatusHandle,
+                               Service->dwServiceTag,
+                               argc, argv);
+}
+
+
 static DWORD
 ScmStartUserModeService(PSERVICE Service,
+                        PSERVICE_IMAGE pImage,
+                        BOOL bNewImage,
                         DWORD argc,
                         const PCWSTR* argv)
 {
@@ -4386,10 +4413,10 @@ ScmStartUserModeService(PSERVICE Service,
     DPRINT("ScmStartUserModeService(%p)\n", Service);
 
     /* If the image is already running, just send a start command */
-    if (Service->lpImage->dwImageRunCount > 1)
+    if (!bNewImage)
     {
-        ScmEnableServiceSidInProcess(Service);
-        goto Quit;
+        ScmEnableServiceSidInProcess(Service, pImage);
+        return ScmSendStartCommand(Service, pImage, argc, argv);
     }
 
     /* Otherwise start its process */
@@ -4397,11 +4424,11 @@ ScmStartUserModeService(PSERVICE Service,
     StartupInfo.cb = sizeof(StartupInfo);
     ZeroMemory(&ProcessInformation, sizeof(ProcessInformation));
 
-    if (Service->lpImage->hToken)
+    if (pImage->hToken)
     {
         /* User token: Run the service under the user account */
 
-        if (!CreateEnvironmentBlock(&lpEnvironment, Service->lpImage->hToken, FALSE))
+        if (!CreateEnvironmentBlock(&lpEnvironment, pImage->hToken, FALSE))
         {
             /* We failed, run the service with the current environment */
             DPRINT1("CreateEnvironmentBlock() failed with error %d; service '%S' will run with current environment\n",
@@ -4410,11 +4437,11 @@ ScmStartUserModeService(PSERVICE Service,
         }
 
         /* A service with a service SID: its process and thread admit its logon, not its whole account */
-        if (Service->lpImage->bServiceSid)
+        if (pImage->bServiceSid)
         {
-            dwError = ScmCreateServiceProcessSd(Service->lpImage->hToken, TRUE, &ProcessSa.lpSecurityDescriptor);
+            dwError = ScmCreateServiceProcessSd(pImage->hToken, TRUE, &ProcessSa.lpSecurityDescriptor);
             if (dwError == ERROR_SUCCESS)
-                dwError = ScmCreateServiceProcessSd(Service->lpImage->hToken, FALSE, &ThreadSa.lpSecurityDescriptor);
+                dwError = ScmCreateServiceProcessSd(pImage->hToken, FALSE, &ThreadSa.lpSecurityDescriptor);
             if (dwError != ERROR_SUCCESS)
             {
                 DPRINT1("ScmCreateServiceProcessSd() failed (Error %lu)\n", dwError);
@@ -4429,7 +4456,7 @@ ScmStartUserModeService(PSERVICE Service,
         else
         {
             /* Without one: the default descriptor and the Administrators' limited query */
-            dwError = ScmCreateAccountProcessSd(Service->lpImage->hToken, &ProcessSa.lpSecurityDescriptor);
+            dwError = ScmCreateAccountProcessSd(pImage->hToken, &ProcessSa.lpSecurityDescriptor);
             if (dwError != ERROR_SUCCESS)
             {
                 DPRINT1("ScmCreateAccountProcessSd() failed (Error %lu)\n", dwError);
@@ -4443,16 +4470,16 @@ ScmStartUserModeService(PSERVICE Service,
         }
 
         /* Impersonate the new user */
-        Result = ImpersonateLoggedOnUser(Service->lpImage->hToken);
+        Result = ImpersonateLoggedOnUser(pImage->hToken);
         if (Result)
         {
             /* Launch the process in the user's logon session */
-            Result = CreateProcessAsUserW((Service->lpImage->hProcessToken != NULL) ?
-                                              Service->lpImage->hProcessToken : Service->lpImage->hToken,
+            Result = CreateProcessAsUserW((pImage->hProcessToken != NULL) ?
+                                              pImage->hProcessToken : pImage->hToken,
                                           NULL,
-                                          Service->lpImage->pszImagePath,
+                                          pImage->pszImagePath,
                                           &ProcessSa,
-                                          Service->lpImage->bServiceSid ? &ThreadSa : NULL,
+                                          pImage->bServiceSid ? &ThreadSa : NULL,
                                           FALSE,
                                           CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS | CREATE_SUSPENDED,
                                           lpEnvironment,
@@ -4499,14 +4526,14 @@ ScmStartUserModeService(PSERVICE Service,
             StartupInfo.lpDesktop = L"WinSta0\\Default";
         }
 
-        if (!ScmIsSecurityService(Service->lpImage))
+        if (!ScmIsSecurityService(pImage))
         {
-            if (Service->lpImage->hProcessToken != NULL)
+            if (pImage->hProcessToken != NULL)
             {
                 /* A service with a token of its own (the controller is SYSTEM already, no impersonation) */
-                if (!Service->lpImage->bServiceSid)
+                if (!pImage->bServiceSid)
                 {
-                    dwError = ScmCreateAccountProcessSd(Service->lpImage->hProcessToken, &ProcessSa.lpSecurityDescriptor);
+                    dwError = ScmCreateAccountProcessSd(pImage->hProcessToken, &ProcessSa.lpSecurityDescriptor);
                     if (dwError != ERROR_SUCCESS)
                     {
                         DPRINT1("ScmCreateAccountProcessSd() failed (Error %lu)\n", dwError);
@@ -4518,9 +4545,9 @@ ScmStartUserModeService(PSERVICE Service,
                     ProcessSa.nLength = sizeof(SECURITY_ATTRIBUTES);
                     ProcessSa.bInheritHandle = FALSE;
                 }
-                Result = CreateProcessAsUserW(Service->lpImage->hProcessToken,
+                Result = CreateProcessAsUserW(pImage->hProcessToken,
                                               NULL,
-                                              Service->lpImage->pszImagePath,
+                                              pImage->pszImagePath,
                                               ProcessSa.lpSecurityDescriptor ? &ProcessSa : NULL,
                                               NULL,
                                               FALSE,
@@ -4533,7 +4560,7 @@ ScmStartUserModeService(PSERVICE Service,
             else
             {
                 Result = CreateProcessW(NULL,
-                                        Service->lpImage->pszImagePath,
+                                        pImage->pszImagePath,
                                         NULL,
                                         NULL,
                                         FALSE,
@@ -4577,38 +4604,57 @@ SdQuit:
            ProcessInformation.hThread);
 
     /* Get the process handle and ID */
-    Service->lpImage->hProcess = ProcessInformation.hProcess;
-    Service->lpImage->dwProcessId = ProcessInformation.dwProcessId;
+    pImage->hProcess = ProcessInformation.hProcess;
+    pImage->dwProcessId = ProcessInformation.dwProcessId;
 
     /* Notice when the process ends without the service having stopped */
-    ScmWatchServiceProcess(Service->lpImage);
+    ScmWatchServiceProcess(pImage);
 
     /* The token of a process the controller made the token for has the descriptor Windows gives it (before it runs) */
-    if (Service->lpImage->hToken != NULL || Service->lpImage->hProcessToken != NULL)
+    if (pImage->hToken != NULL || pImage->hProcessToken != NULL)
         ScmSetServiceTokenSd(ProcessInformation.hProcess);
+
+    ScmBeginServiceStart(Service, pImage);
+
+    /* The pipe belongs to this thread until the start command has been answered: a control that is sent to the process
+     * meanwhile, the end of its dispatcher for one, comes after that */
+    EnterCriticalSection(&pImage->ControlLock);
 
     /* Resume the main thread and close its handle */
     ResumeThread(ProcessInformation.hThread);
     CloseHandle(ProcessInformation.hThread);
 
     /* Connect control pipe */
-    dwError = ScmWaitForServiceConnect(Service);
+    dwError = ScmWaitForServiceConnect(Service, pImage);
     if (dwError != ERROR_SUCCESS)
     {
         DPRINT1("Connecting control pipe failed! (Error %lu)\n", dwError);
-        Service->lpImage->dwProcessId = 0;
-        return dwError;
+        pImage->dwProcessId = 0;
+        goto Done;
     }
 
-Quit:
-    /* Send the start command and return */
-    return ScmControlServiceEx(Service->lpImage,
-                               Service->lpServiceName,
-                               (Service->Status.dwServiceType & SERVICE_WIN32_OWN_PROCESS)
-                                  ? SERVICE_CONTROL_START_OWN : SERVICE_CONTROL_START_SHARE,
-                               Service->dwStatusHandle,
-                               Service->dwServiceTag,
-                               argc, argv);
+    dwError = ScmSendStartCommand(Service, pImage, argc, argv);
+
+Done:
+    LeaveCriticalSection(&pImage->ControlLock);
+    return dwError;
+}
+
+
+/* A service that is not started after all gives back its image, if it still has one (database lock held exclusively) */
+static VOID
+ScmDropServiceImage(
+    _In_ PSERVICE Service)
+{
+    PSERVICE_IMAGE pImage = Service->lpImage;
+
+    if (pImage == NULL)
+        return;
+
+    Service->lpImage = NULL;
+    pImage->dwImageRunCount--;
+    if (pImage->dwImageRunCount == 0)
+        ScmRemoveServiceImage(pImage);
 }
 
 
@@ -4618,6 +4664,9 @@ ScmLoadService(PSERVICE Service,
                const PCWSTR* argv)
 {
     PSERVICE_GROUP Group = Service->lpGroup;
+    PSERVICE_IMAGE pImage = NULL;
+    HANDLE hControlPipe;
+    BOOL bNewImage;
     DWORD dwError = ERROR_SUCCESS;
     LPCWSTR lpLogStrings[2];
     WCHAR szLogBuffer[80];
@@ -4652,11 +4701,23 @@ ScmLoadService(PSERVICE Service,
             DPRINT("Service %S is already running\n", Service->lpServiceName);
             return ERROR_SERVICE_ALREADY_RUNNING;
         }
-        dwError = ScmCreateOrReferenceServiceImage(Service);
+        dwError = ScmCreateOrReferenceServiceImage(Service, &bNewImage);
+        if (dwError == ERROR_SUCCESS)
+        {
+            Service->lStartSent = FALSE;
+
+            /* A service that stops during its start gives up its image: the start keeps the record and the pipe */
+            pImage = ScmAcquireImageForControl(Service, &hControlPipe);
+            if (pImage == NULL)
+            {
+                ScmDropServiceImage(Service);
+                dwError = ERROR_PIPE_NOT_CONNECTED;
+            }
+        }
         ScmUnlockDatabase();
         if (dwError == ERROR_SUCCESS)
         {
-            dwError = ScmStartUserModeService(Service, argc, argv);
+            dwError = ScmStartUserModeService(Service, pImage, bNewImage, argc, argv);
             if (dwError == ERROR_SUCCESS)
             {
                 /*
@@ -4664,10 +4725,10 @@ ScmLoadService(PSERVICE Service,
                  * It then took the reference of a started service, and its state must not be set back.
                  */
                 ScmLockDatabaseExclusive();
+                Service->bStarting = FALSE;
                 if (Service->Status.dwCurrentState == SERVICE_STOPPED && Service->lpImage != NULL)
                 {
-                    Service->Status.dwCurrentState = SERVICE_START_PENDING;
-                    Service->Status.dwControlsAccepted = 0;
+                    ScmSetStartPendingStatus(&Service->Status);
                     ScmReferenceService(Service);
                 }
                 ScmUnlockDatabase();
@@ -4678,15 +4739,19 @@ ScmLoadService(PSERVICE Service,
             {
                 /* A stop of the service has released the image already */
                 ScmLockDatabaseExclusive();
-                if (Service->lpImage != NULL)
+                /* Measured on Windows 10: the exit code and the wait hint of the start stay when the process does not
+                 * connect */
+                if (ScmIsServiceShownStarting(Service) && dwError == ERROR_SERVICE_REQUEST_TIMEOUT)
                 {
-                    Service->lpImage->dwImageRunCount--;
-                    if (Service->lpImage->dwImageRunCount == 0)
-                        ScmRemoveServiceImage(Service->lpImage);
-                    Service->lpImage = NULL;
+                    ScmSetStartPendingStatus(&Service->Status);
+                    Service->Status.dwCurrentState = SERVICE_STOPPED;
                 }
+                Service->bStarting = FALSE;
+                ScmDropServiceImage(Service);
                 ScmUnlockDatabase();
             }
+
+            ScmReleaseImageAfterControl(pImage);
         }
     }
 
@@ -5235,10 +5300,18 @@ ScmStartService(PSERVICE Service,
         return ERROR_SHUTDOWN_IN_PROGRESS;
     }
 
+    /* The record stays until the start has returned, also when the service is deleted meanwhile and its last handle
+     * is closed */
+    ScmReferenceService(Service);
+
     /* Only the named service gets the arguments; what it depends on is started without any */
     Chain.Depth = 0;
     Chain.dwStartTime = GetTickCount();
     dwError = ScmStartServiceInChain(Service, argc, argv, &Chain);
+
+    ScmLockDatabaseExclusive();
+    ScmDereferenceService(Service);
+    ScmUnlockDatabase();
 
     InterlockedDecrement(&ScmActiveWorkers);
 
@@ -5257,12 +5330,42 @@ ScmAutoStartOneService(PSERVICE Service)
 }
 
 
+/*
+ * Steps through the services of the database without the lock being held between two steps: returns the service after
+ * Service (the first one for NULL) with a reference, and gives back the reference of Service. A service with a
+ * reference stays in the list. Returns NULL at the end of the list.
+ */
+static PSERVICE
+ScmGetNextServiceReferenced(
+    _In_opt_ PSERVICE Service)
+{
+    PLIST_ENTRY ServiceEntry;
+    PSERVICE NextService = NULL;
+
+    ScmLockDatabaseExclusive();
+
+    ServiceEntry = (Service != NULL) ? Service->ServiceListEntry.Flink : ServiceListHead.Flink;
+    if (ServiceEntry != &ServiceListHead)
+    {
+        NextService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
+        ScmReferenceService(NextService);
+    }
+
+    /* This can delete the service: only after the step */
+    if (Service != NULL)
+        ScmDereferenceService(Service);
+
+    ScmUnlockDatabase();
+
+    return NextService;
+}
+
+
 VOID
 ScmAutoStartServices(VOID)
 {
     DWORD dwError;
     PLIST_ENTRY GroupEntry;
-    PLIST_ENTRY ServiceEntry;
     PSERVICE_GROUP CurrentGroup;
     PSERVICE CurrentService;
     WCHAR szSafeBootServicePath[MAX_PATH];
@@ -5305,12 +5408,19 @@ ScmAutoStartServices(VOID)
      * code (a StartService, a ControlService) must not wait for the pass while the pass waits for it.
      */
 
-    /* Clear 'ServiceVisited' flag (or set if not to start in Safe Mode) */
-    ServiceEntry = ServiceListHead.Flink;
-    while (ServiceEntry != &ServiceListHead)
+    /* The whole pass counts as a worker: it takes the database lock between two starts, and the shutdown must not delete
+     * that lock under it */
+    InterlockedIncrement(&ScmActiveWorkers);
+    if (ScmShutdown)
     {
-        CurrentService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
+        InterlockedDecrement(&ScmActiveWorkers);
+        return;
+    }
 
+    /* Clear 'ServiceVisited' flag (or set if not to start in Safe Mode) */
+    CurrentService = NULL;
+    while ((CurrentService = ScmGetNextServiceReferenced(CurrentService)) != NULL)
+    {
         /* Build the safe boot path */
         StringCchCopyW(szSafeBootServicePath, ARRAYSIZE(szSafeBootServicePath),
                        L"SYSTEM\\CurrentControlSet\\Control\\SafeBoot");
@@ -5370,8 +5480,6 @@ ScmAutoStartServices(VOID)
                 CurrentService->ServiceVisited = FALSE;
             }
         }
-
-        ServiceEntry = ServiceEntry->Flink;
     }
 
     /* Start all services which are members of an existing group */
@@ -5385,11 +5493,9 @@ ScmAutoStartServices(VOID)
         /* Start all services witch have a valid tag */
         for (i = 0; i < CurrentGroup->TagCount; i++)
         {
-            ServiceEntry = ServiceListHead.Flink;
-            while (ServiceEntry != &ServiceListHead)
+            CurrentService = NULL;
+            while ((CurrentService = ScmGetNextServiceReferenced(CurrentService)) != NULL)
             {
-                CurrentService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
-
                 if ((CurrentService->lpGroup == CurrentGroup) &&
                     (CurrentService->dwStartType == SERVICE_AUTO_START) &&
                     (CurrentService->ServiceVisited == FALSE) &&
@@ -5398,17 +5504,13 @@ ScmAutoStartServices(VOID)
                     CurrentService->ServiceVisited = TRUE;
                     ScmAutoStartOneService(CurrentService);
                 }
-
-                ServiceEntry = ServiceEntry->Flink;
              }
         }
 
         /* Start all services which have an invalid tag or which do not have a tag */
-        ServiceEntry = ServiceListHead.Flink;
-        while (ServiceEntry != &ServiceListHead)
+        CurrentService = NULL;
+        while ((CurrentService = ScmGetNextServiceReferenced(CurrentService)) != NULL)
         {
-            CurrentService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
-
             if ((CurrentService->lpGroup == CurrentGroup) &&
                 (CurrentService->dwStartType == SERVICE_AUTO_START) &&
                 (CurrentService->ServiceVisited == FALSE))
@@ -5416,19 +5518,15 @@ ScmAutoStartServices(VOID)
                 CurrentService->ServiceVisited = TRUE;
                 ScmAutoStartOneService(CurrentService);
             }
-
-            ServiceEntry = ServiceEntry->Flink;
         }
 
         GroupEntry = GroupEntry->Flink;
     }
 
     /* Start all services which are members of any non-existing group */
-    ServiceEntry = ServiceListHead.Flink;
-    while (ServiceEntry != &ServiceListHead)
+    CurrentService = NULL;
+    while ((CurrentService = ScmGetNextServiceReferenced(CurrentService)) != NULL)
     {
-        CurrentService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
-
         if ((CurrentService->lpGroup != NULL) &&
             (CurrentService->dwStartType == SERVICE_AUTO_START) &&
             (CurrentService->ServiceVisited == FALSE))
@@ -5436,16 +5534,12 @@ ScmAutoStartServices(VOID)
             CurrentService->ServiceVisited = TRUE;
             ScmAutoStartOneService(CurrentService);
         }
-
-        ServiceEntry = ServiceEntry->Flink;
     }
 
     /* Start all services which are not a member of any group */
-    ServiceEntry = ServiceListHead.Flink;
-    while (ServiceEntry != &ServiceListHead)
+    CurrentService = NULL;
+    while ((CurrentService = ScmGetNextServiceReferenced(CurrentService)) != NULL)
     {
-        CurrentService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
-
         if ((CurrentService->lpGroup == NULL) &&
             (CurrentService->dwStartType == SERVICE_AUTO_START) &&
             (CurrentService->ServiceVisited == FALSE))
@@ -5453,18 +5547,16 @@ ScmAutoStartServices(VOID)
             CurrentService->ServiceVisited = TRUE;
             ScmAutoStartOneService(CurrentService);
         }
-
-        ServiceEntry = ServiceEntry->Flink;
     }
 
     /* Clear 'ServiceVisited' flag again */
-    ServiceEntry = ServiceListHead.Flink;
-    while (ServiceEntry != &ServiceListHead)
+    CurrentService = NULL;
+    while ((CurrentService = ScmGetNextServiceReferenced(CurrentService)) != NULL)
     {
-        CurrentService = CONTAINING_RECORD(ServiceEntry, SERVICE, ServiceListEntry);
         CurrentService->ServiceVisited = FALSE;
-        ServiceEntry = ServiceEntry->Flink;
     }
+
+    InterlockedDecrement(&ScmActiveWorkers);
 }
 
 
