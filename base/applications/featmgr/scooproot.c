@@ -410,8 +410,17 @@ static void RepairAdvice(SR_CHECK *c, WCHAR *out, size_t cch, LPCWSTR path, SR_F
         Append(out, cch, L" %s", words);
         if (!plain)
             Append(out, cch, L" (no command is given: the name holds something a command line could read differently)");
+        else if (!tool && (fault == SR_OWNER || fault == SR_ACCESS || (fault == SR_PERMS && below)))
+            Append(out, cch, L" (no command is given: the path of icacls.exe in the system directory cannot be written "
+                             L"into a command line)");
     }
-    Append(out, cch, above ? L". Otherwise use another folder (the machine SCOOP variable)." : L". Otherwise delete it.");
+    /* an item with a device name is not removed by its own path: the folder that holds it is */
+    if (below && EndsInDeviceName(path))
+        Append(out, cch, L". Otherwise move or delete the folder that holds it.");
+    else if (above || EndsInDeviceName(path))
+        Append(out, cch, L". Otherwise use another folder (the machine SCOOP variable).");
+    else
+        Append(out, cch, L". Otherwise delete it.");
 }
 
 /* Always FALSE, so that a check can "return Refuse(...)". */

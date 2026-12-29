@@ -2503,6 +2503,13 @@ static BOOL ScoopRootIsFresh(void)
     return fresh;
 }
 
+/* The install and removal scripts take the root on their command line, and the removal script puts it between single
+ * quotes, which the typographic ones end too: a root that holds one of these is neither installed into nor removed. */
+static BOOL ScoopRootHandable(LPCWSTR root)
+{
+    return !wcspbrk(root, L"\"%'\x2018\x2019\x201A\x201B\r\n");
+}
+
 /* The removal script is told which root featmgr checked; it does not look for one itself. FALSE when that cannot be
  * done (a root a command line would change, or a command that is not the removal script's): the script is not run. */
 static BOOL AppendScoopRoot(WCHAR *cmd, size_t cch)
@@ -2511,8 +2518,7 @@ static BOOL AppendScoopRoot(WCHAR *cmd, size_t cch)
     size_t n, used = wcslen(cmd);
 
     if (!wcsstr(cmd, L"scoop-uninstall.ps1\"") || wcsstr(cmd, L" -Root ")
-        /* the script puts the root between single quotes, which the typographic ones end too */
-        || !FmScoopRoot(root, MAX_PATH) || wcspbrk(root, L"\"%'\x2018\x2019\x201A\x201B\r\n") || used >= cch)
+        || !FmScoopRoot(root, MAX_PATH) || !ScoopRootHandable(root) || used >= cch)
         return FALSE;
     n = wcslen(root);
     while (n > 3 && root[n - 1] == L'\\') root[--n] = L'\0';
@@ -2667,10 +2673,20 @@ static HRESULT SoftwareInstallPiece(const FM_FEATURE *f, HKEY state, FILE *log, 
         WCHAR root[MAX_PATH];
         size_t n;
 
+        /* a root the removal script could not be told about is refused before the folder is made (the test stand-in
+         * of checked builds brings commands of its own) */
+        if (!FmScoopStandIn(root, MAX_PATH) && FmScoopRoot(root, MAX_PATH) && !ScoopRootHandable(root))
+        {
+            static const WCHAR why[] = L"Scoop was not installed and nothing was changed: the machine SCOOP variable "
+                                       L"holds a %, a quote or an apostrophe, and such a folder cannot be handed to the "
+                                       L"install and removal scripts. Name another folder.";
+            LOGF(log, L"error: %s\n", why);
+            SetLastMsg(L"%s", why);
+            return HRESULT_FROM_WIN32(ERROR_BAD_PATHNAME);
+        }
         hr = FmScoopRootPrepare(log);
         if (FAILED(hr)) return hr;
-        if (!_wcsicmp(f->Provider, L"command") && wcsstr(inst, L".ps1\"") && FmScoopRoot(root, MAX_PATH)
-            && !wcspbrk(root, L"\"%\r\n"))
+        if (!_wcsicmp(f->Provider, L"command") && wcsstr(inst, L".ps1\"") && FmScoopRoot(root, MAX_PATH))
         {
             n = wcslen(root);
             while (n > 3 && root[n - 1] == L'\\') root[--n] = L'\0';
