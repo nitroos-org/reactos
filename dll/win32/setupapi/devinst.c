@@ -817,6 +817,8 @@ DestroyClassInstallParams(struct ClassInstallParams* installParams)
 {
     HeapFree(GetProcessHeap(), 0, installParams->PropChangeParams);
     HeapFree(GetProcessHeap(), 0, installParams->AddPropertyPageData);
+    HeapFree(GetProcessHeap(), 0, installParams->RemoveDeviceParams);
+    HeapFree(GetProcessHeap(), 0, installParams->SelectDeviceParams);
     return TRUE;
 }
 
@@ -1546,7 +1548,6 @@ SetupDiCreateDeviceInfoListExW(const GUID *ClassGuid,
             ClassGuid ? ClassGuid : &GUID_NULL,
             sizeof(list->ClassGuid));
     list->InstallParams.cbSize = sizeof(SP_DEVINSTALL_PARAMS_W);
-    list->InstallParams.Flags |= DI_CLASSINSTALLPARAMS;
     list->InstallParams.hwndParent = hwndParent;
     if (MachineName)
     {
@@ -4293,9 +4294,46 @@ BOOL WINAPI SetupDiSetClassInstallParamsA(
         PSP_CLASSINSTALL_HEADER ClassInstallParams,
         DWORD ClassInstallParamsSize)
 {
-    FIXME("%p %p %x %u\n",DeviceInfoSet, DeviceInfoData,
-          ClassInstallParams->InstallFunction, ClassInstallParamsSize);
-    return FALSE;
+    PSP_SELECTDEVICE_PARAMS_A SelectA;
+    SP_SELECTDEVICE_PARAMS_W SelectW;
+
+    TRACE("%p %p %p %lu\n", DeviceInfoSet, DeviceInfoData, ClassInstallParams, ClassInstallParamsSize);
+
+    if (ClassInstallParams && ClassInstallParams->cbSize != sizeof(SP_CLASSINSTALL_HEADER))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    if (!ClassInstallParams || ClassInstallParamsSize < sizeof(SP_CLASSINSTALL_HEADER) ||
+        ClassInstallParams->InstallFunction != DIF_SELECTDEVICE)
+    {
+        /* The other parameter structures that can be set hold no strings */
+        return SetupDiSetClassInstallParamsW(DeviceInfoSet, DeviceInfoData, ClassInstallParams,
+                                             ClassInstallParamsSize);
+    }
+
+    if (ClassInstallParamsSize != sizeof(SP_SELECTDEVICE_PARAMS_A))
+    {
+        SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+        return FALSE;
+    }
+
+    SelectA = (PSP_SELECTDEVICE_PARAMS_A)ClassInstallParams;
+    ZeroMemory(&SelectW, sizeof(SelectW));
+    SelectW.ClassInstallHeader = *ClassInstallParams;
+    /* The conversion of an empty string fails and leaves the zeroed field empty */
+#define TO_WIDE(Field) \
+    MultiByteToWideChar(CP_ACP, 0, SelectA->Field, (int)strnlen(SelectA->Field, ARRAYSIZE(SelectW.Field) - 1), \
+                        SelectW.Field, ARRAYSIZE(SelectW.Field) - 1)
+    TO_WIDE(Title);
+    TO_WIDE(Instructions);
+    TO_WIDE(ListLabel);
+    TO_WIDE(SubTitle);
+#undef TO_WIDE
+
+    return SetupDiSetClassInstallParamsW(DeviceInfoSet, DeviceInfoData, &SelectW.ClassInstallHeader,
+                                         sizeof(SelectW));
 }
 
 static BOOL WINAPI
