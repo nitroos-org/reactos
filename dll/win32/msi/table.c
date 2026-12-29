@@ -639,6 +639,35 @@ static UINT read_table_int( BYTE *const *data, UINT row, UINT col, UINT bytes )
     return ret;
 }
 
+static BOOL is_string_column( const struct column_info *col )
+{
+    return (col->type & MSITYPE_STRING) && !MSITYPE_IS_BINARY(col->type);
+}
+
+/* Finds the string in the second column of a loaded table by the string in the first one, without a query.
+   A table in which one of the two columns holds something else is not read. */
+UINT msi_table_find_string( MSIDATABASE *db, const WCHAR *name, const WCHAR *key, const WCHAR **value, int *len )
+{
+    const MSITABLE *table = find_cached_table( db, name );
+    UINT row, id;
+
+    if (!table || table->col_count < 2 ||
+        !is_string_column( &table->colinfo[0] ) || !is_string_column( &table->colinfo[1] ))
+        return ERROR_INVALID_TABLE;
+    if (msi_string2id( db->strings, key, -1, &id ) != ERROR_SUCCESS)
+        return ERROR_NOT_FOUND;
+
+    for (row = 0; row < table->row_count; row++)
+    {
+        if (read_table_int( table->data, row, 0, LONG_STR_BYTES ) != id) continue;
+
+        id = read_table_int( table->data, row, table->colinfo[1].offset, LONG_STR_BYTES );
+        *value = msi_string_lookup( db->strings, id, len );
+        return *value ? ERROR_SUCCESS : ERROR_NOT_FOUND;
+    }
+    return ERROR_NOT_FOUND;
+}
+
 static UINT get_tablecolumns( MSIDATABASE *db, const WCHAR *szTableName, struct column_info *colinfo, UINT *sz )
 {
     UINT r, i, n = 0, table_id, count, maxcount = *sz;
