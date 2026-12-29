@@ -3699,17 +3699,20 @@ ScmGetBootAndSystemDriverState(VOID)
 
 /*
  * The end of an operation on the control pipe that was started with an event of its own in Overlapped. bResult is what the
- * call that started it returned, with its last error. Waits for the event at most for the pipe timeout; an operation that is
- * not done by then is cancelled and gives ERROR_SERVICE_REQUEST_TIMEOUT. In every case the operation has ended when the
- * function returns, and nothing is written to Overlapped, to the count or to the buffers of the caller after that.
+ * call that started it returned, with its last error. Waits for the event at most for the pipe timeout and, when hProcess is
+ * given, not longer than that process lives; an operation that is not done by then is cancelled and gives
+ * ERROR_SERVICE_REQUEST_TIMEOUT. In every case the operation has ended when the function returns, and nothing is written
+ * to Overlapped, to the count or to the buffers of the caller after that.
  */
 static DWORD
 ScmFinishPipeOperation(
     _In_ HANDLE hControlPipe,
+    _In_opt_ HANDLE hProcess,
     _In_ BOOL bResult,
     _Inout_ LPOVERLAPPED Overlapped,
     _Inout_ LPDWORD pdwBytes)
 {
+    HANDLE Handles[2] = { Overlapped->hEvent, hProcess };
     DWORD dwError, dwWait;
 
     if (bResult)
@@ -3720,7 +3723,7 @@ ScmFinishPipeOperation(
     if (dwError != ERROR_IO_PENDING)
         return dwError;
 
-    dwWait = WaitForSingleObject(Overlapped->hEvent, PipeTimeout);
+    dwWait = WaitForMultipleObjects((hProcess != NULL) ? 2 : 1, Handles, FALSE, PipeTimeout);
     if (dwWait != WAIT_OBJECT_0)
     {
         DPRINT1("No end of the operation on the control pipe (%lu)\n", dwWait);
@@ -3775,7 +3778,7 @@ ScmSendControlPacket(
                                 sizeof(ReplyPacket),
                                 &dwReadCount,
                                 &Overlapped);
-    dwError = ScmFinishPipeOperation(hControlPipe, bResult, &Overlapped, &dwReadCount);
+    dwError = ScmFinishPipeOperation(hControlPipe, NULL, bResult, &Overlapped, &dwReadCount);
     if (dwError != ERROR_SUCCESS)
         DPRINT1("Control %lu to %S failed (Error %lu)\n", dwControl, pServiceName, dwError);
 
@@ -4022,10 +4025,13 @@ done:
 }
 
 
-/* Called with the control lock of the image held: nobody else has an operation open on the pipe */
+/* Called with the control lock of the image held: nobody else has an operation open on the pipe. hProcess: the process that
+   has to connect, or NULL if its end does not end the wait. It is a handle of the caller: the one of the image is closed
+   when a service gives up its image. */
 static DWORD
 ScmWaitForServiceConnect(PSERVICE Service,
-                         PSERVICE_IMAGE pImage)
+                         PSERVICE_IMAGE pImage,
+                         HANDLE hProcess)
 {
     DWORD dwRead = 0;
     DWORD dwProcessId = 0;
@@ -4050,7 +4056,7 @@ ScmWaitForServiceConnect(PSERVICE Service,
     for (;;)
     {
         bResult = ConnectNamedPipe(pImage->hControlPipe, &Overlapped);
-        dwError = ScmFinishPipeOperation(pImage->hControlPipe, bResult, &Overlapped, &dwRead);
+        dwError = ScmFinishPipeOperation(pImage->hControlPipe, hProcess, bResult, &Overlapped, &dwRead);
         if (dwError != ERROR_SUCCESS && dwError != ERROR_PIPE_CONNECTED)
         {
 #if 0
@@ -4096,7 +4102,7 @@ ScmWaitForServiceConnect(PSERVICE Service,
                        sizeof(DWORD),
                        &dwRead,
                        &Overlapped);
-    dwError = ScmFinishPipeOperation(pImage->hControlPipe, bResult, &Overlapped, &dwRead);
+    dwError = ScmFinishPipeOperation(pImage->hControlPipe, NULL, bResult, &Overlapped, &dwRead);
     if (dwError != ERROR_SUCCESS)
     {
 #if 0
@@ -4391,6 +4397,7 @@ ScmStartUserModeService(PSERVICE Service,
     STARTUPINFOW StartupInfo;
     LPVOID lpEnvironment;
     SECURITY_ATTRIBUTES ProcessSa = {0}, ThreadSa = {0};
+    HANDLE hProcess = NULL;
     BOOL Result;
     DWORD dwError = ERROR_SUCCESS;
 
@@ -4591,6 +4598,17 @@ SdQuit:
     pImage->hProcess = ProcessInformation.hProcess;
     pImage->dwProcessId = ProcessInformation.dwProcessId;
 
+    /* Measured on Windows 10, for a service with a process of its own and for one that shares its process: when the
+     * process ends before it connects, the start fails at once. Without the handle the start waits for the whole pipe
+     * timeout. */
+    if (ProcessInformation.hProcess != NULL &&
+        !DuplicateHandle(GetCurrentProcess(), ProcessInformation.hProcess, GetCurrentProcess(), &hProcess,
+                         SYNCHRONIZE, FALSE, 0))
+    {
+        DPRINT1("Cannot duplicate the process handle of %S (Error %lu)\n", Service->lpServiceName, GetLastError());
+        hProcess = NULL;
+    }
+
     /* Notice when the process ends without the service having stopped */
     ScmWatchServiceProcess(pImage);
 
@@ -4609,7 +4627,7 @@ SdQuit:
     CloseHandle(ProcessInformation.hThread);
 
     /* Connect control pipe */
-    dwError = ScmWaitForServiceConnect(Service, pImage);
+    dwError = ScmWaitForServiceConnect(Service, pImage, hProcess);
     if (dwError != ERROR_SUCCESS)
     {
         DPRINT1("Connecting control pipe failed! (Error %lu)\n", dwError);
@@ -4620,6 +4638,8 @@ SdQuit:
     dwError = ScmSendStartCommand(Service, pImage, argc, argv);
 
 Done:
+    if (hProcess != NULL)
+        CloseHandle(hProcess);
     LeaveCriticalSection(&pImage->ControlLock);
     return dwError;
 }
