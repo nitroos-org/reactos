@@ -527,7 +527,9 @@ string_table *msi_load_string_table( IStorage *stg, UINT *bytes_per_strref )
          */
         if( pool[i*2] == 0)
         {
-            len = (pool[i*2+3] << 16) + pool[i*2+2];
+            if (i + 1 >= count)
+                goto corrupt;
+            len = ((DWORD)pool[i*2+3] << 16) + pool[i*2+2];
             i += 2;
         }
         else
@@ -536,11 +538,8 @@ string_table *msi_load_string_table( IStorage *stg, UINT *bytes_per_strref )
             i += 1;
         }
 
-        if ( (offset + len) > datasize )
-        {
-            ERR("string table corrupt?\n");
-            break;
-        }
+        if (len > datasize - offset)
+            goto corrupt;
 
         r = add_string( st, n, data+offset, len, refs, TRUE );
         if( r != n )
@@ -553,6 +552,12 @@ string_table *msi_load_string_table( IStorage *stg, UINT *bytes_per_strref )
         ERR( "string table load failed! (%u != %lu), please report\n", datasize, offset );
 
     TRACE( "loaded %lu strings\n", count );
+    goto end;
+
+corrupt:
+    ERR("string table corrupt\n");
+    msi_destroy_stringtable( st );
+    st = NULL;
 
 end:
     free( pool );
