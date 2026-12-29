@@ -462,6 +462,7 @@ co_IntInitializeDesktopGraphics(VOID)
         gpsi->PUSIFlags &= ~PUSIF_PALETTEDISPLAY;
     }
     // Font is realized and this dc was previously set to internal DC_ATTR.
+    RtlZeroMemory(&tmw, sizeof(tmw));
     gpsi->cxSysFontChar = IntGetCharDimensions(hSystemBM, &tmw, (DWORD*)&gpsi->cySysFontChar);
     gpsi->tmSysFont     = tmw;
 
