@@ -164,6 +164,7 @@ list(APPEND SOURCE
     PolyPatBlt.c
     PolygonRegionBound.c
     ProcessSetupFailure.c
+    PolyFillMode.c
     PolygonClipInvariance.c
     Rectangle.c
     RegionAllocFailure.c

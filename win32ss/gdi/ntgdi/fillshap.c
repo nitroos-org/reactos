@@ -24,202 +24,349 @@ IntGetShapeFillRop(PDC dc, MIX mix)
     return MIX_TO_ROP4(mix);
 }
 
-BOOL FASTCALL
-IntGdiPolygon(PDC    dc,
-              PPOINT Points,
-              int    Count)
+/* The smallest rectangle that has all points in it or on its edges */
+static
+VOID
+IntGetPointBounds(const POINT *Points, ULONG Count, RECTL *Bounds)
 {
+    ULONG i;
+
+    Bounds->left = Bounds->right = Points[0].x;
+    Bounds->top = Bounds->bottom = Points[0].y;
+    for (i = 1; i < Count; i++)
+    {
+        Bounds->left = min(Bounds->left, Points[i].x);
+        Bounds->right = max(Bounds->right, Points[i].x);
+        Bounds->top = min(Bounds->top, Points[i].y);
+        Bounds->bottom = max(Bounds->bottom, Points[i].y);
+    }
+}
+
+/* Draws the edges of a polygon with the current pen. The points are device coordinates plus the DC origin. */
+static
+BOOL
+IntStrokePolygon(
+    PDC dc,
+    SURFACE *psurf,
+    PBRUSH pbrLine,
+    const POINT *Points,
+    int Count,
+    RECTL *DestRect)
+{
+    BOOL ret = FALSE;
+    PPATH pPath;
+    BOOL bPathOk;
+    INT i;
+    BOOL bThin = PATH_IsThinBrushedPen(dc, pbrLine);
+
+    if (bThin || PATH_IsWidePen(dc, pbrLine))
+    {
+        /* A pen of one pixel draws a closed figure, a wide pen lines that go back to the first point */
+        INT cEntries = bThin ? Count : Count + 1;
+
+        /* Clear the path */
+        PATH_Delete(dc->dclevel.hPath);
+        dc->dclevel.hPath = NULL;
+
+        /* Begin a path. Points are device coordinates plus the DC origin by now, and a path holds device
+           coordinates without the origin: add the entries as they are (PATH_LineTo would transform them again). */
+        pPath = PATH_CreatePath(cEntries);
+        if (!pPath)
+        {
+            /* No memory for the outline: the polygon is filled but not outlined */
+            return FALSE;
+        }
+        dc->dclevel.flPath |= DCPATH_ACTIVE;
+        dc->dclevel.hPath = pPath->BaseObject.hHmgr;
+        for (i = 0; i < cEntries; ++i)
+        {
+            POINT ptDev = Points[i % Count];
+
+            ptDev.x -= dc->ptlDCOrig.x;
+            ptDev.y -= dc->ptlDCOrig.y;
+            if (!PATH_AddEntry(pPath, &ptDev,
+                               (i == 0) ? PT_MOVETO : (bThin && i == Count - 1) ? PT_LINETO | PT_CLOSEFIGURE : PT_LINETO))
+                break;
+        }
+        bPathOk = (i == cEntries);
+        if (bPathOk)
+            pPath->pos = pPath->pPoints[0];
+
+        /* Close the path */
+        pPath->state = PATH_Closed;
+        dc->dclevel.flPath &= ~DCPATH_ACTIVE;
+
+        /* Actually stroke a path */
+        ret = bPathOk && PATH_StrokePath(dc, pPath);
+
+        /* Clear the path */
+        PATH_UnlockPath(pPath);
+        PATH_Delete(dc->dclevel.hPath);
+        dc->dclevel.hPath = NULL;
+    }
+    else
+    {
+        /* The edges are one pattern around the polygon, from its first point */
+        ULONGLONG ullPos = 0;
+
+        for (i = 0; i < Count-1; i++)
+        {
+            ret = IntGdiStyledLineTo(dc, psurf,
+                                     Points[i].x,          /* From */
+                                     Points[i].y,
+                                     Points[i+1].x,        /* To */
+                                     Points[i+1].y,
+                                     DestRect,
+                                     &ullPos);
+            if (!ret) break;
+        }
+        /* Close the polygon */
+        if (ret)
+        {
+            ret = IntGdiStyledLineTo(dc, psurf,
+                                     Points[Count-1].x, /* From */
+                                     Points[Count-1].y,
+                                     Points[0].x,       /* To */
+                                     Points[0].y,
+                                     DestRect,
+                                     &ullPos);
+        }
+    }
+
+    return ret;
+}
+
+/* The points of polygons in 1/16 pixel, for the fill. FALSE if the numbers do not fit: far outside of any surface.
+   bRectangle: the points are the corners of a rectangle, and the third one completes the parallelogram of the others. */
+static
+BOOL
+IntPolygonPointsToFix(
+    _In_ PDC dc,
+    _In_reads_(Count) const POINT *Points,
+    _In_ ULONG Count,
+    _In_ BOOL bRectangle,
+    _Out_writes_(Count) POINT *Fix,
+    _Out_ RECTL *Bounds)
+{
+    MATRIX mx = *DC_pmxWorldToDevice(dc);
+    LONGLONG x, y;
+    ULONG i;
+
+    FLOATOBJ_MulLong(&mx.efM11, LONG2FIX(1));
+    FLOATOBJ_MulLong(&mx.efM12, LONG2FIX(1));
+    FLOATOBJ_MulLong(&mx.efM21, LONG2FIX(1));
+    FLOATOBJ_MulLong(&mx.efM22, LONG2FIX(1));
+    FLOATOBJ_MulLong(&mx.efDx, LONG2FIX(1));
+    FLOATOBJ_MulLong(&mx.efDy, LONG2FIX(1));
+    mx.flAccel = 0;
+
+    RtlCopyMemory(Fix, Points, Count * sizeof(POINT));
+    if (!INTERNAL_APPLY_MATRIX(&mx, Fix, Count))
+        return FALSE;
+
+    for (i = 0; i < Count; i++)
+    {
+        x = Fix[i].x;
+        y = Fix[i].y;
+        if (bRectangle && i == 2)
+        {
+            /* The first two are moved by the origin already */
+            x = (LONGLONG)Fix[1].x - Fix[0].x + Fix[3].x;
+            y = (LONGLONG)Fix[1].y - Fix[0].y + Fix[3].y;
+        }
+        x += (LONGLONG)dc->ptlDCOrig.x * LONG2FIX(1);
+        y += (LONGLONG)dc->ptlDCOrig.y * LONG2FIX(1);
+        if (x != (LONG)x || y != (LONG)y)
+            return FALSE;
+        Fix[i].x = (LONG)x;
+        Fix[i].y = (LONG)y;
+    }
+    IntGetPointBounds(Fix, Count, Bounds);
+    return TRUE;
+}
+
+/* Fills the polygons as one shape and draws the edges of each */
+static
+BOOL
+IntDrawPolygons(
+    PDC dc,
+    PPOINT Points,
+    const ULONG *PolyCounts,
+    ULONG Count,
+    BOOL bRectangle)
+{
+    POINT FixBuffer[8], *Fix = NULL;
+    RECTL FixBounds;
+    BOOL bFix = FALSE, bRotated, bScanlines;
+    ROP4 rop4;
     SURFACE *psurf;
     PBRUSH pbrLine, pbrFill;
     BOOL ret = FALSE; // Default to failure
-    RECTL DestRect;
-    INT i, CurrentPoint;
+    RECTL DestRect, Bounds;
+    ULONG i, iPoly, Total = 0;
     PDC_ATTR pdcattr;
     POINTL BrushOrigin;
-    PPATH pPath;
-    BOOL bPathOk;
     RECTL rclOuter;
-//    int Left;
-//    int Top;
 
     ASSERT(dc); // Caller's responsibility to pass a valid dc
 
-    if (!Points || Count < 2 )
+    for (iPoly = 0; Points && iPoly < Count; iPoly++)
+    {
+        if (PolyCounts[iPoly] < 2 || !NT_SUCCESS(RtlULongAdd(Total, PolyCounts[iPoly], &Total)))
+            break;
+    }
+    if (!Points || !Count || iPoly < Count)
     {
         EngSetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
 
-/*
-    // Find start x, y
-    Left = Points[0].x;
-    Top  = Points[0].y;
-    for (CurrentPoint = 1; CurrentPoint < Count; ++CurrentPoint) {
-      Left = min(Left, Points[CurrentPoint].x);
-      Top  = min(Top, Points[CurrentPoint].y);
-    }
-*/
-
     pdcattr = dc->pdcattr;
 
+    if (pdcattr->ulDirty_ & (DIRTY_FILL | DC_BRUSH_DIRTY))
+        DC_vUpdateFillBrush(dc);
+
+    if (pdcattr->ulDirty_ & (DIRTY_LINE | DC_PEN_DIRTY))
+        DC_vUpdateLineBrush(dc);
+
+    /* Special locking order to avoid lock-ups */
+    pbrFill = dc->dclevel.pbrFill;
+    pbrLine = dc->dclevel.pbrLine;
+
+    /* A rotated or sheared polygon without an outline is filled between the points in 1/16 pixel. An outline goes through
+       whole pixels, and the fill with it; one polygon is then filled from edge to edge in each scanline (ALTERNATE). */
+    bRotated = !(DC_pmxWorldToDevice(dc)->flAccel & XFORM_SCALE);
+    bScanlines = bRotated && Count == 1 && !(pbrLine->flAttrs & BR_IS_NULL) && IntGetFillMode(dc) != WINDING;
+    if (bRotated && (pbrLine->flAttrs & BR_IS_NULL))
+    {
+        Fix = FixBuffer;
+        if (Total > RTL_NUMBER_OF(FixBuffer))
+        {
+            /* Without the memory the points are taken in whole pixels */
+            Fix = NULL;
+            if (Total <= MAXLONG / sizeof(POINT))
+                Fix = ExAllocatePoolWithTag(PagedPool, Total * sizeof(POINT), TAG_SHAPE);
+        }
+        bFix = Fix && IntPolygonPointsToFix(dc, Points, Total, bRectangle, Fix, &FixBounds);
+    }
+
     /* Convert to screen coordinates */
-    IntLPtoDP(dc, Points, Count);
-    for (CurrentPoint = 0; CurrentPoint < Count; CurrentPoint++)
+    IntLPtoDP(dc, Points, Total);
+    for (i = 0; i < Total; i++)
     {
         /* Device coordinates beyond +-2^27 wrap around to 28 bits, as on Windows (see IntWrapShapeCoord) */
-        Points[CurrentPoint].x = IntWrapShapeCoord(Points[CurrentPoint].x) + dc->ptlDCOrig.x;
-        Points[CurrentPoint].y = IntWrapShapeCoord(Points[CurrentPoint].y) + dc->ptlDCOrig.y;
+        Points[i].x = IntWrapShapeCoord(Points[i].x) + dc->ptlDCOrig.x;
+        Points[i].y = IntWrapShapeCoord(Points[i].y) + dc->ptlDCOrig.y;
     }
-    // No need to have path here.
+    IntGetPointBounds(Points, Total, &Bounds);
+
+    psurf = dc->dclevel.pSurface;
+    if (psurf == NULL)
     {
-        DestRect.left   = Points[0].x;
-        DestRect.right  = Points[0].x;
-        DestRect.top    = Points[0].y;
-        DestRect.bottom = Points[0].y;
+        /* Memory DC without a bitmap selected, nothing to do. */
+        ret = TRUE;
+        goto Exit;
+    }
 
-        for (CurrentPoint = 1; CurrentPoint < Count; ++CurrentPoint)
+    /* What the polygons write is added below, from their bounds: device coordinates, as the points are by now. The
+       stroke of a wide pen prepares the DC again and replaces what was counted before, so keep it. */
+    rclOuter = dc->rclRedirDraw;
+
+    /* Now fill the polygons with the current fill brush. */
+    if (!(pbrFill->flAttrs & BR_IS_NULL))
+    {
+        BrushOrigin = *((PPOINTL)&pbrFill->ptOrigin);
+        BrushOrigin.x += dc->ptlDCOrig.x;
+        BrushOrigin.y += dc->ptlDCOrig.y;
+        rop4 = IntGetShapeFillRop(dc, FIXUP_ROP2(pdcattr->jROP2));
+        if (bScanlines)
         {
-            DestRect.left     = min(DestRect.left, Points[CurrentPoint].x);
-            DestRect.right    = max(DestRect.right, Points[CurrentPoint].x);
-            DestRect.top      = min(DestRect.top, Points[CurrentPoint].y);
-            DestRect.bottom   = max(DestRect.bottom, Points[CurrentPoint].y);
+            ret = IntFillPolygon(dc,
+                                 psurf,
+                                 &dc->eboFill.BrushObject,
+                                 Points,
+                                 Total,
+                                 Bounds,
+                                 &BrushOrigin,
+                                 rop4);
         }
-
-        if (pdcattr->ulDirty_ & (DIRTY_FILL | DC_BRUSH_DIRTY))
-            DC_vUpdateFillBrush(dc);
-
-        if (pdcattr->ulDirty_ & (DIRTY_LINE | DC_PEN_DIRTY))
-            DC_vUpdateLineBrush(dc);
-
-        /* Special locking order to avoid lock-ups */
-        pbrFill = dc->dclevel.pbrFill;
-        pbrLine = dc->dclevel.pbrLine;
-        psurf = dc->dclevel.pSurface;
-        if (psurf == NULL)
+        else
         {
-            /* Memory DC without a bitmap selected, nothing to do. */
-            return TRUE;
-        }
-
-        /* What the polygon writes is added below, from DestRect: device coordinates, as the points are by now. The
-           stroke of a wide pen prepares the DC again and replaces what was counted before, so keep it. */
-        rclOuter = dc->rclRedirDraw;
-
-        /* Now fill the polygon with the current fill brush. */
-        if (!(pbrFill->flAttrs & BR_IS_NULL))
-        {
-            BrushOrigin = *((PPOINTL)&pbrFill->ptOrigin);
-            BrushOrigin.x += dc->ptlDCOrig.x;
-            BrushOrigin.y += dc->ptlDCOrig.y;
-            ret = IntFillPolygon (dc,
-                                  psurf,
-                                  &dc->eboFill.BrushObject,
-                                  Points,
-                                  Count,
-                                  DestRect,
-                                  &BrushOrigin,
-                                  IntGetShapeFillRop(dc, FIXUP_ROP2(pdcattr->jROP2)));
-        }
-
-        // Draw the Polygon Edges with the current pen ( if not a NULL pen )
-        if (!(pbrLine->flAttrs & BR_IS_NULL))
-        {
-            BOOL bThin = PATH_IsThinBrushedPen(dc, pbrLine);
-
-            if (bThin || PATH_IsWidePen(dc, pbrLine))
-            {
-                /* A pen of one pixel draws a closed figure, a wide pen lines that go back to the first point */
-                INT cEntries = bThin ? Count : Count + 1;
-
-                /* Clear the path */
-                PATH_Delete(dc->dclevel.hPath);
-                dc->dclevel.hPath = NULL;
-
-                /* Begin a path. Points are device coordinates plus the DC origin by now, and a path holds device
-                   coordinates without the origin: add the entries as they are (PATH_LineTo would transform them again). */
-                pPath = PATH_CreatePath(cEntries);
-                if (!pPath)
-                {
-                    /* No memory for the outline: the polygon is filled but not outlined */
-                    ret = FALSE;
-                    goto NoOutline;
-                }
-                dc->dclevel.flPath |= DCPATH_ACTIVE;
-                dc->dclevel.hPath = pPath->BaseObject.hHmgr;
-                for (i = 0; i < cEntries; ++i)
-                {
-                    POINT ptDev = Points[i % Count];
-
-                    ptDev.x -= dc->ptlDCOrig.x;
-                    ptDev.y -= dc->ptlDCOrig.y;
-                    if (!PATH_AddEntry(pPath, &ptDev,
-                                       (i == 0) ? PT_MOVETO : (bThin && i == Count - 1) ? PT_LINETO | PT_CLOSEFIGURE : PT_LINETO))
-                        break;
-                }
-                bPathOk = (i == cEntries);
-                if (bPathOk)
-                    pPath->pos = pPath->pPoints[0];
-
-                /* Close the path */
-                pPath->state = PATH_Closed;
-                dc->dclevel.flPath &= ~DCPATH_ACTIVE;
-
-                /* Actually stroke a path */
-                ret = bPathOk && PATH_StrokePath(dc, pPath);
-
-                /* Clear the path */
-                PATH_UnlockPath(pPath);
-                PATH_Delete(dc->dclevel.hPath);
-                dc->dclevel.hPath = NULL;
-            }
-            else
-            {
-                /* The edges are one pattern around the polygon, from its first point */
-                ULONGLONG ullPos = 0;
-
-                for (i = 0; i < Count-1; i++)
-                {
-                    ret = IntGdiStyledLineTo(dc, psurf,
-                                             Points[i].x,          /* From */
-                                             Points[i].y,
-                                             Points[i+1].x,        /* To */
-                                             Points[i+1].y,
-                                             &DestRect,
-                                             &ullPos);
-                    if (!ret) break;
-                }
-                /* Close the polygon */
-                if (ret)
-                {
-                    ret = IntGdiStyledLineTo(dc, psurf,
-                                             Points[Count-1].x, /* From */
-                                             Points[Count-1].y,
-                                             Points[0].x,       /* To */
-                                             Points[0].y,
-                                             &DestRect,
-                                             &ullPos);
-                }
-            }
-NoOutline:
-            ;
-        }
-
-        /*
-         * A redirected window presents what was drawn: the fill and a one-pixel pen lie in the device bounds of the
-         * points (the right and bottom points are drawn too, a pixel around for the pen), a wide pen reaches past
-         * them and takes the clip bounds. Nothing is added when no DC is bound to a window.
-         */
-        if (DC_REDIR_TRACKS(dc))
-        {
-            DC_vRedirKeepOuter(dc, &rclOuter);
-            if (!(pbrLine->flAttrs & BR_IS_NULL) && PATH_IsWidePen(dc, pbrLine))
-                DC_vRedirAddDrawn(dc, &dc->erclClip);
-            else
-                DC_vRedirAddInclusive(dc, &DestRect, 1);
+            ret = IntFillPolyPolygon(dc,
+                                     psurf,
+                                     &dc->eboFill.BrushObject,
+                                     bFix ? Fix : Points,
+                                     PolyCounts,
+                                     Count,
+                                     bFix ? &FixBounds : &Bounds,
+                                     bFix,
+                                     &BrushOrigin,
+                                     rop4);
         }
     }
 
+    // Draw the Polygon Edges with the current pen ( if not a NULL pen )
+    if (!(pbrLine->flAttrs & BR_IS_NULL))
+    {
+        for (iPoly = 0; iPoly < Count; iPoly++)
+        {
+            IntGetPointBounds(Points, PolyCounts[iPoly], &DestRect);
+            ret = IntStrokePolygon(dc, psurf, pbrLine, Points, PolyCounts[iPoly], &DestRect);
+            if (!ret) break;
+            Points += PolyCounts[iPoly];
+        }
+    }
+
+    /*
+     * A redirected window presents what was drawn: the fill and a one-pixel pen lie in the device bounds of the
+     * points (the right and bottom points are drawn too, a pixel around for the pen), a wide pen reaches past
+     * them and takes the clip bounds. Nothing is added when no DC is bound to a window.
+     */
+    if (DC_REDIR_TRACKS(dc))
+    {
+        DC_vRedirKeepOuter(dc, &rclOuter);
+        if (!(pbrLine->flAttrs & BR_IS_NULL) && PATH_IsWidePen(dc, pbrLine))
+            DC_vRedirAddDrawn(dc, &dc->erclClip);
+        else
+            DC_vRedirAddInclusive(dc, &Bounds, 1);
+    }
+
+Exit:
+    if (Fix && Fix != FixBuffer)
+        ExFreePoolWithTag(Fix, TAG_SHAPE);
     return ret;
+}
+
+BOOL FASTCALL
+IntGdiPolygon(PDC    dc,
+              PPOINT Points,
+              int    Count)
+{
+    ULONG PolyCount = max(Count, 0);
+
+    return IntDrawPolygons(dc, Points, &PolyCount, 1, FALSE);
+}
+
+/* Without an outline the polygons are always filled together. With one, the raster operation decides whether they are
+   filled together and outlined after that, or each polygon is filled and outlined before the next one. */
+static
+BOOL
+IntIsOneShape(PDC dc)
+{
+    if (dc->dclevel.pbrLine->flAttrs & BR_IS_NULL)
+        return TRUE;
+
+    switch (dc->pdcattr->jROP2)
+    {
+        case R2_NOTCOPYPEN:
+        case R2_NOT:
+        case R2_XORPEN:
+        case R2_COPYPEN:
+        case R2_MERGEPEN:
+            return TRUE;
+        default:
+            return FALSE;
+    }
 }
 
 BOOL FASTCALL
@@ -228,14 +375,29 @@ IntGdiPolyPolygon(DC      *dc,
                   PULONG  PolyCounts,
                   int     Count)
 {
+    ULONG Total = 0;
+    int i;
+
     if (PATH_IsPathOpen(dc->dclevel))
         return PATH_PolyPolygon ( dc, Points, (PINT)PolyCounts, Count);
 
-    while (--Count >=0)
+    if (dc->pdcattr->ulDirty_ & (DIRTY_LINE | DC_PEN_DIRTY))
+        DC_vUpdateLineBrush(dc);
+
+    for (i = 0; i < Count; i++)
     {
-        if (!IntGdiPolygon ( dc, Points, *PolyCounts ))
+        if (PolyCounts[i] < 2 || !NT_SUCCESS(RtlULongAdd(Total, PolyCounts[i], &Total)))
+            break;
+    }
+    if (i == Count && Count > 0 && IntIsOneShape(dc))
+        return IntDrawPolygons(dc, Points, PolyCounts, Count, FALSE);
+
+    /* One after the other, up to a count that is not valid */
+    for (i = 0; i < Count; i++)
+    {
+        if (!IntDrawPolygons(dc, Points, &PolyCounts[i], 1, FALSE))
             return FALSE;
-        Points+=*PolyCounts++;
+        Points += PolyCounts[i];
     }
     return TRUE;
 }
@@ -540,13 +702,6 @@ NtGdiEllipse(
 // This value is defined as the number of times a pen used to draw the polygon would go around the region.
 // The direction of each edge of the polygon is important.
 
-extern BOOL FillPolygon(PDC dc,
-                            SURFOBJ *SurfObj,
-                            PBRUSHOBJ BrushObj,
-                            MIX RopMode,
-                            CONST PPOINT Points,
-                            int Count,
-                            RECTL BoundRect);
 
 #endif
 
@@ -1040,8 +1195,10 @@ NtGdiRectangle(HDC  hDC,
         DestCoords[0].y = DestCoords[1].y = TopRect;
         DestCoords[1].x = DestCoords[2].x = RightRect;
         DestCoords[2].y = DestCoords[3].y = BottomRect;
-        // Use IntGdiPolyPolygon so to support PATH.
-        ret = IntGdiPolyPolygon(dc, DestCoords, &PolyCounts, 1);
+        if (PATH_IsPathOpen(dc->dclevel))
+            ret = PATH_PolyPolygon(dc, DestCoords, (PINT)&PolyCounts, 1);
+        else
+            ret = IntDrawPolygons(dc, DestCoords, &PolyCounts, 1, TRUE);
         DC_vFinishBlit(dc, NULL);
     }
     else

@@ -87,6 +87,16 @@ REGION_SetPolyPolygonRgn(
     _In_ ULONG cPolygons,
     _In_ INT iMode);
 
+BOOL
+FASTCALL
+REGION_SetPolyPolygonRgnEx(
+    _Inout_ PREGION prgn,
+    _In_ const POINT *ppt,
+    _In_ const ULONG *pcPoints,
+    _In_ ULONG cPolygons,
+    _In_ INT iMode,
+    _In_ BOOL bFix);
+
 HRGN
 NTAPI
 GreCreatePolyPolygonRgn(

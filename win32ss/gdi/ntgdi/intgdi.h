@@ -163,6 +163,14 @@ IntWrapShapeCoord(LONG v)
     return (LONG)(((ULONG)v ^ 0x08000000UL) & 0x0FFFFFFFUL) - SHAPE_COORD_LIMIT;
 }
 
+/* The polygon fill mode of the DC. An application can store any number: all but WINDING fill like ALTERNATE. */
+FORCEINLINE
+INT
+IntGetFillMode(PDC dc)
+{
+    return (dc->pdcattr->lFillMode == WINDING) ? WINDING : ALTERNATE;
+}
+
 BOOL FASTCALL IntFillArc( PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, double StartArc, double EndArc, ARCTYPE arctype);
 BOOL FASTCALL IntDrawArc( PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, double StartArc, double EndArc, ARCTYPE arctype, PBRUSH pbrush, INT wy);
 

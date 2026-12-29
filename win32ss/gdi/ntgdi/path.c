@@ -1742,46 +1742,53 @@ PATH_ClipPolygonPass(const POINT *pIn, ULONG n, POINT *pOut, INT iSide, LONG lim
     return m;
 }
 
-/* Fills Rgn like PATH_PathToRegion, from the polygons of the path cut to the rectangle prc (what lies outside the
+/* NULL as well when the size does not fit into a LONG: so n always fits into an ULONG */
+static
+POINT *
+PATH_AllocPoints(ULONGLONG n)
+{
+    if (n > MAXLONG / sizeof(POINT))
+        return NULL;
+    return ExAllocatePoolWithTag(PagedPool, (SIZE_T)n * sizeof(POINT), TAG_PATH);
+}
+
+/* Fills Rgn like REGION_SetPolyPolygonRgn, from the polygons cut to the rectangle prc (what lies outside the
  * rectangle is not painted: the region would only be cut to the clip box later). The cut edges run outside the box,
  * the rounding of their end points (half a pixel at the rectangle) is far from it. Returns FALSE when it fails,
  * *pbEmpty is set when nothing is left. */
 static
 BOOL
-PATH_PathToRegionClipped(PPATH pPath, INT Mode, PREGION Rgn, const RECTL *prc, PBOOL pbEmpty)
+PATH_PolygonsToRegionClipped(const POINT *pPoints, const ULONG *pcPoints, ULONG cPolygons, INT Mode, PREGION Rgn,
+                             const RECTL *prc, BOOL bFix, PBOOL pbEmpty)
 {
     POINT *pAll = NULL, *pA = NULL, *pB = NULL, *pTmp;
     PULONG pCounts = NULL;
     ULONG nAll = 0, nPoly = 0, nAllocAll = 0, nAllocBuf = 0, nBuf;
-    LONG start = 0, i;
+    ULONG start = 0, i;
     BOOL ret = FALSE;
     *pbEmpty = FALSE;
 
-    pCounts = ExAllocatePoolWithTag(PagedPool, (pPath->numEntriesUsed / 2 + 1) * sizeof(*pCounts), TAG_PATH);
+    if (cPolygons <= MAXLONG / sizeof(*pCounts))
+        pCounts = ExAllocatePoolWithTag(PagedPool, cPolygons * sizeof(*pCounts), TAG_PATH);
     if (!pCounts)
         goto NoMem;
 
-    for (i = 1; i <= pPath->numEntriesUsed; i++)
+    for (i = 0; i < cPolygons; i++)
     {
-        ULONG n, k;
-
-        /* the polygon start..i-1 ends at the next PT_MOVETO or the end of the path */
-        if (i < pPath->numEntriesUsed && pPath->pFlags[i] != PT_MOVETO)
-            continue;
-        n = i - start;
+        ULONG n = pcPoints[i], k;
 
         if (n >= 3)
         {
             /* a polygon is cut in four passes, each at most doubles it */
-            ULONG need = n * 2;
+            ULONGLONG need = (ULONGLONG)n * 2 + 8;
 
-            if (need + 8 > nAllocBuf)
+            if (need > nAllocBuf)
             {
-                nAllocBuf = need + 8;
+                nAllocBuf = (ULONG)need;
                 if (pA) ExFreePoolWithTag(pA, TAG_PATH);
                 if (pB) ExFreePoolWithTag(pB, TAG_PATH);
-                pA = ExAllocatePoolWithTag(PagedPool, nAllocBuf * sizeof(POINT), TAG_PATH);
-                pB = ExAllocatePoolWithTag(PagedPool, nAllocBuf * sizeof(POINT), TAG_PATH);
+                pA = PATH_AllocPoints(need);
+                pB = PATH_AllocPoints(need);
                 if (!pA || !pB)
                 {
                     nAllocBuf = 0;
@@ -1789,7 +1796,7 @@ PATH_PathToRegionClipped(PPATH pPath, INT Mode, PREGION Rgn, const RECTL *prc, P
                 }
             }
             nBuf = n;
-            RtlCopyMemory(pA, &pPath->pPoints[start], n * sizeof(POINT));
+            RtlCopyMemory(pA, &pPoints[start], n * sizeof(POINT));
             for (k = 0; k < 4 && nBuf >= 3; k++)
             {
                 LONG lim = (k == 0) ? prc->left : (k == 1) ? prc->right : (k == 2) ? prc->top : prc->bottom;
@@ -1797,11 +1804,11 @@ PATH_PathToRegionClipped(PPATH pPath, INT Mode, PREGION Rgn, const RECTL *prc, P
 
                 /* each pass can double the points; the buffers hold 2 * n + 8, so the polygon is cut into the second
                    buffer and, if it grew, the cut stops at what fits (a simple polygon grows by a few points) */
-                if (nBuf * 2 > nAllocBuf)
+                if ((ULONGLONG)nBuf * 2 > nAllocBuf)
                 {
-                    ULONG newAlloc = nBuf * 2 + 8;
-                    POINT *pNewA = ExAllocatePoolWithTag(PagedPool, newAlloc * sizeof(POINT), TAG_PATH);
-                    POINT *pNewB = ExAllocatePoolWithTag(PagedPool, newAlloc * sizeof(POINT), TAG_PATH);
+                    ULONGLONG newAlloc = (ULONGLONG)nBuf * 2 + 8;
+                    POINT *pNewA = PATH_AllocPoints(newAlloc);
+                    POINT *pNewB = PATH_AllocPoints(newAlloc);
 
                     if (!pNewA || !pNewB)
                     {
@@ -1814,7 +1821,7 @@ PATH_PathToRegionClipped(PPATH pPath, INT Mode, PREGION Rgn, const RECTL *prc, P
                     ExFreePoolWithTag(pB, TAG_PATH);
                     pA = pNewA;
                     pB = pNewB;
-                    nAllocBuf = newAlloc;
+                    nAllocBuf = (ULONG)newAlloc;
                 }
                 m = PATH_ClipPolygonPass(pA, nBuf, pB, (INT)k, lim);
                 pTmp = pA; pA = pB; pB = pTmp;
@@ -1823,10 +1830,10 @@ PATH_PathToRegionClipped(PPATH pPath, INT Mode, PREGION Rgn, const RECTL *prc, P
 
             if (nBuf >= 3)
             {
-                if (nAll + nBuf > nAllocAll)
+                if ((ULONGLONG)nAll + nBuf > nAllocAll)
                 {
-                    ULONG newAlloc = (nAll + nBuf) * 2;
-                    POINT *pNew = ExAllocatePoolWithTag(PagedPool, newAlloc * sizeof(POINT), TAG_PATH);
+                    ULONGLONG newAlloc = ((ULONGLONG)nAll + nBuf) * 2;
+                    POINT *pNew = PATH_AllocPoints(newAlloc);
 
                     if (!pNew)
                         goto NoMem;
@@ -1836,14 +1843,14 @@ PATH_PathToRegionClipped(PPATH pPath, INT Mode, PREGION Rgn, const RECTL *prc, P
                         ExFreePoolWithTag(pAll, TAG_PATH);
                     }
                     pAll = pNew;
-                    nAllocAll = newAlloc;
+                    nAllocAll = (ULONG)newAlloc;
                 }
                 RtlCopyMemory(&pAll[nAll], pA, nBuf * sizeof(POINT));
                 nAll += nBuf;
                 pCounts[nPoly++] = nBuf;
             }
         }
-        start = i;
+        start += n;
     }
 
     if (!nPoly)
@@ -1852,7 +1859,7 @@ PATH_PathToRegionClipped(PPATH pPath, INT Mode, PREGION Rgn, const RECTL *prc, P
         ret = TRUE;
         goto Fail;
     }
-    ret = REGION_SetPolyPolygonRgn(Rgn, pAll, pCounts, nPoly, Mode);
+    ret = REGION_SetPolyPolygonRgnEx(Rgn, pAll, pCounts, nPoly, Mode, bFix);
     goto Fail;
 
 NoMem:
@@ -1866,17 +1873,59 @@ Fail:
     return ret;
 }
 
+/* The region of polygons in device coordinates, for painting inside the clip box: polygons that reach far past the box
+ * are cut near it. With bFix the points and their bounds are in 1/16 pixel, the clip box is in pixels. *pbEmpty is set when
+ * there is nothing to paint. */
+BOOL
+FASTCALL
+PATH_PolygonsToRegion(
+    const POINT *pPoints,
+    const ULONG *pcPoints,
+    ULONG cPolygons,
+    INT Mode,
+    PREGION Rgn,
+    const RECTL *prcBounds,
+    const RECTL *prcClip,
+    BOOL bFix,
+    PBOOL pbEmpty)
+{
+    RECTL rc, rcClip = *prcClip;
+    LONG margin = 1;
+
+    /* One pixel of margin keeps the rounding of the scan conversion out of the decision */
+    if (bFix)
+    {
+        RECTL_vSetRect(&rcClip, LONG2FIX(rcClip.left), LONG2FIX(rcClip.top), LONG2FIX(rcClip.right), LONG2FIX(rcClip.bottom));
+        margin = LONG2FIX(1);
+    }
+    *pbEmpty = (prcBounds->right < rcClip.left - margin || prcBounds->left > rcClip.right + margin ||
+                prcBounds->bottom < rcClip.top - margin || prcBounds->top > rcClip.bottom + margin);
+    if (*pbEmpty)
+        return TRUE;
+
+    margin *= PATH_CLIP_MARGIN;
+    rc.left = rcClip.left - margin;
+    rc.top = rcClip.top - margin;
+    rc.right = rcClip.right + margin;
+    rc.bottom = rcClip.bottom + margin;
+    if (prcBounds->left < rc.left || prcBounds->right > rc.right || prcBounds->top < rc.top || prcBounds->bottom > rc.bottom)
+        return PATH_PolygonsToRegionClipped(pPoints, pcPoints, cPolygons, Mode, Rgn, &rc, bFix, pbEmpty);
+    return REGION_SetPolyPolygonRgnEx(Rgn, pPoints, pcPoints, cPolygons, Mode, bFix);
+}
+
 /* PATH_PathToRegion
  *
  * Fills Rgn from the specified path using the specified polygon
  * filling mode. The path is left unchanged.
  */
+static
 BOOL
-FASTCALL
-PATH_PathToRegion(
+PATH_PathToRegionEx(
     PPATH pPath,
     INT Mode,
-    PREGION Rgn)
+    PREGION Rgn,
+    const RECTL *prcClip,
+    PBOOL pbEmpty)
 {
     int i, pos, polygons;
     PULONG counts;
@@ -1908,11 +1957,18 @@ PATH_PathToRegion(
     ASSERT( polygons <= pPath->numEntriesUsed );
 
     /* Fill the region with the strokes */
-    Ret = REGION_SetPolyPolygonRgn(Rgn,
-                                   pPath->pPoints,
-                                   counts,
-                                   polygons,
-                                   Mode);
+    if (prcClip)
+    {
+        Ret = PATH_PolygonsToRegionClipped(pPath->pPoints, counts, polygons, Mode, Rgn, prcClip, FALSE, pbEmpty);
+    }
+    else
+    {
+        Ret = REGION_SetPolyPolygonRgn(Rgn,
+                                       pPath->pPoints,
+                                       counts,
+                                       polygons,
+                                       Mode);
+    }
     if (!Ret)
     {
         ERR("REGION_SetPolyPolygonRgn failed\n");
@@ -1922,6 +1978,16 @@ PATH_PathToRegion(
 
     /* Success! */
     return Ret;
+}
+
+BOOL
+FASTCALL
+PATH_PathToRegion(
+    PPATH pPath,
+    INT Mode,
+    PREGION Rgn)
+{
+    return PATH_PathToRegionEx(pPath, Mode, Rgn, NULL, NULL);
 }
 
 /* Puts back the world transform a path function took off for its drawing (the DC is in GM_ADVANCED). The transform of
@@ -1951,7 +2017,7 @@ PATH_FillPath(
     PDC dc,
     PPATH pPath)
 {
-    return PATH_FillPathEx(dc, pPath, NULL);
+    return PATH_FillPathEx(dc, pPath, NULL, IntGetFillMode(dc));
 }
 
 BOOL
@@ -1959,10 +2025,10 @@ FASTCALL
 PATH_FillPathEx(
     PDC dc,
     PPATH pPath,
-    PBRUSH pbrFill)
+    PBRUSH pbrFill,
+    INT Mode)
 {
     PREGION  Rgn;
-    PDC_ATTR pdcattr = dc->pdcattr;
     RECTL rcClip;
     INT iClip;
     BOOL bEmpty = FALSE, bOk;
@@ -1983,9 +2049,9 @@ PATH_FillPathEx(
 
     /* An outline that reaches far past the clip box is cut to the box (and a margin) first */
     if (iClip == PATH_CLIP_REACHES_FAR)
-        bOk = PATH_PathToRegionClipped(pPath, pdcattr->jFillMode, Rgn, &rcClip, &bEmpty);
+        bOk = PATH_PathToRegionEx(pPath, Mode, Rgn, &rcClip, &bEmpty);
     else
-        bOk = PATH_PathToRegion(pPath, pdcattr->jFillMode, Rgn);
+        bOk = PATH_PathToRegion(pPath, Mode, Rgn);
     if (!bOk)
     {
         TRACE("PFP : Fail P2R\n");
@@ -2635,7 +2701,7 @@ PATH_StrokePath(
     PPATH pPath)
 {
     BOOL ret = FALSE;
-    INT nLinePts, nAlloc, jOldFillMode, i = 0;
+    INT nLinePts, nAlloc, i = 0;
     POINT *pLinePts = NULL;
     POINT ptViewportOrg, ptWindowOrg;
     SIZE szViewportExt, szWindowExt;
@@ -2665,11 +2731,8 @@ PATH_StrokePath(
         }
         if (pNewPath)
         {
-            /* Fill the path with the WINDING fill mode */
-            jOldFillMode = pdcattr->jFillMode;
-            pdcattr->jFillMode = WINDING;
-            PATH_FillPathEx(dc, pNewPath, pbrLine);
-            pdcattr->jFillMode = jOldFillMode;
+            /* Fill the path with the WINDING fill mode, whatever the mode of the DC is */
+            PATH_FillPathEx(dc, pNewPath, pbrLine, WINDING);
 
             PATH_Delete(pNewPath->BaseObject.hHmgr);
             return TRUE;
@@ -4106,7 +4169,7 @@ PATH_DrawShape(
             {
                 HPATH hFlat = pFlat->BaseObject.hHmgr;
 
-                ret = PATH_FillPathEx(dc, pFlat, pbrFill);
+                ret = PATH_FillPathEx(dc, pFlat, pbrFill, IntGetFillMode(dc));
                 PATH_UnlockPath(pFlat);
                 PATH_Delete(hFlat);
             }
@@ -4980,7 +5043,6 @@ NtGdiPathToRegion(HDC  hDC)
     int Ret;
     PREGION Rgn;
     DC *pDc;
-    PDC_ATTR pdcattr;
 
     TRACE("Enter %s\n", __FUNCTION__);
 
@@ -4991,8 +5053,6 @@ NtGdiPathToRegion(HDC  hDC)
         EngSetLastError(ERROR_INVALID_PARAMETER);
         return NULL;
     }
-
-    pdcattr = pDc->pdcattr;
 
     pPath = PATH_LockPath(pDc->dclevel.hPath);
     if (!pPath)
@@ -5031,7 +5091,7 @@ NtGdiPathToRegion(HDC  hDC)
             return NULL;
         }
 
-        Ret = PATH_PathToRegion(pNewPath, pdcattr->jFillMode, Rgn);
+        Ret = PATH_PathToRegion(pNewPath, IntGetFillMode(pDc), Rgn);
 
         PATH_UnlockPath(pNewPath);
         PATH_Delete(pNewPath->BaseObject.hHmgr);

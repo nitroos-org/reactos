@@ -165,6 +165,7 @@ extern void func_PathPolyBezierTo(void);
 extern void func_PolyPatBlt(void);
 extern void func_PolygonRegionBound(void);
 extern void func_ProcessSetupFailure(void);
+extern void func_PolyFillMode(void);
 extern void func_PolygonClipInvariance(void);
 extern void func_Rectangle(void);
 extern void func_RegionAllocFailClip(void);
@@ -377,6 +378,7 @@ const struct test winetest_testlist[] =
     { "PolyPatBlt", func_PolyPatBlt },
     { "PolygonRegionBound", func_PolygonRegionBound },
     { "ProcessSetupFailure", func_ProcessSetupFailure },
+    { "PolyFillMode", func_PolyFillMode },
     { "PolygonClipInvariance", func_PolygonClipInvariance },
     { "Rectangle", func_Rectangle },
     { "RegionAllocFailClip", func_RegionAllocFailClip },
