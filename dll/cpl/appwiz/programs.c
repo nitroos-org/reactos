@@ -352,6 +352,37 @@ static void PackageSharedSentence(WCHAR *text, size_t size, const WCHAR *full)
     FreeLibrary(client);
 }
 
+/* Append a blank and one argument in quotes, so that the C runtime of the program reads back exactly this text: a quote in it gets
+ * a backslash, and the backslashes before a quote (or before the closing one) are doubled. FALSE: cmd is too small. */
+static BOOL AppendArgument(LPWSTR cmd, size_t size, LPCWSTR arg)
+{
+    size_t n = wcslen(cmd), slashes = 0;
+
+    if (n + 3 > size) return FALSE;
+    cmd[n++] = L' ';
+    cmd[n++] = L'"';
+    for (;; arg++)
+    {
+        if (*arg == L'\\')
+        {
+            slashes++;
+            continue;
+        }
+        if (!*arg || *arg == L'"') slashes = slashes * 2 + (*arg ? 1 : 0);
+        if (n + slashes + 2 > size) return FALSE;     /* the backslashes, one character, the end */
+        while (slashes)
+        {
+            cmd[n++] = L'\\';
+            slashes--;
+        }
+        if (!*arg) break;
+        cmd[n++] = *arg;
+    }
+    cmd[n++] = L'"';
+    cmd[n] = L'\0';
+    return TRUE;
+}
+
 static void DoUninstall(BOOL modify)
 {
     int i = Selected();
@@ -388,8 +419,15 @@ static void DoUninstall(BOOL modify)
     {
         /* an app the old Applications Manager unpacked: its record names rapps.exe, which is gone; the feature manager
          * reads the same record */
-        StringCchPrintfW(cmd, ARRAYSIZE(cmd), L"featmgr.exe /nat-uninstall \"%s\" \"%s\" \"-\"", g_prog[i].key, g_prog[i].name);
-        RunAndRefresh(cmd);
+        WCHAR sys[MAX_PATH];
+        UINT n = GetSystemDirectoryW(sys, ARRAYSIZE(sys));
+
+        if (!n || n >= ARRAYSIZE(sys)) return;
+        if (SUCCEEDED(StringCchPrintfW(cmd, ARRAYSIZE(cmd), L"\"%s\\featmgr.exe\" /nat-uninstall", sys)) &&
+            AppendArgument(cmd, ARRAYSIZE(cmd), g_prog[i].key) &&
+            AppendArgument(cmd, ARRAYSIZE(cmd), g_prog[i].name) &&
+            AppendArgument(cmd, ARRAYSIZE(cmd), L"-"))
+            RunAndRefresh(cmd);
         return;
     }
     if (!ExpandEnvironmentStringsW(raw, cmd, ARRAYSIZE(cmd))) StringCchCopyW(cmd, ARRAYSIZE(cmd), raw);
