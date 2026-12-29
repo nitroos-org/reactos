@@ -2304,6 +2304,8 @@ PrepareAndDoCopyThread(
     CopyContext.FailedStatus = 0;
     CopyContext.FailedFile[0] = UNICODE_NULL;
 
+    pSetupData->UpdateCopyStarted = pSetupData->RepairUpdateFlag;
+
     /* Do the file copying - The callback handles whether or not we should stop file copying */
     Success = DoFileCopy(&pSetupData->USetupData, FileCopyCallback, &CopyContext);
     if (!Success)
@@ -2683,7 +2685,8 @@ ProcessDlgProc(
                         nRet = DisplayMessage(GetParent(hwndDlg),
                                               MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2,
                                               MAKEINTRESOURCEW(IDS_ABORTSETUP2),
-                                              MAKEINTRESOURCEW(IDS_ABORTSETUP));
+                                              MAKEINTRESOURCEW(pSetupData->UpdateCopyStarted
+                                                               ? IDS_ABORTUPDATE : IDS_ABORTSETUP));
                         if (nRet == IDYES)
                         {
                             /* Signal the file copy thread to stop */

@@ -335,6 +335,7 @@ No system file and nothing in the registry was changed."
     IDS_ERROR_UPDATE_BLOCKED "Setup cannot replace this file (error 0x%08lx):\n%s\n\nThe installation was not updated."
     IDS_ERROR_UPDATE_SOURCE "Setup cannot read this file of the installation medium (error 0x%08lx):\n%s\n\nThe installation was not updated."
     IDS_ERROR_UPDATE_ROOM_UNKNOWN "Setup cannot tell how much room the update needs.\n\nThe installation was not updated."
+    IDS_ABORTUPDATE "The update is not complete: the installed NitroOS will not work until you run the update again. Really quit?"
     IDS_ERROR_REGISTRY_CHECK "Setup could not prepare the update of the registry (error %lu).\n\
 No system file and nothing in the registry was changed."
     IDS_ERROR_UPDATE_NO_SPACE "There is not enough free space to update this installation: %I64u MB are needed, %I64u MB are free.\n\n\
