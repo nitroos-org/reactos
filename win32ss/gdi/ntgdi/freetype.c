@@ -3070,6 +3070,15 @@ IntHasExactWidths(_In_ FT_Face Face)
            IntHasTrueTypeOutlines(Face) && !IntHasGlyphPrograms(Face);
 }
 
+/* A stroke that lies between the centres of the pixels keeps a line of them. In a font without glyph programs nothing asks
+ * for that, and FreeType leaves such a stroke out. */
+static VOID
+IntKeepThinStrokes(_Inout_ FT_GlyphSlot Glyph)
+{
+    if (Glyph->format == FT_GLYPH_FORMAT_OUTLINE)
+        Glyph->outline.flags &= ~FT_OUTLINE_IGNORE_DROPOUTS;
+}
+
 /* Whether the units of the DC are pixels: no scale, no turn. Moving does not matter */
 static BOOL
 IntIsDcInPixels(_In_ PDC dc)
@@ -6149,6 +6158,8 @@ IntGetRealGlyph(
     }
 
     glyph = Cache->Hashed.Face->glyph;
+    if (LoadFlags & FT_LOAD_NO_AUTOHINT)
+        IntKeepThinStrokes(glyph);
 
     /* The outline can be hinted wider than the embedded strike the advance came from (Tahoma's "m" at 11 ppem:
        9 px against 8). The ink then runs into the cell of the next glyph, and a following narrow glyph such as the
@@ -9872,6 +9883,9 @@ GreGetCharABCWidthsW(
 
                 lsb = left >> 6;
                 bbx = (right - left) >> 6;
+
+                if (LoadFlags & FT_LOAD_NO_AUTOHINT)
+                    IntKeepThinStrokes(face->glyph);
 
                 /* A glyph without an outline, such as a space, has a box of one pixel at its origin */
                 if (face->glyph->format == FT_GLYPH_FORMAT_OUTLINE && face->glyph->outline.n_points == 0)
