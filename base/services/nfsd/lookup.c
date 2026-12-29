@@ -144,8 +144,13 @@ static int lookup_rpc(
     }
 
     status = compound_encode_send_decode(session, &compound, TRUE);
-    if (status)
+    if (status) {
+        /* no reply that can be used: the caller looks at the status of each
+         * operation, and what is there can be from an earlier lookup */
+        if (res->sequence.sr_status == NFS4_OK && status == NFS4ERR_IO)
+            res->sequence.sr_status = status;
         goto out;
+    }
 
     compound_error(status = compound.res.status);
 out:
