@@ -5,10 +5,12 @@
  *              connects to the endpoint at the same moment. After the first client connected the server has no free
  *              pipe instance for a moment, and a client that finds the endpoint busy waits for the next one.
  *              Two parts:
- *              - all instances of the pipe of an endpoint are taken and stay taken for a while: a call to the endpoint
- *                waits for the default time of the pipe before it gives up (it does not fail at once), and goes on
- *                when an instance is made in that time. The endpoint is written both ways: like a name
- *                (ncalrpc:[name]) and like a pipe name (ncalrpc:[\pipe\name], the form COM uses),
+ *              - all instances of the pipe of an endpoint are taken and stay taken for a while: an ncalrpc call to
+ *                the endpoint waits for the default time of the pipe before it gives up (it does not fail at once),
+ *                and goes on when an instance is made in that time. The endpoint is written both ways: like a name
+ *                (ncalrpc:[name]) and like a pipe name (ncalrpc:[\pipe\name], the form COM uses). An ncacn_np call
+ *                waits longer than the default time of the pipe (about 40 s in all, not tested here) and goes on as
+ *                soon as an instance is made, after three times the pipe's default wait,
  *              - two client processes make their first call to a new endpoint at the same moment, many times over,
  *                ncalrpc (both forms of the endpoint) and ncacn_np.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
@@ -90,13 +92,16 @@ MakeRawPipe(const char *PipeName)
 
 /* The pipe of an endpoint as the runtime names it: the one instance there is, taken by a client (raw pipe handles) */
 static void
-BusyEndpointCase(const char *Protseq, const char *Endpoint, const char *PipeName, BOOL MakeInstanceLater)
+BusyEndpointCase(const char *Protseq, const char *Endpoint, const char *PipeName, DWORD InstanceLaterMs)
 {
+    BOOL MakeInstanceLater = InstanceLaterMs != 0;
     HANDLE Server, Client, Second, Thread;
     DWORD Out[2] = { 0xdead, 0 };
     char Name[160];
 
     sprintf(Name, "%s [%s]%s: ", Protseq, Endpoint, MakeInstanceLater ? " instance made later" : "");
+    if (MakeInstanceLater)
+        sprintf(Name + strlen(Name) - 2, " (%lu ms): ", InstanceLaterMs);
 
     Server = MakeRawPipe(PipeName);
     ok(Server != INVALID_HANDLE_VALUE, "%scannot make the pipe: %lu\n", Name, GetLastError());
@@ -127,7 +132,7 @@ BusyEndpointCase(const char *Protseq, const char *Endpoint, const char *PipeName
         {
             HANDLE Next;
 
-            Sleep(PIPE_DEFAULT_WAIT_MS / 4);
+            Sleep(InstanceLaterMs);
             /* the next instance: a client that waited is let in (there is no RPC server on it, the pipe is closed
              * after the client connected to it) */
             Next = MakeRawPipe(PipeName);
@@ -151,7 +156,7 @@ BusyEndpointCase(const char *Protseq, const char *Endpoint, const char *PipeName
         if (MakeInstanceLater)
         {
             ok(Out[0] != RPC_S_SERVER_TOO_BUSY, "%sthe call that waited for an instance failed with SERVER_TOO_BUSY\n", Name);
-            ok(Out[1] >= PIPE_DEFAULT_WAIT_MS / 4 - 50, "%sthe call returned after %lu ms, before the instance was made\n",
+            ok(Out[1] >= InstanceLaterMs - 50, "%sthe call returned after %lu ms, before the instance was made\n",
                Name, Out[1]);
         }
         else
@@ -182,15 +187,16 @@ BusyEndpointWait(void)
         /* ncalrpc:[name] and ncalrpc:[\pipe\name] are the pipes \\.\pipe\lrpc\name and \\.\pipe\lrpc\pipe\name */
         sprintf(Endpoint, "BusyEndpointWait%s_%lu", Tag, Pid);
         sprintf(Pipe, "\\\\.\\pipe\\lrpc\\BusyEndpointWait%s_%lu", Tag, Pid);
-        BusyEndpointCase("ncalrpc", Endpoint, Pipe, Later);
+        BusyEndpointCase("ncalrpc", Endpoint, Pipe, Later ? PIPE_DEFAULT_WAIT_MS / 4 : 0);
 
         sprintf(Endpoint, "\\pipe\\BusyEndpointWaitLike%s_%lu", Tag, Pid);
         sprintf(Pipe, "\\\\.\\pipe\\lrpc\\pipe\\BusyEndpointWaitLike%s_%lu", Tag, Pid);
-        BusyEndpointCase("ncalrpc", Endpoint, Pipe, Later);
+        BusyEndpointCase("ncalrpc", Endpoint, Pipe, Later ? PIPE_DEFAULT_WAIT_MS / 4 : 0);
 
+        /* ncacn_np does not give up after the pipe's default wait: the instance comes after three times that */
         sprintf(Endpoint, "\\pipe\\BusyEndpointWaitNp%s_%lu", Tag, Pid);
         sprintf(Pipe, "\\\\.\\pipe\\BusyEndpointWaitNp%s_%lu", Tag, Pid);
-        BusyEndpointCase("ncacn_np", Endpoint, Pipe, Later);
+        BusyEndpointCase("ncacn_np", Endpoint, Pipe, Later ? PIPE_DEFAULT_WAIT_MS / 4 : PIPE_DEFAULT_WAIT_MS * 3);
     }
 }
 
