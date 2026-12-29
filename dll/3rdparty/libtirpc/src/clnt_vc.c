@@ -580,17 +580,14 @@ call_again:
 		return (RPC_SUCCESS);
 	}
 
-#ifdef NO_CB_4_KRB5P
     if (cl->cb_thread != INVALID_HANDLE_VALUE)
         release_fd_lock(ct->ct_fd, mask);
-#endif
 	/*
 	 * Keep receiving until we get a valid transaction id
 	 */
 
     time(&start_send);
 	while (TRUE) {
-#ifdef NO_CB_4_KRB5P
         if (cl->cb_thread != INVALID_HANDLE_VALUE) {
             u_int32_t other_xid = 0;
             DWORD other_since = 0;
@@ -622,7 +619,6 @@ call_again:
                 goto out;
             }
         }
-#endif
         __xdrrec_setnonblock(xdrs, 0);
         xdrs->x_op = XDR_DECODE;
 		ct->reply_msg.acpted_rply.ar_verf = _null_auth;
@@ -638,9 +634,7 @@ call_again:
                         ct->ct_error.re_status = RPC_TIMEDOUT;
                         goto out;
                     }
-#ifdef NO_CB_4_KRB5P
                     if (cl->cb_thread != INVALID_HANDLE_VALUE)  
-#endif
 			            release_fd_lock(ct->ct_fd, mask);
                     /* no reply yet: long enough for a caller that waits to send */
                     Sleep(1);
@@ -650,9 +644,7 @@ call_again:
 		    }
             if (!xdr_getxiddir(xdrs, &ct->reply_msg)) {
 			    if (ct->ct_error.re_status == RPC_SUCCESS) {
-#ifdef NO_CB_4_KRB5P
                     if (cl->cb_thread != INVALID_HANDLE_VALUE)  
-#endif
                         release_fd_lock(ct->ct_fd, mask);
                     SwitchToThread();
                     continue;
@@ -688,9 +680,7 @@ call_again:
                 goto out;
             }
             ct->use_stored_reply_msg = TRUE;
-#ifdef NO_CB_4_KRB5P
             if (cl->cb_thread != INVALID_HANDLE_VALUE)  
-#endif
                 release_fd_lock(ct->ct_fd, mask);
             SwitchToThread();
         }

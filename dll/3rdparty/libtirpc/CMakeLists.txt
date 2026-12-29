@@ -3,10 +3,6 @@ remove_definitions(-D_WIN32_WINNT=0x502)
 add_definitions(-D_WIN32_WINNT=0x600)
 add_definitions(-DUNICODE -D_WIN32 -DPORTMAP -D_CRT_NONSTDC_NO_DEPRECATE=1)
 
-# The callers of one connection share it: each takes the lock again for every look at the replies.
-# Without this the lock is given up after the first look and the callers read the stream at the same time.
-add_definitions(-DNO_CB_4_KRB5P)
-
 spec2def(libtirpc.dll libtirpc/libtirpc.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
