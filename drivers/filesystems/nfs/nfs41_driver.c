@@ -1583,102 +1583,117 @@ out:
     return status;
 }
 
-void unmarshal_nfs41_header(
+/* what is left of a reply of the service */
+typedef struct _nfs41_reply {
+    const unsigned char *buf;
+    ULONG len;
+} nfs41_reply;
+
+/* take the next len bytes of the reply. FALSE when it does not have them */
+static BOOLEAN reply_read(
+    IN OUT nfs41_reply *reply,
+    OUT PVOID dst,
+    IN ULONG len)
+{
+    if (len > reply->len)
+        return FALSE;
+    RtlCopyMemory(dst, reply->buf, len);
+    reply->buf += len;
+    reply->len -= len;
+    return TRUE;
+}
+
+static BOOLEAN unmarshal_nfs41_header(
     nfs41_updowncall_entry *tmp,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
     RtlZeroMemory(tmp, sizeof(nfs41_updowncall_entry));
 
-    RtlCopyMemory(&tmp->xid, *buf, sizeof(tmp->xid));
-    *buf += sizeof(tmp->xid);
-    RtlCopyMemory(&tmp->opcode, *buf, sizeof(tmp->opcode));
-    *buf += sizeof(tmp->opcode);
-    RtlCopyMemory(&tmp->status, *buf, sizeof(tmp->status));
-    *buf += sizeof(tmp->status);
-    RtlCopyMemory(&tmp->errno, *buf, sizeof(tmp->errno));
-    *buf += sizeof(tmp->errno);
+    if (!reply_read(reply, &tmp->xid, sizeof(tmp->xid)) ||
+            !reply_read(reply, &tmp->opcode, sizeof(tmp->opcode)) ||
+            !reply_read(reply, &tmp->status, sizeof(tmp->status)) ||
+            !reply_read(reply, &tmp->errno, sizeof(tmp->errno)))
+        return FALSE;
 #ifdef DEBUG_MARSHAL_HEADER
     DbgP("[downcall header] xid=%lld opcode=%s status=%d errno=%d\n", tmp->xid,
         opcode2string(tmp->opcode), tmp->status, tmp->errno);
 #endif
+    return TRUE;
 }
 
-void unmarshal_nfs41_mount(
+/* the functions below give FALSE for a reply that is not as long as it says */
+
+static BOOLEAN unmarshal_nfs41_mount(
     nfs41_updowncall_entry *cur,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
-    RtlCopyMemory(&cur->session, *buf, sizeof(HANDLE));
-    *buf += sizeof(HANDLE);
-    RtlCopyMemory(&cur->version, *buf, sizeof(DWORD));
-    *buf += sizeof(DWORD);
-    RtlCopyMemory(&cur->u.Mount.lease_time, *buf, sizeof(DWORD));
-    *buf += sizeof(DWORD);
-    RtlCopyMemory(cur->u.Mount.FsAttrs, *buf, sizeof(FILE_FS_ATTRIBUTE_INFORMATION));
+    if (!reply_read(reply, &cur->session, sizeof(HANDLE)) ||
+            !reply_read(reply, &cur->version, sizeof(DWORD)) ||
+            !reply_read(reply, &cur->u.Mount.lease_time, sizeof(DWORD)) ||
+            !reply_read(reply, cur->u.Mount.FsAttrs,
+                sizeof(FILE_FS_ATTRIBUTE_INFORMATION)))
+        return FALSE;
 #ifdef DEBUG_MARSHAL_DETAIL
     DbgP("unmarshal_nfs41_mount: session pointer 0x%x version %d lease_time "
          "%d\n", cur->session, cur->version, cur->u.Mount.lease_time);
 #endif
+    return TRUE;
 }
 
-VOID unmarshal_nfs41_setattr(
-    nfs41_updowncall_entry *cur,
+static BOOLEAN unmarshal_nfs41_setattr(
     PULONGLONG dest_buf,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
-    RtlCopyMemory(dest_buf, *buf, sizeof(ULONGLONG));
+    if (!reply_read(reply, dest_buf, sizeof(ULONGLONG)))
+        return FALSE;
 #ifdef DEBUG_MARSHAL_DETAIL
     DbgP("unmarshal_nfs41_setattr: returned ChangeTime %llu\n", *dest_buf);
 #endif
+    return TRUE;
 }
 
-void unmarshal_nfs41_rw(
+static BOOLEAN unmarshal_nfs41_rw(
     nfs41_updowncall_entry *cur,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
-    RtlCopyMemory(&cur->buf_len, *buf, sizeof(cur->buf_len));
-    *buf += sizeof(cur->buf_len);
-    RtlCopyMemory(&cur->ChangeTime, *buf, sizeof(ULONGLONG));
+    if (!reply_read(reply, &cur->buf_len, sizeof(cur->buf_len)) ||
+            !reply_read(reply, &cur->ChangeTime, sizeof(ULONGLONG)))
+        return FALSE;
 #ifdef DEBUG_MARSHAL_DETAIL
     DbgP("unmarshal_nfs41_rw: returned len %lu ChangeTime %llu\n",
         cur->buf_len, cur->ChangeTime);
 #endif
+    return TRUE;
 }
 
-NTSTATUS unmarshal_nfs41_open(
+static BOOLEAN unmarshal_nfs41_open(
     nfs41_updowncall_entry *cur,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
-    NTSTATUS status = STATUS_SUCCESS;
-
-    RtlCopyMemory(&cur->u.Open.binfo, *buf, sizeof(FILE_BASIC_INFORMATION));
-    *buf += sizeof(FILE_BASIC_INFORMATION);
-    RtlCopyMemory(&cur->u.Open.sinfo, *buf, sizeof(FILE_STANDARD_INFORMATION));
-    *buf += sizeof(FILE_STANDARD_INFORMATION);
-    RtlCopyMemory(&cur->open_state, *buf, sizeof(HANDLE));
-    *buf += sizeof(HANDLE);
-    RtlCopyMemory(&cur->u.Open.mode, *buf, sizeof(DWORD));
-    *buf += sizeof(DWORD);
-    RtlCopyMemory(&cur->ChangeTime, *buf, sizeof(ULONGLONG));
-    *buf += sizeof(ULONGLONG);
-    RtlCopyMemory(&cur->u.Open.deleg_type, *buf, sizeof(DWORD));
-    *buf += sizeof(DWORD);
+    if (!reply_read(reply, &cur->u.Open.binfo, sizeof(FILE_BASIC_INFORMATION)) ||
+            !reply_read(reply, &cur->u.Open.sinfo,
+                sizeof(FILE_STANDARD_INFORMATION)) ||
+            !reply_read(reply, &cur->open_state, sizeof(HANDLE)) ||
+            !reply_read(reply, &cur->u.Open.mode, sizeof(DWORD)) ||
+            !reply_read(reply, &cur->ChangeTime, sizeof(ULONGLONG)) ||
+            !reply_read(reply, &cur->u.Open.deleg_type, sizeof(DWORD)))
+        return FALSE;
     if (cur->errno == ERROR_REPARSE) {
-        RtlCopyMemory(&cur->u.Open.symlink_embedded, *buf, sizeof(BOOLEAN));
-        *buf += sizeof(BOOLEAN);
-        RtlCopyMemory(&cur->u.Open.symlink.MaximumLength, *buf,
-            sizeof(USHORT));
-        *buf += sizeof(USHORT);
-        cur->u.Open.symlink.Length = cur->u.Open.symlink.MaximumLength -
-            sizeof(WCHAR);
+        USHORT len;
+
+        if (!reply_read(reply, &cur->u.Open.symlink_embedded, sizeof(BOOLEAN)) ||
+                !reply_read(reply, &len, sizeof(USHORT)) ||
+                len > reply->len)
+            return FALSE;
+        cur->u.Open.symlink.MaximumLength = len;
+        cur->u.Open.symlink.Length = len - sizeof(WCHAR);
         cur->u.Open.symlink.Buffer = RxAllocatePoolWithTag(NonPagedPool,
-            cur->u.Open.symlink.MaximumLength, NFS41_MM_POOLTAG);
+            len, NFS41_MM_POOLTAG);
         if (cur->u.Open.symlink.Buffer == NULL) {
             cur->status = STATUS_INSUFFICIENT_RESOURCES;
-            status = STATUS_UNSUCCESSFUL;
-            goto out;
+            return TRUE;
         }
-        RtlCopyMemory(cur->u.Open.symlink.Buffer, *buf,
-            cur->u.Open.symlink.MaximumLength);
+        reply_read(reply, cur->u.Open.symlink.Buffer, len);
 #ifdef DEBUG_MARSHAL_DETAIL
         DbgP("unmarshal_nfs41_open: ERROR_REPARSE -> '%wZ'\n", &cur->u.Open.symlink);
 #endif
@@ -1688,110 +1703,117 @@ NTSTATUS unmarshal_nfs41_open(
         "deleg_type %d\n", cur->open_state, cur->u.Open.mode,
         cur->ChangeTime, cur->u.Open.deleg_type);
 #endif
-out:
-    return status;
+    return TRUE;
 }
 
-void unmarshal_nfs41_dirquery(
+static BOOLEAN unmarshal_nfs41_dirquery(
     nfs41_updowncall_entry *cur,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
     ULONG buf_len;
 
-    RtlCopyMemory(&buf_len, *buf, sizeof(ULONG));
+    if (!reply_read(reply, &buf_len, sizeof(ULONG)))
+        return FALSE;
 #ifdef DEBUG_MARSHAL_DETAIL
     DbgP("unmarshal_nfs41_dirquery: reply size %d\n", buf_len);
 #endif
-    *buf += sizeof(ULONG);
     if (buf_len > cur->buf_len)
         cur->status = STATUS_BUFFER_TOO_SMALL;
     cur->buf_len = buf_len;
+    return TRUE;
 }
 
-void unmarshal_nfs41_attrget(
+static BOOLEAN unmarshal_nfs41_attrget(
     nfs41_updowncall_entry *cur,
     PVOID attr_value,
     ULONG *attr_len,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
     ULONG buf_len;
-    RtlCopyMemory(&buf_len, *buf, sizeof(ULONG));
+
+    if (!reply_read(reply, &buf_len, sizeof(ULONG)))
+        return FALSE;
     if (buf_len > *attr_len) {
         cur->status = STATUS_BUFFER_TOO_SMALL;
-        return;
+        return TRUE;
     }
-    *buf += sizeof(ULONG);
+    if (!reply_read(reply, attr_value, buf_len))
+        return FALSE;
     *attr_len = buf_len;
-    RtlCopyMemory(attr_value, *buf, buf_len);
-    *buf += buf_len;
+    return TRUE;
 }
 
-void unmarshal_nfs41_eaget(
+static BOOLEAN unmarshal_nfs41_eaget(
     nfs41_updowncall_entry *cur,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
-    RtlCopyMemory(&cur->u.QueryEa.Overflow, *buf, sizeof(ULONG));
-    *buf += sizeof(ULONG);
-    RtlCopyMemory(&cur->buf_len, *buf, sizeof(ULONG));
-    *buf += sizeof(ULONG);
-    if (cur->u.QueryEa.Overflow != ERROR_INSUFFICIENT_BUFFER) {
-        RtlCopyMemory(cur->buf, *buf, cur->buf_len);
-        *buf += cur->buf_len;
-    }
+    if (!reply_read(reply, &cur->u.QueryEa.Overflow, sizeof(ULONG)) ||
+            !reply_read(reply, &cur->buf_len, sizeof(ULONG)))
+        return FALSE;
+    if (cur->u.QueryEa.Overflow == ERROR_INSUFFICIENT_BUFFER)
+        return TRUE;
+    return reply_read(reply, cur->buf, cur->buf_len);
 }
 
-void unmarshal_nfs41_getattr(
+static BOOLEAN unmarshal_nfs41_getattr(
     nfs41_updowncall_entry *cur,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
-    unmarshal_nfs41_attrget(cur, cur->buf, &cur->buf_len, buf);
-    RtlCopyMemory(&cur->ChangeTime, *buf, sizeof(LONGLONG));
+    if (!unmarshal_nfs41_attrget(cur, cur->buf, &cur->buf_len, reply))
+        return FALSE;
+    if (cur->status != STATUS_SUCCESS)
+        return TRUE;
+    if (!reply_read(reply, &cur->ChangeTime, sizeof(LONGLONG)))
+        return FALSE;
 #ifdef DEBUG_MARSHAL_DETAIL
     if (cur->u.QueryFile.InfoClass == FileBasicInformation)
         DbgP("[unmarshal_nfs41_getattr] ChangeTime %llu\n", cur->ChangeTime);
 #endif
+    return TRUE;
 }
 
-NTSTATUS unmarshal_nfs41_getacl(
+static BOOLEAN unmarshal_nfs41_getacl(
     nfs41_updowncall_entry *cur,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
-    NTSTATUS status = STATUS_SUCCESS;
     DWORD buf_len;
 
-    RtlCopyMemory(&buf_len, *buf, sizeof(DWORD));
-    *buf += sizeof(DWORD);
+    if (!reply_read(reply, &buf_len, sizeof(DWORD)) || buf_len > reply->len)
+        return FALSE;
     cur->buf = RxAllocatePoolWithTag(NonPagedPool,
         buf_len, NFS41_MM_POOLTAG_ACL);
     if (cur->buf == NULL) {
-        cur->status = status = STATUS_INSUFFICIENT_RESOURCES;
-        goto out;
+        cur->status = STATUS_INSUFFICIENT_RESOURCES;
+        return TRUE;
     }
-    RtlCopyMemory(cur->buf, *buf, buf_len);
+    reply_read(reply, cur->buf, buf_len);
     if (buf_len > cur->buf_len)
         cur->status = STATUS_BUFFER_TOO_SMALL;
     cur->buf_len = buf_len;
-
-out:
-    return status;
+    return TRUE;
 }
 
-void unmarshal_nfs41_symlink(
+static BOOLEAN unmarshal_nfs41_symlink(
     nfs41_updowncall_entry *cur,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
-    if (cur->u.Symlink.set) return;
+    PUNICODE_STRING target = cur->u.Symlink.target;
+    USHORT len;
 
-    RtlCopyMemory(&cur->u.Symlink.target->Length, *buf, sizeof(USHORT));
-    *buf += sizeof(USHORT);
-    if (cur->u.Symlink.target->Length >
-            cur->u.Symlink.target->MaximumLength) {
+    if (cur->u.Symlink.set)
+        return TRUE;
+
+    if (!reply_read(reply, &len, sizeof(USHORT)))
+        return FALSE;
+    target->Length = len;
+    if (len > target->MaximumLength) {
         cur->status = STATUS_BUFFER_TOO_SMALL;
-        return;
+        return TRUE;
     }
-    RtlCopyMemory(cur->u.Symlink.target->Buffer, *buf,
-        cur->u.Symlink.target->Length);
-    cur->u.Symlink.target->Length -= sizeof(UNICODE_NULL);
+    if (!reply_read(reply, target->Buffer, len))
+        return FALSE;
+    target->Length -= sizeof(UNICODE_NULL);
+    return TRUE;
 }
 
 /* take the buffer of a request out of the address space of the service */
@@ -1832,19 +1854,26 @@ NTSTATUS nfs41_downcall(
 {
     NTSTATUS status = STATUS_SUCCESS;
     PLOWIO_CONTEXT LowIoContext = &RxContext->LowIoContext;
-    ULONG in_len = LowIoContext->ParamsFor.IoCtl.InputBufferLength;
-    unsigned char *buf = LowIoContext->ParamsFor.IoCtl.pInputBuffer;
+    nfs41_reply reply = {
+        LowIoContext->ParamsFor.IoCtl.pInputBuffer,
+        LowIoContext->ParamsFor.IoCtl.InputBufferLength
+    };
     PLIST_ENTRY pEntry;
     nfs41_updowncall_entry *tmp, *cur= NULL;
-    BOOLEAN found = 0;
+    BOOLEAN found = 0, complete = TRUE;
 
-    print_hexbuf(0, (unsigned char *)"downcall buffer", buf, in_len);
+    print_hexbuf(0, (unsigned char *)"downcall buffer",
+        (unsigned char *)reply.buf, reply.len);
 
     tmp = RxAllocatePoolWithTag(NonPagedPool, sizeof(nfs41_updowncall_entry),
             NFS41_MM_POOLTAG_DOWN);
     if (tmp == NULL) goto out;
 
-    unmarshal_nfs41_header(tmp, &buf);
+    if (!unmarshal_nfs41_header(tmp, &reply)) {
+        SeStopImpersonatingClient();
+        status = STATUS_INVALID_PARAMETER;
+        goto out_free;
+    }
 
     /* only the first reply is taken. whoever waits for it frees the entry
      * after that, so a second one must not touch it */
@@ -1897,42 +1926,48 @@ NTSTATUS nfs41_downcall(
     } else if (!tmp->status) {
         switch (cur->opcode) {
         case NFS41_MOUNT:
-            unmarshal_nfs41_mount(cur, &buf);
+            complete = unmarshal_nfs41_mount(cur, &reply);
             break;
         case NFS41_WRITE:
         case NFS41_READ:
-            unmarshal_nfs41_rw(cur, &buf);
+            complete = unmarshal_nfs41_rw(cur, &reply);
             break;
         case NFS41_OPEN:
-            status = unmarshal_nfs41_open(cur, &buf);
+            complete = unmarshal_nfs41_open(cur, &reply);
             break;
         case NFS41_DIR_QUERY:
-            unmarshal_nfs41_dirquery(cur, &buf);
+            complete = unmarshal_nfs41_dirquery(cur, &reply);
             break;
         case NFS41_FILE_QUERY:
-            unmarshal_nfs41_getattr(cur, &buf);
+            complete = unmarshal_nfs41_getattr(cur, &reply);
             break;
         case NFS41_EA_GET:
-            unmarshal_nfs41_eaget(cur, &buf);
+            complete = unmarshal_nfs41_eaget(cur, &reply);
             break;
         case NFS41_SYMLINK:
-            unmarshal_nfs41_symlink(cur, &buf);
+            complete = unmarshal_nfs41_symlink(cur, &reply);
             break;
         case NFS41_VOLUME_QUERY:
-            unmarshal_nfs41_attrget(cur, cur->buf, &cur->buf_len, &buf);
+            complete = unmarshal_nfs41_attrget(cur, cur->buf, &cur->buf_len,
+                &reply);
             break;
         case NFS41_ACL_QUERY:
-            status = unmarshal_nfs41_getacl(cur, &buf);
+            complete = unmarshal_nfs41_getacl(cur, &reply);
             break;
         case NFS41_FILE_SET:
-            unmarshal_nfs41_setattr(cur, &cur->ChangeTime, &buf);
-            break;
         case NFS41_EA_SET:
-            unmarshal_nfs41_setattr(cur, &cur->ChangeTime, &buf);
-            break;
         case NFS41_ACL_SET:
-            unmarshal_nfs41_setattr(cur, &cur->ChangeTime, &buf);
+            complete = unmarshal_nfs41_setattr(&cur->ChangeTime, &reply);
             break;
+        }
+        if (!complete) {
+            print_error("[downcall] xid=%lld %s: the reply is too short\n",
+                cur->xid, opcode2string(cur->opcode));
+            cur->status = ERROR_BAD_NET_RESP;
+            status = STATUS_INVALID_PARAMETER;
+        } else if (cur->status == STATUS_INSUFFICIENT_RESOURCES) {
+            /* the service gives up what it did for the request */
+            status = STATUS_INSUFFICIENT_RESOURCES;
         }
     }
     ExReleaseFastMutex(&cur->lock);
