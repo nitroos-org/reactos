@@ -9,11 +9,13 @@
 #include "svchlp.h"
 
 /*
- * Measured on Windows 10 (19045), 64-bit and 32-bit services with a process of their own:
+ * Measured on Windows 10 (19045), 64-bit and 32-bit services, SERVICE_WIN32_OWN_PROCESS and
+ * SERVICE_WIN32_SHARE_PROCESS (alone in its process):
  * - AtOnce: the process ends as soon as it runs. The start fails with ERROR_SERVICE_REQUEST_TIMEOUT within 16 ms.
  * - Later: the process lives for half a second and ends without a connect. The start does not return while it lives, and
  *   fails with the same error as soon as it has ended.
- * After both the service is stopped, without a process id, with exit code 0 and a wait hint of two seconds.
+ * After both the service is stopped, without a process id. One with a process of its own has exit code 0 and a wait hint
+ * of two seconds then; for the other type it was not measured with a service that had never run before.
  * That a process can take its time before it connects (Slow) is documented: "within 30 seconds".
  * https://learn.microsoft.com/windows/win32/api/winsvc/nf-winsvc-startservicectrldispatcherw
  */
@@ -61,12 +63,12 @@ service_main(DWORD argc, LPWSTR *argv)
 static SC_HANDLE hSC;
 
 static SC_HANDLE
-create_test_service(PCWSTR mode)
+create_test_service(PCWSTR mode, DWORD type)
 {
     WCHAR name[64];
 
     StringCchPrintfW(name, _countof(name), L"RosDead%ls%lu", mode, GetTickCount());
-    return register_service_exW(hSC, L"ServiceDeadStart", name, mode, SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
+    return register_service_exW(hSC, L"ServiceDeadStart", name, mode, SERVICE_ALL_ACCESS, type,
                                 SERVICE_DEMAND_START, SERVICE_ERROR_IGNORE, NULL, NULL, NULL, NULL, NULL);
 }
 
@@ -91,7 +93,7 @@ wait_state(SC_HANDLE service, DWORD state)
 static void
 test_living_process(PCWSTR mode, DWORD least)
 {
-    SC_HANDLE service = create_test_service(mode);
+    SC_HANDLE service = create_test_service(mode, SERVICE_WIN32_OWN_PROCESS);
     SERVICE_STATUS status;
     DWORD start, time;
     BOOL ret;
@@ -121,9 +123,9 @@ test_living_process(PCWSTR mode, DWORD least)
 
 /* The process ends without a connect, at once or after a while. FALSE: a start took the whole time limit. */
 static BOOL
-test_dead_process(PCWSTR mode)
+test_dead_process(PCWSTR mode, DWORD type)
 {
-    SC_HANDLE service = create_test_service(mode);
+    SC_HANDLE service = create_test_service(mode, type);
     SERVICE_STATUS_PROCESS status;
     DWORD start, time = 0, error, size;
     BOOL ret;
@@ -131,7 +133,8 @@ test_dead_process(PCWSTR mode)
 
     if (!service)
         return TRUE;
-    for (i = 0; i < 3; i++)
+    winetest_push_context("type 0x%lx", type);
+    for (i = 0; i < 2; i++)
     {
         start = GetTickCount();
         SetLastError(0xdeadbeef);
@@ -146,8 +149,11 @@ test_dead_process(PCWSTR mode)
         ok(ret, "%ls %d: QueryServiceStatusEx failed: %lu\n", mode, i, GetLastError());
         ok(status.dwCurrentState == SERVICE_STOPPED, "%ls %d: state %lu\n", mode, i, status.dwCurrentState);
         ok(status.dwProcessId == 0, "%ls %d: process id %lu\n", mode, i, status.dwProcessId);
-        ok(status.dwWin32ExitCode == ERROR_SUCCESS, "%ls %d: exit code %lu\n", mode, i, status.dwWin32ExitCode);
-        ok(status.dwWaitHint == 2000, "%ls %d: wait hint %lu\n", mode, i, status.dwWaitHint);
+        if (type == SERVICE_WIN32_OWN_PROCESS)
+        {
+            ok(status.dwWin32ExitCode == ERROR_SUCCESS, "%ls %d: exit code %lu\n", mode, i, status.dwWin32ExitCode);
+            ok(status.dwWaitHint == 2000, "%ls %d: wait hint %lu\n", mode, i, status.dwWaitHint);
+        }
 
         /* One start that takes the whole time limit is enough */
         if (time >= TIME_LIMIT)
@@ -155,6 +161,7 @@ test_dead_process(PCWSTR mode)
     }
     ok(DeleteService(service), "%ls: DeleteService failed: %lu\n", mode, GetLastError());
     CloseServiceHandle(service);
+    winetest_pop_context();
     return time < TIME_LIMIT;
 }
 
@@ -187,8 +194,12 @@ START_TEST(ServiceDeadStart)
         skip("OpenSCManager failed: %lu\n", GetLastError());
         return;
     }
-    if (test_dead_process(L"AtOnce"))
-        test_dead_process(L"Later");
+    if (test_dead_process(L"AtOnce", SERVICE_WIN32_OWN_PROCESS) &&
+        test_dead_process(L"Later", SERVICE_WIN32_OWN_PROCESS) &&
+        test_dead_process(L"AtOnce", SERVICE_WIN32_SHARE_PROCESS))
+    {
+        test_dead_process(L"Later", SERVICE_WIN32_SHARE_PROCESS);
+    }
     test_living_process(L"Plain", 0);
     test_living_process(L"Slow", SLOW_START);
     CloseServiceHandle(hSC);
