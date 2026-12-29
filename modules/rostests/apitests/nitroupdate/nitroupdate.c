@@ -217,12 +217,13 @@ static void test_boot_critical_names(void)
     ok(nu_dest_is_boot_critical_builtin("system32/win32k.sys"), "win32k\n");
     ok(nu_dest_is_boot_critical_builtin("system32/ntdll.dll"), "ntdll\n");
     ok(nu_dest_is_boot_critical_builtin("system32/smss.exe"), "the session manager is mapped while the boot step runs\n");
-    ok(nu_dest_is_boot_critical_builtin("System32/AUTOCHK.EXE"), "the disk check is mapped while the boot step runs\n");
+    ok(nu_dest_is_boot_critical_builtin("System32/AUTOCHK.EXE"), "the disk check runs just before the boot step\n");
     ok(nu_dest_is_boot_critical_builtin("system32/nitro-bootrec.exe"), "the boot step itself is mapped while it runs\n");
     ok(!nu_dest_is_boot_critical_builtin("system32/nitro-update.exe"), "the service program is replaced through the pending retry\n");
     ok(!nu_dest_is_boot_critical_builtin("SysWOW64/smss.exe"), "there is no WoW64 session manager\n");
     ok(!nu_dest_is_boot_critical_builtin("system32/user32.dll"), "user32\n");
-    ok(!nu_dest_is_boot_critical_builtin("SysWOW64/ntdll.dll"), "the WoW64 ntdll is user mode only\n");
+    ok(nu_dest_is_boot_critical_builtin("SysWOW64/ntdll.dll"), "the kernel holds the section of the 32-bit ntdll from boot to shutdown\n");
+    ok(!nu_dest_is_boot_critical_builtin("SysWOW64/kernel32.dll"), "other 32-bit libraries are not held\n");
     ok(!nu_dest_is_boot_critical_builtin("system32/halo.txt"), "halo.txt\n");
 }
 
@@ -557,13 +558,17 @@ static void test_dir_allow_list(void)
         "system32/spool/drivers/x64/3/sub/f.dll", "system32/spool/drivers/x64/f.dll", "system32/drivers/x/f.dll",
         "system32/WindowsPowerShell/v1.0/Modules/a/b/c/d/f.dll", "system32/WindowsPowerShell/v1.0/f.dll", "system32/drivers/etc/x/f.dll",
         "system32/spool/prtprocs/w32x86/sub/f.dll", "system32/spool/prtprocs/f.dll", "Microsoft.NET/Framework/v1.0.3705/sub/f.dll",
-        "Microsoft.NET/Framework/v1.0.1234/fusion.dll", "Microsoft.NET/Framework/fusion.dll",
+        "Microsoft.NET/Framework/v1.0.1234/sub/fusion.dll", "Microsoft.NET/Other/fusion.dll",
+        "system32/geckox/a.dll", "syswow64/other/a.dll",
     };
     static const char *const accepted[] =
     {
         "system32/spool/prtprocs/w32x86/winprint.dll", "System32/Spool/PrtProcs/x64/winprint.dll",
         "system32/spool/drivers/w32x86/3/unidrvui.dll", "system32/spool/drivers/x64/3/unidrvui.dll", "Microsoft.NET/Framework/v1.0.3705/fusion.dll",
         "Microsoft.NET/Framework/v1.1.4322/fusion.dll", "Microsoft.NET/Framework/v2.0.50727/fusion.dll",
+        "system32/gecko/2.47.4/wine_gecko/defaults/pref/prefs.js", "SysWOW64/gecko/2.47.4/wine_gecko/dictionaries/en-US.dic",
+        "system32/gecko/2.47.4/VERSION",
+        "system32/gecko/9.99.1/wine_gecko/a/b/c.js", "syswow64/gecko/9.99.1/wine_gecko/defaults/pref/x.js", "Microsoft.NET/Framework64/v9.0.1/a.dll",
     };
     char buf[600];
     size_t i, rows = 0;
