@@ -1988,6 +1988,10 @@ static GpStatus metafile_deserialize_image(const BYTE *record_data, UINT data_si
         {
             HENHMETAFILE hemf;
 
+            /* gdi32 reads the header without being told how long it is */
+            if (data_size < FIELD_OFFSET(ENHMETAHEADER, cbPixelFormat))
+                return GenericError;
+
             hemf = SetEnhMetaFileBits(data_size, metafiledata->MetafileData);
 
             if (!hemf)
