@@ -75,6 +75,8 @@ static struct
     ULONG HeldXferCount;
     volatile LONG FailFilter;       /* sets of the packet filter still to fail */
     volatile LONG FailInitialize;   /* starts still to fail */
+    ULONG FailNextStart;            /* FAKEMP_START_* for the next start */
+    ULONG FailStart;                /* ... for this one */
     /* The miniport context is one of these, the next one at every start. No handler uses it: it tells which start
        a registered shutdown handler belongs to */
     ULONG Contexts[8];
@@ -437,7 +439,10 @@ MpQueryInformation(
     *BytesWritten = 0;
     *BytesNeeded = 0;
 
-    if (Oid == FAKEMP_OID_TEST_QUERY)
+    if ((Oid == OID_802_3_MAXIMUM_LIST_SIZE && G.FailStart == FAKEMP_START_NO_LIST_SIZE) ||
+        (Oid == OID_GEN_MAC_OPTIONS && G.FailStart == FAKEMP_START_NO_MAC_OPTIONS))
+        Status = NDIS_STATUS_FAILURE;
+    else if (Oid == FAKEMP_OID_TEST_QUERY)
         Status = TestRequest(FALSE, InformationBuffer, InformationBufferLength, BytesWritten, BytesNeeded);
     else
         Status = StandardQuery(Oid, InformationBuffer, InformationBufferLength, BytesWritten, BytesNeeded);
@@ -1058,6 +1063,10 @@ MpInitialize(
 
     G.Starts++;
     G.StartedAdapter = MiniportAdapterHandle;
+    G.FailStart = G.FailNextStart;
+    G.FailNextStart = 0;
+    if (G.FailStart == FAKEMP_START_BAD_MEDIUM)
+        *SelectedMediumIndex = MAXLONG;
 
     /* Check for a hang every second: a test that wants a reset waits at most that */
     NdisMSetAttributesEx(MiniportAdapterHandle,
@@ -1235,6 +1244,15 @@ ControlIoctl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
                 break;
             }
             InterlockedExchange(&G.FailFilter, (LONG)*(PULONG)Buffer);
+            break;
+
+        case FAKEMP_IOCTL_FAIL_START:
+            if (InLength < sizeof(ULONG))
+            {
+                Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+            G.FailNextStart = *(PULONG)Buffer;
             break;
 
         case FAKEMP_IOCTL_FAIL_INITIALIZE:

@@ -15,7 +15,8 @@
  * out of order, or only in its halt; and received (reads), with data the miniport transfers at once or later.
  *
  * Optional argument after the test name: a scenario name
- * (serial, abort, abort1, late, deferred, deferred1, sends, receive, writelen, sendhalt, xfernever, bindfail, shutdown, remove, readd).
+ * (serial, abort, abort1, late, deferred, deferred1, sends, receive, writelen, sendhalt, xfernever, bindfail, shutdown, startfail,
+ * remove, readd).
  */
 
 #include <apitest.h>
@@ -1707,6 +1708,66 @@ TestShutdownHandler(PFAKE Fake)
         CheckAlive(Fake, "after the remove");
 }
 
+/* (o) the miniport starts, but NDIS cannot use it: a query NDIS needs fails, or the medium it selected does not exist.
+   The start fails, and the miniport is halted by then: it must not go on running for a device that is gone. The adapter
+   can be started again, and removed after the failure without a second halt. */
+static
+void
+TestStartFail(PFAKE Fake)
+{
+    static const struct
+    {
+        ULONG Fail;
+        PCSTR Name;
+    } Cases[] =
+    {
+        { FAKEMP_START_NO_LIST_SIZE, "no multicast list size" },
+        { FAKEMP_START_BAD_MEDIUM, "a bad medium index" },
+        { FAKEMP_START_NO_MAC_OPTIONS, "no MAC options" },
+    };
+    FAKEMP_STATS St, Before;
+    ULONG What, i;
+
+    trace("%ls: starts that fail after the miniport's initialize\n", Fake->Name);
+    DropBinding(Fake);
+
+    /* The first case once more at the end, for the remove */
+    for (i = 0; i <= ARRAYSIZE(Cases); i++)
+    {
+        ULONG Fail = Cases[i % ARRAYSIZE(Cases)].Fail;
+        PCSTR Name = Cases[i % ARRAYSIZE(Cases)].Name;
+
+        What = FAKEMP_PNP_STOP;
+        ok(Control(Fake, FAKEMP_IOCTL_STOP_START, &What, sizeof(What), NULL, 0), "%ls: stop: %lu\n", Fake->Name, GetLastError());
+        Before = Stats(Fake);
+        ok(Control(Fake, FAKEMP_IOCTL_FAIL_START, &Fail, sizeof(Fail), NULL, 0), "%ls: FAIL_START: %lu\n", Fake->Name, GetLastError());
+        What = FAKEMP_PNP_START;
+        ok(!Control(Fake, FAKEMP_IOCTL_STOP_START, &What, sizeof(What), NULL, 0), "%ls: %s: the start succeeded\n", Fake->Name, Name);
+        St = ShutdownStats(Fake);
+        ok(St.Initializes == Before.Initializes + 1, "%ls: %s: %lu starts of the miniport, %lu before\n", Fake->Name, Name, St.Initializes, Before.Initializes);
+        ok(St.Halts == Before.Halts + 1, "%ls: %s: %lu halts, %lu before\n", Fake->Name, Name, St.Halts, Before.Halts);
+        ok(St.Halted == 1, "%ls: %s: the miniport runs after the failed start\n", Fake->Name, Name);
+        ok(St.CallsAfterHalt == Before.CallsAfterHalt, "%ls: %s: %lu calls into the halted miniport, %lu before\n", Fake->Name, Name, St.CallsAfterHalt, Before.CallsAfterHalt);
+        ok(St.ShutdownsKnown == 0, "%ls: %s: %lu shutdown registrations\n", Fake->Name, Name, St.ShutdownsKnown);
+        if (i == ARRAYSIZE(Cases))
+            break;
+
+        ok(Control(Fake, FAKEMP_IOCTL_STOP_START, &What, sizeof(What), NULL, 0), "%ls: %s: the next start: %lu\n", Fake->Name, Name, GetLastError());
+        WaitAdapter(Fake, Name);
+        CheckAlive(Fake, Name);
+        DropBinding(Fake);
+        if (Abandoned)
+            return;
+    }
+
+    if (!RemoveDevice(Fake, FALSE))
+        return;
+    Before = Stats(Fake);
+    ok(Before.Halts == St.Halts, "%ls: the remove halted the miniport again\n", Fake->Name);
+    if (BringBack(Fake))
+        CheckAlive(Fake, "after the remove of an adapter that did not start");
+}
+
 START_TEST(FakeMiniport)
 {
     char **Argv;
@@ -1780,6 +1841,8 @@ START_TEST(FakeMiniport)
             TestBindFail(Fake);
         if (!Abandoned && Want("shutdown"))
             TestShutdownHandler(Fake);
+        if (!Abandoned && Want("startfail"))
+            TestStartFail(Fake);
         if (!Abandoned && (Want("remove") || Want("readd")) && TestRemove(Fake) && !Abandoned && Want("readd"))
             TestReAdd(Fake);
         DropBinding(Fake);

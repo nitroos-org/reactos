@@ -3046,6 +3046,12 @@ NdisICreateClose(
 
 NTSTATUS
 NTAPI
+NdisIPnPStopDevice(
+    IN PDEVICE_OBJECT DeviceObject,
+    PIRP Irp);
+
+NTSTATUS
+NTAPI
 NdisIPnPStartDevice(
     IN PDEVICE_OBJECT DeviceObject,
     PIRP Irp)
@@ -3309,8 +3315,8 @@ NdisIPnPStartDevice(
   if (SelectedMediumIndex >= MEDIA_ARRAY_SIZE)
     {
       NDIS_DbgPrint(MIN_TRACE, ("MiniportInitialize() selected a bad index\n"));
-      ExInterlockedRemoveEntryList( &Adapter->ListEntry, &AdapterListLock );
-      return NDIS_STATUS_UNSUPPORTED_MEDIA;
+      NdisStatus = NDIS_STATUS_UNSUPPORTED_MEDIA;
+      goto HaltMiniport;
     }
 
   Adapter->NdisMiniportBlock.MediaType = MediaArray[SelectedMediumIndex];
@@ -3329,9 +3335,8 @@ NdisIPnPStartDevice(
 
             if (NdisStatus != NDIS_STATUS_SUCCESS)
             {
-               ExInterlockedRemoveEntryList( &Adapter->ListEntry, &AdapterListLock );
                NDIS_DbgPrint(MIN_TRACE, ("MiniQueryInformation failed (%x)\n", NdisStatus));
-               return NdisStatus;
+               goto HaltMiniport;
             }
 
             Success = EthCreateFilter(MaxMulticastAddresses,
@@ -3348,14 +3353,14 @@ NdisIPnPStartDevice(
         /* FIXME: Support other types of media */
         NDIS_DbgPrint(MIN_TRACE, ("error: unsupported media\n"));
         ASSERT(FALSE);
-	ExInterlockedRemoveEntryList( &Adapter->ListEntry, &AdapterListLock );
-        return STATUS_UNSUCCESSFUL;
+        NdisStatus = NDIS_STATUS_FAILURE;
+        goto HaltMiniport;
     }
 
   if (NdisStatus != NDIS_STATUS_SUCCESS)
     {
       NDIS_DbgPrint(MIN_TRACE, ("couldn't create filter (%x)\n", NdisStatus));
-      return NdisStatus;
+      goto HaltMiniport;
     }
 
   /* Check for a hang every two seconds if it wasn't set in MiniportInitialize */
@@ -3389,6 +3394,11 @@ NdisIPnPStartDevice(
   }
 
   return STATUS_SUCCESS;
+
+HaltMiniport:
+  /* The miniport runs, but the adapter cannot: the same as for a stop. A later remove finds it halted. */
+  NdisIPnPStopDevice(DeviceObject, Irp);
+  return NdisStatus;
 }
 
 NTSTATUS
