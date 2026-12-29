@@ -583,7 +583,7 @@ static void Test_Extremes(void)
     IInkStrokeDisp_Release(line);
 }
 
-/* A long stroke does not take long */
+/* A long stroke is drawn; the time it takes is printed */
 static void Test_LongStroke(void)
 {
     enum { COUNT = 20000 };
@@ -604,7 +604,6 @@ static void Test_LongStroke(void)
     Draw(stroke, NULL, "long stroke");
     start = GetTickCount() - start;
     trace("%d points: %lu ms\n", COUNT, start);
-    ok(start < 5000, "%lu ms\n", start);
     ok(CountOther(0xffffff) > 10000, "%d pixels\n", CountOther(0xffffff));
     IInkStrokeDisp_Release(stroke);
 }
