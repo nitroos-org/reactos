@@ -18,12 +18,30 @@ PNETCONIDSTRUCT ILGetConnData(PCITEMID_CHILD pidl)
     return NULL;
 }
 
+/* The string at an offset that the item names, or NULL if it does not start and end inside the item */
+static PWCHAR ILGetConnString(PCITEMID_CHILD pidl, ULONG uOffset)
+{
+    const SIZE_T cbData = pidl->mkid.cb - sizeof(pidl->mkid.cb);
+    PWCHAR pwch;
+
+    if (uOffset > cbData)
+        return NULL;
+
+    pwch = (PWCHAR)&pidl->mkid.abID[uOffset];
+    for (SIZE_T cbLeft = cbData - uOffset; cbLeft >= sizeof(WCHAR); cbLeft -= sizeof(WCHAR))
+    {
+        if (*pwch++ == UNICODE_NULL)
+            return (PWCHAR)&pidl->mkid.abID[uOffset];
+    }
+    return NULL;
+}
+
 PWCHAR ILGetConnName(PCITEMID_CHILD pidl)
 {
     PNETCONIDSTRUCT pdata = ILGetConnData(pidl);
     if (!pdata)
         return NULL;
-    return (PWCHAR)&pidl->mkid.abID[pdata->uNameOffset];
+    return ILGetConnString(pidl, pdata->uNameOffset);
 }
 
 PWCHAR ILGetDeviceName(PCITEMID_CHILD pidl)
@@ -31,7 +49,7 @@ PWCHAR ILGetDeviceName(PCITEMID_CHILD pidl)
     PNETCONIDSTRUCT pdata = ILGetConnData(pidl);
     if (!pdata)
         return NULL;
-    return (PWCHAR)&pidl->mkid.abID[pdata->uDeviceNameOffset];
+    return ILGetConnString(pidl, pdata->uDeviceNameOffset);
 }
 
 PITEMID_CHILD ILCreateNetConnectItem(INetConnection * pItem)
@@ -68,10 +86,10 @@ PITEMID_CHILD ILCreateNetConnectItem(INetConnection * pItem)
     pnetid->uNameOffset = sizeof(NETCONIDSTRUCT);
     pnetid->uDeviceNameOffset = ULONG(pnetid->uNameOffset + (wcslen(pProperties->pszwName) + 1) * sizeof(WCHAR));
 
-    pwchName = ILGetConnName(pidl);
+    pwchName = (PWCHAR)&pidl->mkid.abID[pnetid->uNameOffset];
     wcscpy(pwchName, pProperties->pszwName);
 
-    pwchName = ILGetDeviceName(pidl);
+    pwchName = (PWCHAR)&pidl->mkid.abID[pnetid->uDeviceNameOffset];
     wcscpy(pwchName, pProperties->pszwDeviceName);
 
     /* Set the trailing id to null */
