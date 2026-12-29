@@ -3,6 +3,9 @@ Signature = "$Windows NT$"
 
 [AddReg]
 
+; Setup loads the hives of an installed system to check them: a damaged one has to fail, not be repaired
+HKLM,"SYSTEM\CurrentControlSet\Control\Session Manager\Configuration Manager","SelfHealingEnabled",0x00010001,0x00000000
+
 ; ntfsng is loaded under its own name in setup (the boot driver list from txtsetup.sif); the installed
 ; system runs it as the Ntfs service (hivesys.inf).
 HKLM,"SYSTEM\CurrentControlSet\Services\ntfsng","ErrorControl",0x00010001,0x00000001

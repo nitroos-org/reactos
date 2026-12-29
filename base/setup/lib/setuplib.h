@@ -165,6 +165,10 @@ typedef struct _USETUP_DATA
 
     /* Optional components of the answer file's [Components] section (components.c); NULL = install everything */
     PVOID Components; // PCOMPONENTS_STATE
+
+    /* Set by UpdateRegistry() when it returns ERROR_UPDATE_HIVE_ENTRIES */
+    ULONG RegistryFailures;
+    WCHAR RegistryFirstFailure[200];
 } USETUP_DATA, *PUSETUP_DATA;
 
 
@@ -284,7 +288,18 @@ LoadSetupInf(
 #define ERROR_UPDATE_HIVE_DAMAGED           (ERROR_LAST_ERROR_CODE + 3)
 #define ERROR_UPDATE_HIVE_DAMAGED_LAST      (ERROR_UPDATE_HIVE_DAMAGED + 4)
 #define ERROR_UPDATE_HIVE_PATH              (ERROR_UPDATE_HIVE_DAMAGED_LAST + 1) /* the installation path is too long */
-#define ERROR_UPDATE_HIVE_UNFINISHED        (ERROR_UPDATE_HIVE_DAMAGED_LAST + 2) /* never finished: no SAM, no SECURITY */
+#define ERROR_UPDATE_HIVE_UNFINISHED        (ERROR_UPDATE_HIVE_DAMAGED_LAST + 2) /* no SAM and no SECURITY */
+#define ERROR_UPDATE_HIVE_UNCLEAN           (ERROR_UPDATE_HIVE_DAMAGED_LAST + 3) /* to be started and shut down first */
+/* plus the index of the name in System32\config that holds something else: upg, upg.new, upg.ready, upg.old, upg.del, upg.now, upg.begun */
+#define ERROR_UPDATE_HIVE_FOREIGN           (ERROR_UPDATE_HIVE_DAMAGED_LAST + 4)
+#define ERROR_UPDATE_HIVE_FOREIGN_LAST      (ERROR_UPDATE_HIVE_FOREIGN + 6)
+/* plus the index of the hive of which a file cannot be opened for writing: SYSTEM, SOFTWARE, DEFAULT */
+#define ERROR_UPDATE_HIVE_ACCESS            (ERROR_UPDATE_HIVE_FOREIGN + 7)
+#define ERROR_UPDATE_HIVE_ACCESS_LAST       (ERROR_UPDATE_HIVE_ACCESS + 2)
+/* UpdateRegistry() only, after the registry was written: keys or values are missing, see USETUP_DATA */
+#define ERROR_UPDATE_HIVE_ENTRIES           (ERROR_UPDATE_HIVE_ACCESS_LAST + 1)
+/* UpdateRegistry() only: PrepareRegistryUpdate() did not succeed before it; nothing was written */
+#define ERROR_UPDATE_HIVE_NOT_PREPARED      (ERROR_UPDATE_HIVE_ACCESS_LAST + 2)
 
 BOOLEAN
 NTAPI
@@ -352,6 +367,12 @@ typedef enum _REGISTRY_STATUS
 typedef VOID
 (__cdecl *PREGISTRY_STATUS_ROUTINE)(IN REGISTRY_STATUS, ...);
 
+/*
+ * At an update, to be called before the first system file is replaced. It keeps
+ * copies of the installed hives and checks them. UpdateRegistry() writes nothing
+ * unless it succeeded for the same DestinationPath. A fresh installation
+ * afterwards is supported: UpdateRegistry() then forgets the check.
+ */
 ERROR_NUMBER
 NTAPI
 PrepareRegistryUpdate(
