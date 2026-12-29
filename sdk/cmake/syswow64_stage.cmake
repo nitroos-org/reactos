@@ -11,7 +11,7 @@
 #    by base name and the amd64 files already use the plain names, so each file
 #    is staged as OUT/cab/wow64-<dir id>-<name> and the cabinet INF names its
 #    target file explicitly ("<dir id>,<name>").
-#  - OUT/syswow64-livecd.lst: "reactos/<dir>/<name>=<path>" lines for the
+#  - OUT/syswow64-livecd.lst: "Windows/<dir>/<name>=<path>" lines for the
 #    LiveCD tree, and the combined LiveCD/BootCD lists when given.
 #  - OUT/syswow64.stamp: touched whenever the cabinet contents change.
 
@@ -143,7 +143,7 @@ foreach(_key ${_found})
         set(_changed TRUE)
     endif()
     string(APPEND _dff "\"${_dst}\" ${_id_of_${_dir}},${_name}\n")
-    string(APPEND _livecd "reactos/${_dir}/${_name}=${_path}\n")
+    string(APPEND _livecd "Windows/${_dir}/${_name}=${_path}\n")
 endforeach()
 
 # Files staged by an earlier build that are no longer wanted

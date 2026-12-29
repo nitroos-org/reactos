@@ -75,7 +75,7 @@ def main():
         assert struct.unpack_from("<H", data, offset + 4)[0] == 0x14c, source
         staged = list((args.build / "syswow64" / "cab").glob(f"wow64-*-{name}"))
         assert len(staged) == 1 and staged[0].read_bytes() == data, staged
-        assert live.count(f"reactos/SysWOW64/{name}={source}") == 1, name
+        assert live.count(f"Windows/SysWOW64/{name}={source}") == 1, name
         print(f"{name}: PE32 wide target staged once for cabinet and live image")
 
 
