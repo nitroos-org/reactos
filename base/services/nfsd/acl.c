@@ -708,9 +708,10 @@ static int handle_setacl(nfs41_upcall *upcall)
     nfsacl41 nfs4_acl = { 0 };
     PSID sid = NULL, gsid = NULL;
     BOOL sid_default, gsid_default;
+    /* info points to them until nfs41_setattr() has returned */
+    char owner[NFS4_OPAQUE_LIMIT], group[NFS4_OPAQUE_LIMIT];
 
     if (args->query & OWNER_SECURITY_INFORMATION) {
-        char owner[NFS4_OPAQUE_LIMIT];
         dprintf(ACLLVL, "handle_setacl: OWNER_SECURITY_INFORMATION\n");
         status = GetSecurityDescriptorOwner(args->sec_desc, &sid, &sid_default);
         if (!status) {
@@ -728,7 +729,6 @@ static int handle_setacl(nfs41_upcall *upcall)
         }
     }
     if (args->query & GROUP_SECURITY_INFORMATION) {
-        char group[NFS4_OPAQUE_LIMIT];
         dprintf(ACLLVL, "handle_setacl: GROUP_SECURITY_INFORMATION\n");
         status = GetSecurityDescriptorGroup(args->sec_desc, &sid, &sid_default);
         if (!status) {
