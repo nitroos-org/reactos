@@ -319,6 +319,8 @@ static void reconcile(DWORD lock_wait_ms, recon *r)
     if (rc == NU_OK)
     {
         r->exit_code = EX_CLEAN;
+        if (res.set_aside)
+            say("recovery: an unfinished update of an earlier installation was set aside, nothing of it was written");
         say("recovery: clean (found state %d)", res.state);
     }
     else if (rc == NU_E_PENDING)

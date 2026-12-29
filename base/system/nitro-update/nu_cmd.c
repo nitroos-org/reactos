@@ -351,7 +351,17 @@ static int refuse_unfinished(sess *s, int *exit_code)
 static int refuse_stale_record(sess *s, int *exit_code)
 {
     int64_t seq = 0;
-    int rc = nu_txn_installed_seq(&s->env, &seq);
+    int stale = 0;
+    int rc = nu_txn_record_stale(&s->env, &stale);
+
+    if (!rc && stale)
+    {
+        say(s->cfg, "refused: the record of the last update belongs to an earlier installation: the system was installed again since");
+        *exit_code = NU_CMD_FAILED;
+        return NU_E_STALE_RECORD;
+    }
+    if (!rc)
+        rc = nu_txn_installed_seq(&s->env, &seq);
 
     if (rc)
     {
@@ -532,6 +542,8 @@ static int settle(sess *s, int *exit_code)
     say(s->cfg, "an earlier update was not finished: finishing or undoing it first");
     memset(&r, 0, sizeof(r));
     rc = nu_txn_recover(&s->env, &r);
+    if (!rc && r.set_aside)
+        say(s->cfg, "the unfinished update belongs to an earlier installation: set aside, nothing of it was written");
     if (rc || r.state == NU_TX_PENDING)
     {
         *exit_code = report_result(s, "the earlier update", rc, &r);

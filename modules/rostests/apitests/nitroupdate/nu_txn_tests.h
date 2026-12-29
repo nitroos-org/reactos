@@ -2365,6 +2365,93 @@ static void t_setup_layout(void)
     trel_free(&r); trel_free(&newer);
 }
 
+/* a system installed again over the engine's directory: the unfinished update and the record of the old installation must not touch it */
+static void t_other_installation(void)
+{
+    world w;
+    trel r1, r2, r3;
+    nu_txn_result res;
+    nu_txn_report rep;
+    nu_txn_blobs b;
+    int rc, stale = 0, needed = 0, again;
+
+    trel_init(&r1, 1);
+    trel_add(&r1, "system32/nitro-update.exe", "engine 1" PAD, 0);
+    trel_add(&r1, "system32/a.dll", "A1" PAD, 0);
+    trel_add(&r1, "system32/b.dll", "B1" PAD, 0);
+    trel_init(&r2, 2);
+    trel_add(&r2, "system32/nitro-update.exe", "engine 2" PAD, 0);
+    trel_add(&r2, "system32/a.dll", "A2" PAD, 0);
+    trel_add(&r2, "system32/b.dll", "B2" PAD, 0);
+    for (again = 0; again < 2; again++)
+    {
+        w_init(&w);
+        nufs_put(&w.fs, "system32/nitro-update.exe", "engine 1" PAD, strlen("engine 1" PAD));
+        nufs_put(&w.fs, "system32/a.dll", "A1" PAD, strlen("A1" PAD));
+        nufs_put(&w.fs, "system32/b.dll", "B1" PAD, strlen("B1" PAD));
+        b.get = blob_get; b.ctx = &r1;
+        rc = nu_txn_apply(&w.env, &r1.rel, &b, &res);
+        nu_txn_result_free(&res);
+        b.ctx = &r2;
+        nufs_set_busy(&w.fs, "system32/b.dll", 1);
+        rc = rc ? rc : nu_txn_apply(&w.env, &r2.rel, &b, &res);
+        NUT_CHECK(rc == NU_OK && res.state == NU_TX_PENDING && !nu_txn_boot_pending(&w.env, &needed) && needed, "an update waits for a file in use (%s)\n", nu_code_name(rc));
+        nu_txn_result_free(&res);
+        nufs_set_busy(&w.fs, "system32/b.dll", 0);
+        if (again)                                      /* installed again, from a later image */
+        {
+            nufs_put(&w.fs, "system32/nitro-update.exe", "engine 3" PAD, strlen("engine 3" PAD));
+            nufs_put(&w.fs, "system32/a.dll", "A3" PAD, strlen("A3" PAD));
+            nufs_put(&w.fs, "system32/b.dll", "B1" PAD, strlen("B1" PAD));
+        }
+        rc = nu_txn_recover(&w.env, &res);
+        if (!again)
+            NUT_CHECK(rc == NU_OK && !res.set_aside && content_is(&w.fs, "system32/b.dll", "B2" PAD), "the same installation: the update is finished (%s)\n", nu_code_name(rc));
+        else
+            NUT_CHECK(rc == NU_OK && res.set_aside && content_is(&w.fs, "system32/a.dll", "A3" PAD) && content_is(&w.fs, "system32/b.dll", "B1" PAD)
+                      && content_is(&w.fs, "system32/nitro-update.exe", "engine 3" PAD) && !any_stage_file(&w),
+                      "installed again: the unfinished update is set aside, the system stays as installed (%s)\n", nu_code_name(rc));
+        nu_txn_result_free(&res);
+        w_free(&w);
+    }
+
+    /* a finished update, then the system is installed again with the same or an older release number */
+    w_init(&w);
+    nufs_put(&w.fs, "system32/nitro-update.exe", "engine 1" PAD, strlen("engine 1" PAD));
+    nufs_put(&w.fs, "system32/a.dll", "A1" PAD, strlen("A1" PAD));
+    nufs_put(&w.fs, "system32/b.dll", "B1" PAD, strlen("B1" PAD));
+    b.ctx = &r1;
+    rc = nu_txn_apply(&w.env, &r1.rel, &b, &res);
+    nu_txn_result_free(&res);
+    b.ctx = &r2;
+    rc = rc ? rc : nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    nu_txn_result_free(&res);
+    NUT_CHECK(rc == NU_OK && !nu_txn_record_stale(&w.env, &stale) && !stale && installed_seq(&w) == 2, "after an update the record is this installation's (%s)\n", nu_code_name(rc));
+    nufs_put(&w.fs, "system32/nitro-update.exe", "engine 3" PAD, strlen("engine 3" PAD));
+    nufs_put(&w.fs, "system32/a.dll", "A3" PAD, strlen("A3" PAD));
+    w.fs.mutations = 0;
+    rc = nu_txn_record_stale(&w.env, &stale);
+    NUT_CHECK(rc == NU_OK && stale && installed_seq(&w) == 0, "installed again: the record counts as none (%s)\n", nu_code_name(rc));
+    rc = nu_txn_rollback(&w.env, &res);
+    NUT_CHECK(rc == NU_E_STALE_RECORD && content_is(&w.fs, "system32/a.dll", "A3" PAD), "roll-back does not bring files of the earlier installation: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_E_STALE_RECORD && w.fs.mutations == 0, "verify does not judge by that record: %s\n", nu_code_name(rc));
+    nu_txn_report_free(&rep);
+    trel_init(&r3, 4);
+    trel_add(&r3, "system32/nitro-update.exe", "engine 4" PAD, 0);
+    trel_add(&r3, "system32/a.dll", "A4" PAD, 0);
+    b.ctx = &r3;
+    rc = nu_txn_apply(&w.env, &r3.rel, &b, &res);
+    nu_txn_result_free(&res);
+    NUT_CHECK(rc == NU_OK && installed_seq(&w) == 4 && content_is(&w.fs, "system32/b.dll", "B2" PAD), "an update plans from the files, not from that record: nothing is removed by it (%s)\n", nu_code_name(rc));
+    rc = nu_txn_rollback(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && content_is(&w.fs, "system32/a.dll", "A3" PAD) && installed_seq(&w) == 0, "its roll-back returns to the installed system without a record (%s)\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+    trel_free(&r1); trel_free(&r2); trel_free(&r3);
+}
+
 static void t_plan_is_apply(void)
 {
     world s1, w;
@@ -2607,6 +2694,7 @@ static void nut_run(int quick)
     t_outlook();
     t_rights();
     t_hostile_records();
+    t_other_installation();
     t_stuck_journal();
     t_refusals();
     t_busy();
