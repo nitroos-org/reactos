@@ -53,7 +53,7 @@ void FmOsCompSetForce(BOOL force)
  * check and every file operation here uses: '\' between the elements, no '.' or ' ' at the end of an element (the system drops
  * them when it opens the file). FALSE when it is not the path of a file inside the system folder: rooted, an empty element (so
  * also a "." or ".." one), a separator at the end, a character that no file name holds (a drive or stream colon, a wildcard, a
- * control character), or too long for out. */
+ * control character), an element that names a device (NUL, COM1.txt), or too long for out. */
 static BOOL RelPathForm(LPCWSTR in, LPWSTR out, size_t cch)
 {
     LPCWSTR p = in;
@@ -74,7 +74,7 @@ static BOOL RelPathForm(LPCWSTR in, LPWSTR out, size_t cch)
         p = e + 1;
     }
     out[o] = L'\0';
-    return TRUE;
+    return !FmHasDeviceName(out);
 }
 
 /* The same path with the names that the disk has for the elements that exist: an 8.3 name becomes the long name of its file. Only
@@ -417,8 +417,9 @@ static BOOL KeyIn(LPCWSTR key, LPCWSTR prefix, BOOL belowOnly)
  * "Registry" entry, or a [<id>.Off] section of components.inf). RegPatternProblem looks at the shape of an entry; this is the list
  * of places the components of components.inf own: a line for any other place is refused, with the component it belongs to, before
  * anything is changed. A new component whose lines go somewhere else needs its place here. NULL root names are refused by RootOf. */
-static BOOL RegTargetOk(LPCWSTR root, LPCWSTR key, LPCWSTR value)
+static BOOL RegTargetOk(WCHAR **f, int n)     /* the fields of the line, n >= 2: root, key, value name, flags, data... */
 {
+    LPCWSTR root = f[0], key = f[1];
     static const LPCWSTR software[] = {       /* below HKLM\SOFTWARE and HKLM\SOFTWARE\Wow6432Node */
         L"Classes\\Applications",
         L"Microsoft\\Windows\\CurrentVersion\\App Paths",
@@ -429,7 +430,7 @@ static BOOL RegTargetOk(LPCWSTR root, LPCWSTR key, LPCWSTR value)
         L".rtf", L"rtffile", L"clpfile", L"fonfile", L"fntfile", L"ttffile", L"ttcfile", L"otffile", L"otcfile", L"SoundRec",
         L"MIDFile", L"CDAFile", L"AVIFile", L"jpegfile", L"bmpfile", L"pngfile", L"TIFImage.Document"
     };
-    static const LPCWSTR services[] = { L"tcpsvcs", L"telnetd" };     /* only how they start */
+    static const LPCWSTR services[] = { L"tcpsvcs", L"telnetd" };     /* only how they start: the DWORD automatic, on demand or disabled */
     static const WCHAR svcRoot[] = L"SYSTEM\\CurrentControlSet\\Services\\";
     LPCWSTR p;
     size_t i;
@@ -443,8 +444,13 @@ static BOOL RegTargetOk(LPCWSTR root, LPCWSTR key, LPCWSTR value)
     {
         if (!_wcsnicmp(key, svcRoot, ARRAYSIZE(svcRoot) - 1))
         {
+            DWORD start;
+
+            if (n < 5 || _wcsicmp(f[2], L"Start") || wcstoul(f[3], NULL, 0) != 0x00010001) return FALSE;
+            start = wcstoul(f[4], NULL, 0);
+            if (start < SERVICE_AUTO_START || start > SERVICE_DISABLED) return FALSE;
             for (i = 0; i < ARRAYSIZE(services); i++)
-                if (!_wcsicmp(key + ARRAYSIZE(svcRoot) - 1, services[i])) return !_wcsicmp(value, L"Start");
+                if (!_wcsicmp(key + ARRAYSIZE(svcRoot) - 1, services[i])) return TRUE;
             return FALSE;
         }
         if (KeyIn(key, L"SOFTWARE\\Wow6432Node", TRUE)) p = key + 21;
@@ -761,7 +767,7 @@ static BOOL ApplyOffLines(HINF inf, LPCWSTR id, BOOL check, FILE *log);
 /* The message of a registry line that is refused in the check before anything is changed */
 static void RegLineRefused(LPCWSTR id, WCHAR **f, int n, FILE *log)
 {
-    LOGF(log, L"error: a registry line of component '%s' is for a place that no component owns (%s\\%s|%s): refused, nothing was changed\n",
+    LOGF(log, L"error: a registry line of component '%s' is for a place, or has a value, that no component owns (%s\\%s|%s): refused, nothing was changed\n",
          id, f[0], f[1], n > 2 ? f[2] : L"");
     FmSetLastMessage(L"The component list of the medium makes '%s' change a registry key that is not its own (%s\\%s). Nothing was changed.", id, f[0], f[1]);
 }
@@ -1259,7 +1265,7 @@ static int AddRegistryLines(LPCWSTR medium, const PATLIST *mine, const PATLIST *
         StringCchPrintfW(valPath, ARRAYSIZE(valPath), L"%s|%s", keyPath, nf > 2 ? fields[2] : L"");
         if (!(PatAny(mine, keyPath) || (nf > 2 && fields[2][0] && PatAny(mine, valPath)))) continue;
         if (PatAny(others, keyPath) || (nf > 2 && fields[2][0] && PatAny(others, valPath))) continue;
-        if (!RegTargetOk(fields[0], fields[1], nf > 2 ? fields[2] : L""))
+        if (!RegTargetOk(fields, nf))
         {
             if (check)
             {
@@ -2193,7 +2199,7 @@ static BOOL ApplyOffLines(HINF inf, LPCWSTR id, BOOL check, FILE *log)
             n++;
         }
         if (n < 2) continue;
-        if (!RegTargetOk(f[0], f[1], n > 2 ? f[2] : L""))
+        if (!RegTargetOk(f, n))
         {
             if (check)
             {

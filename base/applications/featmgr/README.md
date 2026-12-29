@@ -87,19 +87,23 @@ accessories, net-legacy, tests) are features of group "Components" (`featmgr /li
 ## The record of a feature and an interrupted enable (`engine.c`)
 
 What an enable changes is in the record of the feature (HKLM\SOFTWARE\ReactOS\Nitro\OptionalFeatures\<id>): `Files`, `Backups`
-("dest|bak"), `RegUndo`, `Services`, `PathUndo`, and `HookStarted` while the Enable hook may have done something. The order:
+("dest|bak"), `NewFiles` ("dest|new", only until the feature is enabled), `RegUndo`, `Services`, `PathUndo`, and `HookStarted` while
+the Enable hook may have done something. The order:
 
-1. the whole list of files with the backup names, flushed; 2. each file: the original is moved to its backup name, the pack's file is
-   copied and flushed; 3. each registry value, PATH folder and service: recorded, flushed when it is in another registry file than the
+1. the whole list of files with the backup names and the new names, flushed; 2. each file: the pack's file is copied beside the
+   original (`.fmnew`), flushed and checked, then the original is moved to its backup name and the new file gets the name; 3. each registry value, PATH folder and service: recorded, flushed when it is in another registry file than the
    record, then made; 4. `HookStarted`, flushed, then the hook; 5. all registry files flushed, then `State=Enabled`, flushed.
 
 - A disable writes `State=Disabled` and `HookStarted`, flushed, then runs the Disable hook and undoes the lists; they are deleted when
   everything is back and flushed.
 - A record with one of these lists and without `State=Enabled` is an unfinished enable or disable. The next `/enable`, `/disable` or
   `/uninstall` undoes it first, with the same code as a disable.
+- A change whose line cannot be written into the record is not made; the enable fails and is rolled back.
 - The record can name a change that was not made. A file whose recorded backup does not exist is the original: it stays.
 - A backup gets a free name (`.fmbak`, `.fmbak1`, ...). An enable never deletes or replaces an existing `.fmbak`. When only the
   `.fmbak` of a file exists and not the file, it is moved back first.
+- One lock for the machine: enables, disables and uninstalls of features, programs and operating system components wait for each
+  other. The lock is in a private namespace of the Administrators group. When it cannot be opened, nothing is changed.
 
 ## Hosted payloads (OS-tier packs downloaded at enable time)
 
