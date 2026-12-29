@@ -544,14 +544,14 @@ static HIMAGELIST MakeStateImages(void)
 
 static void OpenSoftwareList(void)
 {
-    WCHAR exe[MAX_PATH], cl[MAX_PATH + 32];
+    WCHAR exe[MAX_PATH], cl[MAX_PATH + 32], sys[MAX_PATH];
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
-    if (!GetModuleFileNameW(NULL, exe, MAX_PATH)) return;
+    if (!GetModuleFileNameW(NULL, exe, MAX_PATH) || !GetSystemDirectoryW(sys, MAX_PATH)) return;
     StringCchPrintfW(cl, ARRAYSIZE(cl), L"\"%s\" /software", exe);
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
-    if (CreateProcessW(NULL, cl, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+    if (CreateProcessW(NULL, cl, NULL, NULL, FALSE, 0, NULL, sys, &si, &pi))
     {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);

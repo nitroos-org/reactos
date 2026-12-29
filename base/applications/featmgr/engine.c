@@ -2306,15 +2306,19 @@ static void KillChild(HANDLE job, HANDLE proc)
 
 /* The program that CreateProcessW is to start for a command line. prog is empty when the line names it by its full path
  * already. A bare name (msiexec.exe) is looked for in System32, the Windows folder and the absolute folders of PATH, never
- * in the current folder. A relative path, or a name that is in none of these folders: FALSE, with the last error set. */
-BOOL FmProgramOfLine(LPCWSTR line, LPWSTR prog, DWORD cch)
+ * in the current folder. A relative path, or a name that is in none of these folders: FALSE, with the last error set.
+ * Blanks and tabs before the program are not part of the line: *cmd is moved past them, and is what CreateProcessW gets. */
+BOOL FmProgramOfLine(LPWSTR *cmd, LPWSTR prog, DWORD cch)
 {
     WCHAR name[MAX_PATH], dir[MAX_PATH], *path = NULL, *p, *next;
-    BOOL quoted = *line == L'"', ok = FALSE;
-    LPCWSTR e;
+    BOOL quoted, ok = FALSE;
+    LPCWSTR line, e;
     DWORD n, at, i;
 
     prog[0] = L'\0';
+    while (**cmd == L' ' || **cmd == L'\t') (*cmd)++;
+    line = *cmd;
+    quoted = *line == L'"';
     if (quoted) line++;
     if (line[0] && line[1] == L':' && (line[2] == L'\\' || line[2] == L'/')) return TRUE;
     if (line[0] == L'\\' && line[1] == L'\\') return TRUE;
@@ -2388,7 +2392,7 @@ static HRESULT RunAndWait(LPCWSTR cmdline, DWORD timeoutMs, DWORD *code, FILE *l
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     SECURITY_ATTRIBUTES sa;
-    WCHAR cl[2048], prog[MAX_PATH], sysdir[MAX_PATH], tmpDir[MAX_PATH], tmpFile[MAX_PATH];
+    WCHAR cl[2048], *run = cl, prog[MAX_PATH], sysdir[MAX_PATH], tmpDir[MAX_PATH], tmpFile[MAX_PATH];
     HANDLE hOut = INVALID_HANDLE_VALUE, hIn = INVALID_HANDLE_VALUE, hRd = INVALID_HANDLE_VALUE;
     HANDLE job = NULL, wh[2];
     DWORD nwh;
@@ -2432,8 +2436,8 @@ static HRESULT RunAndWait(LPCWSTR cmdline, DWORD timeoutMs, DWORD *code, FILE *l
     /* a cancelable run starts suspended and joins a job first, so cancel reaches the children too */
     if (FmOpCancelHandle() && (job = CreateJobObjectW(NULL, NULL)) != NULL)
         flags |= CREATE_SUSPENDED;
-    ok = GetSystemDirectoryW(sysdir, ARRAYSIZE(sysdir)) && FmProgramOfLine(cl, prog, ARRAYSIZE(prog)) &&
-         CreateProcessW(prog[0] ? prog : NULL, cl, NULL, NULL, si.dwFlags & STARTF_USESTDHANDLES ? TRUE : FALSE, flags,
+    ok = GetSystemDirectoryW(sysdir, ARRAYSIZE(sysdir)) && FmProgramOfLine(&run, prog, ARRAYSIZE(prog)) &&
+         CreateProcessW(prog[0] ? prog : NULL, run, NULL, NULL, si.dwFlags & STARTF_USESTDHANDLES ? TRUE : FALSE, flags,
                         NULL, sysdir, &si, &pi);
     if (!ok)
     {
