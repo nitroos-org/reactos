@@ -1443,6 +1443,17 @@ ChkdskCallback(
     return TRUE;
 }
 
+/* TRUE for a UEFI computer's EFI system partition that this run created and that has no file system yet */
+static BOOLEAN
+IsNewEfiSystemVolume(
+    _In_ PSETUPDATA pSetupData,
+    _In_ PVOLENTRY Volume)
+{
+    return pSetupData->PartitionList->IsUefi &&
+           SystemPartition && SystemPartition != InstallPartition && Volume && Volume == SystemVolume &&
+           Volume->New && Volume->FormatState == Unformatted;
+}
+
 // PFSVOL_CALLBACK
 static FSVOL_OP
 CALLBACK
@@ -1515,10 +1526,14 @@ FsVolCallback(
     {
         if ((FSVOL_OP)Param1 == FSVOL_FORMAT)
         {
-            /* In case we just repair an existing installation,
-             * just go to the file system check step */
-            if (FsVolContext->pSetupData->RepairUpdateFlag)
+            /* In case we just repair an existing installation, just go to the
+             * file system check step, unless the computer had no EFI system
+             * partition and the one just created still needs its file system */
+            if (FsVolContext->pSetupData->RepairUpdateFlag &&
+                !(SystemPartition && IsNewEfiSystemVolume(FsVolContext->pSetupData, SystemVolume)))
+            {
                 return FSVOL_SKIP; /** HACK!! **/
+            }
 
             /* Set status text */
             SetDlgItemTextW(UiContext.hwndDlg, IDC_ITEM, L"");
@@ -1656,9 +1671,14 @@ FsVolCallback(
         ASSERT((FSVOL_OP)Param2 == FSVOL_FORMAT);
 
         /* Find the volume info in the partition TreeList UI.
-         * If none, don't format it. */
-        VolCreate = FindVolCreateInTreeByVolume(UiContext.hPartList,
-                                                FmtInfo->Volume);
+         * If none, don't format it. A repair formats nothing that was chosen
+         * in the list, whatever was chosen there before going back. */
+        VolCreate = NULL;
+        if (!FsVolContext->pSetupData->RepairUpdateFlag)
+        {
+            VolCreate = FindVolCreateInTreeByVolume(UiContext.hPartList,
+                                                    FmtInfo->Volume);
+        }
         if (!VolCreate)
         {
             static VOL_CREATE_INFO EfiCreate;
@@ -1668,10 +1688,7 @@ FsVolCallback(
              * Only a volume this run created (New) is formatted: one that was
              * on the disk before reads as unformatted too when its file system
              * cannot be mounted. */
-            if (!FsVolContext->pSetupData->PartitionList->IsUefi ||
-                !SystemPartition || FmtInfo->Volume != SystemVolume ||
-                !FmtInfo->Volume->New ||
-                FmtInfo->Volume->FormatState != Unformatted)
+            if (!IsNewEfiSystemVolume(FsVolContext->pSetupData, FmtInfo->Volume))
             {
                 return FSVOL_SKIP;
             }
@@ -2088,14 +2105,19 @@ PrepareAndDoCopyThread(
      * UEFI: an EFI system partition that was on the disk before and has no
      * file system that can be read is never formatted, it can hold another
      * system's loader. Unless the user chose to format it, stop here, before
-     * anything is written to the disk.
+     * anything is written to the disk. Without a boot loader on the hard disk
+     * (BootLoaderLocation 0 or 1) the partition is not used, so nothing stops.
      */
-    if (pSetupData->PartitionList->IsUefi && SystemPartition != InstallPartition)
+    if (pSetupData->PartitionList->IsUefi && SystemPartition != InstallPartition &&
+        (pSetupData->USetupData.BootLoaderLocation == 2 ||
+         pSetupData->USetupData.BootLoaderLocation == 3))
     {
         PVOLENTRY Volume = SystemPartition->Volume;
         PVOL_CREATE_INFO VolCreate = NULL;
 
-        if (Volume && !Volume->New && Volume->FormatState != Formatted)
+        /* A repair formats nothing that was on the disk and shows no list */
+        if (!pSetupData->RepairUpdateFlag &&
+            Volume && !Volume->New && Volume->FormatState != Formatted)
             VolCreate = FindVolCreateInTreeByVolume(UiContext.hPartList, Volume);
 
         if (!Volume || (!Volume->New && Volume->FormatState != Formatted &&
@@ -2103,7 +2125,9 @@ PrepareAndDoCopyThread(
         {
             DisplayError(hWndParent,
                          0, // Default to "Error"
-                         IDS_ERROR_SYSTEM_PARTITION_UNREADABLE);
+                         pSetupData->RepairUpdateFlag
+                            ? IDS_ERROR_UPDATE_SYSTEM_PARTITION
+                            : IDS_ERROR_SYSTEM_PARTITION_UNREADABLE);
 
             /* Re-enable the Close/Cancel buttons */
             PropSheet_SetCloseCancel(hWndParent, TRUE);
