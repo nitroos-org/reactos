@@ -1249,7 +1249,13 @@ send_discover(void *ipp)
 		if (!ip->client->interval)
 			ip->client->interval =
 			    ip->client->config->initial_interval;
-		else {
+		else if (ip->client->interval == ip->client->config->initial_interval &&
+		    interval <= ip->client->config->timeout) {
+			/* The first round, until the panic timeout: after 0, 5 and 10 seconds, and the
+			   next look when the time is over */
+			if (interval >= 2 * ip->client->config->initial_interval)
+				ip->client->interval = ip->client->config->timeout - interval + 1;
+		} else {
 			ip->client->interval += (rand() >> 2) %
 			    (2 * ip->client->interval);
 		}
@@ -1869,10 +1875,14 @@ send_request(void *ipp)
             return;
 	}
 
-	/* Do the exponential backoff... */
+	/* Do the exponential backoff... A request in INIT-REBOOT or for an offer has reboot_timeout seconds: it is
+	   sent after 0, 5 and 10 of them, and given up after as many again */
 	if (!ip->client->interval)
 		ip->client->interval = ip->client->config->initial_interval;
-	else
+	else if (ip->client->state == S_REBOOTING || ip->client->state == S_REQUESTING) {
+		if (interval >= 2 * ip->client->config->initial_interval)
+			ip->client->interval = 2 * ip->client->config->reboot_timeout + 1 - interval;
+	} else
 		ip->client->interval += ((rand() >> 2) %
 		    (2 * ip->client->interval));
 
