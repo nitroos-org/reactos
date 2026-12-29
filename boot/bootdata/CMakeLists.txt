@@ -53,7 +53,7 @@ add_registry_inf(
 # The update service: only in an image whose build was given a pinned root (see base/system/nitro-update), and only in the registry of an installed
 # system: not in the setup environment's hive and not in the LiveCD hives (the LiveCD has no update to finish, and no engine directory)
 if(NITRO_UPDATE_ROOT)
-    # hivenitroupd.inf writes the whole BootExecute list (the installer ignores the append flag): the value of hivesys.inf must still be exactly
+    # hivenitroupd.inf writes the whole BootExecute list (an installation ignores the append flag): the value of hivesys.inf must still be exactly
     # the one it was written for, or the configure stops. The logical line (continuations joined, blanks collapsed) is compared, not counted.
     file(READ ${CMAKE_CURRENT_SOURCE_DIR}/hivesys.inf _nu_hs)
     string(REPLACE "\r" "" _nu_hs "${_nu_hs}")
