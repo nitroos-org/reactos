@@ -32,6 +32,22 @@ $InstallerUrl    = "https://raw.githubusercontent.com/ScoopInstaller/Install/$In
 function Say($m) { Write-Output ("scoop-install: " + $m) }
 function Die($m) { Write-Output ("scoop-install: ERROR: " + $m); exit 1 }
 
+# Removes the directory links found at $item and up to $levels below it. A link is removed itself, never entered; no
+# outside program is used.
+function Remove-Links($item, $levels) {
+    if (-not $item.PSIsContainer) { return }   # a file link goes with the tree, which does not follow it
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        # Scoop marks its junctions read-only
+        if ($item.Attributes -band [IO.FileAttributes]::ReadOnly) {
+            $item.Attributes = $item.Attributes -bxor [IO.FileAttributes]::ReadOnly
+        }
+        [IO.Directory]::Delete($item.FullName)
+    } elseif ($levels -gt 0) {
+        Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue |
+            ForEach-Object { Remove-Links $_ ($levels - 1) }
+    }
+}
+
 try {
     if (-not $Root) {
         $Root = [Environment]::GetEnvironmentVariable('SCOOP', 'Machine')
@@ -41,7 +57,7 @@ try {
     $core = Join-Path $Root 'apps\scoop\current\bin\scoop.ps1'
     $env:SCOOP = $Root
 
-    if ((Test-Path $core) -and -not (Test-Path $shim)) {
+    if ((Test-Path -LiteralPath $core) -and -not (Test-Path -LiteralPath $shim)) {
         # The Scoop installer creates its shim last: core without shim is what a failed or cancelled install
         # leaves behind (a retry used to "adopt" it and stop at "scoop.cmd is missing"). When the root holds
         # nothing but that (no other app, no persisted data), clear it and install again; anything else in
@@ -55,21 +71,18 @@ try {
         if (-not $onlyScoop) { Die "Scoop in $Root is damaged ($shim is missing) and the folder holds other data; repair or remove it first" }
         Say "found a half-finished Scoop install in $Root ($shim is missing); removing it and starting over"
         # junctions (apps\<app>\current) first, without following them
-        Get-ChildItem -LiteralPath (Join-Path $Root 'apps') -Force -ErrorAction SilentlyContinue | ForEach-Object {
-            Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue |
-                Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint } |
-                ForEach-Object { cmd.exe /c rmdir "$($_.FullName)" 2>&1 | Out-Null }
-        }
+        Get-Item -LiteralPath (Join-Path $Root 'apps') -Force -ErrorAction SilentlyContinue |
+            ForEach-Object { Remove-Links $_ 2 }
         # what is in the root, not the root: its owner and permissions stay
         Get-ChildItem -LiteralPath $Root -Force -ErrorAction SilentlyContinue |
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
         if (Get-ChildItem -LiteralPath $Root -Force -ErrorAction SilentlyContinue) { Die "cannot remove the half-finished Scoop install in $Root" }
     }
 
-    if (Test-Path $core) {
+    if (Test-Path -LiteralPath $core) {
         Say "Scoop already present in $Root; adopting it"
     } else {
-        if ((Test-Path $Root) -and (Get-ChildItem -Force $Root -ErrorAction SilentlyContinue)) {
+        if ((Test-Path -LiteralPath $Root) -and (Get-ChildItem -Force -LiteralPath $Root -ErrorAction SilentlyContinue)) {
             Die "$Root exists and is not empty (and holds no Scoop); move it away first"
         }
         # --- fetch + verify the pinned installer
@@ -101,7 +114,7 @@ try {
         if ($LASTEXITCODE -ne 0) { Die "the Scoop installer exited with code $LASTEXITCODE" }
     }
 
-    if (-not (Test-Path $shim)) { Die "Scoop installer finished but $shim is missing" }
+    if (-not (Test-Path -LiteralPath $shim)) { Die "Scoop installer finished but $shim is missing" }
 
     Say "Scoop is installed in $Root"
     exit 0

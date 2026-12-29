@@ -12,6 +12,22 @@ param([string] $Root)
 $ErrorActionPreference = 'Continue'
 function Say($m) { Write-Output ("scoop-uninstall: " + $m) }
 
+# Removes the directory links found at $item and up to $levels below it. A link is removed itself, never entered; no
+# outside program is used.
+function Remove-Links($item, $levels) {
+    if (-not $item.PSIsContainer) { return }   # a file link goes with the tree, which does not follow it
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        # Scoop marks its junctions read-only
+        if ($item.Attributes -band [IO.FileAttributes]::ReadOnly) {
+            $item.Attributes = $item.Attributes -bxor [IO.FileAttributes]::ReadOnly
+        }
+        [IO.Directory]::Delete($item.FullName)
+    } elseif ($levels -gt 0) {
+        Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue |
+            ForEach-Object { Remove-Links $_ ($levels - 1) }
+    }
+}
+
 if (-not $Root) { $Root = [Environment]::GetEnvironmentVariable('SCOOP', 'Machine') }
 # no guess: what is run and deleted below is the folder that was named
 if (-not $Root) { Say "ERROR: no Scoop folder named (pass -Root <folder>)"; exit 1 }
@@ -56,12 +72,13 @@ if (Test-Path -LiteralPath $uninst) {
 
 if (Test-Path -LiteralPath $Root) {
     Say "directory still present; removing junctions, then the tree"
-    Get-ChildItem -LiteralPath (Join-Path $Root 'apps'), (Join-Path $Root 'persist') -Force -ErrorAction SilentlyContinue |
-        ForEach-Object {
-            Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue |
-                Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint } |
-                ForEach-Object { cmd.exe /c rmdir "$($_.FullName)" 2>&1 | Out-Null }
-        }
+    try {
+        Get-Item -LiteralPath (Join-Path $Root 'apps'), (Join-Path $Root 'persist') -Force -ErrorAction SilentlyContinue |
+            ForEach-Object { Remove-Links $_ 2 }
+    } catch {
+        Say "ERROR: a link below $Root could not be removed, the folder is left as it is: $($_.Exception.Message)"
+        exit 1
+    }
     Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
 }
 
