@@ -346,6 +346,7 @@ static int refuse_unfinished(sess *s, int *exit_code)
 }
 
 #define STALE_WHY "the record of the last update belongs to an earlier installation, or the update program was damaged or removed"
+#define STALE_WAY "an apply works from the files as they are and writes a new record (nitro-update apply)"
 
 /* A record of an earlier update that is older than the image means that the system was installed again from a newer image over it: the record and
  * the files kept for a roll-back describe the older installation, and using them would put older files into this one. Returns NU_E_RELEASE_OLDER and
@@ -359,6 +360,7 @@ static int refuse_stale_record(sess *s, int *exit_code)
     if (!rc && stale)
     {
         say(s->cfg, "refused: " STALE_WHY);
+        say(s->cfg, STALE_WAY);
         *exit_code = NU_CMD_FAILED;
         return NU_E_STALE_RECORD;
     }
@@ -760,7 +762,8 @@ int nu_cmd_rollback(const nu_cmd_cfg *cfg)
         return ec;
     memset(&res, 0, sizeof(res));
     ec = NU_CMD_OK;
-    if (refuse_stale_record(&s, &ec))
+    /* an unfinished update first: while it waits, the record is that of the release before it and says nothing about this installation */
+    if (settle(&s, &ec) || refuse_stale_record(&s, &ec))
     {
         close_session(&s);
         return ec;
@@ -775,7 +778,10 @@ int nu_cmd_rollback(const nu_cmd_cfg *cfg)
     {
         ec = report_result(&s, "the roll-back", rc, &res);
         if (rc == NU_E_STALE_RECORD)
+        {
             say(cfg, STALE_WHY);
+            say(cfg, STALE_WAY);
+        }
     }
     if (!rc && ec == NU_CMD_OK)
         say(cfg, "rolled back: the files of the last update are back as they were");
