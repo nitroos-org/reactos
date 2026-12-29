@@ -60,16 +60,18 @@ static int create_unknownsid(WELL_KNOWN_SID_TYPE type, PSID *sid,
                              DWORD *sid_len)
 {
     int status;
+    DWORD error;
     *sid_len = 0;
     *sid = NULL;
 
     status = CreateWellKnownSid(type, NULL, *sid, sid_len);
+    error = get_last_error(); /* the print can change it */
     dprintf(ACLLVL, "create_unknownsid: CreateWellKnownSid type %d returned %d "
             "GetLastError %d sid len %d needed\n", type, status, 
-            GetLastError(), *sid_len); 
+            error, *sid_len);
     if (status) 
         return ERROR_INTERNAL_ERROR;
-    status = get_last_error();
+    status = error;
     if (status != ERROR_INSUFFICIENT_BUFFER) 
         return status;
     *sid = malloc(*sid_len);
@@ -103,16 +105,17 @@ static int map_name_2_sid(DWORD *sid_len, PSID *sid, LPCSTR name)
     int status = ERROR_INTERNAL_ERROR;
     SID_NAME_USE sid_type;
     LPSTR tmp_buf = NULL;
-    DWORD tmp = 0;
+    DWORD tmp = 0, error;
 
     status = LookupAccountName(NULL, name, NULL, sid_len, NULL, &tmp, &sid_type);
+    error = get_last_error(); /* the print can change it */
     dprintf(ACLLVL, "map_name_2_sid: LookupAccountName for %s returned %d "
             "GetLastError %d name len %d domain len %d\n", name, status, 
-            GetLastError(), *sid_len, tmp); 
+            error, *sid_len, tmp);
     if (status)
         return ERROR_INTERNAL_ERROR;
 
-    status = get_last_error();
+    status = error;
     switch(status) {
     case ERROR_INSUFFICIENT_BUFFER:
         *sid = malloc(*sid_len);
@@ -568,7 +571,7 @@ static void map_acemask(ACCESS_MASK mask, int file_type, uint32_t *nfs4_mask)
 static int map_nfs4ace_who(PSID sid, PSID owner_sid, PSID group_sid, char *who_out, char *domain)
 {
     int status = ERROR_INTERNAL_ERROR;
-    DWORD size = 0, tmp_size = 0;
+    DWORD size = 0, tmp_size = 0, error;
     SID_NAME_USE sid_type;
     LPSTR tmp_buf = NULL, who = NULL;
 
@@ -603,12 +606,13 @@ static int map_nfs4ace_who(PSID sid, PSID owner_sid, PSID group_sid, char *who_o
 
     status = LookupAccountSid(NULL, sid, who, &size, tmp_buf, 
         &tmp_size, &sid_type);
+    error = get_last_error(); /* the print can change it */
     dprintf(ACLLVL, "map_nfs4ace_who: LookupAccountSid returned %d GetLastError "
-            "%d name len %d domain len %d\n", status, GetLastError(), 
+            "%d name len %d domain len %d\n", status, error,
             size, tmp_size); 
     if (status)
         return ERROR_INTERNAL_ERROR;
-    status = get_last_error();
+    status = error;
     if (status != ERROR_INSUFFICIENT_BUFFER)
         return ERROR_INTERNAL_ERROR;
     who = malloc(size);
