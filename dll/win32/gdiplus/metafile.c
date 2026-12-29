@@ -2439,7 +2439,7 @@ static GpStatus metafile_deserialize_custom_line_cap(const BYTE *record_data, UI
 
             if (data_size < offset + FIELD_OFFSET(EmfPlusCustomLineCapDataFillPath, FillPath))
                 return InvalidParameter;
-            if (data_size < offset + fill_path->FillPathLength)
+            if (fill_path->FillPathLength > data_size - offset)
                 return InvalidParameter;
 
             offset += FIELD_OFFSET(EmfPlusCustomLineCapDataFillPath, FillPath);
@@ -2450,7 +2450,7 @@ static GpStatus metafile_deserialize_custom_line_cap(const BYTE *record_data, UI
 
             if (data_size < offset + FIELD_OFFSET(EmfPlusCustomLineCapDataLinePath, LinePath))
                 return InvalidParameter;
-            if (data_size < offset + line_path->LinePathLength)
+            if (line_path->LinePathLength > data_size - offset)
                 return InvalidParameter;
 
             offset += FIELD_OFFSET(EmfPlusCustomLineCapDataLinePath, LinePath);
