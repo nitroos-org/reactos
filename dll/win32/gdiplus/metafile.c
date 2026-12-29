@@ -312,6 +312,9 @@ typedef struct EmfPlusCustomLineCapArrowData
     EmfPlusPointF LineHotSpot;
 } EmfPlusCustomLineCapArrowData;
 
+/* The bit of PathPointFlags for a path with FillModeWinding */
+#define PATH_POINT_FLAG_WINDING 0x2000
+
 typedef struct EmfPlusPath
 {
     DWORD Version;
@@ -2006,6 +2009,7 @@ static GpStatus metafile_deserialize_image(const BYTE *record_data, UINT data_si
 static GpStatus metafile_deserialize_path(const BYTE *record_data, UINT data_size, GpPath **path)
 {
     EmfPlusPath *data = (EmfPlusPath *)record_data;
+    GpFillMode mode;
     BYTE *types;
     UINT size;
     DWORD i;
@@ -2015,6 +2019,7 @@ static GpStatus metafile_deserialize_path(const BYTE *record_data, UINT data_siz
     if (data_size <= FIELD_OFFSET(EmfPlusPath, data))
         return InvalidParameter;
     data_size -= FIELD_OFFSET(EmfPlusPath, data);
+    mode = data->PathPointFlags & PATH_POINT_FLAG_WINDING ? FillModeWinding : FillModeAlternate;
 
     if (data->PathPointFlags & 0x800) /* R */
     {
@@ -2048,19 +2053,19 @@ static GpStatus metafile_deserialize_path(const BYTE *record_data, UINT data_siz
             }
 
             types = (BYTE *)(points + i);
-            GdipCreatePath2(temp, types, data->PathPointCount, FillModeAlternate, path);
+            GdipCreatePath2(temp, types, data->PathPointCount, mode, path);
             free(temp);
         }
         else
         {
             EmfPlusPointF *points = (EmfPlusPointF *)data->data;
             types = (BYTE *)(points + data->PathPointCount);
-            return GdipCreatePath2((GpPointF*)points, types, data->PathPointCount, FillModeAlternate, path);
+            return GdipCreatePath2((GpPointF*)points, types, data->PathPointCount, mode, path);
         }
     }
     else
     {
-        return GdipCreatePath(FillModeAlternate, path);
+        return GdipCreatePath(mode, path);
     }
 
     return Ok;
@@ -4464,22 +4469,35 @@ GpStatus WINGDIPAPI GdipConvertToEmfPlus(const GpGraphics* ref,
     GpMetafile* metafile, BOOL* succ, EmfType emfType,
     const WCHAR* description, GpMetafile** out_metafile)
 {
-    static int calls;
+    GpStatus stat;
+    INT refusal;
 
     TRACE("(%p,%p,%p,%u,%s,%p)\n", ref, metafile, succ, emfType,
         debugstr_w(description), out_metafile);
 
-    if(!ref || !metafile || !out_metafile || emfType < EmfTypeEmfOnly || emfType > EmfTypeEmfPlusDual)
+    if(!ref || !metafile || !out_metafile || emfType < EmfTypeEmfPlusOnly || emfType > EmfTypeEmfPlusDual)
         return InvalidParameter;
 
     if(succ)
         *succ = FALSE;
     *out_metafile = NULL;
 
-    if(!(calls++))
-        FIXME("not implemented\n");
+    if (metafile->metafile_type == MetafileTypeEmfPlusOnly || metafile->metafile_type == MetafileTypeEmfPlusDual)
+        return InvalidParameter;
 
-    return NotImplemented;
+    /* A metafile with GDI records next to the EMF+ ones cannot be recorded yet */
+    if (!metafile->hemf || emfType != EmfTypeEmfPlusOnly)
+    {
+        FIXME("not implemented for kind %u\n", emfType);
+        return NotImplemented;
+    }
+
+    stat = METAFILE_ConvertEmf(ref, metafile->hemf, emfType, description, &refusal, out_metafile);
+
+    /* Unlike its name says, this is the reason of a failure and 0 after a success */
+    if (succ)
+        *succ = refusal;
+    return stat;
 }
 
 GpStatus WINGDIPAPI GdipEmfToWmfBits(HENHMETAFILE hemf, UINT cbData16,
@@ -4899,6 +4917,8 @@ static GpStatus METAFILE_AddPathObject(GpMetafile *metafile, GpPath *path, DWORD
     *id = METAFILE_AddObjectId(metafile);
     object_record->Header.Flags = *id | ObjectTypePath << 8;
     write_path_data(path, &object_record->ObjectData.path);
+    if (path->fill == FillModeWinding)
+        object_record->ObjectData.path.PathPointFlags |= PATH_POINT_FLAG_WINDING;
     return Ok;
 }
 
