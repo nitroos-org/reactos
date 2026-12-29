@@ -12,19 +12,19 @@ param([string] $Root)
 $ErrorActionPreference = 'Continue'
 function Say($m) { Write-Output ("scoop-uninstall: " + $m) }
 
-# Removes the directory links found at $item and up to $levels below it. A link is removed itself, never entered; no
-# outside program is used.
-function Remove-Links($item, $levels) {
-    if (-not $item.PSIsContainer) { return }   # a file link goes with the tree, which does not follow it
+# Removes every directory link at or below the folder $item, at any depth (Scoop keeps data links under
+# apps\<app>\<version>). A link is removed itself, never entered; no outside program is used. A file link goes with the
+# tree, which does not follow it.
+function Remove-Links($item) {
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         # Scoop marks its junctions read-only
         if ($item.Attributes -band [IO.FileAttributes]::ReadOnly) {
             $item.Attributes = $item.Attributes -bxor [IO.FileAttributes]::ReadOnly
         }
         [IO.Directory]::Delete($item.FullName)
-    } elseif ($levels -gt 0) {
-        Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue |
-            ForEach-Object { Remove-Links $_ ($levels - 1) }
+    } else {
+        Get-ChildItem -LiteralPath $item.FullName -Directory -Force -ErrorAction SilentlyContinue |
+            ForEach-Object { Remove-Links $_ }
     }
 }
 
@@ -73,10 +73,10 @@ if (Test-Path -LiteralPath $uninst) {
 if (Test-Path -LiteralPath $Root) {
     Say "directory still present; removing junctions, then the tree"
     try {
-        Get-Item -LiteralPath (Join-Path $Root 'apps'), (Join-Path $Root 'persist') -Force -ErrorAction SilentlyContinue |
-            ForEach-Object { Remove-Links $_ 2 }
+        Get-ChildItem -LiteralPath $Root -Directory -Force -ErrorAction SilentlyContinue |
+            ForEach-Object { Remove-Links $_ }
     } catch {
-        Say "ERROR: a link below $Root could not be removed, the folder is left as it is: $($_.Exception.Message)"
+        Say "ERROR: a link below $Root could not be removed, what is left of the folder stays: $($_.Exception.Message)"
         exit 1
     }
     Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
