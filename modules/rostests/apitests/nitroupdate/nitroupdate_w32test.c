@@ -1918,6 +1918,92 @@ static char *stub_root(const nu_vfile *pr, unsigned short port)
     return out;
 }
 
+/* From the record in the registry through check, apply, verify and repair of the update program: release 2 of the vector has a file of
+ * the component "games" beside a file of the system. Only on a system that has no component record (a throwaway guest). */
+static void row_leftout_cmd(const WCHAR *root, const char *const *idp, size_t nids, int64_t now)
+{
+    static const WCHAR base[] = L"SOFTWARE\\ReactOS\\Nitro\\Components";
+    static const WCHAR games[] = L"SOFTWARE\\ReactOS\\Nitro\\Components\\games";
+    size_t plen = 0;
+    uint8_t *pack = testdata("nitro-update-leftout.nuv", &plen);
+    nu_vecset set;
+    const nu_vfile *pr;
+    char *rootjson;
+    nu_cmd_cfg cfg;
+    wenv e;
+    HKEY k;
+    DWORD val = 0;
+    WCHAR sol[MAX_PATH], hello[MAX_PATH];
+    int rc;
+
+    printf("== cmd with a component that is not installed\n");
+    NUT_CHECK(pack && nu_vec_unpack(pack, plen, &set) && set.n == 1, "the vector is read\n");
+    if (!pack || set.n != 1)
+        return;
+    pr = nu_vec_find(&set.v[0], "pinned-root.json");
+    rootjson = pr ? stub_root(pr, g_stub.port) : NULL;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, base, 0, KEY_READ, &k) == ERROR_SUCCESS)
+    {
+        RegCloseKey(k);
+        printf("left-out commands: this system has a component record, nothing done\n");
+        free(rootjson);
+        return;
+    }
+    rc = layout_fresh('h', &e);
+    NUT_CHECK(rootjson && rc == NU_OK, "a root for the loopback mirror and a fresh scratch root\n");
+    if (!rootjson || rc)
+    {
+        free(rootjson);
+        return;
+    }
+    wenv_close(&e);
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, games, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) != ERROR_SUCCESS)
+    {
+        NUT_CHECK(0, "cannot make the record\n");
+        free(rootjson);
+        return;
+    }
+    RegSetValueExW(k, L"Installed", 0, REG_DWORD, (const BYTE *)&val, sizeof(val));
+    g_stub.v = &set.v[0];
+    stub_set("", 0);
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.root = (const uint8_t *)rootjson;
+    cfg.root_len = strlen(rootjson);
+    cfg.sysdir = root;
+    cfg.say = cmd_collect;
+    cfg.test_ids = idp;
+    cfg.ntest_ids = nids;
+    cfg.now = now;
+    cfg.channel = "test";
+    swprintf(sol, L"%ls\\system32\\sol.exe", root);
+    swprintf(hello, L"%ls\\system32\\hello.txt", root);
+    DeleteFileW(sol);
+    DeleteFileW(hello);
+
+    rc = cmd_run(&cfg, 0, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "1 file(s) of 2 differ") && strstr(g_cmd_out, "not installed (games)"), "check (exit %d: %s)\n", rc, g_cmd_out);
+    rc = cmd_run(&cfg, 2, 0);
+    NUT_CHECK(rc == NU_CMD_OK && GetFileAttributesW(hello) != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(sol) == INVALID_FILE_ATTRIBUTES,
+              "apply adds the file of the system only (exit %d: %s)\n", rc, g_cmd_out);
+    rc = cmd_run(&cfg, 4, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "0 missing, 0 changed"), "verify (exit %d: %s)\n", rc, g_cmd_out);
+    rc = cmd_run(&cfg, 3, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "nothing to repair") && GetFileAttributesW(sol) == INVALID_FILE_ATTRIBUTES, "repair adds nothing (exit %d: %s)\n", rc, g_cmd_out);
+    val = 1;                                            /* the component is installed again, its file is not there yet */
+    RegSetValueExW(k, L"Installed", 0, REG_DWORD, (const BYTE *)&val, sizeof(val));
+    rc = cmd_run(&cfg, 4, 0);
+    NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "1 missing") && strstr(g_cmd_out, "system32/sol.exe"), "verify with the component installed (exit %d: %s)\n", rc, g_cmd_out);
+    rc = cmd_run(&cfg, 0, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "1 file(s) of 2 differ"), "check offers it (exit %d: %s)\n", rc, g_cmd_out);
+    rc = cmd_run(&cfg, 3, 0);
+    NUT_CHECK(rc == NU_CMD_OK && GetFileAttributesW(sol) != INVALID_FILE_ATTRIBUTES, "repair puts it there (exit %d: %s)\n", rc, g_cmd_out);
+
+    RegCloseKey(k);
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, games);
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, base);
+    free(rootjson);
+}
+
 static void row_net(const WCHAR *root)
 {
     static const struct { int status, want, failed; } st_[] =
@@ -2128,6 +2214,7 @@ static void row_net(const WCHAR *root)
         }
         free(rootjson);
     }
+    row_leftout_cmd(root, idp, nids, now);
     closesocket(g_stub.s);
     WaitForSingleObject(th, 10000);
     CloseHandle(th);
@@ -3795,6 +3882,46 @@ static void svc_start_and_wait(void)
     if (m) CloseServiceHandle(m);
 }
 
+/* the record of left-out components as the planner reads it from the registry; only on a system that has no record */
+static void row_leftout(void)
+{
+    static const WCHAR base[] = L"SOFTWARE\\ReactOS\\Nitro\\Components";
+    static const WCHAR games[] = L"SOFTWARE\\ReactOS\\Nitro\\Components\\games";
+    nu_sysview *v;
+    const nu_host *h;
+    HKEY k;
+    DWORD val = 0;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, base, 0, KEY_READ, &k) == ERROR_SUCCESS)
+    {
+        RegCloseKey(k);
+        printf("left-out row: this system has a component record, nothing done\n");
+        return;
+    }
+    v = nu_sysview_open(NULL);
+    NUT_CHECK(v != NULL, "open the system view\n");
+    if (!v)
+        return;
+    h = nu_sysview_host(v);
+    NUT_CHECK(h->is_left_out && !h->is_left_out(h->ctx, "system32/sol.exe"), "no record: nothing is left out\n");
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, games, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) == ERROR_SUCCESS)
+    {
+        NUT_CHECK(!h->is_left_out(h->ctx, "system32/sol.exe"), "a component without the value is installed\n");
+        RegSetValueExW(k, L"Installed", 0, REG_DWORD, (const BYTE *)&val, sizeof(val));
+        NUT_CHECK(h->is_left_out(h->ctx, "System32/sol.exe"), "Installed=0: its files are left out\n");
+        NUT_CHECK(!h->is_left_out(h->ctx, "system32/calc.exe") && !h->is_left_out(h->ctx, "system32/ntdll.dll"), "other files are not\n");
+        val = 1;
+        RegSetValueExW(k, L"Installed", 0, REG_DWORD, (const BYTE *)&val, sizeof(val));
+        NUT_CHECK(!h->is_left_out(h->ctx, "system32/sol.exe"), "Installed=1: nothing is left out\n");
+        RegCloseKey(k);
+        RegDeleteKeyW(HKEY_LOCAL_MACHINE, games);
+        RegDeleteKeyW(HKEY_LOCAL_MACHINE, base);
+    }
+    else
+        NUT_CHECK(0, "cannot make the record\n");
+    nu_sysview_close(v);
+}
+
 static void row_svckey(void)
 {
     WCHAR sys[MAX_PATH];
@@ -5043,6 +5170,7 @@ int main(int argc, char **argv)
         row_cache();
     else if (!strcmp(argv[1], "cmd"))
     {
+        row_leftout();
         row_cmd();
         row_net(layout_root('h'));
     }

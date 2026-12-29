@@ -279,6 +279,9 @@ typedef struct nu_host
     /* SHA-256 the installed (previous) release recorded for dest. 1 = known (written to out), 0 = no record for this file or no installed
      * release record at all. Used only for config files; may be NULL (then every record is unknown). */
     int (*recorded_hash)(void *ctx, const char *dest, uint8_t out[32]);
+    /* 0 when dest is to be installed; else 1 + the index (nu_component_id) of a component recorded as not installed that holds dest: such a
+     * file is not added while it is absent. May be NULL. */
+    int (*is_left_out)(void *ctx, const char *dest);
     void *ctx;
 } nu_host;
 
@@ -290,6 +293,8 @@ typedef struct nu_plan
     size_t           nkept;
     const nu_file  **kept;          /* config files edited locally: left alone, reported as "kept, locally changed" */
     size_t           nabsent;
+    size_t           nleft;         /* files of components that are not installed and are not there: not added */
+    uint32_t         left_mask;     /* bit i: one of them belongs to nu_component_id(i) */
     const nu_file  **absent;        /* boot-critical files of the release that this installation does not have and does not register: left out */
 } nu_plan;
 
@@ -310,6 +315,11 @@ int nu_dest_is_boot_critical_builtin(const char *dest);
 /* 1 when setup installs a file of the release that has the digest h under the name dest: the kernel and the HAL chosen for a machine are installed
  * under the names ntoskrnl.exe and hal.dll. */
 int nu_release_has_variant(const nu_release *rel, const char *dest, const uint8_t h[32]);
+/* ---- the components Setup can leave out ---- */
+const char *nu_component_id(size_t i);                  /* NULL past the last */
+const char *nu_component_files(size_t i);               /* patterns with '/', separated by blanks */
+int nu_component_has(size_t i, const char *dest);       /* 1 when dest matches one of them (no case) */
+
 /* Computes the files to fetch/replace. A release is made from the whole install media, so it lists boot-critical files that setup did not install
  * here (other HALs, the other kernel, drivers it did not need): those are left out (never one that every installation has), and an installed kernel or HAL that equals the
  * release's variant of it counts as unchanged. NU_E_BOOT_CRITICAL (nothing planned) if any other boot-critical file differs: none is ever replaced. */

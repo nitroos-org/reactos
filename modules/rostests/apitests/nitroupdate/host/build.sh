@@ -11,6 +11,7 @@ for f in nu_json nu_crypto nu_verify nu_plan nu_txn; do gcc $CF -c $N/$f.c -o $O
 gcc $CF $A/host/nu_host_vectors.c $O/*.o -lz -o $O/nu_host_vectors
 gcc $CF $A/host/nu_dest_scan.c $O/nu_json.o $O/nu_crypto.o $O/nu_verify.o $O/nu_plan.o $O/mb_*.o -lz -o $O/nu_dest_scan
 gcc $CF $A/host/nu_txn_host.c $A/nu_fakefs.c $O/nu_json.o $O/nu_crypto.o $O/nu_verify.o $O/nu_plan.o $O/nu_txn.o $O/mb_*.o -lz -o $O/nu_txn_host
+python3 -I $H/nu_components_check.py $T
 echo built $O/nu_host_vectors
 gcc $CF $A/host/nu_jfuzz.c $A/nu_fakefs.c $O/nu_json.o $O/nu_crypto.o $O/nu_verify.o $O/nu_plan.o $O/nu_txn.o $O/mb_*.o -lz -o $O/nu_jfuzz
 echo built $O/nu_jfuzz
