@@ -857,7 +857,7 @@ UDFGetFullNameInformation(
     RtlCopyMemory( PtrBuffer->FileName, FileObject->FileName.Buffer, BytesToCopy );
 
     //  Reduce the available bytes by the amount stored into this buffer.
-    *PtrReturnedLength -= sizeof( ULONG ) + PtrBuffer->FileNameLength;
+    *PtrReturnedLength -= sizeof( ULONG ) + BytesToCopy;
 
     return RC;
 } // end UDFGetFullNameInformation()
@@ -879,6 +879,7 @@ UDFGetAltNameInformation(
 
     AdPrint(("UDFGetAltNameInformation: \n"));
 
+    RtlZeroMemory(PtrBuffer, FIELD_OFFSET(FILE_NAME_INFORMATION, FileName[0]));
     *PtrReturnedLength -= FIELD_OFFSET(FILE_NAME_INFORMATION, FileName[0]);
     DirNdx = UDFDirIndex(UDFGetDirIndexByFileInfo(Fcb->FileInfo), Fcb->FileInfo->Index);
 
