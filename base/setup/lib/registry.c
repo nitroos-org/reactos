@@ -2811,7 +2811,8 @@ FlushHive(
 
     RtlInitUnicodeString(&KeyName, MountPoint);
     InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    Status = NtOpenKey(&KeyHandle, KEY_ALL_ACCESS, &ObjectAttributes);
+    /* a flush asks for no right: whatever the root of the installed hive grants will do */
+    Status = NtOpenKey(&KeyHandle, MAXIMUM_ALLOWED, &ObjectAttributes);
     if (!NT_SUCCESS(Status))
         return Status;
     Status = NtFlushKey(KeyHandle);
