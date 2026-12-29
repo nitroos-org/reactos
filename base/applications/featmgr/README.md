@@ -97,6 +97,7 @@ What an enable changes is in the record of the feature (HKLM\SOFTWARE\ReactOS\Ni
   everything is back and flushed.
 - A record with one of these lists and without `State=Enabled` is an unfinished enable or disable. The next `/enable`, `/disable` or
   `/uninstall` undoes it first, with the same code as a disable.
+- A change whose line cannot be written into the record is not made; the enable fails and is rolled back.
 - The record can name a change that was not made. A file whose recorded backup does not exist is the original: it stays.
 - A backup gets a free name (`.fmbak`, `.fmbak1`, ...). An enable never deletes or replaces an existing `.fmbak`. When only the
   `.fmbak` of a file exists and not the file, it is moved back first.

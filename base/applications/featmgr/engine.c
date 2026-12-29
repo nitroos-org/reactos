@@ -186,10 +186,12 @@ static BOOL MultiSzAppend(HKEY k, LPCWSTR name, LPCWSTR line)
         && type == REG_MULTI_SZ && cb >= sizeof(WCHAR))
     {
         old = (BYTE *)HeapAlloc(GetProcessHeap(), 0, cb);
-        if (old && RegQueryValueExW(k, name, NULL, &type, old, &cb) == ERROR_SUCCESS)
-            oldLen = (cb >= sizeof(WCHAR)) ? cb - sizeof(WCHAR) : 0; /* drop final NUL */
-        else
-            oldLen = 0;
+        if (!old || RegQueryValueExW(k, name, NULL, &type, old, &cb) != ERROR_SUCCESS)
+        {
+            if (old) HeapFree(GetProcessHeap(), 0, old);
+            return FALSE;                                            /* the lines that are there stay */
+        }
+        oldLen = (cb >= sizeof(WCHAR)) ? cb - sizeof(WCHAR) : 0;     /* drop final NUL */
     }
 
     buf = (BYTE *)HeapAlloc(GetProcessHeap(), 0, oldLen + addLen + sizeof(WCHAR));
@@ -1350,6 +1352,7 @@ static HRESULT ApplyRegAction(LPCWSTR spec, HKEY state, FILE *log)
     WCHAR undo[1200];
     WCHAR prev[1024];
     DWORD prevType = 0, prevCb = sizeof(prev);
+    HRESULT hr;
     LONG r;
 
     /* expand %VAR% (value names/data such as the Khronos ICD manifest path) */
@@ -1386,8 +1389,13 @@ static HRESULT ApplyRegAction(LPCWSTR spec, HKEY state, FILE *log)
         {
             if (disp == REG_CREATED_NEW_KEY)
             {
-                StringCchPrintfW(undo, 1200, L"K|%s|%s", tok[0], tok[1]);
-                MultiSzAppend(state, L"RegUndo", undo);
+                if (FAILED(StringCchPrintfW(undo, 1200, L"K|%s|%s", tok[0], tok[1])) || !MultiSzAppend(state, L"RegUndo", undo))
+                {
+                    LOGF(log, L"  ERROR: cannot record the change of %s\\%s; it is not made\n", tok[0], tok[1]);
+                    RegCloseKey(k);
+                    RegDeleteKeyW(hive, tok[1]);
+                    return HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
+                }
             }
             LOGF(log, L"  reg: key %s\\%s (%s)\n", tok[0], tok[1], disp == REG_CREATED_NEW_KEY ? L"created" : L"existed");
             RegCloseKey(k);
@@ -1401,15 +1409,20 @@ static HRESULT ApplyRegAction(LPCWSTR spec, HKEY state, FILE *log)
     {
         WCHAR hex[1100];
         BytesToHex((const BYTE *)prev, prevCb, hex);
-        StringCchPrintfW(undo, 1200, L"R|%s|%s|%s|REG_BINARY|%s", tok[0], tok[1], tok[2], hex);
+        hr = StringCchPrintfW(undo, 1200, L"R|%s|%s|%s|REG_BINARY|%s", tok[0], tok[1], tok[2], hex);
     }
     else if (r == ERROR_SUCCESS && prevType == REG_SZ)
-        StringCchPrintfW(undo, 1200, L"R|%s|%s|%s|REG_SZ|%s", tok[0], tok[1], tok[2], prev);
+        hr = StringCchPrintfW(undo, 1200, L"R|%s|%s|%s|REG_SZ|%s", tok[0], tok[1], tok[2], prev);
     else if (r == ERROR_SUCCESS && prevType == REG_DWORD)
-        StringCchPrintfW(undo, 1200, L"R|%s|%s|%s|REG_DWORD|%lu", tok[0], tok[1], tok[2], *(DWORD*)prev);
+        hr = StringCchPrintfW(undo, 1200, L"R|%s|%s|%s|REG_DWORD|%lu", tok[0], tok[1], tok[2], *(DWORD*)prev);
     else
-        StringCchPrintfW(undo, 1200, L"D|%s|%s|%s", tok[0], tok[1], tok[2]);
-    MultiSzAppend(state, L"RegUndo", undo);
+        hr = StringCchPrintfW(undo, 1200, L"D|%s|%s|%s", tok[0], tok[1], tok[2]);
+    if (FAILED(hr) || !MultiSzAppend(state, L"RegUndo", undo))
+    {
+        LOGF(log, L"  ERROR: cannot record the change of %s\\%s [%s]; it is not made\n", tok[0], tok[1], tok[2]);
+        RegCloseKey(k);
+        return HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
+    }
     /* a value in the file of the record itself (the software hive) reaches the disk together with the record or after it;
      * any other registry file is written on its own */
     if (hive == HKEY_CURRENT_USER || (hive == HKEY_LOCAL_MACHINE && _wcsnicmp(tok[1], L"SOFTWARE\\", 9)))
@@ -1696,7 +1709,12 @@ static HRESULT ApplyServiceAction(LPCWSTR spec, HKEY state, FILE *log)
     if (svc) CloseServiceHandle(svc);
     if (recorded)
     {
-        MultiSzAppend(state, L"Services", tok[0]);
+        if (!MultiSzAppend(state, L"Services", tok[0]))
+        {
+            LOGF(log, L"  ERROR: cannot record the service %s; it is not made\n", tok[0]);
+            CloseServiceHandle(scm);
+            return HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
+        }
         FlushRecord(state, log);
     }
 
@@ -1713,10 +1731,16 @@ static HRESULT ApplyServiceAction(LPCWSTR spec, HKEY state, FILE *log)
              e == ERROR_SERVICE_EXISTS ? L" - already registered by something else" : L"");
         hr = HRESULT_FROM_WIN32(e);
     }
+    else if (!recorded && !MultiSzAppend(state, L"Services", tok[0]))     /* the name became free in between */
+    {
+        LOGF(log, L"  ERROR: cannot record the service %s; it is removed again\n", tok[0]);
+        DeleteService(svc);
+        CloseServiceHandle(svc);
+        hr = HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
+    }
     else
     {
         LOGF(log, L"  service: created %s (type=%s start=%s image=%s)\n", tok[0], tok[1], tok[2], tok[3]);
-        if (!recorded) MultiSzAppend(state, L"Services", tok[0]);      /* the name became free in between */
         if (ti > 5 && _wtoi(tok[5]))
         {
             if (StartServiceW(svc, 0, NULL) || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING)
@@ -3603,7 +3627,12 @@ static HRESULT ApplyPathSection(const FM_FEATURE *f, HKEY state, FILE *log)
         /* asked first, recorded, then added */
         if (FmMachinePathAdd(eq, TRUE, &added, text, ARRAYSIZE(text)) && added)
         {
-            MultiSzAppend(state, L"PathUndo", text);
+            if (!MultiSzAppend(state, L"PathUndo", text))
+            {
+                LOGF(log, L"  ERROR: cannot record the PATH entry %s; it is not added\n", text);
+                hr = HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
+                break;
+            }
             FlushRecord(state, log);
         }
         if (!FmMachinePathAdd(eq, FALSE, &added, text, ARRAYSIZE(text)))
