@@ -115,10 +115,10 @@ LpcpAllocateFromPortZone(VOID)
         return NULL;
     }
 
-    /* Initialize it */
+    /* Initialize it. The header goes to the receiver whole, with its padding */
     InitializeListHead(&Message->Entry);
     Message->RepliedToThread = NULL;
-    Message->Request.u2.ZeroInit = 0;
+    RtlZeroMemory(&Message->Request, sizeof(Message->Request));
 
     /* Release the lock */
     KeReleaseGuardedMutex(&LpcpLock);

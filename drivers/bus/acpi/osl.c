@@ -954,6 +954,10 @@ OslIsPciDevicePresent(ULONG BusNumber, ULONG SlotNumber)
     UINT32 ReadLength;
     PCI_COMMON_CONFIG PciConfig;
 
+    /* PCI bus numbers end at 255; ACPICA uses a higher one for a region below a bridge that is not present */
+    if (BusNumber > 0xFF)
+        return FALSE;
+
     /* Detect device presence by reading the PCI configuration space */
 
     ReadLength = HalGetBusDataByOffset(PCIConfiguration,
@@ -996,10 +1000,19 @@ AcpiOsReadPciConfiguration (
 
     DPRINT("AcpiOsReadPciConfiguration, slot=0x%X, func=0x%X\n", slot.u.AsULONG, Reg);
 
+    /*
+     * A function that is not present reads as all ones, as on the bus itself. AML probes empty slots this way
+     * (for example the vendor id behind a root port); an error here would abort that AML, and when it runs while
+     * the DSDT loads, the whole DSDT would be dropped.
+     */
     if (!OslIsPciDevicePresent(PciId->Bus, slot.u.AsULONG))
-        return AE_NOT_FOUND;
+    {
+        *Value = (Width >= 64) ? ~0ULL : ((1ULL << Width) - 1);
+        return AE_OK;
+    }
 
-    /* Width is in BITS */
+    /* Width is in BITS; the HAL fills only Width / 8 bytes */
+    *Value = 0;
     HalGetBusDataByOffset(PCIConfiguration,
         PciId->Bus,
         slot.u.AsULONG,
@@ -1017,7 +1030,7 @@ AcpiOsWritePciConfiguration (
     UINT64                   Value,
     UINT32                   Width)
 {
-    ULONG buf = Value;
+    UINT64 buf = Value;
     PCI_SLOT_NUMBER slot;
 
     slot.u.AsULONG = 0;
@@ -1025,8 +1038,9 @@ AcpiOsWritePciConfiguration (
     slot.u.bits.FunctionNumber = PciId->Function;
 
     DPRINT("AcpiOsWritePciConfiguration, slot=0x%x\n", slot.u.AsULONG);
+    /* A write to a function that is not present goes nowhere, as on the bus itself */
     if (!OslIsPciDevicePresent(PciId->Bus, slot.u.AsULONG))
-        return AE_NOT_FOUND;
+        return AE_OK;
 
     /* Width is in BITS */
     HalSetBusDataByOffset(PCIConfiguration,

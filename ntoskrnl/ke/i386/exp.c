@@ -833,6 +833,9 @@ KiDispatchException(IN PEXCEPTION_RECORD ExceptionRecord,
     if (PreviousMode == UserMode)
         TrapFrame->ErrCode = KI_ERRCODE_EXCEPTION;
 
+    /* The whole context goes to the user stack, also the parts the flags below do not name */
+    RtlZeroMemory(&Context, sizeof(Context));
+
     /* Set the context flags */
     Context.ContextFlags = CONTEXT_FULL | CONTEXT_DEBUG_REGISTERS;
 

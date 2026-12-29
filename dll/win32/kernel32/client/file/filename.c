@@ -251,7 +251,7 @@ SetFileShortNameW(
     IO_STATUS_BLOCK IoStatusBlock;
     PFILE_NAME_INFORMATION FileNameInfo;
 
-    if(IsConsoleHandle(hFile))
+    if(BasepIsConsoleHandle(hFile))
     {
         SetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
@@ -303,7 +303,7 @@ SetFileShortNameA(
 {
     PWCHAR ShortNameW;
 
-    if(IsConsoleHandle(hFile))
+    if(BasepIsConsoleHandle(hFile))
     {
         SetLastError(ERROR_INVALID_HANDLE);
         return FALSE;

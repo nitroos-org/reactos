@@ -469,6 +469,10 @@ DWORD
 WINAPI
 BaseSetLastNTError(IN NTSTATUS Status);
 
+BOOL
+WINAPI
+BasepIsConsoleHandle(IN HANDLE Handle);
+
 HANDLE
 WINAPI
 NonConsoleHandle(IN HANDLE Handle);

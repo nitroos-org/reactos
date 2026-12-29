@@ -291,6 +291,9 @@ DbgkCreateThread(IN PETHREAD Thread,
     DebugPort = Process->DebugPort;
     if (!DebugPort) return;
 
+    /* The debugger gets the structures of the message whole, with their padding */
+    RtlZeroMemory(&ApiMessage, sizeof(ApiMessage));
+
     /* Check if create was not already reported */
     if (!(ProcessFlags & PSF_CREATE_REPORTED_BIT))
     {

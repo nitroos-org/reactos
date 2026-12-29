@@ -1,10 +1,11 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     Tests for the arguments strcpy_s, wcscpy_s, strncpy_s and wcsncpy_s refuse
+ * PURPOSE:     Tests for the arguments strcpy_s, wcscpy_s, strncpy_s, wcsncpy_s and _mbsnbcpy_s refuse
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
- * After the Microsoft documentation of the four functions. A destination is never smaller than the size given.
+ * After the Microsoft documentation of the first four functions, and for _mbsnbcpy_s and _mbscpy_s after what
+ * Windows does. A destination is never smaller than the size given.
  */
 
 #include <apitest.h>
@@ -24,6 +25,8 @@ typedef int (__cdecl *STRCPY_S)(char *, size_t, const char *);
 typedef int (__cdecl *WCSCPY_S)(wchar_t *, size_t, const wchar_t *);
 typedef int (__cdecl *STRNCPY_S)(char *, size_t, const char *, size_t);
 typedef int (__cdecl *WCSNCPY_S)(wchar_t *, size_t, const wchar_t *, size_t);
+typedef int (__cdecl *MBSNBCPY_S)(char *, size_t, const char *, size_t);
+typedef int (__cdecl *MBSNBCPY_S_L)(char *, size_t, const char *, size_t, void *);
 typedef void (__cdecl *HANDLER)(const wchar_t *, const wchar_t *, const wchar_t *, unsigned int, uintptr_t);
 typedef HANDLER (__cdecl *SET_HANDLER)(HANDLER);
 
@@ -32,6 +35,9 @@ static STRCPY_S p_strcpy_s;
 static WCSCPY_S p_wcscpy_s;
 static STRNCPY_S p_strncpy_s;
 static WCSNCPY_S p_wcsncpy_s;
+static MBSNBCPY_S p_mbsnbcpy_s;
+static MBSNBCPY_S_L p_mbsnbcpy_s_l;
+static STRCPY_S p_mbscpy_s;
 static int g_Calls;
 static BOOL g_HandlerSet;
 
@@ -130,6 +136,44 @@ START_TEST(strcpy_s)
     CHECK(p_wcsncpy_s(WDest, 0, L"abc", 1), EINVAL, -1);
     CHECK(p_wcsncpy_s(WDest, 6, NULL, 5), EINVAL, 0);
     CHECK(p_wcsncpy_s(WDest, 5, L"abcdefg", 5), ERANGE, 0);
+
+    p_mbsnbcpy_s = (MBSNBCPY_S)GetProcAddress(Module, "_mbsnbcpy_s");
+    p_mbsnbcpy_s_l = (MBSNBCPY_S_L)GetProcAddress(Module, "_mbsnbcpy_s_l");
+    p_mbscpy_s = (STRCPY_S)GetProcAddress(Module, "_mbscpy_s");
+    if (!p_mbsnbcpy_s || !p_mbsnbcpy_s_l || !p_mbscpy_s)
+    {
+        skip("%s does not export the multibyte functions\n", TEST_DLL_NAME);
+    }
+    else
+    {
+        CHECK(p_mbsnbcpy_s(Dest, 8, "abc", 100), 0, 'a');
+        CHECK(p_mbsnbcpy_s(Dest, 4, "abcdefg", 3), 0, 'a');
+        CHECK(p_mbsnbcpy_s(NULL, 8, "abc", 3), EINVAL, -1);
+        CHECK(p_mbsnbcpy_s(NULL, 8, "abc", 0), EINVAL, -1);
+        CHECK(p_mbsnbcpy_s(NULL, 0, "abc", 0), 0, -1);
+        CHECK(p_mbsnbcpy_s(NULL, 0, NULL, 0), 0, -1);
+        CHECK(p_mbsnbcpy_s(Dest, 0, "abc", 3), EINVAL, -1);
+        CHECK(p_mbsnbcpy_s(Dest, 0, "abc", 0), EINVAL, -1);
+        CHECK(p_mbsnbcpy_s(Dest, 8, NULL, 3), EINVAL, 0);
+        CHECK(p_mbsnbcpy_s(Dest, 8, NULL, 0), 0, 0);
+        CHECK(p_mbsnbcpy_s(Dest, 8, "abc", 0), 0, 0);
+        CHECK(p_mbsnbcpy_s(Dest, 3, "abc", 3), ERANGE, 0);
+        CHECK(p_mbsnbcpy_s(Dest, 4, "abcdefg", 7), ERANGE, 0);
+        CHECK(p_mbsnbcpy_s(Dest, 4, "abcdefg", 4), ERANGE, 0);
+        CHECK(p_mbsnbcpy_s(Dest, 4, "abcdefg", _TRUNCATE), STRUNCATE, 'a');
+        ok(!strcmp(Dest, "abc"), "got '%s'\n", Dest);
+
+        CHECK(p_mbsnbcpy_s_l(Dest, 8, "abc", 0, NULL), 0, 0);
+        CHECK(p_mbsnbcpy_s_l(NULL, 0, NULL, 0, NULL), 0, -1);
+        CHECK(p_mbsnbcpy_s_l(Dest, 4, "abcdefg", _TRUNCATE, NULL), STRUNCATE, 'a');
+
+        /* The copy without a count never cuts the string off */
+        CHECK(p_mbscpy_s(Dest, 8, "abc"), 0, 'a');
+        CHECK(p_mbscpy_s(NULL, 8, "abc"), EINVAL, -1);
+        CHECK(p_mbscpy_s(Dest, 0, "abc"), EINVAL, -1);
+        CHECK(p_mbscpy_s(Dest, 8, NULL), EINVAL, 0);
+        CHECK(p_mbscpy_s(Dest, 4, "abcdefg"), ERANGE, 0);
+    }
 
     if (p_set_handler)
         p_set_handler(NULL);

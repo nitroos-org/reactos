@@ -47,7 +47,7 @@ GetHandleInformation(IN HANDLE hObject,
 
     hObject = TranslateStdHandle(hObject);
 
-    if (IsConsoleHandle(hObject))
+    if (BasepIsConsoleHandle(hObject))
     {
         return GetConsoleHandleInformation(hObject, lpdwFlags);
     }
@@ -85,7 +85,7 @@ SetHandleInformation(IN HANDLE hObject,
 
     hObject = TranslateStdHandle(hObject);
 
-    if (IsConsoleHandle(hObject))
+    if (BasepIsConsoleHandle(hObject))
     {
         if (!SetConsoleHandleInformation(hObject, dwMask, dwFlags))
             return FALSE;
@@ -148,7 +148,7 @@ CloseHandle(IN HANDLE hObject)
 
     hObject = TranslateStdHandle(hObject);
 
-    if (IsConsoleHandle(hObject)) return CloseConsoleHandle(hObject);
+    if (BasepIsConsoleHandle(hObject)) return CloseConsoleHandle(hObject);
 
     Status = NtClose(hObject);
     if (NT_SUCCESS(Status)) return TRUE;
@@ -175,9 +175,9 @@ DuplicateHandle(IN HANDLE hSourceProcessHandle,
 
     hSourceHandle = TranslateStdHandle(hSourceHandle);
 
+    /* Only a handle of this process can be told from a live one with its low bits set */
     if ((IsConsoleHandle(hSourceHandle)) &&
-        ((hSourceHandle != NtCurrentProcess()) &&
-         (hSourceHandle != NtCurrentThread())))
+        ((hSourceProcessHandle != NtCurrentProcess()) || BasepIsConsoleHandle(hSourceHandle)))
     {
         /*
          * We can duplicate console handles only if both the source

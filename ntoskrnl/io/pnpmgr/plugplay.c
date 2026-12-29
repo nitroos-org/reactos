@@ -606,7 +606,8 @@ IopGetDeviceProperty(PPLUGPLAY_CONTROL_PROPERTY_DATA PropertyData)
         return STATUS_NO_SUCH_DEVICE;
     }
 
-    Buffer = ExAllocatePool(NonPagedPool, BufferSize);
+    /* A property can be shorter than the buffer, which is copied back over its whole size */
+    Buffer = ExAllocatePoolZero(NonPagedPool, BufferSize, TAG_IO);
     if (Buffer == NULL)
     {
         ObDereferenceObject(DeviceObject);

@@ -427,7 +427,8 @@ SepLowboxGrantPackageDefaultDacl(
     if (NewDynamicLength > Token->DynamicCharged)
         return STATUS_ALLOTTED_SPACE_EXCEEDED;
 
-    New = ExAllocatePoolWithTag(PagedPool, NewSize, TAG_SE_LOWBOX);
+    /* Zeroed: the free room of the old DACL is copied and reported with the entries */
+    New = ExAllocatePoolZero(PagedPool, NewSize, TAG_SE_LOWBOX);
     if (New == NULL)
         return STATUS_INSUFFICIENT_RESOURCES;
 
@@ -501,7 +502,8 @@ SepLowboxAssignTokenSecurity(
     Size = sizeof(ACL) + sizeof(ACCESS_ALLOWED_ACE) - sizeof(ULONG) + RtlLengthSid(SeAliasAdminsSid);
     if (Old != NULL)
         Size += Old->AclSize;
-    Dacl = ExAllocatePoolWithTag(PagedPool, Size, TAG_SE_LOWBOX);
+    /* Zeroed: entries left out below leave free room, which is stored in the descriptor */
+    Dacl = ExAllocatePoolZero(PagedPool, Size, TAG_SE_LOWBOX);
     if (Dacl == NULL)
     {
         SepReleaseTokenLock(Token);
