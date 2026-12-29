@@ -244,6 +244,7 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
     size_t used = 0;
     int rc, http;
     int64_t seq = 0;
+    nu_state floor;
 
     if (!channel)
         channel = cfg->channel ? cfg->channel : "stable";
@@ -284,7 +285,13 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
     }
     if (s->rcache.n)
         nu_net_set_rootcache(s->net, &s->rcache);
-    rc = nu_net_check(s->net, cfg->root, cfg->root_len, &s->st, channel, cfg->now ? cfg->now : clock_now(), &s->ver, &used, s->log,
+    floor = s->st;
+    if (cfg->image_time && (rc = nu_state_raise(&floor, channel, 0, cfg->image_time)) != 0)
+    {
+        *exit_code = failed(cfg, "the state cannot hold this channel", rc, "");
+        return rc;
+    }
+    rc = nu_net_check(s->net, cfg->root, cfg->root_len, &floor, channel, cfg->now ? cfg->now : clock_now(), &s->ver, &used, s->log,
                       sizeof(s->log));
     if (rc)
     {

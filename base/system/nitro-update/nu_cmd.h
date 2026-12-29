@@ -21,6 +21,8 @@ typedef struct nu_cmd_cfg
     int64_t        image_seq;           /* the release number of the image this program is part of (0: not stated): no release older than it is
                                          * ever installed, with or without a record of an earlier update */
     const char    *channel;             /* the channel the image was built for; NULL: "stable" */
+    int64_t        image_time;          /* when the image was built, seconds since 1970 (0: not stated): channel metadata signed before it is older
+                                         * than the image and is refused, on a system that has kept no signing time yet too */
     const WCHAR   *sysdir;              /* NULL: the system directory of this machine */
     const char *const *test_ids;        /* key ids of test material (the installed program passes none, so plain http is never allowed) */
     size_t         ntest_ids;

@@ -53,6 +53,9 @@
 #ifndef NU_IMAGE_CHANNEL
 #define NU_IMAGE_CHANNEL  "stable"
 #endif
+#ifndef NU_IMAGE_TIME
+#define NU_IMAGE_TIME     0             /* a build without a root states no build time */
+#endif
 
 #define SVC_NAME   L"NitroUpdate"
 #define REG_KEY    L"SOFTWARE\\Nitro\\Update"
@@ -565,11 +568,15 @@ int wmain(int argc, WCHAR **argv)
         cfg.root_len = PINNED_ROOT_LEN;
         cfg.image_seq = NU_IMAGE_SEQ;
         cfg.channel = NU_IMAGE_CHANNEL;
+        cfg.image_time = NU_IMAGE_TIME;
         cfg.lock_wait_ms = 10 * 1000;
         cfg.say = cmd_say;
         channel[0] = 0;
         if (argc == 3 && WideCharToMultiByte(CP_ACP, 0, argv[2], -1, channel, sizeof(channel), NULL, NULL) <= 0)
-            channel[0] = 0;
+        {
+            say("refused: that is not a channel name");
+            return NU_CMD_FAILED;
+        }
         if (argc <= 3 && !_wcsicmp(argv[1], L"check"))
             return nu_cmd_check(&cfg, channel[0] ? channel : NULL);
         if (argc <= 3 && !_wcsicmp(argv[1], L"download"))

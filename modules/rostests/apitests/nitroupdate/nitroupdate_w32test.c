@@ -2090,6 +2090,42 @@ static void row_net(const WCHAR *root)
             NUT_CHECK(strstr(g_stub.asked, ch[i].asked), "image channel %s, named %s: asked%s(%s)\n", ch[i].image ? ch[i].image : "none",
                       ch[i].named ? ch[i].named : "none", g_stub.asked, g_cmd_out);
         }
+        /* a system without a record: no release older than its image, and no metadata signed before its image was built */
+        {
+            static const struct { int seq; const char *built, *want; } im[] =
+            {
+                { 8, NULL, "RELEASE_OLDER" },
+                { 7, "2026-11-12T10:00:01Z", "CLOCK_BACK" },
+                { 7, "2026-11-12T10:00:00Z", "verified by mirror" },
+            };
+
+            for (i = 0; i < sizeof(im) / sizeof(im[0]); i++)
+            {
+                nu_cmd_cfg cfg;
+                wenv e;
+
+                if (layout_fresh('h', &e))
+                    break;
+                wenv_close(&e);
+                memset(&cfg, 0, sizeof(cfg));
+                cfg.root = (const uint8_t *)rootjson;
+                cfg.root_len = strlen(rootjson);
+                cfg.sysdir = root;
+                cfg.say = cmd_collect;
+                cfg.test_ids = idp;
+                cfg.ntest_ids = nids;
+                cfg.now = now;
+                cfg.channel = "test";
+                cfg.image_seq = im[i].seq;
+                if (im[i].built)
+                    nu_parse_ts(im[i].built, &cfg.image_time);
+                stub_set("", 0);
+                g_cmd_out[0] = 0;
+                nu_cmd_check(&cfg, NULL);
+                NUT_CHECK(strstr(g_cmd_out, im[i].want) != NULL, "image release %d built %s: %s expected (%s)\n", im[i].seq,
+                          im[i].built ? im[i].built : "-", im[i].want, g_cmd_out);
+            }
+        }
         free(rootjson);
     }
     closesocket(g_stub.s);
