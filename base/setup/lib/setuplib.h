@@ -298,6 +298,8 @@ LoadSetupInf(
 #define ERROR_UPDATE_HIVE_ACCESS_LAST       (ERROR_UPDATE_HIVE_ACCESS + 2)
 /* UpdateRegistry() only, after the registry was written: keys or values are missing, see USETUP_DATA */
 #define ERROR_UPDATE_HIVE_ENTRIES           (ERROR_UPDATE_HIVE_ACCESS_LAST + 1)
+/* UpdateRegistry() only: PrepareRegistryUpdate() did not succeed before it; nothing was written */
+#define ERROR_UPDATE_HIVE_NOT_PREPARED      (ERROR_UPDATE_HIVE_ACCESS_LAST + 2)
 
 BOOLEAN
 NTAPI
@@ -367,8 +369,8 @@ typedef VOID
 
 /*
  * At an update, to be called before the first system file is replaced. It keeps
- * copies of the installed hives and checks them. UpdateRegistry() calls it
- * itself unless it succeeded for the same DestinationPath. A fresh installation
+ * copies of the installed hives and checks them. UpdateRegistry() writes nothing
+ * unless it succeeded for the same DestinationPath. A fresh installation
  * afterwards is supported: UpdateRegistry() then forgets the check.
  */
 ERROR_NUMBER

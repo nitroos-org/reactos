@@ -1999,12 +1999,15 @@ UpdateRegistry(
 
     if (RepairUpdateFlag)
     {
-        /* Not done yet if the caller has not asked for it, for this installation, before it copied the files */
+        /*
+         * A caller that did not ask for the check before it replaced files gets
+         * no write at all: it may not look at the result either.
+         */
         if (!PreparedPath[0] || _wcsicmp(PreparedPath, pSetupData->DestinationPath.Buffer))
         {
-            ErrorNumber = PrepareRegistryUpdate(pSetupData);
-            if (ErrorNumber != ERROR_SUCCESS)
-                return ErrorNumber;
+            DPRINT1("PrepareRegistryUpdate() was not called for '%wZ': the registry is not updated\n",
+                    &pSetupData->DestinationPath);
+            return ERROR_UPDATE_HIVE_NOT_PREPARED;
         }
         PreparedPath[0] = UNICODE_NULL;
     }
