@@ -4175,6 +4175,51 @@ PrepareCopyPage(PINPUT_RECORD Ir)
 
     MUIDisplayPage(PREPARE_COPY_PAGE);
 
+    /* At an update the installed registry is checked before any file is replaced */
+    if (RepairUpdateFlag)
+    {
+        ERROR_NUMBER Error = PrepareRegistryUpdate(&USetupData);
+
+        if (Error == ERROR_UPDATE_HIVE_ROOM)
+        {
+            PopupError("Not enough free space to keep a copy of the registry.\n"
+                       "No system file and nothing in the registry was changed.\n"
+                       "Free some space (System32\\config\\upg.old may be removed)\n"
+                       "and run the update again.",
+                       "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
+        }
+        else if (Error >= ERROR_UPDATE_HIVE_DAMAGED && Error <= ERROR_UPDATE_HIVE_DAMAGED_LAST)
+        {
+            static const PCSTR HiveNames[] = { "SYSTEM", "SOFTWARE", "DEFAULT", "SAM", "SECURITY" };
+            CHAR Text[200];
+
+            sprintf(Text, "The registry hive %s is missing or damaged.\n"
+                          "No system file and nothing in the registry was changed.",
+                    HiveNames[Error - ERROR_UPDATE_HIVE_DAMAGED]);
+            PopupError(Text, "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
+        }
+        else if (Error == ERROR_UPDATE_HIVE_PATH)
+        {
+            PopupError("The path of this installation is too long to keep a copy\n"
+                       "of its registry.\n"
+                       "No system file and nothing in the registry was changed.",
+                       "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
+        }
+        else if (Error == ERROR_UPDATE_HIVE_UNFINISHED)
+        {
+            PopupError("This installation was never finished; install anew.\n"
+                       "No system file and nothing in the registry was changed.",
+                       "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
+        }
+        else if (Error != ERROR_SUCCESS)
+        {
+            MUIDisplayError(Error, Ir, POPUP_WAIT_ENTER);
+        }
+
+        if (Error != ERROR_SUCCESS)
+            return QUIT_PAGE;
+    }
+
     /* ErrorNumber = */ Success = PrepareFileCopy(&USetupData, NULL);
     if (/*ErrorNumber != ERROR_SUCCESS*/ !Success)
     {

@@ -74,7 +74,7 @@ SetRegistryValue(
 NTSTATUS
 VerifyRegistryHives(
     IN PUNICODE_STRING NtSystemRoot,
-    OUT PBOOLEAN ShouldRepairRegistry);
+    OUT PLONG DamagedHive);
 
 NTSTATUS
 RegInitializeRegistry(

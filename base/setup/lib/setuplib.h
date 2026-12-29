@@ -278,6 +278,14 @@ LoadSetupInf(
 
 #define ERROR_SYSTEM_PARTITION_NOT_FOUND    (ERROR_LAST_ERROR_CODE + 1)
 
+/* PrepareRegistryUpdate() and UpdateRegistry() at an update: the registry was not changed */
+#define ERROR_UPDATE_HIVE_ROOM              (ERROR_LAST_ERROR_CODE + 2) /* no room for the copies of the hives */
+/* plus the index of the hive that is missing or does not load: SYSTEM, SOFTWARE, DEFAULT, SAM, SECURITY */
+#define ERROR_UPDATE_HIVE_DAMAGED           (ERROR_LAST_ERROR_CODE + 3)
+#define ERROR_UPDATE_HIVE_DAMAGED_LAST      (ERROR_UPDATE_HIVE_DAMAGED + 4)
+#define ERROR_UPDATE_HIVE_PATH              (ERROR_UPDATE_HIVE_DAMAGED_LAST + 1) /* the installation path is too long */
+#define ERROR_UPDATE_HIVE_UNFINISHED        (ERROR_UPDATE_HIVE_DAMAGED_LAST + 2) /* never finished: no SAM, no SECURITY */
+
 BOOLEAN
 NTAPI
 InitSystemPartition(
@@ -343,6 +351,11 @@ typedef enum _REGISTRY_STATUS
 
 typedef VOID
 (__cdecl *PREGISTRY_STATUS_ROUTINE)(IN REGISTRY_STATUS, ...);
+
+ERROR_NUMBER
+NTAPI
+PrepareRegistryUpdate(
+    IN OUT PUSETUP_DATA pSetupData);
 
 ERROR_NUMBER
 NTAPI
