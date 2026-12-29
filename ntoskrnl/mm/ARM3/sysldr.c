@@ -3933,12 +3933,12 @@ LoaderScan:
                                    NULL);
 
         /* Open the image */
-        Status = ZwOpenFile(&FileHandle,
-                            FILE_EXECUTE,
-                            &ObjectAttributes,
-                            &IoStatusBlock,
-                            FILE_SHARE_READ | FILE_SHARE_DELETE,
-                            0);
+        Status = ExOpenSystemImage(&FileHandle,
+                                   FILE_EXECUTE,
+                                   &ObjectAttributes,
+                                   &IoStatusBlock,
+                                   FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                   0);
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("ZwOpenFile failed for '%wZ' with status 0x%x\n",
