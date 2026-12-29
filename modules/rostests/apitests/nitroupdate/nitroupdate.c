@@ -263,6 +263,23 @@ static int fake_boot_newfile(void *ctx, const char *dest)
     return !strcmp(dest, "system32/newfile.dll");
 }
 
+static const uint8_t *g_record;
+static int fake_record_value(void *ctx, const char *dest, uint8_t out[32])
+{
+    memcpy(out, g_record, 32);
+    return 1;
+}
+static int fake_record_ours(void *ctx, const char *dest, uint8_t out[32])
+{
+    int ex = 0;
+    fake_hash(ctx, dest, out, &ex);
+    return ex ? 1 : 0;
+}
+static int fake_record_other(void *ctx, const char *dest, uint8_t out[32])
+{
+    memset(out, 0x77, 32);
+    return 2;
+}
 static int fake_boot_driver(void *ctx, const char *dest)
 {
     (void)ctx;
@@ -304,8 +321,31 @@ static void test_plan(void)
     nu_plan_free(&plan);
 
     memset(files[1].sha256, 0x33, 32);               /* the boot-start driver changes although its class says user */
+    host.recorded_hash = fake_record_ours;           /* a release put the installed bytes there, and this release changes them */
     ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/earlyboot.sys"),
        "a changed boot-start driver (host knowledge) must refuse the release, offender %s\n", off ? off : "(none)");
+    host.recorded_hash = fake_record_other;          /* somebody else's driver under this name */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nforeign == 1 && plan.nchange == 1 && plan.foreign[0] == &files[1],
+       "a driver no release put there is left as it is when the release changes it\n");
+    nu_plan_free(&plan);
+    host.recorded_hash = NULL;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nforeign == 1 && plan.nchange == 1, "and so without any record\n");
+    nu_plan_free(&plan);
+    g_record = files[1].sha256;                      /* the installed release had the same file: the release does not change it */
+    host.recorded_hash = fake_record_value;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nforeign == 1, "a foreign file the release does not change refuses nothing\n");
+    nu_plan_free(&plan);
+    files[2].boot_critical = 1;
+    files[2].dest = "system32/ntoskrnl.exe";
+    host.recorded_hash = fake_record_value;
+    g_record = files[2].sha256;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nforeign == 2, "the same for a file of the built-in list\n");
+    nu_plan_free(&plan);
+    host.recorded_hash = NULL;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/ntoskrnl.exe"),
+       "a file of the built-in list without a record stays refused\n");
+    files[2].dest = "system32/shell32.dll";
+    files[2].boot_critical = 0;
     host.is_boot_critical = NULL;
     ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK, "without host knowledge the same release is planned\n");
     nu_plan_free(&plan);

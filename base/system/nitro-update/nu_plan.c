@@ -55,6 +55,27 @@ int nu_dest_is_boot_critical_builtin(const char *dest)
     return 0;
 }
 
+/* A boot-critical file whose bytes are not the release's (h) and that a plan leaves alone instead of refusing the release:
+ * - the release has for it what the installed release had: the release does not change it, somebody else did;
+ * - it is a driver that is not in the built-in list (a vendor's driver under our file name) and the record does not show that a release put these
+ *   bytes there. Without a record nothing tells, and the file is left as it is: it is never replaced either way.
+ * Everything else refuses the release: a file of the built-in list the release changes, or one there is no record of, and a driver a release put
+ * there that the release changes. */
+static int left_as_it_is(const nu_host *host, const nu_file *f, const uint8_t h[32], int hb)
+{
+    uint8_t rec[32];
+    int r = host->recorded_hash ? host->recorded_hash(host->ctx, f->dest, rec) : 0;
+    size_t n = strlen(f->dest);
+
+    if (r && !memcmp(rec, f->sha256, 32))
+        return 1;
+    if (nu_dest_is_boot_critical_builtin(f->dest) || n < 4)
+        return 0;
+    if (!glob_ci("*.sys", f->dest) && !(hb == 1 && glob_ci("*.dll", f->dest)))
+        return 0;
+    return r != 1 || memcmp(rec, h, 32);
+}
+
 /* Extensions of files that are run, loaded or interpreted (or that start something): never class config. EVERY extension of the last component
  * is compared (x.dll.config has dll and config), case-insensitively; a name without a dot has none. */
 int nu_dest_is_executable_ext(const char *dest)
@@ -227,7 +248,8 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
     plan->change = calloc(rel->nfiles ? rel->nfiles : 1, sizeof(*plan->change));
     plan->kept = calloc(rel->nfiles ? rel->nfiles : 1, sizeof(*plan->kept));
     plan->absent = calloc(rel->nfiles ? rel->nfiles : 1, sizeof(*plan->absent));
-    if (!plan->change || !plan->kept || !plan->absent)
+    plan->foreign = calloc(rel->nfiles ? rel->nfiles : 1, sizeof(*plan->foreign));
+    if (!plan->change || !plan->kept || !plan->absent || !plan->foreign)
     {
         nu_plan_free(plan);
         return NU_E_NOMEM;
@@ -288,6 +310,11 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
                 plan->nsame++;
                 continue;
             }
+            if (exists && left_as_it_is(host, f, h, hb))
+            {
+                plan->foreign[plan->nforeign++] = f;
+                continue;
+            }
             if (offender)
                 *offender = f->dest;
             nu_plan_free(plan);
@@ -317,5 +344,6 @@ void nu_plan_free(nu_plan *plan)
     free(plan->change);
     free(plan->kept);
     free((void *)plan->absent);
+    free((void *)plan->foreign);
     memset(plan, 0, sizeof(*plan));
 }

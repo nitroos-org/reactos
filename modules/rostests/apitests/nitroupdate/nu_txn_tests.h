@@ -336,6 +336,68 @@ static void t_refusals(void)
     w_free(&s1);
 }
 
+/* a boot driver that is not ours (somebody else's file under a name a release has) is left alone and refuses nothing; a damaged boot file does
+ * not stop the repair of the others */
+static void t_kept_boot(void)
+{
+    static const char other[] = "VENDOR" PAD;
+    world w, s1;
+    trel r1, r2, r3;
+    nu_txn_result res;
+    nu_txn_report rep;
+    nu_txn_blobs b, b3;
+    const ff_ino *f;
+    int rc;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    build_r2(&r3);
+    r3.rel.seq = 3;
+    nu_sha256_buf("B3" PAD, strlen("B3" PAD), r3.files[1].sha256);      /* release 3 changes the driver again; nothing of it is fetched */
+    b.get = blob_get; b.ctx = &r2;
+    b3.get = blob_get; b3.ctx = &r3;
+
+    w_clone(&w, &s1);
+    strcpy(w.boot, "system32/b.dll");
+    nufs_put(&w.fs, "system32/b.dll", other, strlen(other));
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    f = nufs_find(&w.fs, "system32/b.dll");
+    NUT_CHECK(rc == NU_OK && installed_seq(&w) == 2 && f && f->len == strlen(other) && !memcmp(f->data, other, f->len),
+              "a release that changes a driver which is not ours applies and leaves it: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    f = nufs_find(&w.fs, "system32/a.dll");
+    NUT_CHECK(f && !memcmp(f->data, "A2", 2), "the rest of the release is there\n");
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 0 && rep.nkept == 1 && rep.nk == 1 && !strcmp(rep.kept[0], "system32/b.dll"),
+              "verify names it as kept and finds nothing damaged: bad %u kept %u\n", (unsigned)rep.nbad, (unsigned)rep.nkept);
+    nu_txn_report_free(&rep);
+    w.fs.mutations = 0;
+    rc = nu_txn_repair(&w.env, &r2.rel, &b, &res);
+    f = nufs_find(&w.fs, "system32/b.dll");
+    NUT_CHECK(rc == NU_OK && res.noop && !res.nunrepairable && w.fs.mutations == 0 && f && !memcmp(f->data, other, f->len), "repair does not replace it: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    rc = nu_txn_apply(&w.env, &r3.rel, &b3, &res);
+    f = nufs_find(&w.fs, "system32/b.dll");
+    NUT_CHECK(rc == NU_OK && installed_seq(&w) == 3 && f && !memcmp(f->data, other, f->len), "and the next release leaves it too: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+
+    /* two damaged files, one of them a driver a release put there */
+    w_clone(&w, &s1);
+    strcpy(w.boot, "system32/same.dll");
+    nufs_put(&w.fs, "system32/same.dll", "damaged", 7);
+    nufs_put(&w.fs, "system32/a.dll", "damaged", 7);
+    b.ctx = &r1;
+    rc = nu_txn_repair(&w.env, &r1.rel, &b, &res);
+    f = nufs_find(&w.fs, "system32/a.dll");
+    NUT_CHECK(rc == NU_OK && res.nrepaired == 1 && res.nunrepairable == 1 && !strcmp(res.offender, "system32/same.dll") && f && !memcmp(f->data, "A1", 2),
+              "repair puts back what it can and names the driver: %s repaired %u left %u\n", nu_code_name(rc), (unsigned)res.nrepaired, (unsigned)res.nunrepairable);
+    nu_txn_result_free(&res);
+    w_free(&w);
+
+    trel_free(&r1); trel_free(&r2); trel_free(&r3); w_free(&s1);
+}
+
 static void t_busy(void)
 {
     world w, s1;
@@ -3051,6 +3113,7 @@ static void nut_run(int quick)
     t_installation_mark();
     t_stuck_journal();
     t_refusals();
+    t_kept_boot();
     t_busy();
     t_journal_damage();
     t_boot_rbstart();

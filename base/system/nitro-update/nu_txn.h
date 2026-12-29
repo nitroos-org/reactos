@@ -119,6 +119,7 @@ typedef struct nu_txn_result
     size_t   npending;          /* files in use: finished by recovery */
     size_t   nleft;             /* files another program changed after the update touched them (or, for a removal, before it): left as they are */
     size_t   nrepaired;
+    size_t   nunrepairable;     /* repair: damaged boot files that an update never writes; offender names the first */
     uint64_t bytes_staged;
     int      gc_skipped;        /* the store was not cleaned (a manifest or the store could not be read): nothing was deleted, nothing is wrong */
     char     offender[200];     /* the file a refusal or failure is about */
@@ -153,6 +154,9 @@ typedef struct nu_txn_report
     size_t  nbad;
     char  **config_changed;
     size_t  ncc;
+    size_t  nkept;                  /* boot files of this system that are not a release's and are left as they are */
+    char  **kept;
+    size_t  nk;
     int64_t seq;
 } nu_txn_report;
 int nu_txn_verify(const nu_txn_env *env, nu_txn_report *rep);

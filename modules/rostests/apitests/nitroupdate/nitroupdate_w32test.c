@@ -4982,20 +4982,65 @@ static void teardown(char kind)
         sys_cleanup();                          /* the service, its record, the files and the engine directory of a throwaway guest (not on an image that has them registered) */
 }
 
+/* "system32/drivers/<name>" of a loaded driver that is on the disk there, preferred the one named want; "" when there is none */
+static void pick_loaded(const nu_host *h, const char *want, char *out, size_t cap)
+{
+    static char buf[1 << 20];
+    RTL_PROCESS_MODULES *m = (void *)buf;
+    uint8_t d[32];
+    ULONG i, n;
+    int ex;
+
+    out[0] = 0;
+    if (NtQuerySystemInformation(SystemModuleInformation, buf, sizeof(buf), &n) < 0)
+        return;
+    for (i = 0; i < m->NumberOfModules; i++)
+    {
+        const char *base = m->Modules[i].FullPathName + m->Modules[i].OffsetToFileName;
+        char dest[320];
+        size_t l = strlen(base);
+
+        if (l < 5 || _stricmp(base + l - 4, ".sys"))
+            continue;
+        _snprintf(dest, sizeof(dest) - 1, "system32/drivers/%s", base);
+        dest[sizeof(dest) - 1] = 0;
+        _strlwr(dest);
+        ex = 0;
+        if (nu_dest_is_boot_critical_builtin(dest) || h->file_hash(h->ctx, dest, d, &ex) || !ex || (out[0] && _stricmp(base, want)))
+            continue;
+        _snprintf(out, cap - 1, "%s", dest);
+        out[cap - 1] = 0;
+    }
+}
+
+static int g_record_kind;                       /* what the installed record says: 0 nothing, 1 the bytes on the disk are a release's, 2 kept */
+static const nu_host *g_real_host;
+static int test_record(void *ctx, const char *dest, uint8_t out[32])
+{
+    int ex = 0;
+    if (g_record_kind == 1)
+        g_real_host->file_hash(g_real_host->ctx, dest, out, &ex);
+    else
+        memset(out, 0x5a, 32);
+    return g_record_kind;
+}
+
 /* What this system has loaded is boot-critical on it, whatever a release calls the file. The Services key is an empty one, so only the loaded
  * images can answer. */
 static void row_loaded_images(void)
 {
     static const char key[] = "SOFTWARE\\NuTestNoServices";
-    char pick[2][64] = { "system32/drivers/pciidex.sys", "system32/drivers/nu-not-loaded.sys" };
+    char loaded[320], lib[320];
+    char absent[] = "system32/drivers/nu-not-loaded.sys";
     nu_release rel;
     nu_file f;
     nu_plan plan;
+    nu_host host;
     const char *off = NULL;
     const nu_host *h;
     nu_sysview *v;
     HKEY k;
-    int i, rc;
+    int rc;
 
     if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) != ERROR_SUCCESS)
     {
@@ -5008,29 +5053,46 @@ static void row_loaded_images(void)
     if (!v)
         return;
     nu_sysview_test_services_key(v, key);
-    h = nu_sysview_host(v);
-    NUT_CHECK(h->is_boot_critical(h->ctx, pick[0]) == 1, "loaded images: a library only a driver imports (pciidex.sys)\n");
+    h = g_real_host = nu_sysview_host(v);
+    pick_loaded(h, "pciidex.sys", loaded, sizeof(loaded));
+    NUT_CHECK(loaded[0] != 0, "loaded images: a loaded driver to try (%s)\n", loaded);
+    pick_loaded(h, "pciidex.sys", lib, sizeof(lib));
+    if (strstr(lib, "/pciidex.sys"))
+        NUT_CHECK(h->is_boot_critical(h->ctx, lib) == 1, "loaded images: a library only a driver imports (pciidex.sys)\n");
+    else
+        printf("skip loaded images: pciidex.sys is not loaded on this machine\n");
     NUT_CHECK(h->is_boot_critical(h->ctx, "System32/Drivers/NTFSNG.SYS") == 1 || h->is_boot_critical(h->ctx, "system32/drivers/fastfat.sys") == 1
               || h->is_boot_critical(h->ctx, "system32/drivers/btrfs.sys") == 1, "loaded images: the file system driver of the system volume\n");
-    NUT_CHECK(h->is_boot_critical(h->ctx, pick[1]) == 0, "loaded images: a driver that is not loaded is not\n");
+    NUT_CHECK(h->is_boot_critical(h->ctx, absent) == 0, "loaded images: a driver that is not loaded is not\n");
     NUT_CHECK(h->is_boot_critical(h->ctx, "system32/notepad.exe") == 0, "loaded images: a program is not\n");
-    for (i = 0; i < 2; i++)
+
+    host = *h;
+    host.recorded_hash = test_record;
+    memset(&rel, 0, sizeof(rel));
+    memset(&f, 0, sizeof(f));                   /* class "user", bytes nothing has */
+    rel.files = &f;
+    rel.nfiles = 1;
+    f.dest = loaded;
+    g_record_kind = 1;
+    memset(&plan, 0, sizeof(plan));
+    rc = nu_plan_delta(&rel, &host, &plan, &off);
+    NUT_CHECK(rc == NU_E_BOOT_CRITICAL, "loaded images: a release that changes a loaded driver a release installed is refused (%d)\n", rc);
+    nu_plan_free(&plan);
+    for (g_record_kind = 0; g_record_kind <= 2; g_record_kind += 2)
     {
-        memset(&rel, 0, sizeof(rel));
-        memset(&f, 0, sizeof(f));
         memset(&plan, 0, sizeof(plan));
-        f.dest = pick[i];                       /* class "user", bytes nothing has */
-        rel.files = &f;
-        rel.nfiles = 1;
-        rc = nu_plan_delta(&rel, h, &plan, &off);
-        if (i == 0)
-            NUT_CHECK(rc == NU_E_BOOT_CRITICAL, "loaded images: a release that changes pciidex.sys is refused (%d)\n", rc);
-        else
-            NUT_CHECK(rc == NU_OK && plan.nchange == 1, "loaded images: a driver that is not loaded is replaced (%d)\n", rc);
+        rc = nu_plan_delta(&rel, &host, &plan, &off);
+        NUT_CHECK(rc == NU_OK && plan.nforeign == 1 && plan.nchange == 0, "loaded images: a driver no release put there is left (record %d: %d)\n", g_record_kind, rc);
         nu_plan_free(&plan);
     }
+    f.dest = absent;
+    g_record_kind = 1;
+    memset(&plan, 0, sizeof(plan));
+    rc = nu_plan_delta(&rel, &host, &plan, &off);
+    NUT_CHECK(rc == NU_OK && plan.nchange == 1, "loaded images: a driver that is not loaded is replaced (%d)\n", rc);
+    nu_plan_free(&plan);
     nu_sysview_refresh(v);
-    NUT_CHECK(h->is_boot_critical(h->ctx, pick[0]) == 1, "loaded images: the same answer after the list is read again\n");
+    NUT_CHECK(h->is_boot_critical(h->ctx, loaded) == 1, "loaded images: the same answer after the list is read again\n");
     nu_sysview_close(v);
     RegDeleteKeyA(HKEY_LOCAL_MACHINE, key);
 }

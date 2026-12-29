@@ -701,6 +701,8 @@ static int store_get(const nu_txn_env *env, const uint8_t h[32], uint8_t **data,
 }
 
 /* ---------------------------------------------------------------- installed record */
+/* cls: 'u' a file of the release, 'c' a config file, 'k' a boot-critical file the engine left as it is because it is not the release's (h is
+ * the release's digest of it) */
 typedef struct irec { char *lc; uint8_t h[32]; char cls; } irec;
 typedef struct inst
 {
@@ -788,7 +790,7 @@ static int inst_load(const nu_txn_env *env, inst *in)
         const nu_jv *e = &files->items[i];
         const char *h = nu_jstr(nu_jget(e, "h")), *c = nu_jstr(nu_jget(e, "c"));
         irec *f = &in->f[i];
-        if (!h || !c || !nu_unhex(h, f->h, 32) || (c[0] != 'u' && c[0] != 'c') || c[1] || nu_dest_check(files->keys[i])) goto bad;
+        if (!h || !c || !nu_unhex(h, f->h, 32) || (c[0] != 'u' && c[0] != 'c' && c[0] != 'k') || c[1] || nu_dest_check(files->keys[i])) goto bad;
         f->cls = c[0];
         f->lc = dup_lower(files->keys[i]);
         if (!f->lc) { rc = NU_E_NOMEM; goto bad; }
@@ -873,6 +875,7 @@ static int installed_json(const nu_txn_env *env, const nu_release *rel, sb *b)
         const nu_file *f = &rel->files[i];
         const uint8_t *h = f->sha256;
         uint8_t disk[32];
+        const char *cls = f->is_config ? "c" : "u";
         int boot = f->boot_critical || nu_dest_is_boot_critical_builtin(f->dest);
 
         if (!boot && env->is_boot_critical)
@@ -886,12 +889,15 @@ static int installed_json(const nu_txn_env *env, const nu_release *rel, sb *b)
                 return fs2nu(rc);
             if (!ex)
                 continue;
-            h = disk;
+            if (nu_release_has_variant(rel, f->dest, disk))
+                h = disk;                               /* the variant setup installed */
+            else if (memcmp(disk, f->sha256, 32))
+                cls = "k";                              /* not the release's bytes: left as it is, and said so */
         }
         if (!first) sb_puts(b, ",");
         first = 0;
         sb_puts(b, "\""); sb_puts(b, f->dest); sb_puts(b, "\":{\"h\":\""); sb_hex(b, h);
-        sb_puts(b, "\",\"c\":\""); sb_puts(b, f->is_config ? "c" : "u"); sb_puts(b, "\"}");
+        sb_puts(b, "\",\"c\":\""); sb_puts(b, cls); sb_puts(b, "\"}");
     }
     sb_puts(b, "}}");
     return b->oom ? NU_E_NOMEM : NU_OK;
@@ -918,7 +924,7 @@ static int h_rec(void *ctx, const char *dest, uint8_t out[32])
     const irec *r = h->in->present ? inst_find(h->in, dest) : NULL;
     if (!r) return 0;
     memcpy(out, r->h, 32);
-    return 1;
+    return r->cls == 'k' ? 2 : 1;
 }
 
 /* The plan of a release against the installed system: the files on the disk, the engine's boot list and the installed record. Used by the apply
@@ -949,7 +955,7 @@ static void rem_free(rem *r, size_t n)
     free(r);
 }
 
-/* The files the installed record has and the release no longer has, that an apply removes: not config class, still what the record says (one that
+/* The files the installed record has and the release no longer has, that an apply removes: of class 'u', still what the record says (one that
  * was changed locally, or is gone already, is not ours to remove), and not something a release may remove. The removal of a boot-critical file refuses the
  * whole release (NU_E_BOOT_CRITICAL, NU_E_BOOT_LIST when the boot list cannot be read) and offender names it. Used by the apply and by nu_txn_plan. */
 static int removals(const nu_txn_env *env, const inst *in, const nu_release *rel, rem **out, size_t *nout, char *offender, size_t offcap)
@@ -979,7 +985,7 @@ static int removals(const nu_txn_env *env, const inst *in, const nu_release *rel
         int ex = 0;
         char *dest;
 
-        if (bsearch(&key, rlc, rel->nfiles, sizeof(char *), cmp_rel_lc) || ir->cls == 'c')
+        if (bsearch(&key, rlc, rel->nfiles, sizeof(char *), cmp_rel_lc) || ir->cls != 'u')
             continue;
         dest = dupstr(ir->lc);
         if (!dest) { rc = NU_E_NOMEM; goto done; }
@@ -989,6 +995,9 @@ static int removals(const nu_txn_env *env, const inst *in, const nu_release *rel
             free(dest);                                 /* not something a release may remove: leave it */
             continue;
         }
+        rc = fs_hash(env, dest, h, &ex, &sz);
+        if (rc) { free(dest); goto done; }
+        if (!ex || memcmp(h, ir->h, 32)) { free(dest); continue; }      /* gone, or not what a release put there: not ours to remove */
         if (env->is_boot_critical)
         {
             int hb = env->is_boot_critical(env->boot_ctx, dest);
@@ -1000,9 +1009,6 @@ static int removals(const nu_txn_env *env, const inst *in, const nu_release *rel
                 goto done;
             }
         }
-        rc = fs_hash(env, dest, h, &ex, &sz);
-        if (rc) { free(dest); goto done; }
-        if (!ex || memcmp(h, ir->h, 32)) { free(dest); continue; }
         r[n].d = dest;
         memcpy(r[n].h, h, 32);
         r[n].sz = sz;
@@ -2187,6 +2193,8 @@ void nu_txn_report_free(nu_txn_report *rep)
 {
     for (size_t i = 0; i < rep->nbad; i++) free(rep->bad[i]);
     for (size_t i = 0; i < rep->ncc; i++) free(rep->config_changed[i]);
+    for (size_t i = 0; i < rep->nk; i++) free(rep->kept[i]);
+    free(rep->kept);
     free(rep->bad);
     free(rep->config_changed);
     memset(rep, 0, sizeof(*rep));
@@ -2212,6 +2220,13 @@ int nu_txn_verify(const nu_txn_env *env, nu_txn_report *rep)
         rc = fs_hash(env, r->lc, h, &ex, NULL);
         if (rc) break;
         rep->nfiles++;
+        if (r->cls == 'k')                              /* a file of this system that is not a release's: named, never "damaged" while it is there */
+        {
+            if (ex) { rep->nkept++; rc = list_add(&rep->kept, &rep->nk, r->lc); }
+            else { rep->nmissing++; rc = list_add(&rep->bad, &rep->nbad, r->lc); }
+            if (rc) break;
+            continue;
+        }
         if (ex && !memcmp(h, r->h, 32)) { rep->nok++; continue; }
         if (r->cls == 'c')
         {
@@ -2278,8 +2293,13 @@ int nu_txn_repair(const nu_txn_env *env, const nu_release *rel, const nu_txn_blo
         {
             int boot = nu_dest_is_boot_critical_builtin(f->dest) || f->boot_critical;
             if (!boot && env->is_boot_critical) boot = env->is_boot_critical(env->boot_ctx, f->dest);
-            if (boot == 1 && (!r || (ex && !memcmp(h, r->h, 32))))
-                continue;                               /* left out of the installation, or the variant setup installed */
+            if (boot == 1 && (!r || (ex && (r->cls == 'k' || !memcmp(h, r->h, 32)))))
+                continue;                               /* left out of the installation, kept, or the variant setup installed */
+            if (boot == 1)                              /* a damaged boot file is not repaired here; the others are */
+            {
+                if (!res->nunrepairable++) note(res, f->dest);
+                continue;
+            }
         }
         if (!r || memcmp(r->h, f->sha256, 32))
         {
@@ -2290,7 +2310,7 @@ int nu_txn_repair(const nu_txn_env *env, const nu_release *rel, const nu_txn_blo
         {
             int boot = nu_dest_is_boot_critical_builtin(f->dest) || f->boot_critical;
             if (!boot && env->is_boot_critical) boot = env->is_boot_critical(env->boot_ctx, f->dest);
-            if (boot) { note(res, f->dest); rc = boot == 2 ? NU_E_BOOT_LIST : NU_E_BOOT_CRITICAL; goto out; }
+            if (boot == 2) { note(res, f->dest); rc = NU_E_BOOT_LIST; goto out; }
         }
         e->d = dupstr(f->dest);
         if (!e->d) { rc = NU_E_NOMEM; goto out; }
