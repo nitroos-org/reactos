@@ -1187,6 +1187,7 @@ DlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam)
  * provisioning scripts):
  *   bchooser.exe /set <key or name>            set that StartMenuInternet client as default
  *   bchooser.exe /installfirefox               install Firefox via the feature manager + set default
+ *   bchooser.exe /adoptfirefox                 set the installed Firefox as default; none there: failure, nothing is installed
  *   bchooser.exe /settings [ms-settings:defaultapps[?registeredAppUser=name]]   the "Default apps" page
  *                                              (what ms-settings: opens): the chooser, that browser selected
  *   bchooser.exe /firstlogon                   the RunOnce launch: show the chooser, except
@@ -1227,6 +1228,20 @@ RunAutomation(int argc, LPWSTR *argv)
     {
         LogLine(L"Automation: /installfirefox");
         return InstallFirefox() ? 0 : 1;
+    }
+
+    if (!StrCmpIW(argv[0], L"/adoptfirefox"))
+    {
+        WCHAR szFfExe[MAX_PATH];
+
+        /* What the feature manager asks for while it holds its lock: nothing is installed from here */
+        if (!FindFirefoxExe(szFfExe, ARRAYSIZE(szFfExe)))
+        {
+            LogLine(L"Automation: /adoptfirefox - no usable firefox.exe");
+            return 1;
+        }
+        LogLine(L"Automation: /adoptfirefox: %s", szFfExe);
+        return AdoptFirefox(szFfExe) ? 0 : 1;
     }
 
     if (!StrCmpIW(argv[0], L"/set"))
