@@ -1684,7 +1684,8 @@ IopParseDevice(IN PVOID ParseObject,
                                                       TAG_IO);
                 if (FileBasicInfo)
                 {
-                    /* Do the query */
+                    /* Do the query; a file system need not write the padding */
+                    RtlZeroMemory(FileBasicInfo, sizeof(*FileBasicInfo));
                     Status = IoQueryFileInformation(FileObject,
                                                     FileBasicInformation,
                                                     sizeof(*FileBasicInfo),
@@ -2485,8 +2486,8 @@ IopQueryNameInternal(IN PVOID ObjectBody,
         return STATUS_INFO_LENGTH_MISMATCH;
     }
 
-    /* Allocate Buffer */
-    LocalInfo = ExAllocatePoolWithTag(PagedPool, Length, TAG_IO);
+    /* Allocate Buffer. It is copied to the caller also when the name did not fit and nothing was written to it */
+    LocalInfo = ExAllocatePoolZero(PagedPool, Length, TAG_IO);
     if (!LocalInfo) return STATUS_INSUFFICIENT_RESOURCES;
 
     /* Query DOS name if the caller asked to */
@@ -3016,6 +3017,7 @@ IopQueryAttributesFile(IN POBJECT_ATTRIBUTES ObjectAttributes,
     /* Check if this is a basic or full request */
     IsBasic = (FileInformationSize == sizeof(FILE_BASIC_INFORMATION));
     RtlZeroMemory(&BasicInfo, sizeof(BasicInfo));
+    RtlZeroMemory(&NetworkOpenInfo, sizeof(NetworkOpenInfo));
 
     /* Setup the Open Packet */
     RtlZeroMemory(&OpenPacket, sizeof(OPEN_PACKET));

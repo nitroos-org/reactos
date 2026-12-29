@@ -328,14 +328,15 @@ DbgkForwardException(IN PEXCEPTION_RECORD ExceptionRecord,
     PEPROCESS Process = PsGetCurrentProcess();
     PVOID Port;
     BOOLEAN UseLpc = FALSE;
+    ULONG NumberParameters;
     PAGED_CODE();
     DBGKTRACE(DBGK_EXCEPTION_DEBUG,
               "ExceptionRecord: %p Port: %u\n", ExceptionRecord, DebugPort);
 
     /* Setup the API Message */
+    RtlZeroMemory(&ApiMessage, sizeof(ApiMessage));
     ApiMessage.h.u1.Length = sizeof(DBGKM_MSG) << 16 |
                              (8 + sizeof(DBGKM_EXCEPTION));
-    ApiMessage.h.u2.ZeroInit = 0;
     ApiMessage.h.u2.s2.Type = LPC_DEBUG_EVENT;
     ApiMessage.ApiNumber = DbgKmExceptionApi;
 
@@ -358,8 +359,16 @@ DbgkForwardException(IN PEXCEPTION_RECORD ExceptionRecord,
     /* Break out if there's no port */
     if (!Port) return FALSE;
 
-    /* Fill out the exception information */
-    DbgKmException->ExceptionRecord = *ExceptionRecord;
+    /* Fill out the exception information: the record has only the parameters it counts */
+    NumberParameters = min(ExceptionRecord->NumberParameters, EXCEPTION_MAXIMUM_PARAMETERS);
+    DbgKmException->ExceptionRecord.ExceptionCode = ExceptionRecord->ExceptionCode;
+    DbgKmException->ExceptionRecord.ExceptionFlags = ExceptionRecord->ExceptionFlags;
+    DbgKmException->ExceptionRecord.ExceptionRecord = ExceptionRecord->ExceptionRecord;
+    DbgKmException->ExceptionRecord.ExceptionAddress = ExceptionRecord->ExceptionAddress;
+    DbgKmException->ExceptionRecord.NumberParameters = ExceptionRecord->NumberParameters;
+    RtlCopyMemory(DbgKmException->ExceptionRecord.ExceptionInformation,
+                  ExceptionRecord->ExceptionInformation,
+                  NumberParameters * sizeof(ExceptionRecord->ExceptionInformation[0]));
     DbgKmException->FirstChance = !SecondChance;
 
     /* Check if we should use LPC */

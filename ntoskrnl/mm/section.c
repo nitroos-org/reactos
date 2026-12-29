@@ -5664,8 +5664,10 @@ NtQuerySection(
     {
         case SectionBasicInformation:
         {
-            SECTION_BASIC_INFORMATION Sbi = { 0 };
+            SECTION_BASIC_INFORMATION Sbi;
 
+            /* The whole structure is copied to the caller, with its padding */
+            RtlZeroMemory(&Sbi, sizeof(Sbi));
             Sbi.Size = Section->SizeOfSection;
             Sbi.BaseAddress = NULL;
 

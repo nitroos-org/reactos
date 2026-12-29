@@ -183,8 +183,8 @@ IopLogWorker(IN PVOID Parameter)
         return;
     }
 
-    /* Zero out the message and get the actual I/O structure */
-    RtlZeroMemory(Message, sizeof(*Message));
+    /* Zero out the whole message, the room of the strings too, and get the actual I/O structure */
+    RtlZeroMemory(Message, IO_ERROR_LOG_MESSAGE_LENGTH);
     ErrorMessage = &Message->IoErrorMessage;
 
     /* Start loop */

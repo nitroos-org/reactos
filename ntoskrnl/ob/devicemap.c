@@ -608,7 +608,8 @@ ObQueryDeviceMapInformation(
         }
     }
 
-    /* Now, setup our device map info, especially drive types */
+    /* Now, setup our device map info, especially drive types (the structure is larger than its query part) */
+    RtlZeroMemory(&MapInfo, sizeof(MapInfo));
     MapInfo.Query.DriveMap = DeviceMap->DriveMap;
     /* Browse every device */
     for (i = 0, BitMask = 1; i < 32; ++i, BitMask *= 2)

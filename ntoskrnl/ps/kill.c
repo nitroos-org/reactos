@@ -810,7 +810,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
         Thread->TerminationPort = NULL;
 
         /* Setup the message header */
-        TerminationMsg.h.u2.ZeroInit = 0;
+        RtlZeroMemory(&TerminationMsg, sizeof(TerminationMsg));
         TerminationMsg.h.u2.s2.Type = LPC_CLIENT_DIED;
         TerminationMsg.h.u1.s1.TotalLength = sizeof(TerminationMsg);
         TerminationMsg.h.u1.s1.DataLength = sizeof(TerminationMsg) -
@@ -880,7 +880,7 @@ PspExitThread(IN NTSTATUS ExitStatus)
          */
 
         /* Setup the message header */
-        TerminationMsg.h.u2.ZeroInit = 0;
+        RtlZeroMemory(&TerminationMsg, sizeof(TerminationMsg));
         TerminationMsg.h.u2.s2.Type = LPC_CLIENT_DIED;
         TerminationMsg.h.u1.s1.TotalLength = sizeof(TerminationMsg);
         TerminationMsg.h.u1.s1.DataLength = sizeof(TerminationMsg) -

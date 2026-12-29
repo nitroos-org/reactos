@@ -2783,9 +2783,11 @@ NtQueryInformationFile(IN HANDLE FileHandle,
     /* Enter SEH (ExAllocatePoolWithQuotaTag raises on failure!) */
     _SEH2_TRY
     {
-        /* Allocate a buffer */
+        /* Allocate a buffer. The answer of FileAllInformation is written in parts, here and by the
+           driver, and is copied back as one: what lies between the parts is zero */
         Irp->AssociatedIrp.SystemBuffer =
             ExAllocatePoolWithQuotaTag(NonPagedPool, Length, TAG_IOBUF);
+        RtlZeroMemory(Irp->AssociatedIrp.SystemBuffer, Length);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
