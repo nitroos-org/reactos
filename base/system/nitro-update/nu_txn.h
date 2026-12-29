@@ -90,6 +90,9 @@ typedef struct nu_txn_env
     /* 1 when the file at dest is boot-critical on this machine, 2 when that cannot be decided (see nu_host); may be NULL */
     int (*is_boot_critical)(void *ctx, const char *dest);
     void *boot_ctx;
+    /* not 0 when dest belongs to a component that is not installed (see nu_host); may be NULL */
+    int (*is_left_out)(void *ctx, const char *dest);
+    void *left_ctx;
     /* called with the text of every journal record right after it was flushed (debug port in test runs); may be NULL */
     void (*on_record)(void *ctx, const char *line);
     void *record_ctx;

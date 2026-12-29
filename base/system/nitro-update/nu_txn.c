@@ -921,6 +921,21 @@ static int h_rec(void *ctx, const char *dest, uint8_t out[32])
     return 1;
 }
 
+/* 1 when an absent file at dest stays absent: its component is not installed, and it is not a file the machine needs to start (the plan
+ * asks in the same order; the release's own boot-critical mark is for the caller that has the release) */
+static int stays_out(const nu_txn_env *env, const char *dest)
+{
+    if (!env->is_left_out || nu_dest_is_boot_critical_builtin(dest) || (env->is_boot_critical && env->is_boot_critical(env->boot_ctx, dest)))
+        return 0;
+    return env->is_left_out(env->left_ctx, dest) != 0;
+}
+
+static int h_left(void *ctx, const char *dest)
+{
+    hostctx *h = ctx;
+    return h->env->is_left_out(h->env->left_ctx, dest);
+}
+
 /* The plan of a release against the installed system: the files on the disk, the engine's boot list and the installed record. Used by the apply
  * itself and, through nu_txn_plan, by every command that tells what an apply would do, so that what is shown is what is done. */
 static int plan_with(const nu_txn_env *env, const inst *in, const nu_release *rel, nu_plan *plan, const char **offender)
@@ -933,6 +948,7 @@ static int plan_with(const nu_txn_env *env, const inst *in, const nu_release *re
     memset(&host, 0, sizeof(host));
     host.file_hash = h_hash;
     host.is_boot_critical = h_boot;
+    host.is_left_out = env->is_left_out ? h_left : NULL;
     host.recorded_hash = h_rec;
     host.ctx = &hc;
     return nu_plan_delta(rel, &host, plan, offender);
@@ -2121,6 +2137,13 @@ int nu_txn_rollback(const nu_txn_env *env, nu_txn_result *res)
         f->cls = e->cls;
         rc = fs_hash(env, e->d, f->o, &ex, &f->osize);
         if (rc) goto out;
+        if (!ex && e->has_o && stays_out(env, e->d))     /* the component was removed after the update: a roll-back does not bring it back */
+        {
+            free(f->d);
+            memset(f, 0, sizeof(*f));
+            rev.nf--;
+            continue;
+        }
         f->has_o = ex;
         f->has_n = e->has_o;
         memcpy(f->n, e->o, 32);
@@ -2211,6 +2234,8 @@ int nu_txn_verify(const nu_txn_env *env, nu_txn_report *rep)
 
         rc = fs_hash(env, r->lc, h, &ex, NULL);
         if (rc) break;
+        if (!ex && stays_out(env, r->lc))
+            continue;                                   /* not missing: its component is not installed */
         rep->nfiles++;
         if (ex && !memcmp(h, r->h, 32)) { rep->nok++; continue; }
         if (r->cls == 'c')
@@ -2275,6 +2300,8 @@ int nu_txn_repair(const nu_txn_env *env, const nu_release *rel, const nu_txn_blo
             if (rc) goto out;
             if (ex && !memcmp(h, f->sha256, 32)) continue;
         }
+        if (!ex && !f->boot_critical && stays_out(env, f->dest))
+            continue;                                   /* its component is not installed: repair does not add it */
         {
             int boot = nu_dest_is_boot_critical_builtin(f->dest) || f->boot_critical;
             if (!boot && env->is_boot_critical) boot = env->is_boot_critical(env->boot_ctx, f->dest);

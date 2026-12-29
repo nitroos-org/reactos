@@ -14,6 +14,7 @@ add_rostests_file(TARGET nitroupdate_apitest)
 add_rostests_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/testdata/nitro-update-test-vectors.nuv SUBDIR testdata)
 add_rostests_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/testdata/nitro-update-test-vectors-large.nuv.gz SUBDIR testdata)
 add_rostests_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/testdata/nitro-update-test-key-ids.txt SUBDIR testdata)
+add_rostests_file(FILE ${CMAKE_CURRENT_SOURCE_DIR}/testdata/nitro-update-leftout.nuv SUBDIR testdata)
 
 # Test driver of the transport, cache and delta planning (applies nothing); see the header of nitroupdate_tool.c
 add_executable(nitroupdate_tool nitroupdate_tool.c)
