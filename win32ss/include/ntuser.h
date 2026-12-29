@@ -269,7 +269,7 @@ struct _ETHREAD;
  * across an in-flight CallNextHookEx user-mode callback. It lets a chain walker
  * detect a hook whose Chain links are no longer valid and fall back to the
  * successor snapshot in phkNext instead of dereferencing stale/freed pool
- * (ASTRA-hook-nexthook-uaf). */
+ * (hook next-hook use-after-free). */
 #define HOOK_FLAG_REMOVED 0x00000001
 /* A hook of a thread (set with a thread id): the last one of its chain goes on into the global hooks when it calls
  * CallNextHookEx, so user32 asks win32k even when the hook has no successor of its own */

@@ -199,14 +199,15 @@ CreatePipe(PHANDLE hReadPipe,
         return FALSE;
     }
 
-    /* Now open the other end, relative to the first one, for write access */
+    /* Now open the other end, relative to the first one, for write access. Its attributes can be read, like those of
+       the first end */
     InitializeObjectAttributes(&ObjectAttributes,
                                &PipeName,
                                Attributes,
                                ReadPipeHandle,
                                NULL);
     Status = NtOpenFile(&WritePipeHandle,
-                        FILE_GENERIC_WRITE,
+                        FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES,
                         &ObjectAttributes,
                         &StatusBlock,
                         FILE_SHARE_READ,

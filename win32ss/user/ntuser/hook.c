@@ -747,7 +747,7 @@ co_UserCallNextHookEx(PHOOK Hook,
         {
             MSLLHOOKSTRUCT Mouse;
 
-            /* SECURITY (Astra #8): when lParam==0 this struct is passed to the
+            /* SECURITY: when lParam==0 this struct is passed to the
                hook procedure uninitialized -> kernel-stack info-leak. Zero it. */
             RtlZeroMemory(&Mouse, sizeof(Mouse));
 
@@ -786,7 +786,7 @@ co_UserCallNextHookEx(PHOOK Hook,
         {
             KBDLLHOOKSTRUCT Keyboard;
 
-            /* SECURITY (Astra #8): avoid kernel-stack info-leak when lParam==0. */
+            /* SECURITY: avoid kernel-stack info-leak when lParam==0. */
             RtlZeroMemory(&Keyboard, sizeof(Keyboard));
 
             if (lParam)
@@ -826,7 +826,7 @@ co_UserCallNextHookEx(PHOOK Hook,
         {
             MSG Msg;
 
-            /* SECURITY (Astra #8): avoid kernel-stack info-leak when lParam==0. */
+            /* SECURITY: avoid kernel-stack info-leak when lParam==0. */
             RtlZeroMemory(&Msg, sizeof(Msg));
 
             if (lParam)
@@ -857,7 +857,7 @@ co_UserCallNextHookEx(PHOOK Hook,
             {
                 lResult = co_HOOK_CallHookNext(Hook, Code, wParam, (LPARAM)&Msg, pBlocked);
 
-                /* SECURITY (ASTRA-hook-nexthook-uaf): this reads Hook after the
+                /* SECURITY: this reads Hook after the
                  * user-mode callback, which may have unhooked it. Safe because
                  * the sole caller (NtUserCallNextHookEx) holds a co_ reference on
                  * Hook across this whole function. */
@@ -1003,7 +1003,7 @@ co_UserCallNextHookEx(PHOOK Hook,
                 {
                     RECTL rt;
 
-                    /* SECURITY (Astra #8): avoid kernel-stack info-leak when lParam==0. */
+                    /* SECURITY: avoid kernel-stack info-leak when lParam==0. */
                     RtlZeroMemory(&rt, sizeof(rt));
 
                     TRACE("HOOK HCBT_MOVESIZE\n");
@@ -1043,7 +1043,7 @@ co_UserCallNextHookEx(PHOOK Hook,
                 {
                     CBTACTIVATESTRUCT CbAs;
 
-                    /* SECURITY (Astra #8): avoid kernel-stack info-leak when lParam==0. */
+                    /* SECURITY: avoid kernel-stack info-leak when lParam==0. */
                     RtlZeroMemory(&CbAs, sizeof(CbAs));
 
                     TRACE("HOOK HCBT_ACTIVATE\n");
@@ -1254,7 +1254,7 @@ IntGetNextHook(PHOOK Hook)
     if (pElem != pLastHead)
     {
        PHOOK next = CONTAINING_RECORD(pElem, HOOK, Chain);
-       /* SECURITY (ASTRA-hook-nexthook-uaf): never hand back a hook that is being
+       /* SECURITY: never hand back a hook that is being
         * torn down. Removed hooks are unlinked from the live chain, so this
         * should not normally trigger, but it keeps the walk from ever returning
         * a hook whose storage is about to go away. */
@@ -1310,7 +1310,7 @@ IntHookLiveAfterRemoved(PHOOK Removed)
 /* Pick the next hook to dispatch after Hook during a CallNextHookEx walk, safe
  * against Hook (or its immediate successor) having been unhooked mid-walk.
  *
- * SECURITY (ASTRA-hook-nexthook-uaf): Hook is the hook whose proc is driving the
+ * SECURITY: Hook is the hook whose proc is driving the
  * walk; the dispatching frame holds a reference on Hook AND on its cached
  * successor, so both are guaranteed allocated here (even under a concurrent or
  * self unhook). If Hook is still linked we read the live chain. If Hook was
@@ -1494,7 +1494,7 @@ VOID
 FASTCALL
 IntFreeHook(PHOOK Hook)
 {
-    /* SECURITY (ASTRA-hook-nexthook-uaf): mark the hook removed BEFORE unlinking
+    /* SECURITY: mark the hook removed BEFORE unlinking
      * it, so an in-progress CallNextHookEx walk (which may be keeping this hook
      * alive by a reference held across a user-mode callback, on this or another
      * thread) can detect it and fall back to the successor snapshot in phkNext
@@ -2239,7 +2239,7 @@ co_HOOK_CallHooksLevel( INT HookId,
           /* Load it for the next call. */
           pti->sphkCurrent = Hook;
           Hook->phkNext = IntGetNextHook(Hook);
-          /* SECURITY (ASTRA-hook-nexthook-uaf): keep both this hook and its cached
+          /* SECURITY: keep both this hook and its cached
            * successor alive across the user-mode callback. The hook proc may call
            * CallNextHookEx (which reads sphkCurrent and its phkNext snapshot) and
            * may unhook this hook or the next one; the references guarantee neither
@@ -2501,7 +2501,7 @@ NtUserCallNextHookEx( int Code,
           IntCreateHookFrameNoteForm(HookObj->HookId, HookObj->Ansi, Event, hwndEvent);
     }
 
-    /* SECURITY (ASTRA-hook-nexthook-uaf): HookObj is the hook whose proc is
+    /* SECURITY: HookObj is the hook whose proc is
      * calling us. The dispatching frame (co_HOOK_CallHooks for the first hook,
      * or an outer NtUserCallNextHookEx for a later one) holds a reference on
      * HookObj and on its cached successor, so both are guaranteed allocated here
@@ -2587,7 +2587,7 @@ NtUserCallNextHookEx( int Code,
     if (bThreadChain && ClientInfo && !NextObj)
        pti->fHookChainEnded = TRUE;
 
-    /* SECURITY (ASTRA-hook-nexthook-uaf): restore sphkCurrent / phkCurrent so
+    /* SECURITY: restore sphkCurrent / phkCurrent so
      * that, after this hop returns, they again name this proc's (still
      * referenced) hook rather than a deeper hook that is about to be
      * dereferenced and freed. Without this a second CallNextHookEx from the same
@@ -3060,7 +3060,7 @@ NtUserRegisterUserApiHook(
     UNICODE_STRING strFuncNameSafe;
     NTSTATUS Status;
 
-    /* SECURITY (Astra #8): registering a user-api hook makes win32k inject the
+    /* SECURITY: registering a user-api hook makes win32k inject the
        named module (MSQ_INJECTMODULE) into every non-system, non-CSRSS process
        on the current desktop. That is a privileged, desktop-wide operation; on
        Windows it is driven by the trusted theme/console server, never by an

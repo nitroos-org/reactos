@@ -111,6 +111,7 @@ list(APPEND SOURCE
     ConsoleVirtualTerminalInput.c
     ConPty.c
     ConPtyBuffer.c
+    ConPtySize.c
     ConsoleWriteLatency.c
     ConsoleBadBuffer.c
     ConsoleAliases.c

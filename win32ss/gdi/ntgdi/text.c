@@ -551,8 +551,8 @@ NtGdiGetTextFaceW(
     Dc = DC_LockDc(hDC);
     if (Dc == NULL)
     {
-        EngSetLastError(ERROR_INVALID_HANDLE);
-        return FALSE;
+        /* Without a DC there is no name. The last error stays as it is. */
+        return 0;
     }
     pdcattr = Dc->pdcattr;
     hFont = pdcattr->hlfntNew;

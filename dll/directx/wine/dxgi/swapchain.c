@@ -18,6 +18,7 @@
  */
 
 #include "dxgi_private.h"
+#include "wine/exception.h"
 
 #define VKD3D_NO_VULKAN_H
 #define VKD3D_NO_WIN32_TYPES
@@ -404,8 +405,28 @@ static void d3d11_swapchain_composition_show(struct d3d11_swapchain *swapchain)
     wined3d_mutex_unlock();
 }
 
+/* Remember what a present changed (NULL: the whole frame) for the buffers that come back later. */
+static void d3d11_swapchain_add_change(struct d3d11_swapchain *swapchain, HRGN changed)
+{
+    unsigned int last = ARRAY_SIZE(swapchain->changed) - 1;
+
+    if (swapchain->changed[last])
+        DeleteObject(swapchain->changed[last]);
+    memmove(&swapchain->changed[1], &swapchain->changed[0], last * sizeof(*swapchain->changed));
+    swapchain->changed[0] = changed;
+}
+
+static void d3d11_swapchain_forget_changes(struct d3d11_swapchain *swapchain)
+{
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(swapchain->changed); ++i)
+        d3d11_swapchain_add_change(swapchain, NULL);
+}
+
+/* changed, if given, is what a partial present changes; the swap chain takes it over when the frame is shown. */
 static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
-        unsigned int sync_interval, unsigned int flags)
+        unsigned int sync_interval, unsigned int flags, HRGN *changed)
 {
     HRESULT hr;
 
@@ -436,7 +457,15 @@ static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
     }
 
     if (SUCCEEDED(hr = wined3d_swapchain_present(swapchain->wined3d_swapchain, NULL, NULL, NULL, sync_interval, 0)))
+    {
         InterlockedIncrement(&swapchain->present_count);
+        wined3d_mutex_lock();
+        d3d11_swapchain_add_change(swapchain, changed ? *changed : NULL);
+        if (changed)
+            *changed = NULL;
+        swapchain->presented = TRUE;
+        wined3d_mutex_unlock();
+    }
     return hr;
 }
 
@@ -446,7 +475,7 @@ static HRESULT STDMETHODCALLTYPE DECLSPEC_HOTPATCH d3d11_swapchain_Present(IDXGI
 
     TRACE("iface %p, sync_interval %u, flags %#x.\n", iface, sync_interval, flags);
 
-    return d3d11_swapchain_present(swapchain, sync_interval, flags);
+    return d3d11_swapchain_present(swapchain, sync_interval, flags, NULL);
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetBuffer(IDXGISwapChain4 *iface,
@@ -672,6 +701,8 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_ResizeBuffers(IDXGISwapChain4 *
      * and therefore they are not actually holding a reference to the wined3d
      * swapchain, and will not do anything with it when they are destroyed. */
     d3d11_swapchain_create_d3d11_textures(swapchain, swapchain->device, &wined3d_desc);
+    d3d11_swapchain_forget_changes(swapchain);
+    swapchain->presented = FALSE;
     wined3d_mutex_unlock();
 
     return hr;
@@ -829,18 +860,231 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetCoreWindow(IDXGISwapChain4 *
     return DXGI_ERROR_INVALID_CALL;
 }
 
+/* Copy a region of one texture to another of the same size, each pixel from (x - dx, y - dy). */
+static void copy_texture_region(struct wined3d_device_context *context, struct wined3d_texture *dst,
+        struct wined3d_texture *src, HRGN region, LONG dx, LONG dy)
+{
+    struct wined3d_box box;
+    RGNDATA *data;
+    const RECT *r;
+    DWORD size, i;
+
+    if (!(size = GetRegionData(region, 0, NULL)) || !(data = HeapAlloc(GetProcessHeap(), 0, size)))
+        return;
+    if (GetRegionData(region, size, data))
+    {
+        r = (const RECT *)data->Buffer;
+        for (i = 0; i < data->rdh.nCount; ++i)
+        {
+            wined3d_box_set(&box, r[i].left - dx, r[i].top - dy, r[i].right - dx, r[i].bottom - dy, 0, 1);
+            wined3d_device_context_copy_sub_resource_region(context, wined3d_texture_get_resource(dst), 0,
+                    r[i].left, r[i].top, 0, wined3d_texture_get_resource(src), 0, &box, 0);
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, data);
+}
+
+/* More dirty rectangles than this are presented like a whole frame. */
+#define MAX_PRESENT_DIRTY_RECTS 1024
+
+struct present_change
+{
+    HRGN dirty;
+    RECT scroll; /* empty without scrolling */
+    POINT offset;
+};
+
+static BOOL rect_is_in_buffer(const RECT *r, const struct wined3d_swapchain_desc *desc)
+{
+    return r->left >= 0 && r->top >= 0 && r->left < r->right && r->top < r->bottom
+            && r->right <= (LONG)desc->backbuffer_width && r->bottom <= (LONG)desc->backbuffer_height;
+}
+
+/* Copy the application's rectangles and check them. Returns S_OK for a partial present, S_FALSE for one
+ * that is presented like a whole frame, or the error the present call fails with. A scroll rectangle counts
+ * only with its offset. Without a previous frame nothing can be scrolled, and a present that scrolls is
+ * presented like a whole frame. No lock is held while the application's memory is read. */
+static HRESULT read_present_parameters(const DXGI_PRESENT_PARAMETERS *parameters, UINT flags,
+        const struct wined3d_swapchain_desc *desc, BOOL presented, struct present_change *change)
+{
+    BOOL scrolls = FALSE, readable = FALSE;
+    DXGI_PRESENT_PARAMETERS p;
+    RECT *rects = NULL;
+    HRESULT hr = S_OK;
+    HRGN rect;
+    unsigned int i;
+
+    memset(change, 0, sizeof(*change));
+
+    __TRY
+    {
+        p = *parameters;
+        scrolls = p.pScrollRect && p.pScrollOffset;
+        if (scrolls)
+        {
+            change->scroll = *p.pScrollRect;
+            change->offset = *p.pScrollOffset;
+        }
+        if (!p.DirtyRectsCount)
+        {
+            readable = TRUE;
+        }
+        else if (p.DirtyRectsCount <= MAX_PRESENT_DIRTY_RECTS && p.pDirtyRects
+                && (rects = HeapAlloc(GetProcessHeap(), 0, p.DirtyRectsCount * sizeof(*rects))))
+        {
+            memcpy(rects, p.pDirtyRects, p.DirtyRectsCount * sizeof(*rects));
+            readable = TRUE;
+        }
+    }
+    __EXCEPT_PAGE_FAULT
+    {
+        WARN("Cannot read the present parameters %p.\n", parameters);
+        readable = FALSE;
+    }
+    __ENDTRY
+
+    if (!readable || (!p.DirtyRectsCount && !scrolls) || (scrolls && !presented))
+        hr = S_FALSE;
+    else if ((flags & DXGI_PRESENT_DO_NOT_SEQUENCE) && p.DirtyRectsCount)
+        hr = DXGI_ERROR_INVALID_CALL;
+
+    for (i = 0; hr == S_OK && i < p.DirtyRectsCount; ++i)
+    {
+        if (!rect_is_in_buffer(&rects[i], desc))
+            hr = DXGI_ERROR_INVALID_CALL;
+    }
+
+    if (hr == S_OK && scrolls)
+    {
+        if (!rect_is_in_buffer(&change->scroll, desc))
+            hr = S_FALSE;
+        else if ((LONGLONG)change->scroll.left - change->offset.x < 0
+                || (LONGLONG)change->scroll.top - change->offset.y < 0
+                || (LONGLONG)change->scroll.right - change->offset.x > desc->backbuffer_width
+                || (LONGLONG)change->scroll.bottom - change->offset.y > desc->backbuffer_height)
+            hr = DXGI_ERROR_INVALID_CALL;
+    }
+
+    if (hr == S_OK)
+    {
+        if (!scrolls)
+            SetRectEmpty(&change->scroll);
+        change->dirty = CreateRectRgn(0, 0, 0, 0);
+        rect = CreateRectRgn(0, 0, 0, 0);
+        for (i = 0; i < p.DirtyRectsCount; ++i)
+        {
+            SetRectRgn(rect, rects[i].left, rects[i].top, rects[i].right, rects[i].bottom);
+            CombineRgn(change->dirty, change->dirty, rect, RGN_OR);
+        }
+        DeleteObject(rect);
+    }
+
+    HeapFree(GetProcessHeap(), 0, rects);
+    return hr;
+}
+
+/* The buffers of a flip sequential chain are several frames old when they come back to the application,
+ * which redraws only its dirty rectangles. Bring what was presented since this buffer was, and this present
+ * does not change, from the previous buffer into it, and the scroll rectangle from where it was there.
+ * Returns as read_present_parameters(); after S_OK change->dirty holds everything this present changes. */
+static HRESULT d3d11_swapchain_keep_previous_frame(struct d3d11_swapchain *swapchain, UINT flags,
+        const DXGI_PRESENT_PARAMETERS *parameters, struct present_change *change)
+{
+    struct dxgi_device *device = CONTAINING_RECORD(swapchain->device, struct dxgi_device, IWineDXGIDevice_iface);
+    struct wined3d_texture *back_buffer, *previous;
+    struct wined3d_swapchain_desc desc;
+    struct wined3d_device_context *context;
+    HRGN keep, since, scroll = NULL;
+    BOOL presented;
+    unsigned int i;
+    HRESULT hr;
+
+    wined3d_mutex_lock();
+    wined3d_swapchain_get_desc(swapchain->wined3d_swapchain, &desc);
+    presented = swapchain->presented;
+    wined3d_mutex_unlock();
+
+    if (desc.swap_effect != WINED3D_SWAP_EFFECT_FLIP_SEQUENTIAL || desc.backbuffer_count < 2
+            || desc.backbuffer_count > DXGI_MAX_SWAP_CHAIN_BUFFERS)
+        return S_FALSE;
+    if ((hr = read_present_parameters(parameters, flags, &desc, presented, change)) != S_OK)
+        return hr;
+
+    keep = CreateRectRgn(0, 0, desc.backbuffer_width, desc.backbuffer_height);
+
+    wined3d_mutex_lock();
+    /* Before the first present there is no previous frame, only a whole one will do. */
+    if (!swapchain->presented)
+    {
+        wined3d_mutex_unlock();
+        hr = CombineRgn(keep, keep, change->dirty, RGN_DIFF) == NULLREGION ? S_FALSE : DXGI_ERROR_INVALID_CALL;
+        DeleteObject(keep);
+        DeleteObject(change->dirty);
+        return hr;
+    }
+    back_buffer = wined3d_swapchain_get_back_buffer(swapchain->wined3d_swapchain, 0);
+    previous = wined3d_swapchain_get_back_buffer(swapchain->wined3d_swapchain, desc.backbuffer_count - 1);
+    context = wined3d_device_get_immediate_context(device->wined3d_device);
+
+    /* What the presents since this buffer's own have changed; NULL stands for all of it. */
+    since = CreateRectRgn(0, 0, 0, 0);
+    for (i = 0; i < desc.backbuffer_count - 1; ++i)
+    {
+        if (!swapchain->changed[i])
+            break;
+        CombineRgn(since, since, swapchain->changed[i], RGN_OR);
+    }
+    if (i == desc.backbuffer_count - 1)
+        CombineRgn(keep, keep, since, RGN_AND);
+    DeleteObject(since);
+
+    CombineRgn(keep, keep, change->dirty, RGN_DIFF);
+    if (!IsRectEmpty(&change->scroll))
+    {
+        scroll = CreateRectRgnIndirect(&change->scroll);
+        CombineRgn(keep, keep, scroll, RGN_DIFF);
+        CombineRgn(scroll, scroll, change->dirty, RGN_DIFF);
+        CombineRgn(change->dirty, change->dirty, scroll, RGN_OR);
+    }
+
+    copy_texture_region(context, back_buffer, previous, keep, 0, 0);
+    if (scroll)
+    {
+        copy_texture_region(context, back_buffer, previous, scroll, change->offset.x, change->offset.y);
+        DeleteObject(scroll);
+    }
+    DeleteObject(keep);
+    wined3d_mutex_unlock();
+    return S_OK;
+}
+
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_Present1(IDXGISwapChain4 *iface,
         UINT sync_interval, UINT flags, const DXGI_PRESENT_PARAMETERS *present_parameters)
 {
     struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
+    struct present_change change;
+    HRGN changed = NULL;
+    HRESULT hr;
 
     TRACE("iface %p, sync_interval %u, flags %#x, present_parameters %p.\n",
             iface, sync_interval, flags, present_parameters);
 
-    if (present_parameters)
-        FIXME("Ignored present parameters %p.\n", present_parameters);
+    /* A composition swap chain keeps drawing into the buffer it shows, so it has nothing to carry over. */
+    if (present_parameters && !swapchain->composition_window && sync_interval <= 4
+            && !(flags & (DXGI_PRESENT_TEST | DXGI_PRESENT_ALLOW_TEARING))
+            && !IsIconic(d3d11_swapchain_get_hwnd(swapchain)))
+    {
+        hr = d3d11_swapchain_keep_previous_frame(swapchain, flags, present_parameters, &change);
+        if (FAILED(hr))
+            return hr;
+        if (hr == S_OK)
+            changed = change.dirty;
+    }
 
-    return d3d11_swapchain_present(swapchain, sync_interval, flags);
+    hr = d3d11_swapchain_present(swapchain, sync_interval, flags, &changed);
+    if (changed)
+        DeleteObject(changed);
+    return hr;
 }
 
 static BOOL STDMETHODCALLTYPE d3d11_swapchain_IsTemporaryMonoSupported(IDXGISwapChain4 *iface)
@@ -1050,6 +1294,7 @@ static void STDMETHODCALLTYPE d3d11_swapchain_wined3d_object_released(void *pare
     struct d3d11_swapchain *swapchain = parent;
 
     wined3d_private_store_cleanup(&swapchain->private_store);
+    d3d11_swapchain_forget_changes(swapchain);
     free(parent);
 }
 
@@ -1081,6 +1326,48 @@ static const struct wined3d_swapchain_state_parent_ops d3d11_swapchain_state_par
 {
     d3d11_swapchain_windowed_state_changed,
 };
+
+/* The buffers of a new or resized flip sequential chain read as zero until they are drawn to. */
+static void d3d11_swapchain_clear_flip_buffers(struct d3d11_swapchain *swapchain, IWineDXGIDevice *iface)
+{
+    struct dxgi_device *device = CONTAINING_RECORD(iface, struct dxgi_device, IWineDXGIDevice_iface);
+    struct wined3d_device_context *context;
+    struct wined3d_swapchain_desc desc;
+    unsigned int bytes_per_pixel, pitch, i;
+    void *zero;
+
+    wined3d_mutex_lock();
+    wined3d_swapchain_get_desc(swapchain->wined3d_swapchain, &desc);
+    /* The formats a flip chain is created with. ResizeBuffers can bring another one, which is left alone. */
+    switch (desc.backbuffer_format)
+    {
+        case WINED3DFMT_R16G16B16A16_FLOAT:
+            bytes_per_pixel = 8;
+            break;
+        case WINED3DFMT_R10G10B10A2_UNORM:
+        case WINED3DFMT_R8G8B8A8_UNORM:
+        case WINED3DFMT_B8G8R8A8_UNORM:
+            bytes_per_pixel = 4;
+            break;
+        default:
+            bytes_per_pixel = 0;
+            break;
+    }
+    pitch = desc.backbuffer_width * bytes_per_pixel;
+    if (desc.swap_effect == WINED3D_SWAP_EFFECT_FLIP_SEQUENTIAL && bytes_per_pixel
+            && (zero = calloc(desc.backbuffer_height, pitch)))
+    {
+        context = wined3d_device_get_immediate_context(device->wined3d_device);
+        for (i = 0; i < desc.backbuffer_count; ++i)
+        {
+            wined3d_device_context_update_sub_resource(context, wined3d_texture_get_resource(
+                    wined3d_swapchain_get_back_buffer(swapchain->wined3d_swapchain, i)), 0, NULL, zero,
+                    pitch, pitch * desc.backbuffer_height, 0);
+        }
+        free(zero);
+    }
+    wined3d_mutex_unlock();
+}
 
 static HRESULT d3d11_swapchain_create_d3d11_textures(struct d3d11_swapchain *swapchain,
         IWineDXGIDevice *device, struct wined3d_swapchain_desc *desc)
@@ -1114,6 +1401,8 @@ static HRESULT d3d11_swapchain_create_d3d11_textures(struct d3d11_swapchain *swa
     }
 
     IWineDXGIDeviceParent_Release(dxgi_device_parent);
+    if (SUCCEEDED(hr))
+        d3d11_swapchain_clear_flip_buffers(swapchain, device);
     return hr;
 }
 

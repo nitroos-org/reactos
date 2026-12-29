@@ -47,7 +47,7 @@ what it must produce.
 ## Local patches carried on top of Mesa 26.3
 
 `build-mesa.sh` applies every `patches/*.patch` (in name order, `patch -p1`) to the pinned tarball. We carry no Mesa fork: a
-patch is a self-contained change to one Mesa file area, written in Mesa's coding style, so that it can be offered upstream. When Mesa
+patch is a self-contained change to one Mesa file area, written in Mesa's coding style, so that it stays small and easy to review. When Mesa
 is updated (see "Updating"), each patch is re-applied, rebased, or dropped because Mesa has the change by now.
 
 

@@ -1785,6 +1785,32 @@ static void row_cmd(void)
         NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "no pinned root"), "command %d without a pinned root: refused (exit %d: %s)\n", k, rc, g_cmd_out);
     }
     NUT_CHECK(GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES, "...and no engine directory was made by them\n");
+
+    /* the same build finds a persisted root file: it says that the file is ignored, refuses, and leaves the file as it was */
+    {
+        WCHAR f[MAX_PATH];
+        HANDLE h;
+        DWORD wr = 0;
+        static const char body[] = "{\"v\":1,\"files\":[]}";
+
+        swprintf(f, L"%ls\\system32", root);
+        CreateDirectoryW(f, NULL);
+        CreateDirectoryW(p, NULL);
+        swprintf(f, L"%ls\\system32\\nitro\\rootchain.json", root);
+        h = CreateFileW(f, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        NUT_CHECK(h != INVALID_HANDLE_VALUE, "a persisted root file for the rootless build (%lu)\n", GetLastError());
+        if (h != INVALID_HANDLE_VALUE)
+        {
+            WriteFile(h, body, sizeof(body) - 1, &wr, NULL);
+            CloseHandle(h);
+            rc = cmd_run(&cfg, 0, 0);
+            NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "rootchain.json") && strstr(g_cmd_out, "is ignored") && strstr(g_cmd_out, "no pinned root"),
+                      "a persisted root file on a build without a root: said to be ignored, refused (exit %d: %s)\n", rc, g_cmd_out);
+            NUT_CHECK(GetFileAttributesW(f) != INVALID_FILE_ATTRIBUTES, "...and the file is still there\n");
+        }
+        rm_tree(p);
+        NUT_CHECK(GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES, "...removed again for the rows that follow\n");
+    }
     rc = cmd_run(&cfg, 5, -1);
     NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "not set") && GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES, "hold status on a system that never had an update: not set, nothing made (%s)\n", g_cmd_out);
     rc = cmd_run(&cfg, 4, 0);

@@ -195,6 +195,11 @@ struct d3d11_swapchain
     POINT composition_offset;
     BOOL composition_gdi_flag;
     HWND composition_marked; /* the layered child window marked as having content (d3d11_swapchain_show_layered_child) */
+
+    /* For presents with dirty rectangles: whether there is a previous frame, and the regions the last
+     * presents changed, newest first (NULL for the whole frame). */
+    BOOL presented;
+    HRGN changed[DXGI_MAX_SWAP_CHAIN_BUFFERS - 1];
 };
 
 HRESULT d3d11_swapchain_init(struct d3d11_swapchain *swapchain, struct dxgi_device *device,

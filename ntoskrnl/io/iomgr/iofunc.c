@@ -96,6 +96,16 @@ IopFinalizeAsynchronousIo(IN NTSTATUS SynchStatus,
         /* Set the final status */
         FinalStatus = KernelIosb->Status;
     }
+    else if (NT_ERROR(FinalStatus))
+    {
+        /*
+         * The driver refused the request at once. The completion does not
+         * write the I/O status block then, so give the caller the status here.
+         */
+        KernelIosb->Pointer = NULL;
+        KernelIosb->Status = FinalStatus;
+        KernelIosb->Information = 0;
+    }
 
     /* Wrap potential user-mode write in SEH */
     _SEH2_TRY
@@ -384,7 +394,7 @@ IopDeviceFsIoControl(IN HANDLE DeviceHandle,
         /* Check whether FSD is FastIO aware and provide an appropriate routine */
         if (FastIoDispatch != NULL && FastIoDispatch->FastIoDeviceControl != NULL)
         {
-            IO_STATUS_BLOCK KernelIosb;
+            IO_STATUS_BLOCK KernelIosb = { .Pointer = NULL };
 
             /* If we have an output buffer coming from usermode */
             if (PreviousMode != KernelMode && OutputBuffer != NULL)
@@ -1561,7 +1571,7 @@ IopFlushBuffersFile(IN HANDLE FileHandle,
     BOOLEAN LocalEvent = FALSE;
     OBJECT_HANDLE_INFORMATION ObjectHandleInfo;
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
-    IO_STATUS_BLOCK KernelIosb;
+    IO_STATUS_BLOCK KernelIosb = { .Pointer = NULL };
     PAGED_CODE();
     IOTRACE(IO_API_DEBUG, "FileHandle: %p\n", FileHandle);
 
@@ -2054,7 +2064,7 @@ NtLockFile(IN HANDLE FileHandle,
     FastIoDispatch = DeviceObject->DriverObject->FastIoDispatch;
     if (FastIoDispatch != NULL && FastIoDispatch->FastIoLock != NULL)
     {
-        IO_STATUS_BLOCK KernelIosb;
+        IO_STATUS_BLOCK KernelIosb = { .Pointer = NULL };
 
         if (FastIoDispatch->FastIoLock(FileObject,
                                        &CapturedByteOffset,
@@ -2551,7 +2561,7 @@ NtQueryInformationFile(IN HANDLE FileHandle,
     PKNORMAL_ROUTINE NormalRoutine;
     PVOID NormalContext;
     KIRQL OldIrql;
-    IO_STATUS_BLOCK KernelIosb;
+    IO_STATUS_BLOCK KernelIosb = { .Pointer = NULL };
     BOOLEAN CallDriver = TRUE;
     PFILE_ACCESS_INFORMATION AccessBuffer;
     PFILE_MODE_INFORMATION ModeBuffer;
@@ -2995,7 +3005,7 @@ NtReadFile(IN HANDLE FileHandle,
     BOOLEAN Synchronous = FALSE;
     PMDL Mdl;
     PFAST_IO_DISPATCH FastIoDispatch;
-    IO_STATUS_BLOCK KernelIosb;
+    IO_STATUS_BLOCK KernelIosb = { .Pointer = NULL };
     BOOLEAN Success;
 
 #if defined(_WIN64) && defined(BUILD_WOW64_ENABLED)
@@ -3416,7 +3426,7 @@ NtSetInformationFile(IN HANDLE FileHandle,
     PKNORMAL_ROUTINE NormalRoutine;
     PVOID NormalContext;
     KIRQL OldIrql;
-    IO_STATUS_BLOCK KernelIosb;
+    IO_STATUS_BLOCK KernelIosb = { .Pointer = NULL };
     PVOID Queue;
     PFILE_COMPLETION_INFORMATION CompletionInfo = FileInformation;
     PIO_COMPLETION_CONTEXT Context;
@@ -3898,7 +3908,7 @@ NtUnlockFile(IN HANDLE FileHandle,
     LARGE_INTEGER CapturedByteOffset, CapturedLength;
     NTSTATUS Status;
     OBJECT_HANDLE_INFORMATION HandleInformation;
-    IO_STATUS_BLOCK KernelIosb;
+    IO_STATUS_BLOCK KernelIosb = { .Pointer = NULL };
     PFAST_IO_DISPATCH FastIoDispatch;
     PAGED_CODE();
     CapturedByteOffset.QuadPart = 0;
@@ -4118,7 +4128,7 @@ NtWriteFile(IN HANDLE FileHandle,
     PMDL Mdl;
     OBJECT_HANDLE_INFORMATION ObjectHandleInfo;
     PFAST_IO_DISPATCH FastIoDispatch;
-    IO_STATUS_BLOCK KernelIosb;
+    IO_STATUS_BLOCK KernelIosb = { .Pointer = NULL };
     BOOLEAN Success;
     BOOLEAN AppendOnly = FALSE;
 
@@ -4535,7 +4545,7 @@ NtQueryVolumeInformationFile(IN HANDLE FileHandle,
     BOOLEAN LocalEvent = FALSE;
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
     NTSTATUS Status;
-    IO_STATUS_BLOCK KernelIosb;
+    IO_STATUS_BLOCK KernelIosb = { .Pointer = NULL };
     PAGED_CODE();
     IOTRACE(IO_API_DEBUG, "FileHandle: %p\n", FileHandle);
 
@@ -4812,7 +4822,7 @@ NtSetVolumeInformationFile(IN HANDLE FileHandle,
     BOOLEAN LocalEvent = FALSE;
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
     NTSTATUS Status;
-    IO_STATUS_BLOCK KernelIosb;
+    IO_STATUS_BLOCK KernelIosb = { .Pointer = NULL };
     TARGET_DEVICE_CUSTOM_NOTIFICATION NotificationStructure;
     PAGED_CODE();
     IOTRACE(IO_API_DEBUG, "FileHandle: %p\n", FileHandle);

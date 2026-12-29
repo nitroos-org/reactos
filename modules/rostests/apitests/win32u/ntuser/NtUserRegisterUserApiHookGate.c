@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     Astra audit #8 - NtUserRegisterUserApiHook registers a module
+ * PURPOSE:     Security audit - NtUserRegisterUserApiHook registers a module
  *              that win32k injects (MSQ_INJECTMODULE) into every non-system
  *              process on the desktop. It must be gated: only a caller holding
  *              SeTcbPrivilege may register a user-api hook. The legitimate
@@ -49,6 +49,6 @@ START_TEST(NtUserRegisterUserApiHookGate)
     /* Unprivileged caller: the gate must deny with ERROR_ACCESS_DENIED. */
     ok(ret == FALSE, "expected denial, got TRUE\n");
     ok(err == ERROR_ACCESS_DENIED,
-       "SECURITY(Astra#8): expected ERROR_ACCESS_DENIED (%d) from the SeTcb "
+       "SECURITY: expected ERROR_ACCESS_DENIED (%d) from the SeTcb "
        "gate, got %lu\n", ERROR_ACCESS_DENIED, err);
 }

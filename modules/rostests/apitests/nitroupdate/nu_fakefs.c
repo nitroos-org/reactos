@@ -525,6 +525,7 @@ static int f_remove(void *c, const char *path)
     if (s->pool[e->ino]->is_dir) return NU_FS_ERR;
     if (e->busy) return NU_FS_BUSY;
     ino = e->ino;
+    if (s->free_bytes != ~(uint64_t)0) s->free_bytes += s->pool[ino]->len;   /* a file that is deleted gives its room back */
     ns_del(&s->live, e);
     pend_add(s, FFO_REMOVE, path, NULL, ino);
     return NU_FS_OK;
@@ -576,7 +577,7 @@ static int f_free(void *c, uint64_t *bytes)
 {
     nufs *s = c;
     if (s->free_space_error) return NU_FS_ERR;
-    *bytes = s->free_bytes;
+    *bytes = s->space_lie ? ~(uint64_t)0 : s->free_bytes;
     return NU_FS_OK;
 }
 

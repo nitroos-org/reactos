@@ -409,6 +409,8 @@ static void cmd_show(void)
     print_file_head("installed.json", "system32\\nitro\\installed.json", 160);
     print_file_head("state.json", "system32\\nitro\\state.json", 300);
     print_file_head("hold.json", "system32\\nitro\\hold.json", 80);
+    print_file_head("rootchain.json", "system32\\nitro\\rootchain.json", 60);
+    print_file_head("journal.reserve", "system32\\nitro\\journal.reserve", 0);
     print_file_head("bootrec.last", "system32\\nitro\\bootrec.last", 160);
     path_in_windir(p, "system32\\nitro\\journal");
     d = slurp(p, &n, 8u << 20);

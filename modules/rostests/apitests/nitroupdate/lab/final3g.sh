@@ -2,7 +2,7 @@
 # LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
 # COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
 # final3g.sh -- every row of the mirror run, in the order of the note. Needs LABROOT, TREE (the source tree of the lab image build), GOLDEN (tag of the lab
-# image A), VARIANT (its build variant), and the releases and channels of prep3f.sh. Output on stdout: run it as
+# image A), VARIANT (its build variant), and the releases and channels of prep3g.sh. Output on stdout: run it as
 #   LABROOT=... TREE=... GOLDEN=... bash final3g.sh > logs/final3g.out 2>&1
 LABROOT=${LABROOT:?directory of the lab box}; LAB=$LABROOT/${LABDIR:-lab3g}; cd $LAB
 mkdir -p extra logs

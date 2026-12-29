@@ -202,6 +202,38 @@ typedef struct nu_verified
     size_t      *root_len;
 } nu_verified;
 
+/* ---- the persisted root chain ---- */
+/* The root files (and their signature files) that the last verified walk read below "root/", kept so that a mirror that stops serving them does not turn the
+ * version floor in state.json into a refusal. It is a cache and nothing else: a walk that uses it is the same walk, from the pinned root, with the same
+ * signature checks as one that reads the mirror, and the cache is asked only for a path that the mirror does not have. A file that does not walk is
+ * ignored, never accepted. A build without a pinned root never reads it. */
+typedef struct nu_rootcache
+{
+    size_t    n;
+    char    **path;                 /* "root/N.root.json" and "root/N.root.json.sig" */
+    uint8_t **data;
+    size_t   *len;
+} nu_rootcache;
+
+void nu_rootcache_free(nu_rootcache *c);
+/* rootchain.json: NU_E_BAD_JSON when it is not the text nu_rootcache_format writes (a limit on the number of files, only paths of the form above) */
+int nu_rootcache_parse(const uint8_t *buf, size_t len, nu_rootcache *c);
+int nu_rootcache_format(const nu_rootcache *c, uint8_t **out, size_t *outlen);      /* malloc'ed */
+int nu_rootcache_equal(const nu_rootcache *a, const nu_rootcache *b);               /* same paths and bytes, in any order */
+
+/* A source for nu_verify_metadata: asks base; what it gets below "root/" is recorded in rec; where base answers NU_E_MISSING for a path of "root/" that
+ * cache has, it answers from the cache (and sets used). cache may be NULL. */
+typedef struct nu_chainsrc
+{
+    nu_source           pub;        /* hand this to nu_verify_metadata */
+    nu_source           base;
+    const nu_rootcache *cache;
+    nu_rootcache        rec;
+    int                 used;
+} nu_chainsrc;
+void nu_chainsrc_init(nu_chainsrc *s, const nu_source *base, const nu_rootcache *cache);
+void nu_chainsrc_free(nu_chainsrc *s);
+
 /* Verifies, in this order: the root chain, the channel, the release and the structure of the release. Writes nothing. */
 int nu_verify_metadata(const nu_source *src, const uint8_t *pinned_root, size_t pinned_len,
                        const nu_state *st, const char *channel, int64_t now, nu_verified *out);

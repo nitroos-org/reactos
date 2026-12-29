@@ -14,7 +14,7 @@
 #   treeK  A with two files of one name changed, one in each of two directories (fusion.dll in system32 and under Microsoft.NET)
 #   treeL  A with the print processor winprint.dll changed    (system32/spool/prtprocs/<arch>/: the directory the i386 image has as w32x86)
 set -euo pipefail
-cd $LABROOT/${LABDIR:-lab3d}
+cd $LABROOT/${LABDIR:-lab3g}
 fresh() { rm -rf "$2" "$2.src"; cp -a "$1" "$2"; }
 fresh treeB treeC; printf '\x00' >> treeC/system32/kdcom.dll
 fresh treeA treeD; rm treeD/system32/xcopy.exe
@@ -27,7 +27,7 @@ for f in ${HFILES:-readme.txt system32/drivers/etc/quotes system32/drivers/etc/p
   printf '\r\nrelease H line\r\n' >> treeH/$f
 done
 fresh treeA treeI
-FONT=${FONT:-Fonts/micross.ttf}; printf 'x' >> treeI/$FONT; echo "font changed in release I: $FONT" > $LABROOT/${LABDIR:-lab3d}/logs/font.txt
+FONT=${FONT:-Fonts/micross.ttf}; printf 'x' >> treeI/$FONT; echo "font changed in release I: $FONT" > $LABROOT/${LABDIR:-lab3g}/logs/font.txt
 fresh treeA treeK
 for f in system32/fusion.dll $(cd treeA && ls Microsoft.NET/Framework/*/fusion.dll 2>/dev/null | head -1); do printf 'release K line' >> treeK/$f; echo "release K changes $f"; done
 fresh treeA treeL

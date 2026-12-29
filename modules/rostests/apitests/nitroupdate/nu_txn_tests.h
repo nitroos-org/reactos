@@ -109,6 +109,8 @@ static int any_stage_file(world *w)
     return nufs_any_suffix(&w->fs, NU_STAGE_SUFFIX, NULL, 0);
 }
 
+static void journal_last_kind(world *w, char *out, size_t cap);
+
 /* store objects count */
 static size_t objs_cb_n;
 static int objs_cb(void *c, const char *name) { (void)c; (void)name; objs_cb_n++; return 0; }
@@ -253,6 +255,47 @@ static void t_refusals(void)
     rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
     NUT_CHECK(rc == NU_OK || rc == NU_E_NOSPACE, "small disk: %s\n", nu_code_name(rc));
     nu_txn_result_free(&res);
+    w_free(&w);
+
+    /* the volume fills up right after the plan was written (the room kept for the ending record is all that is left): the update is undone and the
+     * journal ends, so that nothing stays "unfinished" */
+    w_clone(&w, &s1);
+    w.fs.space_lie = 1;
+    w.fs.free_bytes = 2 * 4096 + 4096;                   /* the kept room, and one journal block for PLAN: no byte for a staged file */
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    {
+        char kind[16];
+        uint8_t *rd = NULL;
+        size_t rn = 0;
+        int unfinished = 1;
+
+        journal_last_kind(&w, kind, sizeof(kind));
+        NUT_CHECK(rc == NU_E_NOSPACE && !strcmp(kind, "ABORT") && matches(&w.fs, X_OLD, NX) && !any_stage_file(&w),
+                  "no room for the first staged file: undone, the journal ends with ABORT (%s, last record '%s')\n", nu_code_name(rc), kind);
+        NUT_CHECK(nu_txn_unfinished(&w.env, &unfinished) == NU_OK && !unfinished, "nothing is left unfinished\n");
+        NUT_CHECK(w.iface.read(w.iface.ctx, NU_P_JRESERVE, &rd, &rn, 1u << 20) == NU_FS_NOENT, "the kept room is given back\n");
+        free(rd);
+    }
+    w.fs.space_lie = 0;
+    w.fs.free_bytes = ~(uint64_t)0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && matches(&w.fs, X_NEW, NX), "the same update works when the room is there: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+    /* a volume with no room for even the kept room and PLAN: refused before the journal is touched */
+    w_clone(&w, &s1);
+    w.fs.space_lie = 1;
+    w.fs.free_bytes = 4096;
+    w.fs.mutations = 0;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    {
+        uint8_t *rd = NULL;
+        size_t rn = 0;
+        NUT_CHECK(rc == NU_E_NOSPACE && matches(&w.fs, X_OLD, NX) && !any_stage_file(&w) &&
+                  w.iface.read(w.iface.ctx, NU_P_JRESERVE, &rd, &rn, 1u << 20) == NU_FS_NOENT,
+                  "4 KB left: refused, no journal record, no room file left behind (%s)\n", nu_code_name(rc));
+        free(rd);
+    }
     w_free(&w);
 
     /* a boot-critical config class: refused */
@@ -2395,9 +2438,104 @@ static void t_outlook(void)
     trel_free(&r1); trel_free(&r2); trel_free(&rd); w_free(&s1);
 }
 
+/* the persisted root chain: the text it is kept in, and the source that asks it only for what the mirror does not have */
+typedef struct rcbase { int has2; } rcbase;
+
+static int rc_base_fetch(void *ctx, const char *rel, size_t maxlen, uint8_t **data, size_t *len)
+{
+    rcbase *b = ctx;
+
+    (void)maxlen;
+    if (!strcmp(rel, "channels/test.json"))
+    {
+        *data = malloc(3); memcpy(*data, "abc", 3); *len = 3;
+        return NU_OK;
+    }
+    if (b->has2 && !strcmp(rel, "root/2.root.json"))
+    {
+        *data = malloc(5); memcpy(*data, "fresh", 5); *len = 5;
+        return NU_OK;
+    }
+    return NU_E_MISSING;
+}
+
+static void t_rootcache(void)
+{
+    nu_rootcache c, d, e;
+    uint8_t *txt = NULL, *got = NULL;
+    size_t tl = 0, gl = 0;
+    rcbase base = { 0 };
+    nu_source src;
+    nu_chainsrc cs;
+    int rc;
+    static const char *const bad[] = {
+        "{\"v\":2,\"files\":[]}",
+        "{\"v\":1}",
+        "{\"v\":1,\"files\":[{\"p\":\"root/2.root.json\",\"h\":\"6\"}]}",
+        "{\"v\":1,\"files\":[{\"p\":\"root/2.root.json\",\"h\":\"6G\"}]}",
+        "{\"v\":1,\"files\":[{\"p\":\"root/../x\",\"h\":\"61\"}]}",
+        "{\"v\":1,\"files\":[{\"p\":\"channels/test.json\",\"h\":\"61\"}]}",
+        "{\"v\":1,\"files\":[{\"p\":\"root/0.root.json\",\"h\":\"61\"}]}",
+        "{\"v\":1,\"files\":[{\"p\":\"root/2.root.json.sig.sig\",\"h\":\"61\"}]}",
+        "not json",
+        "",
+    };
+
+    memset(&c, 0, sizeof(c));
+    memset(&d, 0, sizeof(d));
+    memset(&e, 0, sizeof(e));
+    {
+        static const char good[] = "{\"v\":1,\"files\":[{\"p\":\"root/2.root.json\",\"h\":\"6f6c64\"},{\"p\":\"root/2.root.json.sig\",\"h\":\"7369\"}]}";
+        rc = nu_rootcache_parse((const uint8_t *)good, sizeof(good) - 1, &c);
+    }
+    NUT_CHECK(rc == NU_OK && c.n == 2 && c.len[0] == 3 && !memcmp(c.data[0], "old", 3), "the persisted root chain reads back: %s\n", nu_code_name(rc));
+    rc = nu_rootcache_format(&c, &txt, &tl);
+    NUT_CHECK(rc == NU_OK && nu_rootcache_parse(txt, tl, &d) == NU_OK && nu_rootcache_equal(&c, &d), "it formats and reads back equal\n");
+    free(txt);
+    nu_rootcache_free(&d);
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+    {
+        memset(&d, 0, sizeof(d));
+        rc = nu_rootcache_parse((const uint8_t *)bad[i], strlen(bad[i]), &d);
+        NUT_CHECK(rc != NU_OK && d.n == 0, "a file that is not a root chain is refused (%u): %s\n", (unsigned)i, nu_code_name(rc));
+        nu_rootcache_free(&d);
+    }
+
+    src.fetch = rc_base_fetch;
+    src.ctx = &base;
+    nu_chainsrc_init(&cs, &src, &c);
+    rc = cs.pub.fetch(cs.pub.ctx, "root/2.root.json", 1000, &got, &gl);
+    NUT_CHECK(rc == NU_OK && gl == 3 && !memcmp(got, "old", 3) && cs.used, "the mirror has no root/2: the persisted one answers\n");
+    free(got);
+    rc = cs.pub.fetch(cs.pub.ctx, "root/3.root.json", 1000, &got, &gl);
+    NUT_CHECK(rc == NU_E_MISSING, "what neither has stays missing: %s\n", nu_code_name(rc));
+    rc = cs.pub.fetch(cs.pub.ctx, "channels/test.json", 1000, &got, &gl);
+    NUT_CHECK(rc == NU_OK && cs.rec.n == 1, "the channel is not recorded as part of the chain\n");
+    free(got);
+    rc = cs.pub.fetch(cs.pub.ctx, "root/2.root.json", 2, &got, &gl);
+    NUT_CHECK(rc != NU_OK || gl <= 2, "the size limit holds for the persisted file too: %s\n", nu_code_name(rc));
+    if (rc == NU_OK) free(got);
+    nu_chainsrc_free(&cs);
+
+    base.has2 = 1;
+    nu_chainsrc_init(&cs, &src, &c);
+    rc = cs.pub.fetch(cs.pub.ctx, "root/2.root.json", 1000, &got, &gl);
+    NUT_CHECK(rc == NU_OK && gl == 5 && !memcmp(got, "fresh", 5) && !cs.used, "the mirror has root/2: the mirror answers, the persisted file is not asked\n");
+    free(got);
+    NUT_CHECK(cs.rec.n == 1 && !strcmp(cs.rec.path[0], "root/2.root.json") && !nu_rootcache_equal(&cs.rec, &c), "what the mirror served is recorded\n");
+    nu_chainsrc_free(&cs);
+    nu_chainsrc_init(&cs, &src, NULL);
+    base.has2 = 0;
+    rc = cs.pub.fetch(cs.pub.ctx, "root/2.root.json", 1000, &got, &gl);
+    NUT_CHECK(rc == NU_E_MISSING && !cs.used, "without a persisted chain a missing root stays missing\n");
+    nu_chainsrc_free(&cs);
+    nu_rootcache_free(&c);
+}
+
 static void nut_run(int quick)
 {
     t_basic();
+    t_rootcache();
     t_plan_is_apply();
     t_outlook();
     t_rights();

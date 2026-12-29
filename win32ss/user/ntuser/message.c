@@ -4711,7 +4711,7 @@ NtUserTranslateMessage(LPMSG lpMsg, UINT flags)
 LRESULT APIENTRY ScrollBarWndProc(HWND Wnd, UINT Msg, WPARAM wParam, LPARAM lParam);
 
 /*
- * SECURITY (ASTRA8-FU): forge-proof gate for the NtUserMessageCall server-side
+ * SECURITY: forge-proof gate for the NtUserMessageCall server-side
  * window-procedure dispatch hatch (dwType == FNID_DESKTOP/FNID_MENU/
  * FNID_MESSAGEWND). Those procedures (DesktopWindowProc / PopupMenuWndProc /
  * UserMessageWindowProc) treat the target window as a genuine kernel system
@@ -4720,7 +4720,7 @@ LRESULT APIENTRY ScrollBarWndProc(HWND Wnd, UINT Msg, WPARAM wParam, LPARAM lPar
  * a server procedure on a mismatched-class window -> type-confusion / OOB write.
  *
  * Every previously-attempted discriminator was user-forgeable (see the
- * ASTRA8-FU ticket): the instance fnid (accepted here regardless), the class
+ * security audit): the instance fnid (accepted here regardless), the class
  * fnid (NtUserRegisterClassExWOW stored a caller fnID), CSF_SERVERSIDEPROC
  * (auto-granted when lpfnWndProc matched the public client-proc table, e.g.
  * DefWindowProcW), and the class atom (a user RegisterClass can collide with a
@@ -4856,7 +4856,7 @@ NtUserMessageCall( HWND hWnd,
     case FNID_DESKTOP:
         {
            Window = UserGetWindowObject(hWnd);
-           /* SECURITY (ASTRA8-FU): forge-proof system-class gate, see
+           /* SECURITY: forge-proof system-class gate, see
               IntServerSideWindowProcAllowed. */
            if (Window && IntServerSideWindowProcAllowed(Window, dwType))
            {
@@ -4881,7 +4881,7 @@ NtUserMessageCall( HWND hWnd,
    case FNID_MENU:
        {
           Window = UserGetWindowObject(hWnd);
-          /* SECURITY (ASTRA8-FU): forge-proof system-class gate. */
+          /* SECURITY: forge-proof system-class gate. */
           if (Window && IntServerSideWindowProcAllowed(Window, dwType))
           {
               UserRefObjectCo(Window, &Ref);
@@ -4898,7 +4898,7 @@ NtUserMessageCall( HWND hWnd,
    case FNID_MESSAGEWND:
        {
            Window = UserGetWindowObject(hWnd);
-           /* SECURITY (ASTRA8-FU): forge-proof system-class gate. */
+           /* SECURITY: forge-proof system-class gate. */
            if (Window && IntServerSideWindowProcAllowed(Window, dwType))
            {
                 UserRefObjectCo(Window, &Ref);
@@ -5432,7 +5432,7 @@ NtUserMessageCall( HWND hWnd,
             /* The hook passes on the strings of a creation message in its own form, as when it calls CallNextHookEx */
             IntCreateHookFrameNoteForm(Hook->HookId, Hook->Ansi, Msg, hWnd);
 
-            /* SECURITY (ASTRA-hook-nexthook-uaf): derive the next hook with
+            /* SECURITY: derive the next hook with
              * IntGetNextHookToCall() -- the live chain if Hook is still linked,
              * else the phkNext snapshot -- so a Hook that was unhooked mid-walk
              * (self or cross-thread) is not followed through stale Chain links.

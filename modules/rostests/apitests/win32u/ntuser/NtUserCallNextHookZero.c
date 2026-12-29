@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     Astra audit #8 - co_UserCallNextHookEx forwarded several local
+ * PURPOSE:     Security audit - co_UserCallNextHookEx forwarded several local
  *              structs (MSLLHOOKSTRUCT/KBDLLHOOKSTRUCT/MSG/RECTL/CBTACTIVATE-
  *              STRUCT) to the next hook; when the caller passed lParam==0 the
  *              input copy was skipped and the UNINITIALISED local was handed to
