@@ -251,7 +251,7 @@ Path: drivers/network/dd/rtl8168/hardware.c
 Path: drivers/network/dd/rtl8168/rtl8168.h
 Used Version: Linux 7.3.11, drivers/net/ethernet/realtek/r8169_main.c and r8169_phy_config.c, drivers/net/usb/r8152.c (PHY status only); no firmware files, the NDIS driver code is new
 License: GPL-2.0-only (https://spdx.org/licenses/GPL-2.0-only.html)
-URL: https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/net/ethernet/realtek?h=v7.3.11
+URL: https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/net/ethernet/realtek?h=v7.3.11, https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/net/usb/r8152.c?h=v7.3.11
 
 Title: Microsoft CDROM Storage Class Driver
 Path: drivers/storage/class/cdrom
