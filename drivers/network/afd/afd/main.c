@@ -1433,20 +1433,38 @@ AfdAbortConnection(PAFD_FCB FCB)
  * learns of a later reset only by asking the transport. Windows resets the connection of a peer that has closed
  * when more data reaches it: the sender's operations then fail with WSAECONNABORTED, the data it did not read is
  * lost and FD_CLOSE comes again with that error. Asked by the operations that would otherwise go on as if the
- * connection lived. The state lock is held. */
-VOID
-AfdCheckPeerReset(PAFD_FCB FCB)
+ * connection lived. A reset that answered nothing of ours leaves the data and the end to the reader, as on Windows
+ * (measured on Windows 10 22H2), until a send or a shutdown of the send direction (Sending) finds it: the send
+ * fails and the data is lost. For these the end may still be in the transport, behind data that the full window
+ * has no room for; a receive that is under way means there is none. Returns STATUS_CONNECTION_RESET,
+ * STATUS_GRACEFUL_DISCONNECT for the reset that left the data (Sending only), or STATUS_SUCCESS. The state lock is
+ * held. */
+static
+NTSTATUS
+AfdFindPeerReset(PAFD_FCB FCB, BOOLEAN Sending)
 {
+    NTSTATUS Status;
+
     if (FCB->ConnectionAborted ||
         (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS) ||
         FCB->SharedData.State != SOCKET_STATE_CONNECTED ||
         !FCB->Connection.Object ||
-        !FCB->TdiReceiveClosed ||
+        (!FCB->TdiReceiveClosed && (!Sending || FCB->ReceiveIrp.InFlightRequest)) ||
         FCB->LocalReceiveShutdown ||
         FCB->LastReceiveStatus != STATUS_SUCCESS)
-        return;
+        return STATUS_SUCCESS;
 
-    if (AfdQueryConnectionStatus(FCB->Connection.Object) == STATUS_CONNECTION_RESET)
+    Status = AfdQueryConnectionStatus(FCB->Connection.Object);
+    if ((Status == STATUS_CONNECTION_RESET && FCB->TdiReceiveClosed) ||
+        (Status == STATUS_GRACEFUL_DISCONNECT && Sending))
+        return Status;
+    return STATUS_SUCCESS;
+}
+
+VOID
+AfdCheckPeerReset(PAFD_FCB FCB, BOOLEAN Sending)
+{
+    if (AfdFindPeerReset(FCB, Sending) != STATUS_SUCCESS)
         AfdMarkConnectionAborted(FCB, FALSE);
 }
 
@@ -1473,6 +1491,15 @@ AfdDisconnect(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     if (!(DisReq = LockRequest(Irp, IrpSp, FALSE, NULL)))
         return UnlockAndMaybeComplete( FCB, STATUS_NO_MEMORY,
                                        Irp, 0 );
+
+    /* shutdown(SD_SEND) that finds a reset which came after the peer's end fails, and the data is lost, as on Windows */
+    if ((DisReq->DisconnectType & AFD_DISCONNECT_SEND) &&
+        !(DisReq->DisconnectType & (AFD_DISCONNECT_RECV | AFD_DISCONNECT_ABORT | AFD_DISCONNECT_CLOSE)) &&
+        AfdFindPeerReset(FCB, TRUE) == STATUS_GRACEFUL_DISCONNECT)
+    {
+        AfdMarkConnectionAborted(FCB, FALSE);
+        return UnlockAndMaybeComplete( FCB, STATUS_CONNECTION_RESET, Irp, 0 );
+    }
 
     /* The connection is reset already (see AfdAbortConnection): a shutdown succeeds and does nothing */
     if (FCB->ConnectionAborted)

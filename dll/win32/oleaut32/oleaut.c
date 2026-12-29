@@ -899,7 +899,7 @@ static LSTATUS query_typelib_file(const char *tlguid, const char *ver, char *fil
     return err;
 }
 
-static HRESULT reg_get_typelib_module(REFIID iid, WCHAR *module, DWORD len)
+static HRESULT reg_get_typelib_module(REFIID iid, WCHAR *module, DWORD len, BOOL for_stub)
 {
     REGSAM opposite = (sizeof(void*) == 8) ? KEY_WOW64_32KEY : KEY_WOW64_64KEY;
     char tlguid[200], interfacekey[300], ver[100], tlfn[260];
@@ -942,7 +942,7 @@ static HRESULT reg_get_typelib_module(REFIID iid, WCHAR *module, DWORD len)
 #ifdef __REACTOS__
     /*
      * The user's Interface key may name a library that is registered nowhere: Windows then takes the one that the
-     * machine's Interface key names.
+     * machine's Interface key names, but for a stub only. A proxy is refused.
      */
     if (err == ERROR_FILE_NOT_FOUND)
     {
@@ -951,7 +951,11 @@ static HRESULT reg_get_typelib_module(REFIID iid, WCHAR *module, DWORD len)
         sprintf(machinekey, "Software\\Classes\\%s", interfacekey);
         if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, machinekey, 0, KEY_READ | view, &ikey) &&
             read_interface_typelib(ikey, tlguid, sizeof(tlguid), ver, sizeof(ver)))
+        {
             err = query_typelib_file(tlguid, ver, tlfn, sizeof(tlfn));
+            if (!err && !for_stub)
+                return TYPE_E_LIBNOTREGISTERED;
+        }
     }
 #endif
 
@@ -964,7 +968,7 @@ static HRESULT reg_get_typelib_module(REFIID iid, WCHAR *module, DWORD len)
     return S_OK;
 }
 
-static HRESULT get_typeinfo_for_iid(REFIID iid, ITypeInfo **typeinfo)
+static HRESULT get_typeinfo_for_iid(REFIID iid, BOOL for_stub, ITypeInfo **typeinfo)
 {
     WCHAR module[MAX_PATH];
     ITypeLib *typelib;
@@ -975,7 +979,7 @@ static HRESULT get_typeinfo_for_iid(REFIID iid, ITypeInfo **typeinfo)
     module[0] = 0;
     if (!actctx_get_typelib_module(iid, module, ARRAY_SIZE(module)))
     {
-        hr = reg_get_typelib_module(iid, module, ARRAY_SIZE(module));
+        hr = reg_get_typelib_module(iid, module, ARRAY_SIZE(module), for_stub);
         if (FAILED(hr))
             return hr;
     }
@@ -1040,7 +1044,7 @@ static HRESULT WINAPI dispatch_typelib_ps_CreateProxy(IPSFactoryBuffer *iface,
     if (IsEqualGUID(iid, &IID_IDispatch))
         return dispatch_create_proxy(outer, proxy, out);
 
-    hr = get_typeinfo_for_iid(iid, &typeinfo);
+    hr = get_typeinfo_for_iid(iid, FALSE, &typeinfo);
     if (FAILED(hr)) return hr;
 
     hr = ITypeInfo_GetTypeAttr(typeinfo, &attr);
@@ -1194,7 +1198,7 @@ static HRESULT WINAPI dispatch_typelib_ps_CreateStub(IPSFactoryBuffer *iface,
     if (IsEqualGUID(iid, &IID_IDispatch))
         return dispatch_create_stub(server, stub);
 
-    hr = get_typeinfo_for_iid(iid, &typeinfo);
+    hr = get_typeinfo_for_iid(iid, TRUE, &typeinfo);
     if (FAILED(hr)) return hr;
 
     hr = ITypeInfo_GetTypeAttr(typeinfo, &attr);

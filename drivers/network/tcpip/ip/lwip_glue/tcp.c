@@ -1931,25 +1931,59 @@ InternalConnectEventHandler(void *arg, PTCP_PCB pcb, const err_t err)
     return ERR_OK;
 }
 
+/* Whether the stream was complete in both directions as far as it went: the peer's end was received in order and is
+ * in the queue behind the data, and nothing is on its way to the peer or waits to be sent. Not while urgent
+ * data is still in the PCB or on its way to the owner. The core lock and the object lock are held.
+ * Asked in the error callback for ERR_RST only. The PCB is alive there when the reset came from the peer: tcp_input
+ * frees it after the callback, and tcp_input_pcb is this PCB then. The slow timer (data that stayed unacknowledged,
+ * also ERR_RST) has freed it before the callback: it must not be read, and the answer is no.
+ * This rests on lwIP raising ERR_RST at two places only: tcp_input (core/tcp_in.c) and tcp_slowtmr (core/tcp.c) */
+static
+BOOLEAN
+LibTCPQuietAfterEnd(PCONNECTION_ENDPOINT Connection, PTCP_PCB pcb)
+{
+    if (pcb != tcp_input_pcb)
+        return FALSE;
+
+    return pcb->state == CLOSE_WAIT &&
+           pcb->unsent == NULL && pcb->unacked == NULL && pcb->snd_queuelen == 0 &&
+           pcb->refused_data == NULL &&
+           !tcp_urg_pending(pcb) && !Connection->UrgentCompletion &&
+           Connection->ReceiveShutdown && Connection->ReceiveShutdownStatus == STATUS_SUCCESS &&
+           !Connection->SendShutdown && IsListEmpty(&Connection->SendRequest);
+}
+
 static
 void
 InternalErrorEventHandler(void *arg, const err_t err)
 {
     PCONNECTION_ENDPOINT Connection = arg;
+    PTCP_PCB pcb;
+
+    ASSERT(sys_tcpip_core_locked());
 
     /* Make sure the socket didn't get closed */
     if (!arg || Connection->SocketContext == NULL) return;
 
-    /* The PCB is dead now */
+    /* The PCB is dead now, and may be freed already (see LibTCPQuietAfterEnd) */
+    pcb = Connection->SocketContext;
     Connection->SocketContext = NULL;
 
     /* A reader that finds the queue empty must also find the failure: a reset
-       discards what was received and not read yet, as on Windows */
+       discards what was received and not read yet, as on Windows. Not when it comes after
+       the peer's end and nothing was on its way to the peer: the data and the end stay */
     LockObject(Connection);
-    if (err == ERR_RST)
-        LibTCPEmptyQueue(Connection);
-    Connection->ReceiveShutdown = TRUE;
-    Connection->ReceiveShutdownStatus = TCPTranslateError(err);
+    if (err == ERR_RST && LibTCPQuietAfterEnd(Connection, pcb))
+    {
+        Connection->ResetAfterEnd = TRUE;
+    }
+    else
+    {
+        if (err == ERR_RST)
+            LibTCPEmptyQueue(Connection);
+        Connection->ReceiveShutdown = TRUE;
+        Connection->ReceiveShutdownStatus = TCPTranslateError(err);
+    }
     UnlockObject(Connection);
 
     /* Give them one shot to receive the remaining data */
@@ -2357,6 +2391,16 @@ LibTCPSendLocked(PCONNECTION_ENDPOINT Connection, void *Data, u32_t DataLength, 
     err_t Error;
 
     ASSERT(sys_tcpip_core_locked());
+
+    if (!pcb && Connection->ResetAfterEnd)
+    {
+        /* A send finds the reset: from here on the connection is a reset one for the reader too */
+        LockObject(Connection);
+        Connection->ResetAfterEnd = FALSE;
+        LibTCPEmptyQueue(Connection);
+        Connection->ReceiveShutdownStatus = STATUS_CONNECTION_RESET;
+        UnlockObject(Connection);
+    }
 
     if (!pcb || Connection->SendShutdown)
         return ERR_CLSD;

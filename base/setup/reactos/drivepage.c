@@ -2197,9 +2197,9 @@ DisableWizNext:
                         }
 
                         /* Determine the selected installation disk & partition */
-                        CurrentPartition = SelectPartition(pSetupData->PartitionList,
-                                                           pSetupData->USetupData.DestinationDiskNumber,
-                                                           pSetupData->USetupData.DestinationPartitionNumber);
+                        CurrentPartition = SelectPartitionByTableNumber(pSetupData->PartitionList,
+                                                                        pSetupData->USetupData.DestinationDiskNumber,
+                                                                        pSetupData->USetupData.DestinationPartitionNumber);
 
                         /* Now reset DestinationDiskNumber and DestinationPartitionNumber
                          * to *invalid* values, so that if the corresponding partition is

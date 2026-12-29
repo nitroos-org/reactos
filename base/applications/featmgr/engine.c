@@ -1167,6 +1167,45 @@ static BOOL FileExists(LPCWSTR path)
     return e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND;
 }
 
+/* Does the next restart still have to give this file another name, or delete it? The session manager takes the lists away when it
+ * works through them, so a file that is in none of them has had its turn. A list that cannot be read counts as one that has it. */
+static BOOL QueuedForRestart(LPCWSTR path)
+{
+    static const LPCWSTR names[] = { L"PendingFileRenameOperations", L"PendingFileRenameOperations2" };
+    WCHAR full[MAX_PATH + 16], *buf, *p;
+    DWORD n = GetFullPathNameW(path, ARRAYSIZE(full), full, NULL), cb;
+    BOOL found = FALSE;
+    HKEY k;
+    LONG r;
+    size_t i, cch;
+
+    if (!n || n >= ARRAYSIZE(full)) return TRUE;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager", 0, KEY_READ, &k) != ERROR_SUCCESS) return TRUE;
+    for (i = 0; i < ARRAYSIZE(names) && !found; i++)
+    {
+        cb = 0;
+        r = RegQueryValueExW(k, names[i], NULL, NULL, NULL, &cb);
+        if (r == ERROR_FILE_NOT_FOUND) continue;
+        buf = r == ERROR_SUCCESS ? (WCHAR *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cb + 2 * sizeof(WCHAR)) : NULL;
+        if (!buf || RegQueryValueExW(k, names[i], NULL, NULL, (LPBYTE)buf, &cb) != ERROR_SUCCESS) found = TRUE;
+        else
+        {
+            /* pairs of the file and its new name, which is empty for a file that is to be deleted */
+            cch = cb / sizeof(WCHAR);
+            for (p = buf; !found && (size_t)(p - buf) < cch && *p; )
+            {
+                if (*p == L'@') p++;
+                found = !wcsncmp(p, L"\\??\\", 4) && !_wcsicmp(p + 4, full);
+                p += wcslen(p) + 1;
+                if ((size_t)(p - buf) < cch) p += wcslen(p) + 1;
+            }
+        }
+        if (buf) HeapFree(GetProcessHeap(), 0, buf);
+    }
+    RegCloseKey(k);
+    return found;
+}
+
 /* Can the file get another name now? FALSE and the last error: it is open in a way that forbids it, or its access list does. */
 static BOOL CanRename(LPCWSTR path)
 {
@@ -1242,9 +1281,10 @@ static HRESULT RecordPayload(const FM_FEATURE *f, HKEY state, FILE *log)
         }
         if (FileExists(dest))
         {
-            for (n = 1; n < 100 && FileExists(bak); n++)
+            /* a name that the next restart gives away is not free either: the original would go back over the pack's file */
+            for (n = 1; n < 100 && (FileExists(bak) || QueuedForRestart(bak)); n++)
             {
-                if (n == 1) LOGF(log, L"  note: %s exists already and is kept\n", bak);
+                if (n == 1 && FileExists(bak)) LOGF(log, L"  note: %s exists already and is kept\n", bak);
                 StringCchPrintfW(bak, ARRAYSIZE(bak), L"%s.fmbak%d", dest, n);
             }
             StringCchPrintfW(rec, ARRAYSIZE(rec), L"%s|%s", dest, bak);
@@ -1264,9 +1304,12 @@ static HRESULT RecordPayload(const FM_FEATURE *f, HKEY state, FILE *log)
 
 /* Copy one payload file that RecordPayload has recorded. It is written under its recorded new name, flushed and checked there; only
  * then a file that is there is moved to its recorded backup name, so that disable can put the original back instead of just
- * deleting it, and the complete new file takes the name. A new name that is taken by now fails the change. */
+ * deleting it, and the complete new file takes the name. A new name or a backup name that is taken by now fails the change, and so
+ * does a file that has appeared under a name that was free; none of them is touched.
+ * again: an earlier line of the pack has put a file there, which this one replaces; the backup is made.
+ * *placed: something was moved here, so the undo has work with this destination. */
 static HRESULT ApplyPayloadFile(LPCWSTR payloadDir, LPCWSTR srcRel, LPCWSTR destRaw,
-                                LPCWSTR wantSha, HKEY state, FILE *log)
+                                LPCWSTR wantSha, BOOL again, BOOL *placed, HKEY state, FILE *log)
 {
     WCHAR src[MAX_PATH], dest[MAX_PATH], destDir[MAX_PATH], bak[MAX_PATH + 16], fresh[MAX_PATH + 16], *list;
     BOOL backedUp, named;
@@ -1318,30 +1361,85 @@ static HRESULT ApplyPayloadFile(LPCWSTR payloadDir, LPCWSTR srcRel, LPCWSTR dest
             goto fail;
         }
     }
-    if (backedUp && !FileExists(bak))
+    if (backedUp && !again)
     {
+        /* the move does not replace a file: a backup name that somebody has taken since it was recorded stops the change here */
         LOGF(log, L"  backup: %s -> %s\n", dest, bak);
         if (!MoveFileExW(dest, bak, MOVEFILE_WRITE_THROUGH))
         {
             e = GetLastError();
-            LOGF(log, L"  ERROR: cannot back up existing file (%lu)\n", e);
+            if (FileExists(bak))
+            {
+                LOGF(log, L"  ERROR: %s exists; it was not there when this change was recorded and is left as it is\n", bak);
+                SetLastMsg(L"Another program created %s during the change; the change was undone.", bak);
+                e = ERROR_FILE_EXISTS;
+            }
+            else
+                LOGF(log, L"  ERROR: cannot back up existing file (%lu)\n", e);
             hr = HRESULT_FROM_WIN32(e);
             goto fail;
         }
+        *placed = TRUE;
     }
-    if (!MoveFileExW(fresh, dest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    if (!MoveFileExW(fresh, dest, (again ? MOVEFILE_REPLACE_EXISTING : 0) | MOVEFILE_WRITE_THROUGH))
     {
         e = GetLastError();
         LOGF(log, L"  ERROR: cannot give the new file its name (%lu)\n", e);
+        if (!again && FileExists(dest)) SetLastMsg(L"Another program created %s during the change; the change was undone.", dest);
         hr = HRESULT_FROM_WIN32(e);
         goto fail;
     }
+    *placed = TRUE;
     return S_OK;
 
 fail:
     /* the copy made here goes here: the rollback of a running change does not delete by the recorded new names */
     if (FileExists(fresh) && !DeleteFileW(fresh)) LOGF(log, L"  warn: cannot delete %s (%lu)\n", fresh, GetLastError());
     return hr;
+}
+
+/* Is dest (cch characters) the destination of a [Payload] line of sect before the line end? */
+static BOOL PlacedBefore(const WCHAR *sect, const WCHAR *end, LPCWSTR dest, size_t cch)
+{
+    WCHAR other[MAX_PATH];
+    const WCHAR *p, *eq, *sep;
+
+    for (p = sect; p < end; p += wcslen(p) + 1)
+    {
+        eq = wcschr(p, L'=');
+        sep = eq ? wcschr(eq + 1, L'|') : NULL;
+        if (!sep || (DestIsWow64(sep + 1) && !FmWow64SidePresent()) || !PayloadDest(sep + 1, other)) continue;
+        if (wcslen(other) == cch && !_wcsnicmp(other, dest, cch)) return TRUE;
+    }
+    return FALSE;
+}
+
+/* The change stops before the line end of sect: take the files that it did not come to out of the record. What has their names is as
+ * it was, or somebody else's, so the undo must neither delete it nor put a "backup" in its place. */
+static void DropUnplaced(HKEY state, const WCHAR *sect, const WCHAR *end, FILE *log)
+{
+    static const LPCWSTR lists[] = { L"Files", L"Backups" };
+    WCHAR *list, *p, *next, *keep;
+    LONG r;
+    size_t i;
+
+    for (i = 0; i < ARRAYSIZE(lists); i++)
+    {
+        list = MultiSzRead(state, lists[i]);
+        if (!list) continue;
+        for (p = keep = list; *p; p = next)
+        {
+            next = p + wcslen(p) + 1;
+            if (!PlacedBefore(sect, end, p, wcscspn(p, L"|"))) continue;
+            MoveMemory(keep, p, (next - p) * sizeof(WCHAR));
+            keep += next - p;
+        }
+        *keep = L'\0';
+        r = keep == list ? RegDeleteValueW(state, lists[i])
+                         : RegSetValueExW(state, lists[i], 0, REG_MULTI_SZ, (const BYTE *)list, (DWORD)((keep - list + 1) * sizeof(WCHAR)));
+        if (r != ERROR_SUCCESS) LOGF(log, L"  warn: cannot shorten the list %s of the record (%ld)\n", lists[i], r);
+        HeapFree(GetProcessHeap(), 0, list);
+    }
 }
 
 /* hex text (two digits per byte, no separators) -> bytes; returns the byte count or -1 */
@@ -1853,18 +1951,34 @@ static void RemoveRecordedServices(HKEY state, FILE *log)
     HeapFree(GetProcessHeap(), 0, svcs);
 }
 
-/* Is a previous disable still waiting for a reboot? Clears the markers once nothing is left. */
+/* Is file one of the backup names of the Backups list ("dest|bak" lines)? */
+static BOOL IsBackupName(const WCHAR *baks, LPCWSTR file)
+{
+    const WCHAR *p, *sep;
+
+    for (p = baks; p && *p; p += wcslen(p) + 1)
+    {
+        sep = wcschr(p, L'|');
+        if (sep && !_wcsicmp(sep + 1, file)) return TRUE;
+    }
+    return FALSE;
+}
+
+/* Is a previous disable still waiting for a reboot? Clears the markers once nothing is left. An original that a restart has not
+ * put back does not wait any longer: its line is in Backups, and the next request tries again. */
 static BOOL PendingRebootActive(HKEY state)
 {
-    WCHAR *l, *p;
+    WCHAR *l, *p, *baks;
     BOOL active = FALSE;
     SC_HANDLE scm, svc;
 
     l = MultiSzRead(state, L"PendingFiles");
     if (l)
     {
+        baks = MultiSzRead(state, L"Backups");
         for (p = l; *p; p += wcslen(p) + 1)
-            if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES) active = TRUE;
+            if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES && (!IsBackupName(baks, p) || QueuedForRestart(p))) active = TRUE;
+        if (baks) HeapFree(GetProcessHeap(), 0, baks);
         HeapFree(GetProcessHeap(), 0, l);
     }
     l = MultiSzRead(state, L"PendingServices");
@@ -2386,6 +2500,34 @@ BOOL FmProgramOfLine(LPWSTR *cmd, LPWSTR prog, DWORD cch)
     return ok;
 }
 
+/* the prototype is not in winbase.h of the SDK headers */
+WINBASEAPI HANDLE WINAPI ReOpenFile(HANDLE hOriginalFile, DWORD dwDesiredAccess, DWORD dwShareMode, DWORD dwFlags);
+
+/* The file that takes the output of a child: a new file in the temporary folder, which is deleted when the last handle is closed.
+ * *hWr (inheritable, for the child) is opened from the handle that made the file, not by name; the two have file pointers of their
+ * own, so reading does not move the place where the child writes. */
+static BOOL OpenOutputFile(HANDLE *hRd, HANDLE *hWr)
+{
+    static LONG counter;
+    WCHAR dir[MAX_PATH], file[MAX_PATH];
+    DWORD n = GetTempPathW(ARRAYSIZE(dir), dir);
+    int i;
+
+    *hRd = *hWr = INVALID_HANDLE_VALUE;
+    if (!n || n >= ARRAYSIZE(dir)) return FALSE;
+    for (i = 0; i < 100 && *hRd == INVALID_HANDLE_VALUE; i++)
+    {
+        if (FAILED(StringCchPrintfW(file, ARRAYSIZE(file), L"%sfmr%lx-%lx-%lx.tmp", dir, GetCurrentProcessId(),
+                                    GetTickCount(), (DWORD)InterlockedIncrement(&counter)))) return FALSE;
+        *hRd = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_NEW,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+        if (*hRd == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_EXISTS) return FALSE;
+    }
+    if (*hRd == INVALID_HANDLE_VALUE) return FALSE;
+    *hWr = ReOpenFile(*hRd, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0);
+    return *hWr != INVALID_HANDLE_VALUE && SetHandleInformation(*hWr, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+}
+
 /* Run a command line in System32, wait, return its exit code in *code. A run that exceeds the
  * timeout is terminated (exact process handle) and reported as ERROR_TIMEOUT. While the GUI has
  * armed cancel (FmOpBegin) the wait also watches the cancel event: FmOpCancel ends the child at
@@ -2395,7 +2537,7 @@ static HRESULT RunAndWait(LPCWSTR cmdline, DWORD timeoutMs, DWORD *code, FILE *l
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     SECURITY_ATTRIBUTES sa;
-    WCHAR cl[2048], *run = cl, prog[MAX_PATH], sysdir[MAX_PATH], tmpDir[MAX_PATH], tmpFile[MAX_PATH];
+    WCHAR cl[2048], *run = cl, prog[MAX_PATH], sysdir[MAX_PATH];
     HANDLE hOut = INVALID_HANDLE_VALUE, hIn = INVALID_HANDLE_VALUE, hRd = INVALID_HANDLE_VALUE;
     HANDLE job = NULL, wh[2];
     DWORD nwh;
@@ -2419,17 +2561,9 @@ static HRESULT RunAndWait(LPCWSTR cmdline, DWORD timeoutMs, DWORD *code, FILE *l
     LOGF(log, L"  run: %s\n", cl);
 
     sa.nLength = sizeof(sa); sa.lpSecurityDescriptor = NULL; sa.bInheritHandle = TRUE;
-    tmpFile[0] = L'\0';
-    if (GetTempPathW(MAX_PATH, tmpDir)
-        && GetTempFileNameW(tmpDir, L"fmr", 0, tmpFile))
-    {
-        hOut = CreateFileW(tmpFile, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS,
-                           FILE_ATTRIBUTE_TEMPORARY, NULL);
-        hRd = CreateFileW(tmpFile, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (OpenOutputFile(&hRd, &hOut))
         hIn = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
-    }
-    if (hOut != INVALID_HANDLE_VALUE && hRd != INVALID_HANDLE_VALUE && hIn != INVALID_HANDLE_VALUE)
+    if (hIn != INVALID_HANDLE_VALUE)
     {
         si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
         si.wShowWindow = SW_HIDE;
@@ -2525,7 +2659,6 @@ out:
     if (hOut != INVALID_HANDLE_VALUE) CloseHandle(hOut);
     if (hRd != INVALID_HANDLE_VALUE) CloseHandle(hRd);
     if (hIn != INVALID_HANDLE_VALUE) CloseHandle(hIn);
-    if (tmpFile[0]) DeleteFileW(tmpFile);
     return hr;
 }
 
@@ -4322,9 +4455,9 @@ static HRESULT EnableLocked(LPCWSTR id, FILE *log)
     FM_FEATURE f;
     HKEY state = NULL;
     WCHAR payloadDir[MAX_PATH], now[32];
-    WCHAR *sect, *p, *fetched = NULL, want[72];
+    WCHAR *sect, *p, *fetched = NULL, want[72], dest[MAX_PATH];
     HRESULT hr = S_OK;
-    BOOL hosted, hookRan = FALSE;
+    BOOL hosted, hookRan = FALSE, again, placed;
 
     if (!FmFindFeature(id, &f))
     {
@@ -4493,7 +4626,11 @@ static HRESULT EnableLocked(LPCWSTR id, FILE *log)
     /* the undo lists are empty here: an earlier record was reverted above. The whole list of files goes in first. */
     hosted = HostedPack(&f);
     hr = RecordPayload(&f, state, log);
-    if (FAILED(hr)) goto done;
+    if (FAILED(hr))
+    {
+        DropUnplaced(state, NULL, NULL, log);
+        goto done;
+    }
 
     /* payload files (a hosted pack: each one checked against its pinned hash where it lands) */
     FmOpPhase(FM_PHASE_APPLY);
@@ -4514,6 +4651,7 @@ static HRESULT EnableLocked(LPCWSTR id, FILE *log)
                 LOGF(log, L"error: [Payload] file %s of hosted pack '%s' has no [Download] hash; nothing installed\n", eq + 1, id);
                 SetLastMsg(L"The catalog entry of '%s' lists a file without a pinned checksum, so it is not installed.", id);
                 *sep = L'|';
+                DropUnplaced(state, sect, p, log);
                 hr = E_INVALIDARG;
                 goto done;
             }
@@ -4524,9 +4662,15 @@ static HRESULT EnableLocked(LPCWSTR id, FILE *log)
                 *sep = L'|';
                 continue;
             }
-            hr = ApplyPayloadFile(payloadDir, eq + 1, sep + 1, hosted ? want : NULL, state, log);
+            again = PayloadDest(sep + 1, dest) && PlacedBefore(sect, p, dest, wcslen(dest));
+            placed = again;
+            hr = ApplyPayloadFile(payloadDir, eq + 1, sep + 1, hosted ? want : NULL, again, &placed, state, log);
             *sep = L'|';
-            if (FAILED(hr)) goto done;
+            if (FAILED(hr))
+            {
+                DropUnplaced(state, sect, placed ? p + wcslen(p) + 1 : p, log);
+                goto done;
+            }
         }
         HeapFree(GetProcessHeap(), 0, sect);
         sect = NULL;
@@ -4602,7 +4746,8 @@ done:
  * restore any backed-up originals. Used by disable, by enable rollback and for an
  * unfinished record, so it can start over after a cut at any point: a file whose
  * recorded backup is not there is the original (never moved, or back already) and stays.
- * An error when an original is not back: its line stays in the record, and everything else is undone. */
+ * The line of an original stays in the record until the original is back; an error when it is not back and the next restart will
+ * not put it back either. Everything else is undone. */
 static HRESULT RevertState(HKEY state, FILE *log)
 {
     WCHAR *files, *undo, *baks, *p, *paths, *keep, *next;
@@ -4747,7 +4892,8 @@ static HRESULT RevertState(HKEY state, FILE *log)
     {
         for (p = baks; *p; p = next)
         {
-            WCHAR *sep = wcschr(p, L'|');
+            WCHAR *sep = wcschr(p, L'|'), *pending, *q;
+            BOOL later;
             DWORD e;
 
             next = p + wcslen(p) + 1;
@@ -4757,20 +4903,28 @@ static HRESULT RevertState(HKEY state, FILE *log)
             LOGF(log, L"  restore file: %s <- %s\n", p, sep + 1);
             if (MoveFileExW(sep + 1, p, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) continue;
             e = GetLastError();
-            if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES &&
-                MoveFileExW(sep + 1, p, MOVEFILE_DELAY_UNTIL_REBOOT | MOVEFILE_REPLACE_EXISTING))
+            later = GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES &&
+                    (QueuedForRestart(sep + 1) || MoveFileExW(sep + 1, p, MOVEFILE_DELAY_UNTIL_REBOOT | MOVEFILE_REPLACE_EXISTING));
+            if (later)
             {
                 /* the pack's file is still in place, one of the two is in use: the original takes its name at the next boot */
                 LOGF(log, L"  note: restore of %s is deferred to the next reboot (%lu)\n", p, e);
-                if (MultiSzAppend(state, L"PendingFiles", sep + 1)) continue;
+                pending = MultiSzRead(state, L"PendingFiles");
+                for (q = pending; q && *q && _wcsicmp(q, sep + 1); q += wcslen(q) + 1) ;
+                later = (q && *q) || MultiSzAppend(state, L"PendingFiles", sep + 1);
+                if (pending) HeapFree(GetProcessHeap(), 0, pending);
             }
-            LOGF(log, L"  error: the original of %s is not back (%lu); it is %s and stays in the record\n", p, e, sep + 1);
-            if (SUCCEEDED(hr))
+            if (!later)
             {
-                hr = HRESULT_FROM_WIN32(e ? e : ERROR_CANNOT_MAKE);
-                SetLastMsg(L"The original of %s could not be put back (error %lu). It is kept as %s. Close the programs that use it, "
-                           L"or restart the system, and turn the feature off again: that puts it back.", p, e, sep + 1);
+                LOGF(log, L"  error: the original of %s is not back (%lu); it is %s and stays in the record\n", p, e, sep + 1);
+                if (SUCCEEDED(hr))
+                {
+                    hr = HRESULT_FROM_WIN32(e ? e : ERROR_CANNOT_MAKE);
+                    SetLastMsg(L"The original of %s could not be put back (error %lu). It is kept as %s. Close the programs that use it, "
+                               L"or restart the system, and turn the feature off again: that puts it back.", p, e, sep + 1);
+                }
             }
+            /* also when it is put off: a restart that does not do it leaves the line for the next request */
             *sep = L'|';
             MoveMemory(keep, p, (next - p) * sizeof(WCHAR));
             keep += next - p;
@@ -4809,7 +4963,7 @@ static BOOL RevertUnfinished(const FM_FEATURE *f, HKEY state, HRESULT *result, F
 
     *result = S_OK;
     if (!HasUndo(state)) return FALSE;
-    LOGF(log, L"'%s': an earlier change was interrupted; undoing it first\n", f->Id);
+    LOGF(log, L"'%s': an earlier change is not undone completely; finishing that first\n", f->Id);
     if (RegQueryValueExW(state, L"HookStarted", NULL, NULL, NULL, NULL) == ERROR_SUCCESS &&
         FAILED(RunHook(f->ManifestPath, L"Disable", log)))
         LOGF(log, L"warn: the Disable hook failed; undoing the rest anyway\n");

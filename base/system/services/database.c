@@ -2886,6 +2886,39 @@ ScmReleaseImageAfterControl(
 }
 
 
+/*
+ * ScmLogEvent for an event whose first string is the display name of a service; the function sets lpStrings[0]. A new
+ * configuration can replace the display name at any time, so it is copied with the database locked. The caller has a
+ * reference on the service and does not hold the database lock.
+ */
+VOID
+ScmLogServiceEvent(
+    _In_ PSERVICE lpService,
+    _In_ DWORD dwEventId,
+    _In_ WORD wType,
+    _In_ WORD wStrings,
+    _Inout_updates_(wStrings) LPCWSTR *lpStrings)
+{
+    LPWSTR lpDisplayName;
+    SIZE_T cbName;
+
+    ScmLockDatabaseShared();
+    cbName = (wcslen(lpService->lpDisplayName) + 1) * sizeof(WCHAR);
+    lpDisplayName = HeapAlloc(GetProcessHeap(), 0, cbName);
+    if (lpDisplayName != NULL)
+        RtlCopyMemory(lpDisplayName, lpService->lpDisplayName, cbName);
+    ScmUnlockDatabase();
+
+    /* The service name stays the same for the life of the record */
+    lpStrings[0] = (lpDisplayName != NULL) ? lpDisplayName : lpService->lpServiceName;
+    ScmLogEvent(dwEventId, wType, wStrings, lpStrings);
+
+    if (lpDisplayName != NULL)
+        HeapFree(GetProcessHeap(), 0, lpDisplayName);
+}
+
+
+/* The lookups below return a record without a reference: it is valid while the database lock is held */
 PSERVICE
 ScmGetServiceEntryByName(LPCWSTR lpServiceName)
 {
@@ -3699,17 +3732,20 @@ ScmGetBootAndSystemDriverState(VOID)
 
 /*
  * The end of an operation on the control pipe that was started with an event of its own in Overlapped. bResult is what the
- * call that started it returned, with its last error. Waits for the event at most for the pipe timeout; an operation that is
- * not done by then is cancelled and gives ERROR_SERVICE_REQUEST_TIMEOUT. In every case the operation has ended when the
- * function returns, and nothing is written to Overlapped, to the count or to the buffers of the caller after that.
+ * call that started it returned, with its last error. Waits for the event at most for the pipe timeout and, when hProcess is
+ * given, not longer than that process lives; an operation that is not done by then is cancelled and gives
+ * ERROR_SERVICE_REQUEST_TIMEOUT. In every case the operation has ended when the function returns, and nothing is written
+ * to Overlapped, to the count or to the buffers of the caller after that.
  */
 static DWORD
 ScmFinishPipeOperation(
     _In_ HANDLE hControlPipe,
+    _In_opt_ HANDLE hProcess,
     _In_ BOOL bResult,
     _Inout_ LPOVERLAPPED Overlapped,
     _Inout_ LPDWORD pdwBytes)
 {
+    HANDLE Handles[2] = { Overlapped->hEvent, hProcess };
     DWORD dwError, dwWait;
 
     if (bResult)
@@ -3720,7 +3756,7 @@ ScmFinishPipeOperation(
     if (dwError != ERROR_IO_PENDING)
         return dwError;
 
-    dwWait = WaitForSingleObject(Overlapped->hEvent, PipeTimeout);
+    dwWait = WaitForMultipleObjects((hProcess != NULL) ? 2 : 1, Handles, FALSE, PipeTimeout);
     if (dwWait != WAIT_OBJECT_0)
     {
         DPRINT1("No end of the operation on the control pipe (%lu)\n", dwWait);
@@ -3775,7 +3811,7 @@ ScmSendControlPacket(
                                 sizeof(ReplyPacket),
                                 &dwReadCount,
                                 &Overlapped);
-    dwError = ScmFinishPipeOperation(hControlPipe, bResult, &Overlapped, &dwReadCount);
+    dwError = ScmFinishPipeOperation(hControlPipe, NULL, bResult, &Overlapped, &dwReadCount);
     if (dwError != ERROR_SUCCESS)
         DPRINT1("Control %lu to %S failed (Error %lu)\n", dwControl, pServiceName, dwError);
 
@@ -4022,10 +4058,13 @@ done:
 }
 
 
-/* Called with the control lock of the image held: nobody else has an operation open on the pipe */
+/* Called with the control lock of the image held: nobody else has an operation open on the pipe. hProcess: the process that
+   has to connect, or NULL if its end does not end the wait. It is a handle of the caller: the one of the image is closed
+   when a service gives up its image. */
 static DWORD
 ScmWaitForServiceConnect(PSERVICE Service,
-                         PSERVICE_IMAGE pImage)
+                         PSERVICE_IMAGE pImage,
+                         HANDLE hProcess)
 {
     DWORD dwRead = 0;
     DWORD dwProcessId = 0;
@@ -4050,7 +4089,7 @@ ScmWaitForServiceConnect(PSERVICE Service,
     for (;;)
     {
         bResult = ConnectNamedPipe(pImage->hControlPipe, &Overlapped);
-        dwError = ScmFinishPipeOperation(pImage->hControlPipe, bResult, &Overlapped, &dwRead);
+        dwError = ScmFinishPipeOperation(pImage->hControlPipe, hProcess, bResult, &Overlapped, &dwRead);
         if (dwError != ERROR_SUCCESS && dwError != ERROR_PIPE_CONNECTED)
         {
 #if 0
@@ -4063,7 +4102,7 @@ ScmWaitForServiceConnect(PSERVICE Service,
                         2,
                         lpLogStrings);
 #endif
-            DPRINT1("%S did not connect to the control pipe (Error %lu)\n", Service->lpDisplayName, dwError);
+            DPRINT1("%S did not connect to the control pipe (Error %lu)\n", Service->lpServiceName, dwError);
             goto Done;
         }
 
@@ -4096,7 +4135,7 @@ ScmWaitForServiceConnect(PSERVICE Service,
                        sizeof(DWORD),
                        &dwRead,
                        &Overlapped);
-    dwError = ScmFinishPipeOperation(pImage->hControlPipe, bResult, &Overlapped, &dwRead);
+    dwError = ScmFinishPipeOperation(pImage->hControlPipe, NULL, bResult, &Overlapped, &dwRead);
     if (dwError != ERROR_SUCCESS)
     {
 #if 0
@@ -4108,7 +4147,7 @@ ScmWaitForServiceConnect(PSERVICE Service,
                     1,
                     lpLogStrings);
 #endif
-        DPRINT1("No process id from %S (Error %lu)\n", Service->lpDisplayName, dwError);
+        DPRINT1("No process id from %S (Error %lu)\n", Service->lpServiceName, dwError);
         goto Done;
     }
 
@@ -4131,7 +4170,7 @@ ScmWaitForServiceConnect(PSERVICE Service,
                     lpLogStrings);
 #endif
 
-        DPRINT1("Log EVENT_SERVICE_DIFFERENT_PID_CONNECTED by %S\n", Service->lpDisplayName);
+        DPRINT1("Log EVENT_SERVICE_DIFFERENT_PID_CONNECTED by %S\n", Service->lpServiceName);
     }
 
 Done:
@@ -4391,6 +4430,7 @@ ScmStartUserModeService(PSERVICE Service,
     STARTUPINFOW StartupInfo;
     LPVOID lpEnvironment;
     SECURITY_ATTRIBUTES ProcessSa = {0}, ThreadSa = {0};
+    HANDLE hProcess = NULL;
     BOOL Result;
     DWORD dwError = ERROR_SUCCESS;
 
@@ -4591,6 +4631,17 @@ SdQuit:
     pImage->hProcess = ProcessInformation.hProcess;
     pImage->dwProcessId = ProcessInformation.dwProcessId;
 
+    /* Measured on Windows 10, for a service with a process of its own and for one that shares its process: when the
+     * process ends before it connects, the start fails at once. Without the handle the start waits for the whole pipe
+     * timeout. */
+    if (ProcessInformation.hProcess != NULL &&
+        !DuplicateHandle(GetCurrentProcess(), ProcessInformation.hProcess, GetCurrentProcess(), &hProcess,
+                         SYNCHRONIZE, FALSE, 0))
+    {
+        DPRINT1("Cannot duplicate the process handle of %S (Error %lu)\n", Service->lpServiceName, GetLastError());
+        hProcess = NULL;
+    }
+
     /* Notice when the process ends without the service having stopped */
     ScmWatchServiceProcess(pImage);
 
@@ -4609,7 +4660,7 @@ SdQuit:
     CloseHandle(ProcessInformation.hThread);
 
     /* Connect control pipe */
-    dwError = ScmWaitForServiceConnect(Service, pImage);
+    dwError = ScmWaitForServiceConnect(Service, pImage, hProcess);
     if (dwError != ERROR_SUCCESS)
     {
         DPRINT1("Connecting control pipe failed! (Error %lu)\n", dwError);
@@ -4620,6 +4671,8 @@ SdQuit:
     dwError = ScmSendStartCommand(Service, pImage, argc, argv);
 
 Done:
+    if (hProcess != NULL)
+        CloseHandle(hProcess);
     LeaveCriticalSection(&pImage->ControlLock);
     return dwError;
 }
@@ -4750,13 +4803,13 @@ ScmLoadService(PSERVICE Service,
 
         /* Log a successful service start */
         LoadStringW(GetModuleHandle(NULL), IDS_SERVICE_START, szLogBuffer, 80);
-        lpLogStrings[0] = Service->lpDisplayName;
         lpLogStrings[1] = szLogBuffer;
 
-        ScmLogEvent(EVENT_SERVICE_CONTROL_SUCCESS,
-                    EVENTLOG_INFORMATION_TYPE,
-                    2,
-                    lpLogStrings);
+        ScmLogServiceEvent(Service,
+                           EVENT_SERVICE_CONTROL_SUCCESS,
+                           EVENTLOG_INFORMATION_TYPE,
+                           2,
+                           lpLogStrings);
     }
     else
     {
@@ -5108,23 +5161,22 @@ ScmLogDependencyFailure(PSERVICE Service,
         return;
     }
 
-    lpLogStrings[0] = Service->lpDisplayName;
     if (*pszDependency == SC_GROUP_IDENTIFIERW)
     {
         lpLogStrings[1] = pszDependency + 1;
-        ScmLogEvent(EVENT_SERVICE_START_FAILED_GROUP, EVENTLOG_ERROR_TYPE, 2, lpLogStrings);
+        ScmLogServiceEvent(Service, EVENT_SERVICE_START_FAILED_GROUP, EVENTLOG_ERROR_TYPE, 2, lpLogStrings);
     }
     else if (dwError == ERROR_SERVICE_DEPENDENCY_DELETED)
     {
         lpLogStrings[1] = pszDependency;
-        ScmLogEvent(EVENT_SERVICE_START_FAILED_NONE, EVENTLOG_ERROR_TYPE, 2, lpLogStrings);
+        ScmLogServiceEvent(Service, EVENT_SERVICE_START_FAILED_NONE, EVENTLOG_ERROR_TYPE, 2, lpLogStrings);
     }
     else
     {
         StringCchPrintfW(szError, ARRAYSIZE(szError), L"%lu", dwError);
         lpLogStrings[1] = pszDependency;
         lpLogStrings[2] = szError;
-        ScmLogEvent(EVENT_SERVICE_START_FAILED_II, EVENTLOG_ERROR_TYPE, 3, lpLogStrings);
+        ScmLogServiceEvent(Service, EVENT_SERVICE_START_FAILED_II, EVENTLOG_ERROR_TYPE, 3, lpLogStrings);
     }
 }
 

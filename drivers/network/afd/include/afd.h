@@ -504,7 +504,7 @@ VOID AfdFreeCapture( VOID );
 VOID AfdAbortPendingReceives( PAFD_FCB FCB );
 VOID AfdCompleteReceiveShutdown( PAFD_FCB FCB );
 VOID AfdAbortConnection( PAFD_FCB FCB );
-VOID AfdCheckPeerReset( PAFD_FCB FCB );
+VOID AfdCheckPeerReset( PAFD_FCB FCB, BOOLEAN Sending );
 VOID AfdHoldCloseForSend( PAFD_FCB FCB );
 VOID AfdReleaseCloseHold( PAFD_FCB FCB );
 VOID AfdKickSendWindow( PAFD_FCB FCB );

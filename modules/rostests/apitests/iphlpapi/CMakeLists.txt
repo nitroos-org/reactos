@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     AddrSortEngine.c
     CreateSortedAddressPairs.c
+    GatewayMetricList.c
     GetAdaptersAddresses.c
     GetBestInterfaceEx.c
     GetBestRoute.c

@@ -382,6 +382,94 @@ static void Check(const char *Who, IPSFactoryBuffer *Factory, ANSWER TypeLib, AN
     }
 }
 
+/* An object with one interface, to be marshaled */
+typedef struct
+{
+    IUnknown IUnknown_iface;
+    LONG Refs;
+    const GUID *Iid;
+} MARSHALED;
+
+static HRESULT WINAPI Marshaled_QueryInterface(IUnknown *iface, REFIID riid, void **ppv)
+{
+    MARSHALED *This = CONTAINING_RECORD(iface, MARSHALED, IUnknown_iface);
+
+    *ppv = NULL;
+    if (!IsEqualGUID(riid, &IID_IUnknown) && !IsEqualGUID(riid, This->Iid))
+        return E_NOINTERFACE;
+    *ppv = iface;
+    IUnknown_AddRef(iface);
+    return S_OK;
+}
+
+static ULONG WINAPI Marshaled_AddRef(IUnknown *iface)
+{
+    return InterlockedIncrement(&CONTAINING_RECORD(iface, MARSHALED, IUnknown_iface)->Refs);
+}
+
+static ULONG WINAPI Marshaled_Release(IUnknown *iface)
+{
+    return InterlockedDecrement(&CONTAINING_RECORD(iface, MARSHALED, IUnknown_iface)->Refs);
+}
+
+static const IUnknownVtbl MarshaledVtbl = { Marshaled_QueryInterface, Marshaled_AddRef, Marshaled_Release };
+
+typedef struct
+{
+    IStream *Stream;
+    const GUID *Iid;
+    HRESULT Result;
+} UNMARSHAL;
+
+/* Another apartment, so that a proxy is made */
+static DWORD WINAPI UnmarshalThread(void *Parameter)
+{
+    UNMARSHAL *Unmarshal = Parameter;
+    IUnknown *Proxy = NULL;
+
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    Unmarshal->Result = CoUnmarshalInterface(Unmarshal->Stream, Unmarshal->Iid, (void **)&Proxy);
+    if (Proxy)
+        IUnknown_Release(Proxy);
+    CoUninitialize();
+    return 0;
+}
+
+/*
+ * Marshaling makes a stub, unmarshaling a proxy. Where the user's Interface key names a library that is registered
+ * nowhere, Windows makes the stub with the library of the machine's key, but no proxy.
+ */
+static void TestProxy(const char *Interface, const GUID *Iid, HRESULT Expected)
+{
+    MARSHALED Object = { { (IUnknownVtbl *)&MarshaledVtbl }, 1, Iid };
+    UNMARSHAL Unmarshal = { NULL, Iid, E_UNEXPECTED };
+    LARGE_INTEGER Start = { { 0 } };
+    HANDLE Thread;
+    HRESULT hr;
+
+    hr = CreateStreamOnHGlobal(NULL, TRUE, &Unmarshal.Stream);
+    ok(hr == S_OK, "no stream: %lx\n", hr);
+    if (hr != S_OK)
+        return;
+    hr = CoMarshalInterface(Unmarshal.Stream, Iid, &Object.IUnknown_iface, MSHCTX_INPROC, NULL, MSHLFLAGS_NORMAL);
+    ok(hr == S_OK, "marshaling %s returned %lx\n", Interface, hr);
+    if (hr == S_OK)
+    {
+        IStream_Seek(Unmarshal.Stream, Start, STREAM_SEEK_SET, NULL);
+        Thread = CreateThread(NULL, 0, UnmarshalThread, &Unmarshal, 0, NULL);
+        ok(Thread != NULL, "no thread\n");
+        if (Thread)
+        {
+            ok(WaitForSingleObject(Thread, 30000) == WAIT_OBJECT_0, "unmarshaling %s does not end\n", Interface);
+            CloseHandle(Thread);
+            ok(Unmarshal.Result == Expected, "unmarshaling %s returned %lx, expected %lx\n", Interface,
+               Unmarshal.Result, Expected);
+        }
+        CoDisconnectObject(&Object.IUnknown_iface, 0);
+    }
+    IStream_Release(Unmarshal.Stream);
+}
+
 /* Only an account that carries this test's comment is deleted */
 static void DeleteAccount(void)
 {
@@ -551,6 +639,13 @@ START_TEST(PerUserTypeLib)
 
     Check("own thread", Factory, Own, FROM_USER, S_OK, OwnUserOnly, S_OK, OwnGoodUser);
     TestLookupHandles(Factory);
+    if (IsDefaultToken())
+    {
+        /* The proxy of a registered library is not measured */
+        if (is_reactos())
+            TestProxy("the interface of both", &IID_Itf, S_OK);
+        TestProxy("the interface of the machine's library", &IID_ItfMachineGood, TYPE_E_LIBNOTREGISTERED);
+    }
 
     if (ImpersonateSelf(SecurityImpersonation))
     {

@@ -1880,9 +1880,9 @@ SelectPartitionPage(PINPUT_RECORD Ir)
         AutoDisk = USetupData.DestinationDiskNumber;
 
         /* Determine the selected installation disk & partition */
-        CurrentPartition = SelectPartition(PartitionList,
-                                           USetupData.DestinationDiskNumber,
-                                           USetupData.DestinationPartitionNumber);
+        CurrentPartition = SelectPartitionByTableNumber(PartitionList,
+                                                        USetupData.DestinationDiskNumber,
+                                                        USetupData.DestinationPartitionNumber);
 
         /* Now reset DestinationDiskNumber and DestinationPartitionNumber
          * to *invalid* values, so that if the corresponding partition is
@@ -3354,6 +3354,17 @@ FsVolCallback(
         CHAR Buffer[MAX_PATH];
 
         // FIXME: See also FSVOLNOTIFY_PARTITIONERROR
+        if (FmtInfo->ErrorStatus == STATUS_SETUP_PARTITION_MISMATCH)
+        {
+            PopupError("Setup did not format a partition: the drive it was about to format is not\n"
+                       "the partition that was selected. That partition was not formatted.\n"
+                       "Restart the computer and run Setup again.",
+                       "ENTER = Quit Setup",
+                       Ir, POPUP_WAIT_ENTER);
+            FsVolContext->NextPageOnAbort = QUIT_PAGE;
+            return FSVOL_ABORT;
+        }
+        else
         if (FmtInfo->ErrorStatus == STATUS_PARTITION_FAILURE)
         {
             MUIDisplayError(ERROR_WRITE_PTABLE, Ir, POPUP_WAIT_ENTER);
@@ -4630,9 +4641,24 @@ RegistryPage(PINPUT_RECORD Ir)
                       "the first:\n"
                       "%.70S\n"
                       "%.70S\n"
-                      "The system files were replaced. The copies of the registry\n"
-                      "from before are in System32\\config\\upg.",
+                      "The system files are new, the registry is partly updated.\n"
+                      "The copies of the registry from before are in\n"
+                      "System32\\config\\upg (and in upg.now, if that is there).",
                 USetupData.RegistryFailures, First, wcslen(First) > 70 ? First + 70 : L"");
+        PopupError(Text, "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
+        return QUIT_PAGE;
+    }
+    else if (Error != ERROR_SUCCESS && RepairUpdateFlag)
+    {
+        CHAR Text[400];
+
+        /* whatever failed, the file copy is behind us */
+        sprintf(Text, "The registry could not be updated (error %lu).\n"
+                      "The system files are new.\n"
+                      "The registry is old or partly updated.\n"
+                      "The copies of the registry from before are in\n"
+                      "System32\\config\\upg (and in upg.now, if that is there).",
+                Error);
         PopupError(Text, "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
         return QUIT_PAGE;
     }
@@ -4903,7 +4929,7 @@ BootLoaderHardDiskPage(PINPUT_RECORD Ir)
         PPARTENTRY Foreign = PartitionList->ForeignBootPartition;
         NTSTATUS EntryStatus = AddPartitionBootEntry(&USetupData.SystemRootPath,
                                                      Foreign->DiskEntry->DiskNumber,
-                                                     Foreign->PartitionNumber,
+                                                     Foreign->OnDiskPartitionNumber,
                                                      L"Windows", L"\"Microsoft Windows\"");
         if (!NT_SUCCESS(EntryStatus))
             DPRINT1("AddPartitionBootEntry() failed: Status 0x%lx\n", EntryStatus);

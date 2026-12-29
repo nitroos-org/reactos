@@ -344,10 +344,12 @@ HRESULT WINAPI CNetworkConnections::GetDetailsOf(
     if (!pdata)
         return E_FAIL;
 
+    PWCHAR pwchText;
     switch (iColumn)
     {
         case COLUMN_NAME:
-            return SHSetStrRet(&psd->str, ILGetConnName(pidl));
+            pwchText = ILGetConnName(pidl);
+            return pwchText ? SHSetStrRet(&psd->str, pwchText) : E_FAIL;
         case COLUMN_TYPE:
             if (pdata->MediaType  == NCM_LAN || pdata->MediaType == NCM_SHAREDACCESSHOST_RAS)
             {
@@ -376,7 +378,8 @@ HRESULT WINAPI CNetworkConnections::GetDetailsOf(
             }
             break;
         case COLUMN_DEVNAME:
-            return SHSetStrRet(&psd->str, ILGetDeviceName(pidl));
+            pwchText = ILGetDeviceName(pidl);
+            return pwchText ? SHSetStrRet(&psd->str, pwchText) : E_FAIL;
         case COLUMN_PHONE:
         case COLUMN_OWNER:
             return SHSetStrRet(&psd->str, "");

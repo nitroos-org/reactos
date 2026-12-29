@@ -935,6 +935,20 @@ FormatPartition(
     /* We must have an associated volume now */
     ASSERT(PartEntry->Volume);
 
+    /*
+     * Every format of Setup passes here. Whatever gave the volume its device name, format only
+     * the device that is on the disk of the selected partition and starts and ends where it does:
+     * anything else is another partition, and what is on it would be lost.
+     */
+    if (!IsDeviceOfPartition(PartEntry->Volume->Info.DeviceName, PartEntry))
+    {
+        DPRINT1("'%S' is not the partition at %I64u of disk %lu: not formatted\n",
+                PartEntry->Volume->Info.DeviceName,
+                (ULONGLONG)GetPartEntryOffsetInBytes(PartEntry),
+                DiskEntry->DiskNumber);
+        return STATUS_SETUP_PARTITION_MISMATCH;
+    }
+
     /* Format the associated volume */
     Status = FormatVolume(&PartEntry->Volume->Info,
                           FileSystemName,

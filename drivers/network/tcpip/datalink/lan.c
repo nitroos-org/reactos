@@ -78,6 +78,33 @@ KSPIN_LOCK AdapterListLock;
 
 static VOID LanMulticastRequeue(PLAN_ADAPTER Adapter);
 
+/*
+ * FUNCTION: Gets the binding handle for one call into NDIS that is not made under Adapter->Lock
+ * RETURNS:
+ *     The handle, which stays open until LanReleaseHandle; NULL when the binding is closed
+ * NOTES:
+ *     Released when the call returns, also when NDIS pended the request: NDIS holds the
+ *     binding for a request it has accepted, and closing the binding completes it
+ */
+static NDIS_HANDLE LanAcquireHandle(PLAN_ADAPTER Adapter)
+{
+    NDIS_HANDLE NdisHandle;
+
+    if (!ExAcquireRundownProtection(&Adapter->NdisHandleUsers))
+        return NULL;
+
+    NdisHandle = Adapter->NdisHandle;
+    if (!NdisHandle)
+        ExReleaseRundownProtection(&Adapter->NdisHandleUsers);
+
+    return NdisHandle;
+}
+
+static VOID LanReleaseHandle(PLAN_ADAPTER Adapter)
+{
+    ExReleaseRundownProtection(&Adapter->NdisHandleUsers);
+}
+
 NDIS_STATUS NDISCall(
     PLAN_ADAPTER Adapter,
     NDIS_REQUEST_TYPE Type,
@@ -98,6 +125,7 @@ NDIS_STATUS NDISCall(
 {
     LAN_REQUEST Request;
     NDIS_STATUS NdisStatus;
+    NDIS_HANDLE NdisHandle;
 
     RtlZeroMemory(&Request.Request, sizeof(Request.Request));
     KeInitializeEvent(&Request.Event, NotificationEvent, FALSE);
@@ -112,13 +140,16 @@ NDIS_STATUS NDISCall(
         Request.Request.DATA.QUERY_INFORMATION.InformationBufferLength = Length;
     }
 
-    if (!Adapter->NdisHandle) {
+    NdisHandle = LanAcquireHandle(Adapter);
+    if (!NdisHandle) {
         /* Closed: LANUnregisterAdapter runs */
         NdisStatus = NDIS_STATUS_CLOSING;
-    } else if (Adapter->State != LAN_STATE_RESETTING) {
-        NdisRequest(&NdisStatus, Adapter->NdisHandle, &Request.Request);
     } else {
-        NdisStatus = NDIS_STATUS_NOT_ACCEPTED;
+        if (Adapter->State != LAN_STATE_RESETTING)
+            NdisRequest(&NdisStatus, NdisHandle, &Request.Request);
+        else
+            NdisStatus = NDIS_STATUS_NOT_ACCEPTED;
+        LanReleaseHandle(Adapter);
     }
 
     /* Wait for NDIS to complete this request: the request and the buffer
@@ -347,6 +378,7 @@ VOID DenyOpenAdapter(
     Adapter->NdisHandle = NULL;
     TcpipReleaseSpinLock(&Adapter->Lock, OldIrql);
     if (NdisHandle) {
+        ExWaitForRundownProtectionRelease(&Adapter->NdisHandleUsers);
         NdisCloseAdapter(&NdisStatus, NdisHandle);
         if (NdisStatus == NDIS_STATUS_PENDING)
             TcpipWaitForSingleObject(&Adapter->Event,
@@ -975,9 +1007,17 @@ NDIS_STATUS NTAPI ProtocolReceive(
     }
     else
     {
-        NdisTransferData(&NdisStatus, Adapter->NdisHandle,
-                         MacReceiveContext, 0, PacketSize,
-			 NdisPacket, &BytesTransferred);
+        NDIS_HANDLE NdisHandle = LanAcquireHandle(Adapter);
+
+        if (NdisHandle) {
+            NdisTransferData(&NdisStatus, NdisHandle,
+                             MacReceiveContext, 0, PacketSize,
+                             NdisPacket, &BytesTransferred);
+            LanReleaseHandle(Adapter);
+        } else {
+            NdisStatus = NDIS_STATUS_CLOSING;
+            BytesTransferred = 0;
+        }
     }
     TI_DbgPrint(DEBUG_DATALINK, ("Calling complete\n"));
 
@@ -1139,7 +1179,7 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
 {
     OBJECT_ATTRIBUTES ObjectAttributes;
     HANDLE ParameterHandle;
-    PKEY_VALUE_PARTIAL_INFORMATION KeyValueInfo, ValueInfo;
+    PKEY_VALUE_PARTIAL_INFORMATION KeyValueInfo, ValueInfo, MetricInfo;
     ULONG KeyValueInfoLength;
     WCHAR Buffer[150];
     UNICODE_STRING IPAddress = RTL_CONSTANT_STRING(L"IPAddress");
@@ -1298,30 +1338,29 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
                     {
                         /* The metric of the gateway as entered in the network settings (a list that goes with
                            the gateways, the first one is the one of this gateway), 0 or none: automatic. The
-                           settings take no more than 9999 */
+                           settings take no more than 9999. The list is read whole, like the addresses: with a
+                           few gateways it is longer than the small block of the other values */
                         RouteMetric = 0;
-                        Status = ZwQueryValueKey(ParameterHandle,
-                                                 &GatewayMetric,
-                                                 KeyValuePartialInformation,
-                                                 KeyValueInfo,
-                                                 KeyValueInfoLength,
-                                                 &Unused);
-                        if (NT_SUCCESS(Status) &&
-                            (KeyValueInfo->Type == REG_MULTI_SZ || KeyValueInfo->Type == REG_SZ))
+                        Status = LanQueryValueWhole(ParameterHandle, &GatewayMetric, &MetricInfo);
+                        if (NT_SUCCESS(Status))
                         {
-                            PWCHAR Digits = (PWCHAR)KeyValueInfo->Data;
-                            ULONG Count = KeyValueInfo->DataLength / sizeof(WCHAR);
-                            ULONG n;
-
-                            for (n = 0; n < Count && Digits[n] >= L'0' && Digits[n] <= L'9'; n++)
+                            if (MetricInfo->Type == REG_MULTI_SZ || MetricInfo->Type == REG_SZ)
                             {
-                                RouteMetric = RouteMetric * 10 + (Digits[n] - L'0');
-                                if (RouteMetric > 9999)
+                                PWCHAR Digits = (PWCHAR)MetricInfo->Data;
+                                ULONG Count = MetricInfo->DataLength / sizeof(WCHAR);
+                                ULONG n;
+
+                                for (n = 0; n < Count && Digits[n] >= L'0' && Digits[n] <= L'9'; n++)
                                 {
-                                    RouteMetric = 9999;
-                                    break;
+                                    RouteMetric = RouteMetric * 10 + (Digits[n] - L'0');
+                                    if (RouteMetric > 9999)
+                                    {
+                                        RouteMetric = 9999;
+                                        break;
+                                    }
                                 }
                             }
+                            ExFreePoolWithTag(MetricInfo, KEY_VALUE_TAG);
                         }
 
                         RouterCreateRoute(&DefaultMask, &DefaultMask, &Router, Interface, RouteMetric);
@@ -2906,6 +2945,7 @@ NDIS_STATUS LANRegisterAdapter(
     /* Initialize protecting spin lock */
     KeInitializeSpinLock(&IF->Lock);
     KeInitializeSpinLock(&IF->ReconfigureLock);
+    ExInitializeRundownProtection(&IF->NdisHandleUsers);
     KeInitializeTimer(&IF->VerifyTimer);
     KeInitializeDpc(&IF->VerifyDpc, LanVerifyDpc, IF);
 
@@ -3061,6 +3101,8 @@ NDIS_STATUS LANUnregisterAdapter(
         Adapter->NdisHandle = NULL;
         TcpipReleaseSpinLock(&Adapter->Lock, OldIrql);
 
+        /* A request that read the handle before is inside NdisRequest: the binding is freed by the close */
+        ExWaitForRundownProtectionRelease(&Adapter->NdisHandleUsers);
         NdisCloseAdapter(&NdisStatus, NdisHandle);
         if (NdisStatus == NDIS_STATUS_PENDING) {
             TcpipWaitForSingleObject(&Adapter->Event,

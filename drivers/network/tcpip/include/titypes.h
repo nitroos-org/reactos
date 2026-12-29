@@ -356,6 +356,9 @@ typedef struct _CONNECTION_ENDPOINT {
     BOOLEAN SendShutdown;
     BOOLEAN ReceiveShutdown;
     NTSTATUS ReceiveShutdownStatus;
+    /* A reset came after the peer's end while nothing was on its way to the peer: sends fail, the data that
+       arrived stays and ends normally (InternalErrorEventHandler) */
+    BOOLEAN ResetAfterEnd;
     BOOLEAN Closing;
 
     /* Receive window (lwip_glue/tcp.c): bytes read from the queue that lwIP was not told yet (object lock) */

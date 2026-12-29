@@ -36,16 +36,17 @@ static int glob_ci(const char *pat, const char *s)
     return !*s;
 }
 
-/* Files the kernel and the boot loader need before any service runs, plus ntdll.dll and ci.dll (the same list the publisher uses), and the three
- * programs that are mapped while the boot-time step of the update program runs (the session manager, the disk check and that step itself): a file
- * that is mapped cannot be replaced then, so a plan that changes one is refused here instead of staying pending at every boot.
+/* Files the kernel and the boot loader need before any service runs, plus ci.dll, and what is held or in use when the boot-time step of the
+ * update program runs: ntdll.dll (the kernel keeps the section of both, the native one and the 32-bit one, from boot to shutdown), the session
+ * manager and that step itself, which cannot be replaced then, so a plan that changes one is refused here instead of staying pending at every
+ * boot. The disk check, a native program that runs just before the step, stays with them. The publisher reads this list from this file.
  * Anything outside the system directory (freeldr.sys, freeldr.ini, rosload.exe) is not addressable by a release at all. */
 int nu_dest_is_boot_critical_builtin(const char *dest)
 {
     static const char *const pats[] =
     {
         "system32/ntoskrnl.exe", "system32/ntkrnl*.exe", "system32/hal*.dll", "system32/kd*.dll", "system32/bootvid.dll",
-        "system32/win32k.sys", "system32/ntdll.dll", "system32/ci.dll", "system32/drivers/*.nitroboot",
+        "system32/win32k.sys", "system32/ntdll.dll", "syswow64/ntdll.dll", "system32/ci.dll", "system32/drivers/*.nitroboot",
         "system32/smss.exe", "system32/autochk.exe", "system32/nitro-bootrec.exe", NULL
     };
     for (int i = 0; pats[i]; i++)
@@ -103,7 +104,7 @@ int nu_dest_config_allowed(const char *dest)
     return 0;
 }
 
-/* The directories a release may change or add files in: the directories a full release of 2026-12 writes below the system root, minus the
+/* The directories a release may change or add files in: the directories a full release writes below the system root, minus the
  * engine's own directory (also refused by nu_dest_check) and the registry hives (system32/config, not a row). dir is lower case and relative
  * to the system directory; "" is the system directory itself. max_below is how many path components a destination may have below dir.
  * Every fixed directory is its own EXACT row (max_below 1: files directly in it, nothing below). Parent plus depth is used only where the
@@ -112,6 +113,11 @@ int nu_dest_config_allowed(const char *dest)
  *   resources/themes (2)                      one directory per theme, named by the theme
  *   system32/windowspowershell/v1.0/modules (3)  module / version / file; module and version names vary
  *   winsxs (2)                                assembly directories carry version numbers (and manifests/ is one of them)
+ *   microsoft.net/framework, framework64 (2)  one directory per .NET version
+ *   system32/gecko, syswow64/gecko (8)        the HTML engine: a directory named by its version, and its own tree below that
+ * The table is compiled into the engine that is installed, so a later release cannot add to it: what Setup can install (the optional components
+ * included, their files are on the media and in every release) must fit, and a directory named after a component's version is covered by the
+ * depth below a parent without a version, never by its name. Features installs its packs by itself; they are not files of a release.
  * A destination whose directory matches no row is refused with DIR_REFUSED (whole release). Widening this table is a spec change.
  * The apply step additionally refuses any directory that non-administrators can write (checked on the real ACL at apply time). */
 const nu_dir_rule nu_dir_allow[] =
@@ -121,11 +127,10 @@ const nu_dir_rule nu_dir_allow[] =
     { "bin", 1 }, { "bin/suppl", 1 }, { "bin/testdata", 1 }, { "bin/testdata/old", 1 },
     { "featmgr/catalog", 1 }, { "featmgr/payload", 2 },
     { "fonts", 1 }, { "globalization/icu", 1 }, { "inf", 1 }, { "media", 1 },
-    { "microsoft.net/framework/v1.0.3705", 1 }, { "microsoft.net/framework/v1.1.4322", 1 },
-    { "microsoft.net/framework/v2.0.50727", 1 }, { "microsoft.net/framework/v4.0.30319", 1 }, { "microsoft.net/framework64/v4.0.30319", 1 },
+    { "microsoft.net/framework", 2 }, { "microsoft.net/framework64", 2 },
     { "repair", 1 }, { "resources/themes", 2 },
-    { "syswow64", 1 }, { "syswow64/wbem", 1 }, { "syswow64/winmetadata", 1 },
-    { "system32", 1 }, { "system32/drivers", 1 }, { "system32/drivers/etc", 1 },
+    { "syswow64", 1 }, { "syswow64/gecko", 8 }, { "syswow64/wbem", 1 }, { "syswow64/winmetadata", 1 },
+    { "system32", 1 }, { "system32/drivers", 1 }, { "system32/drivers/etc", 1 }, { "system32/gecko", 8 },
     { "system32/spool/drivers/color", 1 }, { "system32/spool/drivers/w32x86/3", 1 }, { "system32/spool/drivers/x64/3", 1 },
     { "system32/spool/prtprocs/w32x86", 1 }, { "system32/spool/prtprocs/x64", 1 },
     { "system32/wbem", 1 }, { "system32/windowspowershell/v1.0/modules", 3 }, { "system32/winmetadata", 1 },

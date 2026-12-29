@@ -228,6 +228,7 @@ list(APPEND SOURCE
     ServiceControlLock.c
     ServiceControllerQuery.c
     ServiceHostProcessAccess.c
+    ServiceDeadStart.c
     ServiceDependency.c
     ServiceDependents.c
     ServiceEnv.c

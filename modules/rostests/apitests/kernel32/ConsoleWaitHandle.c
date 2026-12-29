@@ -552,6 +552,8 @@ static void TestLiveHandles(void)
 static void TestDeadHandle(PCWSTR Name)
 {
     HANDLE Saved = GetStdHandle(STD_ERROR_HANDLE), Dead, Object, Taken, Client, Signal, Done, Holder;
+    HANDLE Kept[8];
+    ULONG KeptCount = 0;
     WCHAR Path[MAX_PATH], File[MAX_PATH];
     CHAR What[64];
     HMODULE Kernel32 = GetModuleHandleW(L"kernel32.dll"), User32 = LoadLibraryW(L"user32.dll");
@@ -572,28 +574,44 @@ static void TestDeadHandle(PCWSTR Name)
 
     Signal = CreateEventW(NULL, TRUE, FALSE, NULL);
     Done = CreateEventW(NULL, TRUE, FALSE, NULL);
-    Dead = DeadConsoleHandle(Name);
-    if (Dead == INVALID_HANDLE_VALUE)
-        goto Cleanup;
-    if (!((ULONG_PTR)Dead & 3))
+
+    /* The number of the closed handle, that is its value without the two low bits, is not the test's to choose: the
+     * process may hold it for something else. Another closed value is used then; the earlier ones are opened again and
+     * kept, so that they are not given out once more. */
+    for (;;)
     {
-        skip("console handles are handles of the kernel here\n");
-        goto Cleanup;
+        Dead = DeadConsoleHandle(Name);
+        if (Dead == INVALID_HANDLE_VALUE)
+            goto Cleanup;
+        if (!((ULONG_PTR)Dead & 3))
+        {
+            skip("console handles are handles of the kernel here\n");
+            goto Cleanup;
+        }
+
+        /* The calls refuse a dead value that is a standard handle. Another one is the same value as a live handle with
+         * its two low bits set. */
+        ok(SetStdHandle(STD_ERROR_HANDLE, Dead), "SetStdHandle failed: %lu\n", GetLastError());
+
+        /* the number names nothing */
+        StringCchPrintfA(What, _countof(What), "closed %ls", Name);
+        CheckDeadFile(What, Dead, FALSE);
+        CheckDeadPipe(What, Dead);
+        CheckDeadMailslot(What, Dead);
+        CheckDeadWaits(What, Dead, Signal, Done, FALSE);
+
+        /* An event has the number while the next object is opened, so that the object does not get it by itself */
+        Holder = TakeNumber(Dead, Signal);
+        if (Holder || KeptCount == _countof(Kept))
+            break;
+
+        trace("%ls: the number of the closed handle %p is in use\n", Name, Dead);
+        SetStdHandle(STD_ERROR_HANDLE, Saved);
+        Kept[KeptCount] = OpenConsoleFile(Name, FALSE);
+        if (Kept[KeptCount] == INVALID_HANDLE_VALUE)
+            break;
+        ++KeptCount;
     }
-
-    /* The calls refuse a dead value that is a standard handle. Another one is the same value as a live handle with its two
-     * low bits set. */
-    ok(SetStdHandle(STD_ERROR_HANDLE, Dead), "SetStdHandle failed: %lu\n", GetLastError());
-
-    /* the number names nothing */
-    StringCchPrintfA(What, _countof(What), "closed %ls", Name);
-    CheckDeadFile(What, Dead, FALSE);
-    CheckDeadPipe(What, Dead);
-    CheckDeadMailslot(What, Dead);
-    CheckDeadWaits(What, Dead, Signal, Done, FALSE);
-
-    /* An event has the number while the next object is opened, so that the object does not get it by itself */
-    Holder = TakeNumber(Dead, Signal);
     ok(Holder != NULL, "the number of the closed handle did not come up\n");
     if (!Holder)
         goto Cleanup;
@@ -673,6 +691,8 @@ static void TestDeadHandle(PCWSTR Name)
 
 Cleanup:
     SetStdHandle(STD_ERROR_HANDLE, Saved);
+    while (KeptCount)
+        CloseHandle(Kept[--KeptCount]);
     CloseHandle(Done);
     CloseHandle(Signal);
 }

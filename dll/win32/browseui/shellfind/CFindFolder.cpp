@@ -222,9 +222,37 @@ static LPITEMIDLIST _ILCreate(LPCWSTR lpszPath)
     return pidl;
 }
 
+/* An item holds a path and, up to its end, the item of the folder with that path (see _ILCreate). Any item list can be
+ * handed in: this returns the second one, or NULL if the two do not lie inside the first item of pidl. */
+static LPCITEMIDLIST _ILGetInnerItem(LPCITEMIDLIST pidl)
+{
+    if (!pidl || pidl->mkid.cb < sizeof(pidl->mkid.cb))
+        return NULL;
+
+    SIZE_T cbLeft = pidl->mkid.cb - sizeof(pidl->mkid.cb);
+    LPCWSTR pch = (LPCWSTR) pidl->mkid.abID;
+    do
+    {
+        if (cbLeft < sizeof(*pch))
+            return NULL;
+        cbLeft -= sizeof(*pch);
+    } while (*pch++ != UNICODE_NULL);
+
+    LPCITEMIDLIST pidlInner = (LPCITEMIDLIST) pch;
+    if (cbLeft < sizeof(pidlInner->mkid.cb) || pidlInner->mkid.cb != cbLeft)
+        return NULL;
+    return pidlInner;
+}
+
+/* TRUE for an item that is there but is not one of ours */
+static BOOL _ILIsForeign(LPCITEMIDLIST pidl)
+{
+    return pidl && pidl->mkid.cb && !_ILGetInnerItem(pidl);
+}
+
 static LPCWSTR _ILGetPath(LPCITEMIDLIST pidl)
 {
-    if (!pidl || !pidl->mkid.cb)
+    if (!_ILGetInnerItem(pidl))
         return NULL;
     return (LPCWSTR) pidl->mkid.abID;
 }
@@ -233,8 +261,7 @@ static LPCITEMIDLIST _ILGetFSPidl(LPCITEMIDLIST pidl)
 {
     if (!pidl || !pidl->mkid.cb)
         return pidl;
-    return (LPCITEMIDLIST) ((LPBYTE) pidl->mkid.abID
-                            + ((wcslen((LPCWSTR) pidl->mkid.abID) + 1) * sizeof(WCHAR)));
+    return _ILGetInnerItem(pidl);
 }
 
 static PIDLIST_ABSOLUTE _ILCreateAbsolute(LPCITEMIDLIST pidlChild)
@@ -953,7 +980,8 @@ STDMETHODIMP CFindFolder::GetDetailsOf(PCUITEMID_CHILD pidl, UINT iColumn, SHELL
 
     if (iColumn == COL_LOCATION_INDEX)
     {
-        return SHSetStrRet(&pDetails->str, _ILGetPath(pidl));
+        LPCWSTR pszPath = _ILGetPath(pidl);
+        return pszPath ? SHSetStrRet(&pDetails->str, pszPath) : E_INVALIDARG;
     }
 
     if (iColumn == COL_RELEVANCE_INDEX)
@@ -1005,6 +1033,9 @@ STDMETHODIMP CFindFolder::BindToStorage(PCUIDLIST_RELATIVE pidl, LPBC pbcReserve
 STDMETHODIMP CFindFolder::CompareIDs(LPARAM lParam, PCUIDLIST_RELATIVE pidl1, PCUIDLIST_RELATIVE pidl2)
 {
     HRESULT hr;
+    if (_ILIsForeign(pidl1) || _ILIsForeign(pidl2))
+        return E_INVALIDARG;
+
     WORD wColumn = LOWORD(lParam);
     switch (wColumn)
     {
@@ -1272,6 +1303,11 @@ STDMETHODIMP CFindFolder::GetUIObjectOf(HWND hwndOwner, UINT cidl, PCUITEMID_CHI
     HRESULT hr;
     if (cidl <= 0)
         return E_INVALIDARG;
+    for (UINT i = 0; i < cidl; i++)
+    {
+        if (_ILIsForeign(apidl[i]))
+            return E_INVALIDARG;
+    }
 
     CComHeapPtr<PCITEMID_CHILD> aFSPidlAlloc;
     PCITEMID_CHILD pidlSingleBuffer, *aFSPidl = &pidlSingleBuffer; // Optimize for single item callers
