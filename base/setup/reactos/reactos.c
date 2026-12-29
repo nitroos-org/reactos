@@ -15,6 +15,7 @@
 #include <ndk/obfuncs.h>
 
 #include "resource.h"
+#include "../lib/components.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -2004,29 +2005,39 @@ PropSheet_SetCloseCancel(
 #define ERROR_UPDATE_HIVE_UNCLEAN   (ERROR_UPDATE_HIVE_DAMAGED_LAST + 3)
 #endif
 
+/* Something that Setup did not put there is under one of its own names in System32\config */
+#ifndef ERROR_UPDATE_HIVE_FOREIGN
+#define ERROR_UPDATE_HIVE_FOREIGN       (ERROR_UPDATE_HIVE_DAMAGED_LAST + 4)
+#define ERROR_UPDATE_HIVE_FOREIGN_LAST  (ERROR_UPDATE_HIVE_FOREIGN + 5)
+#endif
+
 static VOID
 DisplayRegistryError(
     _In_ HWND hWnd,
     _In_ ERROR_NUMBER ErrorNumber,
     _In_ BOOLEAN BeforeCopy)    /* No file has been copied yet */
 {
+    /* In the order of the numbers from ERROR_UPDATE_HIVE_DAMAGED on */
+    static const PCWSTR HiveNames[] = { L"SYSTEM", L"SOFTWARE", L"DEFAULT", L"SAM", L"SECURITY" };
+    /* In the order of the numbers from ERROR_UPDATE_HIVE_FOREIGN on */
+    static const PCWSTR CopyNames[] = { L"upg", L"upg.new", L"upg.ready", L"upg.old", L"upg.del", L"upg.begun" };
     /* The failures that have a text of their own. A text of a range of numbers is
-     * given the name of the number's place in the range; the others ignore it. */
+     * given the name of the number's place in the range. */
     static const struct
     {
         ULONG First;
         ULONG Last;
         UINT StringId;
+        const PCWSTR* Names;
     } Texts[] =
     {
-        { ERROR_UPDATE_HIVE_ROOM, ERROR_UPDATE_HIVE_ROOM, IDS_ERROR_REGISTRY_NO_ROOM },
-        { ERROR_UPDATE_HIVE_DAMAGED, ERROR_UPDATE_HIVE_DAMAGED_LAST, IDS_ERROR_REGISTRY_BAD_HIVE },
-        { ERROR_UPDATE_HIVE_PATH, ERROR_UPDATE_HIVE_PATH, IDS_ERROR_REGISTRY_PATH },
-        { ERROR_UPDATE_HIVE_UNFINISHED, ERROR_UPDATE_HIVE_UNFINISHED, IDS_ERROR_REGISTRY_UNFINISHED },
-        { ERROR_UPDATE_HIVE_UNCLEAN, ERROR_UPDATE_HIVE_UNCLEAN, IDS_ERROR_REGISTRY_UNCLEAN },
+        { ERROR_UPDATE_HIVE_ROOM, ERROR_UPDATE_HIVE_ROOM, IDS_ERROR_REGISTRY_NO_ROOM, NULL },
+        { ERROR_UPDATE_HIVE_DAMAGED, ERROR_UPDATE_HIVE_DAMAGED_LAST, IDS_ERROR_REGISTRY_BAD_HIVE, HiveNames },
+        { ERROR_UPDATE_HIVE_PATH, ERROR_UPDATE_HIVE_PATH, IDS_ERROR_REGISTRY_PATH, NULL },
+        { ERROR_UPDATE_HIVE_UNFINISHED, ERROR_UPDATE_HIVE_UNFINISHED, IDS_ERROR_REGISTRY_UNFINISHED, NULL },
+        { ERROR_UPDATE_HIVE_UNCLEAN, ERROR_UPDATE_HIVE_UNCLEAN, IDS_ERROR_REGISTRY_UNCLEAN, NULL },
+        { ERROR_UPDATE_HIVE_FOREIGN, ERROR_UPDATE_HIVE_FOREIGN_LAST, IDS_ERROR_REGISTRY_FOREIGN, CopyNames },
     };
-    /* In the order of the numbers from ERROR_UPDATE_HIVE_DAMAGED on */
-    static const PCWSTR HiveNames[] = { L"SYSTEM", L"SOFTWARE", L"DEFAULT", L"SAM", L"SECURITY" };
     ULONG Number = (ULONG)ErrorNumber;
     ULONG i;
 
@@ -2037,7 +2048,7 @@ DisplayRegistryError(
         if (Number >= Texts[i].First && Number <= Texts[i].Last)
         {
             DisplayError(hWnd, 0, Texts[i].StringId,
-                         HiveNames[(Number - Texts[i].First) % _countof(HiveNames)]);
+                         Texts[i].Names ? Texts[i].Names[Number - Texts[i].First] : L"");
             return;
         }
     }
@@ -2221,6 +2232,16 @@ PrepareAndDoCopyThread(
     SendMessageW(hWndProgress, PBM_SETMARQUEE, TRUE, 0);
 
     pSetupData->USetupData.UpdateFiles = pSetupData->RepairUpdateFlag;
+
+    /* An update leaves out what the installation left out: its record says what that was.
+     * NULL means no record, and then everything is installed. */
+    if (pSetupData->RepairUpdateFlag && !pSetupData->USetupData.Components)
+    {
+        pSetupData->USetupData.Components =
+            ComponentsLoadRecorded(pSetupData->USetupData.SourcePath.Buffer,
+                                   pSetupData->USetupData.LanguageId,
+                                   pSetupData->USetupData.DestinationPath.Buffer);
+    }
 
     /* Prepare the list of files */
     /* ErrorNumber = */ Success = PrepareFileCopy(&pSetupData->USetupData, NULL);

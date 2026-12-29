@@ -327,8 +327,12 @@ Free some space (System32\\config\\upg.old may be removed) and run the update ag
     IDS_ERROR_REGISTRY_BAD_HIVE "The registry hive %s is missing or damaged.\nNo system file and nothing in the registry was changed."
     IDS_ERROR_REGISTRY_PATH "The path of this installation is too long to keep a copy of its registry.\n\
 No system file and nothing in the registry was changed."
-    IDS_ERROR_REGISTRY_UNFINISHED "This installation was never finished; install anew.\n\
+    IDS_ERROR_REGISTRY_UNFINISHED "The registry hives SAM and SECURITY are missing: the installation was never finished, or they were lost.\n\
+Save your personal files before you install anew.\n\
 No system file and nothing in the registry was changed."
+    IDS_ERROR_REGISTRY_FOREIGN "System32\\config\\%s of this installation holds something that Setup did not put there.\n\
+No system file and nothing in the registry was changed.\n\
+Move or remove it, then run the update again."
     IDS_ERROR_REGISTRY_UNCLEAN "The installed system was not shut down cleanly.\n\
 Start it once, shut it down, then run the update again.\n\
 No system file and nothing in the registry was changed."
