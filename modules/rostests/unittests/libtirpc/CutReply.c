@@ -158,13 +158,23 @@ static BOOL Case(enum REPLY Which, const char *Name, BOOL WithCallback, ULONG Ca
     return TRUE;
 }
 
-START_TEST(CutReply)
+static void Start(void)
 {
     WSADATA Data;
 
     ok(!WSAStartup(MAKEWORD(2, 2), &Data), "WSAStartup failed\n");
     Finished = CreateEventW(NULL, TRUE, FALSE, NULL);
+}
 
+static void End(void)
+{
+    CloseHandle(Finished);
+    WSACleanup();
+}
+
+START_TEST(CutReply)
+{
+    Start();
     if (Case(Whole, "whole", FALSE, 1, RPC_SUCCESS, 0, 2000) &&
         Case(Whole, "whole", TRUE, 2, RPC_SUCCESS, 0, 2000) &&
         Case(TwoHalves, "two halves", FALSE, 1, RPC_SUCCESS, 1000, 4000) &&
@@ -172,11 +182,23 @@ START_TEST(CutReply)
         Case(CutMark, "cut in the record mark", TRUE, 1, RPC_SUCCESS, 1000, 4000) &&
         Case(TwoFragments, "two fragments", TRUE, 1, RPC_SUCCESS, 300, 3000) &&
         Case(HalfThenClose, "half, then closed", FALSE, 1, RPC_CANTRECV, 0, 3000) &&
-        Case(HalfThenClose, "half, then closed", TRUE, 1, RPC_CANTRECV, 0, 3000) &&
-        Case(HalfThenSilence, "half, then nothing", TRUE, 2, RPC_CANTRECV, 19000, 30000) &&
-        Case(OtherXid, "for no call", TRUE, 1, RPC_CANTRECV, 19000, 30000))
+        Case(HalfThenClose, "half, then closed", TRUE, 1, RPC_CANTRECV, 0, 3000))
     {
-        CloseHandle(Finished);
-        WSACleanup();
+        End();
     }
+}
+
+/* The next two wait for a limit of 20 s each, so each is a test of its own */
+START_TEST(SilentReply)
+{
+    Start();
+    if (Case(HalfThenSilence, "half, then nothing", TRUE, 2, RPC_CANTRECV, 19000, 30000))
+        End();
+}
+
+START_TEST(UnclaimedReply)
+{
+    Start();
+    if (Case(OtherXid, "for no call", TRUE, 1, RPC_CANTRECV, 19000, 30000))
+        End();
 }
