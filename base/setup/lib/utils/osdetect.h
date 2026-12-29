@@ -179,6 +179,16 @@ GetUpdateSystemPartition(
     _In_ PPARTENTRY InstallPartition);
 
 /*
+ * Whether the directory SystemRootPath (an NT path) holds an NT installation: its system directories with a
+ * kernel or an ntdll.dll that names its company. Our own kernel is enough when ntdll.dll cannot be read.
+ */
+BOOLEAN
+IsValidNTOSInstallation(
+    IN PUNICODE_STRING SystemRootPath,
+    OUT PUSHORT Machine,
+    OUT PUNICODE_STRING VendorName OPTIONAL);
+
+/*
  * Whether an installation that a boot store lists may be updated or repaired by this Setup. It is ours when the
  * kernel and ntdll.dll name ReactOS as their company (one of them may be unreadable, none may name another one),
  * is of the processor architecture of this Setup, and is not of a later release than this medium. The release of

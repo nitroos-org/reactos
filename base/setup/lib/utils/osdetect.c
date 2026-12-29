@@ -48,12 +48,6 @@ static const PCWSTR KnownVendors[] = { VENDOR_REACTOS, VENDOR_MICROSOFT };
 
 /* FUNCTIONS ****************************************************************/
 
-static BOOLEAN
-IsValidNTOSInstallation(
-    IN PUNICODE_STRING SystemRootPath,
-    OUT PUSHORT Machine OPTIONAL,
-    OUT PUNICODE_STRING VendorName OPTIONAL);
-
 static PNTOS_INSTALLATION
 FindExistingNTOSInstall(
     IN PGENERIC_LIST List,
@@ -899,6 +893,7 @@ IsValidNTOSInstallationByHandle(
     OUT PUNICODE_STRING VendorName OPTIONAL)
 {
     BOOLEAN Success = FALSE;
+    BOOLEAN OurKernel = FALSE;
     PCWSTR PathName;
     USHORT i;
     USHORT LocalMachine;
@@ -978,6 +973,8 @@ IsValidNTOSInstallationByHandle(
      */
     if (Success)
     {
+        OurKernel = !!FindSubStrI(LocalVendorName.Buffer, VENDOR_REACTOS);
+
         for (i = 0; i < ARRAYSIZE(KnownVendors); ++i)
         {
             Success = !!FindSubStrI(LocalVendorName.Buffer, KnownVendors[i]);
@@ -1043,10 +1040,14 @@ IsValidNTOSInstallationByHandle(
         }
     }
 
-    return Success;
+    /*
+     * An update that was interrupted can leave ntdll.dll cut short; our own
+     * kernel is then enough to offer the installation for repair.
+     */
+    return Success || OurKernel;
 }
 
-static BOOLEAN
+BOOLEAN
 IsValidNTOSInstallation(
     IN PUNICODE_STRING SystemRootPath,
     OUT PUSHORT Machine,
