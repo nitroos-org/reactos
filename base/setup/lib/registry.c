@@ -454,6 +454,31 @@ RegistryValueExists(
     return Status != STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
+/*
+ * At an update: whether a key that refuses to be written already holds what is
+ * asked for (ValueName NULL: the key alone). Then nothing is missing.
+ */
+static BOOLEAN
+RegistryIsThere(
+    _In_ POBJECT_ATTRIBUTES ObjectAttributes,
+    _In_opt_ PUNICODE_STRING ValueName)
+{
+    HANDLE KeyHandle;
+    BOOLEAN There;
+    NTSTATUS Status;
+
+    Status = NtOpenKey(&KeyHandle, KEY_QUERY_VALUE, ObjectAttributes);
+    /* the key is looked up before the access is checked: one that cannot even be read is there */
+    if (Status == STATUS_ACCESS_DENIED)
+        return ValueName == NULL;
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    There = !ValueName || RegistryValueExists(KeyHandle, ValueName);
+    NtClose(KeyHandle);
+    return There;
+}
+
 /* Add to a list the strings of one line that it does not hold yet; the rest of the list stays as it is */
 static BOOLEAN
 AppendMultiSz(
@@ -668,14 +693,24 @@ registry_callback(HINF hInf, PCWSTR Section, BOOLEAN Delete)
                     RtlInitUnicodeString(&Value, ValueText);
 
                     /* a key that only refuses to be written has lost nothing if the line's value is in it */
-                    if (!(Flags & FLG_ADDREG_APPEND) &&
-                        NT_SUCCESS(NtOpenKey(&KeyHandle, KEY_QUERY_VALUE, &ObjectAttributes)))
+                    if (!(Flags & FLG_ADDREG_APPEND))
                     {
-                        BOOLEAN There = KeyOnly || RegistryValueExists(KeyHandle, &Value);
-
-                        NtClose(KeyHandle);
-                        if (There)
+                        if (RegistryIsThere(&ObjectAttributes, KeyOnly ? NULL : &Value))
                             continue;
+                    }
+                    else if (NT_SUCCESS(NtOpenKey(&KeyHandle, KEY_QUERY_VALUE, &ObjectAttributes)))
+                    {
+                        /* a list is written only if it lacks a string: AppendMultiSz counts that failure */
+                        if (RegistryValueExists(KeyHandle, &Value))
+                        {
+                            BOOLEAN Done = AppendMultiSz(KeyHandle, &Value, &Context);
+
+                            NtClose(KeyHandle);
+                            if (!Done)
+                                return FALSE;
+                            continue;
+                        }
+                        NtClose(KeyHandle);
                     }
                     RegistryWriteFailed(RegistryCurrentKey, KeyOnly ? NULL : &Value, Status);
                 }
@@ -833,16 +868,18 @@ SetRegistryValue(
         return FALSE;
 
     RtlInitUnicodeString(&Name, KeyName);
+    RtlInitUnicodeString(&Value, ValueName ? ValueName : L"");
     InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, RootKeyHandle, NULL);
     Status = CreateNestedKey(&KeyHandle, KEY_ALL_ACCESS, &ObjectAttributes, REG_OPTION_NON_VOLATILE);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("CreateNestedKey(%wZ) failed (Status %lx)\n", &Name, Status);
-        RegistryWriteFailed(KeyName, NULL, Status);
+        if (RegistryMissingOnly && RegistryIsThere(&ObjectAttributes, &Value))
+            return TRUE;
+        RegistryWriteFailed(KeyName, &Value, Status);
         return FALSE;
     }
 
-    RtlInitUnicodeString(&Value, ValueName ? ValueName : L"");
     if (RegistryMissingOnly && RegistryValueExists(KeyHandle, &Value))
         Status = STATUS_SUCCESS;
     else
@@ -2216,6 +2253,19 @@ CreateOverrideKeys(
             continue;
         wcscpy(Path, SdOverrides[i].Path);
 
+        /* an installed system's key that is there is left alone, whatever access it grants */
+        if (ExistingSystem)
+        {
+            RtlInitUnicodeString(&KeyName, Path);
+            InitializeObjectAttributes(&ObjectAttributes,
+                                       &KeyName,
+                                       OBJ_CASE_INSENSITIVE,
+                                       RootKeys[GetPredefKeyIndex(HKEY_LOCAL_MACHINE)].Handle,
+                                       NULL);
+            if (RegistryIsThere(&ObjectAttributes, NULL))
+                continue;
+        }
+
         Parent = RootKeys[GetPredefKeyIndex(HKEY_LOCAL_MACHINE)].Handle;
         for (Component = Path; Component; Component = Next)
         {
@@ -2238,6 +2288,9 @@ CreateOverrideKeys(
                                  NULL,
                                  REG_OPTION_NON_VOLATILE,
                                  NULL);
+            /* a key on the way that is there only has to be passed */
+            if (!NT_SUCCESS(Status) && ExistingSystem)
+                Status = NtOpenKey(&Key, MAXIMUM_ALLOWED, &ObjectAttributes);
             if (Parent != RootKeys[GetPredefKeyIndex(HKEY_LOCAL_MACHINE)].Handle)
                 NtClose(Parent);
             if (!NT_SUCCESS(Status))
