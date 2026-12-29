@@ -2612,9 +2612,22 @@ NTSTATUS nfs41_DevFcbXXXControlFile(
                     state = RDR_STARTED;
                     break;
                 }
-                *(ULONG *)io_ctx->ParamsFor.IoCtl.pOutputBuffer = state;
-                RxContext->InformationToReturn = sizeof(ULONG);
                 status = STATUS_SUCCESS;
+                /* this is the address the caller gave */
+                if (RxContext->CurrentIrp->RequestorMode == KernelMode) {
+                    *(ULONG *)io_ctx->ParamsFor.IoCtl.pOutputBuffer = state;
+                } else {
+                    _SEH2_TRY {
+                        ProbeForWrite(io_ctx->ParamsFor.IoCtl.pOutputBuffer,
+                            sizeof(ULONG), sizeof(UCHAR));
+                        RtlCopyMemory(io_ctx->ParamsFor.IoCtl.pOutputBuffer,
+                            &state, sizeof(ULONG));
+                    } _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
+                        status = _SEH2_GetExceptionCode();
+                    } _SEH2_END;
+                }
+                if (status == STATUS_SUCCESS)
+                    RxContext->InformationToReturn = sizeof(ULONG);
             } else
                 status = STATUS_INVALID_PARAMETER;
             break;
