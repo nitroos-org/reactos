@@ -510,8 +510,9 @@ void FmFirefoxPoliciesIn(LPCWSTR ffDir, FILE *log)
     FirefoxPolicies(ffDir, FALSE, log);
 }
 
-/* bchooser /installfirefox with Firefox on disk = "adopt it": the machine-wide web associations (http, https, .htm,
- * .html, StartMenuInternet) and the UserChoice of the current user, as Windows' Default apps does it. */
+/* bchooser /adoptfirefox: the machine-wide web associations (http, https, .htm, .html, StartMenuInternet) and the UserChoice
+ * of the current user, as Windows' Default apps does it. bchooser decides whether the Firefox on the disk can be adopted; it
+ * never installs one from here (/installfirefox would start featmgr, which waits for the lock that is held now). */
 static void RunBchooser(LPCWSTR args, FILE *log)
 {
     WCHAR sys[MAX_PATH], cmd[MAX_PATH + 64];
@@ -603,7 +604,7 @@ void FmShellDefaults(DWORD flags, FILE *log)
         if (!LinksToIn(desk, NULL, L"firefox.exe", FALSE, NULL)) MakeLink(lnk, ff, NULL, L"Mozilla Firefox", log);
         StringCchPrintfW(lnk, ARRAYSIZE(lnk), L"%s\\%s.lnk", progs[0], NAME_FF);
         if (!LinksToIn(progs, NULL, L"firefox.exe", FALSE, NULL)) MakeLink(lnk, ff, NULL, L"Mozilla Firefox", log);
-        if (flags & FM_SHELL_ADOPT_BROWSER) RunBchooser(L"/installfirefox", log);
+        if (flags & FM_SHELL_ADOPT_BROWSER) RunBchooser(L"/adoptfirefox", log);
     }
     else
     {

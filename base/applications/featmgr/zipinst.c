@@ -392,9 +392,11 @@ static int ZipUninstall(LPCWSTR id)
         wprintf(L"nothing recorded for '%s': nothing was removed\n", id);
         return 0;
     }
-    cb = sizeof(dir);
-    dir[0] = L'\0';
-    if (RegQueryValueExW(rec, L"Dir", NULL, &type, (LPBYTE)dir, &cb) != ERROR_SUCCESS || type != REG_SZ || !InstallDirOk(dir, canon))
+    /* a string is not terminated when it was stored without its terminator: each one is ended where its data ends */
+    cb = sizeof(dir) - sizeof(WCHAR);
+    if (RegQueryValueExW(rec, L"Dir", NULL, &type, (LPBYTE)dir, &cb) != ERROR_SUCCESS || type != REG_SZ) cb = 0;
+    dir[cb / sizeof(WCHAR)] = L'\0';
+    if (!InstallDirOk(dir, canon))
     {
         RegCloseKey(rec);
         wprintf(L"error: the install record of '%s' names a folder that is not allowed; nothing was removed\n", id);
@@ -405,9 +407,8 @@ static int ZipUninstall(LPCWSTR id)
     cb = sizeof(pathAdded);
     if (RegQueryValueExW(rec, L"PathAdded", NULL, &type, (LPBYTE)&pathAdded, &cb) != ERROR_SUCCESS || type != REG_DWORD) pathAdded = 0;
     cb = sizeof(pathEntry) - sizeof(WCHAR);
-    pathEntry[0] = L'\0';
-    if (RegQueryValueExW(rec, L"PathEntry", NULL, &type, (LPBYTE)pathEntry, &cb) != ERROR_SUCCESS || type != REG_SZ) pathEntry[0] = L'\0';
-    pathEntry[ARRAYSIZE(pathEntry) - 1] = L'\0';
+    if (RegQueryValueExW(rec, L"PathEntry", NULL, &type, (LPBYTE)pathEntry, &cb) != ERROR_SUCCESS || type != REG_SZ) cb = 0;
+    pathEntry[cb / sizeof(WCHAR)] = L'\0';
     multi = (WCHAR *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (ZIP_MAX_FILES * MAX_PATH + 2) * sizeof(WCHAR));
     if (!multi) { RegCloseKey(rec); return ERROR_OUTOFMEMORY; }
     cb = ZIP_MAX_FILES * MAX_PATH * sizeof(WCHAR);
