@@ -1835,14 +1835,14 @@ static BOOLEAN unmarshal_nfs41_symlink(
 
     if (!reply_read(reply, &len, sizeof(USHORT)) || !is_link_length(len))
         return FALSE;
-    target->Length = len;
     if (len > target->MaximumLength) {
+        target->Length = len;
         cur->status = STATUS_BUFFER_TOO_SMALL;
         return TRUE;
     }
     if (!reply_read(reply, target->Buffer, len))
         return FALSE;
-    target->Length -= sizeof(UNICODE_NULL);
+    target->Length = len - sizeof(UNICODE_NULL);
     return TRUE;
 }
 
@@ -1901,7 +1901,11 @@ NTSTATUS nfs41_downcall(
 
     tmp = RxAllocatePoolWithTag(NonPagedPool, sizeof(nfs41_updowncall_entry),
             NFS41_MM_POOLTAG_DOWN);
-    if (tmp == NULL) goto out;
+    if (tmp == NULL) {
+        SeStopImpersonatingClient();
+        status = STATUS_INSUFFICIENT_RESOURCES;
+        goto out;
+    }
 
     if (!unmarshal_nfs41_header(tmp, &reply)) {
         SeStopImpersonatingClient();
