@@ -10,10 +10,12 @@
 
 extern void func_CutReply(void);
 extern void func_ReservedPort(void);
+extern void func_SharedConnection(void);
 
 const struct test winetest_testlist[] =
 {
     { "CutReply", func_CutReply },
     { "ReservedPort", func_ReservedPort },
+    { "SharedConnection", func_SharedConnection },
     { 0, 0 }
 };
