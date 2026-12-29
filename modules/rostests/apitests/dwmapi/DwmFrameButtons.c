@@ -16,8 +16,9 @@
  * A program written for the Desktop Window Manager that takes the caption into its client area and extends the
  * frame into the top of it passes the messages of its window to DwmDefWindowProc first: the answer for the hit test
  * over the minimize, maximize and close buttons comes from there, and the buttons are drawn in the strip.
- * The size, place and look of the buttons that Windows draws were not measured: this checks the ones of the classic
- * frame that ReactOS uses (SM_CXSIZE by SM_CYSIZE, at the top right edge of the window, inside its border).
+ * The size, place and look of the buttons that Windows draws were not measured: this checks the ones ReactOS uses,
+ * the size and place of the classic frame (SM_CXSIZE by SM_CYSIZE, at the top right edge of the window, inside its
+ * border) and the look of the caption buttons of the loaded visual style.
  * The click is made without the mouse: the hit test is asked for the point as the system asks for it, and the
  * answer is sent with the button message of the system, with the release of the button posted before it.
  */
@@ -110,6 +111,49 @@ NearColor(const char *What, COLORREF c, COLORREF Want)
        GetRValue(Want), GetGValue(Want), GetBValue(Want));
 }
 
+/* The button on the screen is the part of the style's WINDOW class, drawn on the colour of the frame */
+static void
+StyleButton(const char *What, const RECT *rc, int Part)
+{
+    HMODULE hUxtheme = LoadLibraryW(L"uxtheme.dll");
+    HANDLE (WINAPI *pOpen)(HWND, LPCWSTR) = (void *)GetProcAddress(hUxtheme, "OpenThemeData");
+    HRESULT (WINAPI *pDraw)(HANDLE, HDC, int, int, const RECT *, const RECT *) = (void *)GetProcAddress(hUxtheme, "DrawThemeBackground");
+    HRESULT (WINAPI *pClose)(HANDLE) = (void *)GetProcAddress(hUxtheme, "CloseThemeData");
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), 0, 0, 1, 32, BI_RGB } };
+    RECT r = { 0, 0, rc->right - rc->left, rc->bottom - rc->top };
+    HANDLE theme = pOpen ? pOpen(NULL, L"WINDOW") : NULL;
+    HDC hdc = CreateCompatibleDC(NULL);
+    HBRUSH frame = CreateSolidBrush(RGB(0x00, 0x6F, 0xC7));
+    HBITMAP hbm, old;
+    void *bits;
+    int x, y, Wrong = 0;
+
+    bmi.bmiHeader.biWidth = r.right;
+    bmi.bmiHeader.biHeight = -r.bottom;
+    hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    old = SelectObject(hdc, hbm);
+    FillRect(hdc, &r, frame);
+    ok(theme && pDraw && SUCCEEDED(pDraw(theme, hdc, Part, 1, &r, NULL)), "%s: the style did not draw part %d\n", What, Part);
+    for (y = 0; y < r.bottom; y++)
+    {
+        for (x = 0; x < r.right; x++)
+        {
+            COLORREF Got = ScreenAt(rc->left + x, rc->top + y), Want = GetPixel(hdc, x, y);
+
+            if (abs((int)GetRValue(Got) - (int)GetRValue(Want)) + abs((int)GetGValue(Got) - (int)GetGValue(Want)) +
+                abs((int)GetBValue(Got) - (int)GetBValue(Want)) > 6)
+                Wrong++;
+        }
+    }
+    ok(!Wrong, "%s: %d of %ld pixels differ from the style's button\n", What, Wrong, r.right * r.bottom);
+    if (theme)
+        pClose(theme);
+    SelectObject(hdc, old);
+    DeleteObject(hbm);
+    DeleteObject(frame);
+    DeleteDC(hdc);
+}
+
 /* The rectangles of the buttons in screen coordinates, as the classic frame has them */
 static void
 ButtonRects(HWND hwnd, RECT *close, RECT *max, RECT *min)
@@ -168,7 +212,6 @@ START_TEST(DwmFrameButtons)
     HWND hwnd;
     HDC hdc;
     LRESULT lr = 0;
-    COLORREF face = GetSysColor(COLOR_BTNFACE);
     BOOL ret;
 
     if (!hDwmapi || !pImage)
@@ -245,9 +288,11 @@ START_TEST(DwmFrameButtons)
     ok(HitTest(hwnd, (close.left + close.right) / 2, (close.top + close.bottom) / 2) == HTCLOSE, "the window proc does not see HTCLOSE\n");
 
     /* the buttons are drawn in the strip, on the colour of the frame */
-    NearColor("close button face", ScreenAt(close.left + 1, close.top + 1), face);
-    NearColor("maximize button face", ScreenAt(max.left + 1, max.top + 1), face);
-    NearColor("minimize button face", ScreenAt(min.left + 1, min.top + 1), face);
+    SetCursorPos(WX + WCX / 2, WY + WCY - 20);
+    Pump();
+    StyleButton("close button", &close, 18);
+    StyleButton("maximize button", &max, 17);
+    StyleButton("minimize button", &min, 15);
     NearColor("strip left of the buttons", ScreenAt(WX + 30, WY + 30), RGB(0x00, 0x6F, 0xC7));
     NearColor("client area below the strip", ScreenAt(WX + 100, WY + STRIP + 40), RGB(255, 255, 255));
 

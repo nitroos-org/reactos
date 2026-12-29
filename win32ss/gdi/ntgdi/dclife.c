@@ -40,6 +40,8 @@ const MATRIX gmxWorldToPageDefault =
     0, 0, 0x63
 };
 
+static const gxf_long gxfMiterLimitDefault = { 10.0f };
+
 // HACK!! Fix XFORMOBJ then use 1:16 / 16:1
 #define gmxWorldToDeviceDefault gmxWorldToPageDefault
 #define gmxDeviceToWorldDefault gmxWorldToPageDefault
@@ -269,7 +271,8 @@ DC_vInitDc(
     /* Setup path */
 	pdc->dclevel.hPath = NULL;
     pdc->dclevel.flPath = 0;
-//	pdc->dclevel.lapath:
+    /* The miter limit of a new DC is 10.0 */
+    DC_vSetMiterLimit(pdc, gxfMiterLimitDefault.l);
 
     /* Setup colors */
 	pdc->dcattr.crBackgroundClr = RGB(0xff, 0xff, 0xff);

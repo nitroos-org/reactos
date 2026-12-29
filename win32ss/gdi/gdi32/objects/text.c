@@ -11,6 +11,33 @@
 #define NDEBUG
 #include <debug.h>
 
+/* Returns the characters in a block of the heap of the process. A UNICODE_STRING is too short for this: it ends at 32766
+ * characters, and a text can have 65535. */
+static LPWSTR
+ConvertTextToUnicode(
+    _In_reads_(cch) LPCSTR lpString,
+    _In_range_(0, MAXUSHORT) UINT cch,
+    _Out_ PUINT pcwc)
+{
+    ULONG cbText;
+    LPWSTR lpText;
+
+    lpText = HeapAlloc(GetProcessHeap(), 0, cch * sizeof(WCHAR));
+    if (!lpText)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
+    if (!NT_SUCCESS(RtlMultiByteToUnicodeN(lpText, cch * sizeof(WCHAR), &cbText, lpString, cch)))
+    {
+        HeapFree(GetProcessHeap(), 0, lpText);
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    *pcwc = cbText / sizeof(WCHAR);
+    return lpText;
+}
+
 /*
  * @implemented
  */
@@ -23,37 +50,24 @@ TextOutA(
     _In_reads_(cchString) LPCSTR lpString,
     _In_ INT cchString)
 {
-    ANSI_STRING StringA;
-    UNICODE_STRING StringU;
+    LPWSTR lpText;
+    UINT cwc;
     BOOL bResult;
-    NTSTATUS Status;
 
-    if (lpString != NULL && cchString > 0)
-    {
-        if (cchString > MAXUSHORT)
-            cchString = MAXUSHORT;
+    if (lpString == NULL || cchString <= 0)
+        return TextOutW(hdc, nXStart, nYStart, NULL, 0);
 
-        StringA.Length = (USHORT)cchString;
-        StringA.MaximumLength = (USHORT)cchString;
-        StringA.Buffer = (PCHAR)lpString;
+    /* No longer text is drawn (Windows 10) */
+    if (cchString > MAXUSHORT)
+        return FALSE;
 
-        Status = RtlAnsiStringToUnicodeString(&StringU, &StringA, TRUE);
-        if (!NT_SUCCESS(Status))
-        {
-            StringU.Buffer = NULL;
-            StringU.Length = 0;
-        }
-    }
-    else
-    {
-        StringU.Buffer = NULL;
-        StringU.Length = 0;
-    }
+    lpText = ConvertTextToUnicode(lpString, cchString, &cwc);
+    if (!lpText)
+        return FALSE;
 
-    bResult = TextOutW(hdc, nXStart, nYStart,
-                       StringU.Buffer, StringU.Length / sizeof(WCHAR));
+    bResult = TextOutW(hdc, nXStart, nYStart, lpText, cwc);
 
-    RtlFreeUnicodeString(&StringU);
+    HeapFree(GetProcessHeap(), 0, lpText);
     return bResult;
 }
 
@@ -460,23 +474,27 @@ ExtTextOutA(
     _In_ UINT cch,
     _In_reads_opt_(cch) const INT *lpDx)
 {
-    ANSI_STRING StringA;
-    UNICODE_STRING StringU;
+    LPWSTR lpText;
+    UINT cwc;
     BOOL ret;
 
     if (fuOptions & ETO_GLYPH_INDEX)
         return ExtTextOutW(hdc, x, y, fuOptions, lprc, (LPCWSTR)lpString, cch, lpDx);
 
-    StringA.Buffer = (PCHAR)lpString;
-    StringA.Length = StringA.MaximumLength = cch;
-    RtlAnsiStringToUnicodeString(&StringU, &StringA, TRUE);
+    /* No longer text is drawn (Windows 10) */
+    if (cch > MAXUSHORT)
+        return FALSE;
 
-    if (StringU.Length != StringA.Length * sizeof(WCHAR))
+    lpText = ConvertTextToUnicode(lpString, cch, &cwc);
+    if (!lpText)
+        return FALSE;
+
+    if (cwc != cch)
         DPRINT1("ERROR: Should convert lpDx properly!\n");
 
-    ret = ExtTextOutW(hdc, x, y, fuOptions, lprc, StringU.Buffer, cch, lpDx);
+    ret = ExtTextOutW(hdc, x, y, fuOptions, lprc, lpText, cwc, lpDx);
 
-    RtlFreeUnicodeString(&StringU);
+    HeapFree(GetProcessHeap(), 0, lpText);
 
     return ret;
 }

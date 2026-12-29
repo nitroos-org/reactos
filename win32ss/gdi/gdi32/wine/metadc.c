@@ -66,15 +66,17 @@ struct metadc *get_metadc_ptr( HDC hdc )
 
 static BOOL metadc_write_record( struct metadc *metadc, METARECORD *mr, unsigned int rlen )
 {
-    DWORD len, size;
+    ULONGLONG len, size;
     METAHEADER *mh;
 
-    len = metadc->mh->mtSize * sizeof(WORD) + rlen;
+    len = (ULONGLONG)metadc->mh->mtSize * sizeof(WORD) + rlen;
+    if (len > MAXDWORD) return FALSE;
     size = HeapSize( GetProcessHeap(), 0, metadc->mh );
     if (len > size)
     {
         size += size / sizeof(WORD) + rlen;
-        mh = HeapReAlloc( GetProcessHeap(), 0, metadc->mh, size );
+        if (size > MAXDWORD) size = len;
+        mh = HeapReAlloc( GetProcessHeap(), 0, metadc->mh, (SIZE_T)size );
         if (!mh) return FALSE;
         metadc->mh = mh;
     }
@@ -387,6 +389,8 @@ static BOOL metadc_poly( HDC hdc, short func, POINTS *pt, short count )
     DWORD len;
     METARECORD *mr;
 
+    /* The count of the record is 16 bits: more points than that can come out negative here */
+    if (count < 0) return FALSE;
     len = sizeof(METARECORD) + count * 4;
     if (!(mr = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, len )))
         return FALSE;
@@ -450,10 +454,18 @@ BOOL METADC_PolyPolygon( HDC hdc, const POINT *pt, const INT *counts, UINT polyg
 
     for (i = 0; i < polygons; i++)
          totalpoint16 += counts[i];
+    /* as in metadc_poly */
+    if (totalpoint16 < 0) return FALSE;
 
-    /* allocate space for all points */
+    /* allocate space for all points, and for one count of each polygon */
     pts=HeapAlloc( GetProcessHeap(), 0, sizeof(POINTS) * totalpoint16 );
-    pointcounts = HeapAlloc( GetProcessHeap(), 0, sizeof(INT16) * totalpoint16 );
+    pointcounts = HeapAlloc( GetProcessHeap(), 0, sizeof(INT16) * polygons );
+    if (!pts || !pointcounts)
+    {
+         HeapFree( GetProcessHeap(), 0, pts );
+         HeapFree( GetProcessHeap(), 0, pointcounts );
+         return FALSE;
+    }
 
     /* copy point counts */
     for (i = 0; i < polygons; i++)
@@ -565,19 +577,23 @@ static INT16 metadc_create_brush( struct metadc *metadc, HBRUSH brush )
             DWORD info_size;
             UINT usage;
 
-            if (!get_brush_bitmap_info( brush, src_info, NULL, &usage )) goto done;
+            if (!get_brush_bitmap_info( brush, src_info, NULL, &usage )) return -1;
 
             info_size = get_dib_info_size( src_info, usage );
             size = FIELD_OFFSET( METARECORD, rdParm[2] ) +
                 info_size + src_info->bmiHeader.biSizeImage;
 
-            if (!(mr = HeapAlloc( GetProcessHeap(), 0, size ))) goto done;
+            if (!(mr = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, size ))) return -1;
             mr->rdFunction = META_DIBCREATEPATTERNBRUSH;
             mr->rdSize = size / sizeof(WORD);
             mr->rdParm[0] = logbrush.lbStyle;
             mr->rdParm[1] = usage;
             dst_info = (BITMAPINFO *)(mr->rdParm + 2);
-            get_brush_bitmap_info( brush, dst_info, (char *)dst_info + info_size, NULL );
+            if (!get_brush_bitmap_info( brush, dst_info, (char *)dst_info + info_size, NULL ))
+            {
+                HeapFree( GetProcessHeap(), 0, mr );
+                return -1;
+            }
             if (dst_info->bmiHeader.biClrUsed == 1 << dst_info->bmiHeader.biBitCount)
                 dst_info->bmiHeader.biClrUsed = 0;
             break;
@@ -585,13 +601,12 @@ static INT16 metadc_create_brush( struct metadc *metadc, HBRUSH brush )
 
         default:
             FIXME( "Unknown brush style %x\n", logbrush.lbStyle );
-            return 0;
+            return -1;
     }
 
     r = metadc_write_record( metadc, mr, mr->rdSize * sizeof(WORD) );
     HeapFree(GetProcessHeap(), 0, mr);
     if (!r) return -1;
-done:
     return metadc_add_handle( metadc, brush );
 }
 
@@ -717,7 +732,7 @@ BOOL METADC_FillRgn( HDC hdc, HRGN hrgn, HBRUSH hbrush )
     rgn = metadc_create_region( metadc, hrgn );
     if (rgn == -1) return FALSE;
     brush = metadc_create_brush( metadc, hbrush );
-    if (!brush) return FALSE;
+    if (brush == -1) return FALSE;
     return metadc_param2( hdc, META_FILLREGION, rgn, brush );
 }
 
@@ -730,7 +745,7 @@ BOOL METADC_FrameRgn( HDC hdc, HRGN hrgn, HBRUSH hbrush, INT x, INT y )
     rgn = metadc_create_region( metadc, hrgn );
     if (rgn == -1) return FALSE;
     brush = metadc_create_brush( metadc, hbrush );
-    if (!brush) return FALSE;
+    if (brush == -1) return FALSE;
     return metadc_param4( hdc, META_FRAMEREGION, rgn, brush, x, y );
 }
 
@@ -892,6 +907,8 @@ static BOOL metadc_text( HDC hdc, short x, short y, UINT16 flags, const RECT16 *
     METARECORD *mr;
     BOOL isrect = flags & (ETO_CLIPPED | ETO_OPAQUE);
 
+    /* as in metadc_poly */
+    if (count < 0) return FALSE;
     len = sizeof(METARECORD) + (((count + 1) >> 1) * 2) + 2 * sizeof(short)
             + sizeof(UINT16);
     if (isrect) len += sizeof(RECT16);

@@ -1035,7 +1035,7 @@ UserGetImeInfoEx(
                     break;
                 }
 
-                *pInfoEx = *pkl->piiex;
+                RtlCopyMemory(pInfoEx, pkl->piiex, sizeof(*pInfoEx));
                 return TRUE;
             }
 
@@ -1052,7 +1052,7 @@ UserGetImeInfoEx(
                 _wcsnicmp(pkl->piiex->wszImeFile, pInfoEx->wszImeFile,
                           RTL_NUMBER_OF(pkl->piiex->wszImeFile)) == 0)
             {
-                *pInfoEx = *pkl->piiex;
+                RtlCopyMemory(pInfoEx, pkl->piiex, sizeof(*pInfoEx));
                 return TRUE;
             }
 
@@ -1091,7 +1091,7 @@ NtUserGetImeInfoEx(
     _SEH2_TRY
     {
         ProbeForRead(pImeInfoEx, sizeof(*pImeInfoEx), 1);
-        ImeInfoEx = *pImeInfoEx;
+        RtlCopyMemory(&ImeInfoEx, pImeInfoEx, sizeof(ImeInfoEx));
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -1108,7 +1108,7 @@ NtUserGetImeInfoEx(
     _SEH2_TRY
     {
         ProbeForWrite(pImeInfoEx, sizeof(*pImeInfoEx), 1);
-        *pImeInfoEx = ImeInfoEx;
+        RtlCopyMemory(pImeInfoEx, &ImeInfoEx, sizeof(*pImeInfoEx));
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -1203,7 +1203,7 @@ UserSetImeInfoEx(
         }
 
         if (!pkl->piiex->fLoadFlag)
-            *pkl->piiex = *pImeInfoEx;
+            RtlCopyMemory(pkl->piiex, pImeInfoEx, sizeof(*pkl->piiex));
 
         return TRUE;
     } while (pkl != pklHead);
@@ -1231,7 +1231,7 @@ NtUserSetImeInfoEx(_In_ const IMEINFOEX *pImeInfoEx)
     _SEH2_TRY
     {
         ProbeForRead(pImeInfoEx, sizeof(*pImeInfoEx), 1);
-        ImeInfoEx = *pImeInfoEx;
+        RtlCopyMemory(&ImeInfoEx, pImeInfoEx, sizeof(ImeInfoEx));
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {

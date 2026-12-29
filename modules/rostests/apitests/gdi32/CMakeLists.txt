@@ -15,6 +15,7 @@ list(APPEND SOURCE
     BitBltBrushOrigin.c
     BitBltPointer.c
     BitmapSizeOverflow.c
+    BlitSourceOutside.c
     ClipExtremeCoords.c
     LineToHugeCoordinate.c
     LineRop2.c
@@ -48,6 +49,7 @@ list(APPEND SOURCE
     D3DKMTEnumAdapters2.c
     D3DKMTWow64Thunks.c
     DcAttrPool.c
+    DcMiterLimit.c
     DevmodeAllocFailure.c
     DPtoLP.c
     DrawNestedPrimitives.c
@@ -57,8 +59,11 @@ list(APPEND SOURCE
     EngCreateSemaphore.c
     EngReleaseSemaphore.c
     EmfFontRecord.c
+    EmfDrawRecords.c
+    EmfPatternBrush.c
     EmfObjectRecords.c
     EmfPenRecord.c
+    EmfPlaybackDcState.c
     EmfRegionRecords.c
     EnumFontFamilies.c
     EnumFontFamiliesArial.c
@@ -177,6 +182,7 @@ list(APPEND SOURCE
     SetBrushOrgEx.c
     SetDCPenColor.c
     SetDIBits.c
+    SetDIBitsCore.c
     SetDIBitsToDevice.c
     SetDIBitsToDeviceRle.c
     SetLayout.c
@@ -189,6 +195,7 @@ list(APPEND SOURCE
     ShapeRobustness.c
     ShapesMetafileDC.c
     ShapeTransform.c
+    TextOutLong.c
     StretchBlt.c
     TextTransform.c
     ThreadContextGdi.c
@@ -200,7 +207,8 @@ list(APPEND SOURCE
     WidePen.c
     WidePenBrush.c
     WidePenShapes.c
-    WindowMemoryDC.c)
+    WindowMemoryDC.c
+    WmfDrawRecords.c)
 
 list(APPEND PCH_SKIP_SOURCE
     testlist.c)

@@ -65,11 +65,15 @@ accessories, net-legacy, tests) are features of group "Components" (`featmgr /li
   form (every component `Installed=1`, `RecordedByFeatmgr=1`; no `MediumId`, so the medium is not checked against the install).
 - What an entry of components.inf may name: an entry is never turned into a path. A `Files` entry is a pattern matched against the
   destination paths that the cabinet's own file lists give (the folder of `[Directories]` plus the name, relative to the installation
-  directory); a path that leaves the installation directory is dropped (`RelPathOk`). Before anything is added or removed (for every
+  directory). Each of those paths is brought to one form first (`RelPathForm`, `RelPathOnDisk`: `\` between the elements, no dot or
+  blank at the end of an element, the long name for the 8.3 name of a file that exists); the patterns, the list of protected files,
+  the copy and the removal all read that form. A path that leaves the installation directory or does not fit is dropped. Before anything is added or removed (for every
   component that goes, so before the first one of a `/cascade`), `CheckComponent` refuses, with nothing changed (error 13, one
   message): a `Files` entry with a colon (drive or stream), a rooted path, a `.` or `..` element, an empty element, a trailing
   separator or a first character that is a wildcard; a `Registry` entry that does not start with HKLM, HKCR or HKCU (below HKLM the
-  first two key elements must be spelled out); and any component whose files include a protected system file (`ProtectedRel`: the
+  first two key elements must be spelled out); any component with a registry line (of registry.inf, or of its `[<id>.Off]` section)
+  for a place that is not in the list of `RegTargetOk` (the file types and program entries of the accessories, the OpenGL driver and
+  WinRT class entries, and `Start` of the services tcpsvcs and telnetd; a new component with other places extends the list); and any component whose files include a protected system file (`ProtectedRel`: the
   kernel, hal, ntdll, kernel32, the session and logon programs, `system32\config\`, `system32\drivers\` except `etc`, the feature
   manager itself).
 - An interrupted removal (power cut, killed guest): the record gets `Removing=1` (flushed) and the file
@@ -79,6 +83,23 @@ accessories, net-legacy, tests) are features of group "Components" (`featmgr /li
 - Not done: the Optional Features window does not offer removal (components stay "built in" there); the 32-bit COM registrations of
   wow64 stay in the registry after wow64 is removed (they name files that are gone); the component list has no size or compatibility
   line in the window. Test: `tests\oscomp-roundtrip.cmd` (stages 1 to 3, needs the installation disc in the CD drive).
+
+## The record of a feature and an interrupted enable (`engine.c`)
+
+What an enable changes is in the record of the feature (HKLM\SOFTWARE\ReactOS\Nitro\OptionalFeatures\<id>): `Files`, `Backups`
+("dest|bak"), `RegUndo`, `Services`, `PathUndo`, and `HookStarted` while the Enable hook may have done something. The order:
+
+1. the whole list of files with the backup names, flushed; 2. each file: the original is moved to its backup name, the pack's file is
+   copied and flushed; 3. each registry value, PATH folder and service: recorded, flushed when it is in another registry file than the
+   record, then made; 4. `HookStarted`, flushed, then the hook; 5. all registry files flushed, then `State=Enabled`, flushed.
+
+- A disable writes `State=Disabled` and `HookStarted`, flushed, then runs the Disable hook and undoes the lists; they are deleted when
+  everything is back and flushed.
+- A record with one of these lists and without `State=Enabled` is an unfinished enable or disable. The next `/enable`, `/disable` or
+  `/uninstall` undoes it first, with the same code as a disable.
+- The record can name a change that was not made. A file whose recorded backup does not exist is the original: it stays.
+- A backup gets a free name (`.fmbak`, `.fmbak1`, ...). An enable never deletes or replaces an existing `.fmbak`. When only the
+  `.fmbak` of a file exists and not the file, it is moved back first.
 
 ## Hosted payloads (OS-tier packs downloaded at enable time)
 

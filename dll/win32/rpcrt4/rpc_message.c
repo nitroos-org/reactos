@@ -1559,6 +1559,9 @@ static RPC_STATUS RPCRT4_default_receive_fragment(RpcConnection *Connection, Rpc
 
   /* read packet common header */
   dwRead = rpcrt4_conn_read(Connection, &common_hdr, sizeof(common_hdr));
+#ifdef __REACTOS__
+  Connection->closed_before_header = dwRead < 0 && Connection->read_end_of_pipe;
+#endif
   if (dwRead != sizeof(common_hdr)) {
     WARN("Short read of header, %ld bytes\n", dwRead);
     status = RPC_S_CALL_FAILED;
@@ -1799,6 +1802,10 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
       payload = NULL;
 
       status = RPCRT4_receive_fragment(Connection, &CurrentHeader, &payload);
+#ifdef __REACTOS__
+      /* only the first fragment counts: a part of the answer came */
+      Connection->closed_before_header = FALSE;
+#endif
       if (status != RPC_S_OK) goto fail;
 
       first_flag = 0;

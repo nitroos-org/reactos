@@ -462,6 +462,7 @@ co_IntInitializeDesktopGraphics(VOID)
         gpsi->PUSIFlags &= ~PUSIF_PALETTEDISPLAY;
     }
     // Font is realized and this dc was previously set to internal DC_ATTR.
+    RtlZeroMemory(&tmw, sizeof(tmw));
     gpsi->cxSysFontChar = IntGetCharDimensions(hSystemBM, &tmw, (DWORD*)&gpsi->cySysFontChar);
     gpsi->tmSysFont     = tmw;
 
@@ -1328,7 +1329,9 @@ FreeUserModeWindowStationName(
         _SEH2_TRY
         {
             ProbeForWrite(UserModeObjectAttributes, sizeof(OBJECT_ATTRIBUTES), sizeof(ULONG));
-            *UserModeObjectAttributes = *LocalObjectAttributes;
+            /* The two members BuildUserModeWindowStationName sets */
+            UserModeObjectAttributes->ObjectName = LocalObjectAttributes->ObjectName;
+            UserModeObjectAttributes->RootDirectory = LocalObjectAttributes->RootDirectory;
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {

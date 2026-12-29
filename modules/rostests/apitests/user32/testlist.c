@@ -62,6 +62,7 @@ extern void func_CallbackStateCallWndProcDestroy(void);
 extern void func_CallbackResult(void);
 extern void func_CallbackNesting(void);
 extern void func_CaretHideCount(void);
+extern void func_CaretOwnDc(void);
 extern void func_CaretShowAtOnce(void);
 extern void func_CaretWinEventContext(void);
 extern void func_CharFuncs(void);
@@ -259,6 +260,7 @@ extern void func_MessageLargeCopyData(void);
 extern void func_MessageLargeHooked(void);
 extern void func_MessageMarshal(void);
 extern void func_MessageMarshalRecords(void);
+extern void func_MessageRecords(void);
 extern void func_MessageRecordsBitness(void);
 extern void func_MessageStateAnalyzer(void);
 extern void func_MinimizedClientArea(void);
@@ -339,6 +341,7 @@ extern void func_SetWindowPosDestroyed(void);
 extern void func_SetWindowLongNested(void);
 extern void func_BlindDcIsolation(void);
 extern void func_DesktopSwitchStalePicture(void);
+extern void func_GetDCDesktopOverWindow(void);
 extern void func_ScreenDesktopReads(void);
 extern void func_ScreenDesktopSerial(void);
 extern void func_ScreenSurfaceHandle(void);
@@ -476,6 +479,7 @@ const struct test winetest_testlist[] =
     { "CallbackResult", func_CallbackResult },
     { "CallbackNesting", func_CallbackNesting },
     { "CaretHideCount", func_CaretHideCount },
+    { "CaretOwnDc", func_CaretOwnDc },
     { "CaretShowAtOnce", func_CaretShowAtOnce },
     { "CaretWinEventContext", func_CaretWinEventContext },
     { "CharFuncs", func_CharFuncs },
@@ -673,6 +677,7 @@ const struct test winetest_testlist[] =
     { "MessageLargeHooked", func_MessageLargeHooked },
     { "MessageMarshal", func_MessageMarshal },
     { "MessageMarshalRecords", func_MessageMarshalRecords },
+    { "MessageRecords", func_MessageRecords },
     { "MessageRecordsBitness", func_MessageRecordsBitness },
     { "MessageStateAnalyzer", func_MessageStateAnalyzer },
     { "MinimizedClientArea", func_MinimizedClientArea },
@@ -753,6 +758,7 @@ const struct test winetest_testlist[] =
     { "SetWindowLongNested", func_SetWindowLongNested },
     { "BlindDcIsolation", func_BlindDcIsolation },
     { "DesktopSwitchStalePicture", func_DesktopSwitchStalePicture },
+    { "GetDCDesktopOverWindow", func_GetDCDesktopOverWindow },
     { "ScreenDesktopReads", func_ScreenDesktopReads },
     { "ScreenDesktopSerial", func_ScreenDesktopSerial },
     { "ScreenSurfaceHandle", func_ScreenSurfaceHandle },

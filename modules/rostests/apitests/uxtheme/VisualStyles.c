@@ -120,6 +120,49 @@ TestCheckBoxGlyphs(HWND hwnd, const char *pszStyle)
     CloseThemeData(hTheme);
 }
 
+/* Drawing a part succeeds whatever last error the thread had before: a background with a glyph (the close button)
+   and one without */
+static void
+TestDrawResult(HWND hwnd, const char *pszStyle)
+{
+    static const struct { LPCWSTR Class; int Part; int State; } Parts[] =
+    {
+        { L"Window", WP_CLOSEBUTTON, CBS_NORMAL },
+        { L"Button", BP_PUSHBUTTON, PBS_NORMAL },
+    };
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), 64, -64, 1, 32, BI_RGB } };
+    HDC hdc = CreateCompatibleDC(NULL);
+    HBITMAP hbm, hbmOld;
+    void *bits;
+    RECT rc = { 0, 0, 32, 24 };
+    HRESULT hr;
+    int i;
+
+    hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    ok(hbm != NULL, "CreateDIBSection failed\n");
+    if (!hbm)
+    {
+        DeleteDC(hdc);
+        return;
+    }
+    hbmOld = SelectObject(hdc, hbm);
+    for (i = 0; i < _countof(Parts); i++)
+    {
+        HTHEME hTheme = OpenThemeData(hwnd, Parts[i].Class);
+
+        ok(hTheme != NULL, "%s: OpenThemeData(%S) failed\n", pszStyle, Parts[i].Class);
+        if (!hTheme)
+            continue;
+        SetLastError(ERROR_RESOURCE_NAME_NOT_FOUND);
+        hr = DrawThemeBackground(hTheme, hdc, Parts[i].Part, Parts[i].State, &rc, NULL);
+        ok(hr == S_OK, "%s: DrawThemeBackground(%S, %d) returned 0x%lx\n", pszStyle, Parts[i].Class, Parts[i].Part, hr);
+        CloseThemeData(hTheme);
+    }
+    SelectObject(hdc, hbmOld);
+    DeleteObject(hbm);
+    DeleteDC(hdc);
+}
+
 START_TEST(VisualStyles)
 {
     WCHAR szThemes[MAX_PATH], szLautus[MAX_PATH];
@@ -206,6 +249,7 @@ START_TEST(VisualStyles)
 
             TestDefaultButtonText(hwnd, "Lautus");
             TestCheckBoxGlyphs(hwnd, "Lautus");
+            TestDrawResult(hwnd, "Lautus");
         }
     }
 

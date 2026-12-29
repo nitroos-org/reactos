@@ -706,15 +706,15 @@ SetDIBits(
             SetLastError(ERROR_INVALID_PARAMETER);
             return 0;
         }
-    }
-
-    if (lpbmi->bmiHeader.biCompression == BI_BITFIELDS)
-    {
-        DWORD *masks = (DWORD *)lpbmi->bmiColors;
-        if (!masks[0] || !masks[1] || !masks[2])
+        /* A BITMAPCOREHEADER has neither a compression nor masks */
+        if (lpbmi->bmiHeader.biCompression == BI_BITFIELDS)
         {
-            SetLastError(ERROR_INVALID_PARAMETER);
-            return 0;
+            DWORD *masks = (DWORD *)lpbmi->bmiColors;
+            if (!masks[0] || !masks[1] || !masks[2])
+            {
+                SetLastError(ERROR_INVALID_PARAMETER);
+                return 0;
+            }
         }
     }
 

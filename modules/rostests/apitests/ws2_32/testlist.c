@@ -104,6 +104,7 @@ extern void func_pausedreaders(void);
 extern void func_rcvmemory(void);
 extern void func_rcvwindow(void);
 extern void func_rawsock(void);
+extern void func_readafterpeergone(void);
 extern void func_recv(void);
 extern void func_send(void);
 extern void func_selecttimeval(void);
@@ -257,6 +258,7 @@ const struct test winetest_testlist[] =
     { "rcvmemory", func_rcvmemory },
     { "rcvwindow", func_rcvwindow },
     { "rawsock", func_rawsock },
+    { "readafterpeergone", func_readafterpeergone },
     { "recv", func_recv },
     { "send", func_send },
     { "selecttimeval", func_selecttimeval },

@@ -412,7 +412,8 @@ static HRESULT UXTHEME_DrawImageGlyph(HTHEME hTheme, HDC hdc, int iPartId,
         DrawStream.drawOption |= DS_TRANSPARENTCLR;
 
     GdiDrawStream(hdc, sizeof(DrawStream), &DrawStream);
-    return HRESULT_FROM_WIN32(GetLastError());
+    /* As for the background: GdiDrawStream reports nothing */
+    return S_OK;
 }
 
 /***********************************************************************
@@ -624,8 +625,10 @@ static HRESULT UXTHEME_DrawImageBackground(HTHEME hTheme, HDC hdc, int iPartId,
     else if (sizingtype == ST_TRUESIZE)
         DrawStream.drawOption |= DS_TRUESIZE;
 
-    GdiDrawStream(hdc, sizeof(DrawStream), &DrawStream);  
-    return HRESULT_FROM_WIN32(GetLastError());
+    GdiDrawStream(hdc, sizeof(DrawStream), &DrawStream);
+    /* GdiDrawStream reports nothing, and the last error may be one that an earlier call of the thread left:
+     * it says nothing about this drawing */
+    return S_OK;
 }
 
 /***********************************************************************

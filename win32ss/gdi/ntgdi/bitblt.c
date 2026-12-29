@@ -74,6 +74,20 @@ IntSourceInSurface(
            prclSrc->bottom <= psurf->SurfObj.sizlBitmap.cy;
 }
 
+/* AlphaBlend and TransparentBlt refuse a source rectangle that reaches out of the bitmap of a memory DC, whatever the
+   clip of the target lets through.
+   FIXME: a source that is a window, and a flipped or empty source rectangle, are not looked at. */
+static
+BOOL
+IntSourceReachesOutOfBitmap(
+    PDC pdcSrc,
+    const RECTL *prclSrc)
+{
+    return pdcSrc->dctype == DCTYPE_MEMORY &&
+           prclSrc->right > prclSrc->left && prclSrc->bottom > prclSrc->top &&
+           !IntSourceInSurface(pdcSrc, prclSrc);
+}
+
 /*
  * Draw a rectangle on a direct DC in pieces, so that the pointer is removed
  * only while the piece under it is drawn and the rest of the rectangle never
@@ -406,6 +420,15 @@ NtGdiAlphaBlend(
         goto leave;
     }
 
+    /* The engine refuses it as well, but not when an empty clip leaves it nothing to draw */
+    if ((DestRect.right > DestRect.left) && (DestRect.bottom > DestRect.top) &&
+        IntSourceReachesOutOfBitmap(DCSrc, &SourceRect))
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        bResult = FALSE;
+        goto leave;
+    }
+
     /* Create the XLATEOBJ. */
     EXLATEOBJ_vInitXlateFromDCs(&exlo, DCSrc, DCDest);
 
@@ -591,6 +614,14 @@ NtGdiTransparentBlt(
     BitmapSrc = DCSrc->dclevel.pSurface;
     if (!BitmapSrc)
     {
+        goto done;
+    }
+
+    /* The engine would draw the part of the source that exists. A copy that flips still does */
+    if ((rcDest.right > rcDest.left) && (rcDest.bottom > rcDest.top) &&
+        IntSourceReachesOutOfBitmap(DCSrc, &rcSrc))
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
         goto done;
     }
 
@@ -925,6 +956,24 @@ cleanup:
     return Status;
 }
 
+/* A DC of a bitmap or a window that neither scales nor turns what is drawn: its transform only moves it */
+static
+BOOL
+IntIsPlainDC(
+    HDC hdc)
+{
+    BOOL bResult;
+    PDC pdc = DC_LockDc(hdc);
+
+    if (!pdc)
+        return FALSE;
+
+    bResult = (pdc->dctype == DCTYPE_MEMORY || pdc->dctype == DCTYPE_DIRECT) &&
+              (DC_pmxWorldToDevice(pdc)->flAccel & (XFORM_SCALE | XFORM_UNITY)) == (XFORM_SCALE | XFORM_UNITY);
+    DC_UnlockDc(pdc);
+    return bResult;
+}
+
 BOOL
 APIENTRY
 NtGdiPlgBlt(
@@ -940,7 +989,31 @@ NtGdiPlgBlt(
     IN INT yMask,
     IN DWORD crBackColor)
 {
-    FIXME("NtGdiPlgBlt: unimplemented.\n");
+    POINT aptTrg[3];
+
+    _SEH2_TRY
+    {
+        ProbeForRead(pptlTrg, sizeof(aptTrg), 1);
+        RtlCopyMemory(aptTrg, pptlTrg, sizeof(aptTrg));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        SetLastNtError(_SEH2_GetExceptionCode());
+        _SEH2_YIELD(return FALSE);
+    }
+    _SEH2_END;
+
+    /* A parallelogram that is the upright rectangle of the source at its size is a plain copy: what of the source
+       rectangle lies outside the bitmap is clipped and leaves the destination alone */
+    if (hbmMask == NULL && cxSrc > 0 && cySrc > 0 &&
+        aptTrg[1].y == aptTrg[0].y && aptTrg[2].x == aptTrg[0].x &&
+        (LONGLONG)aptTrg[1].x - aptTrg[0].x == cxSrc && (LONGLONG)aptTrg[2].y - aptTrg[0].y == cySrc &&
+        IntIsPlainDC(hdcTrg) && IntIsPlainDC(hdcSrc))
+    {
+        return NtGdiBitBlt(hdcTrg, aptTrg[0].x, aptTrg[0].y, cxSrc, cySrc, hdcSrc, xSrc, ySrc, SRCCOPY, crBackColor, 0);
+    }
+
+    FIXME("NtGdiPlgBlt: a mask and a parallelogram that scales, flips or turns the source are unimplemented.\n");
     return FALSE;
 }
 

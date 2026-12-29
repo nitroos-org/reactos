@@ -629,13 +629,17 @@ LibTCPOpenWindow(PCONNECTION_ENDPOINT Connection, PTCP_PCB pcb, ULONG Bytes)
     /* tcp_recved() would send a window update whenever the window has opened by a few segments. With a
      * large window the peer has room and the packet is waste (each one costs a guest exit: 20% of the speed
      * of a download); the update goes out on the next acknowledgement. It is sent when what the peer was told
-     * is less than half of the largest window, the window being nearly shut or small */
+     * is less than half of the largest window, the window being nearly shut or small.
+     * After the peer's end (CLOSE_WAIT and the states behind it) nothing comes that needs a window. A peer that
+     * has already dropped the connection answers the packet with a reset, and the reset costs the data that is
+     * still to be read */
     {
         tcpwnd_size_t Max = TCP_WND_MAX(pcb);
         u32_t Inflation = tcp_update_rcv_ann_wnd(pcb);
         u32_t Left = TCP_SEQ_GT(pcb->rcv_ann_right_edge, pcb->rcv_nxt) ? pcb->rcv_ann_right_edge - pcb->rcv_nxt : 0;
 
-        if (Inflation >= LWIP_MIN(TCP_WND_UPDATE_THRESHOLD, Max / 2) && Left < Max / 2)
+        if (pcb->state < CLOSE_WAIT &&
+            Inflation >= LWIP_MIN(TCP_WND_UPDATE_THRESHOLD, Max / 2) && Left < Max / 2)
         {
             tcp_ack_now(pcb);
             tcp_output(pcb);

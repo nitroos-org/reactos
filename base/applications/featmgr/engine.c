@@ -172,9 +172,12 @@ static void UtcNow(LPWSTR buf, DWORD cch)
 
 /* ---- MULTI_SZ helpers (installed-file + undo lists) ---------------------- */
 
-/* Append one line to a REG_MULTI_SZ value. */
-static void MultiSzAppend(HKEY k, LPCWSTR name, LPCWSTR line)
+static WCHAR *MultiSzRead(HKEY k, LPCWSTR name);
+
+/* Append one line to a REG_MULTI_SZ value; FALSE when it is not in the value afterwards. */
+static BOOL MultiSzAppend(HKEY k, LPCWSTR name, LPCWSTR line)
 {
+    BOOL ok = FALSE;
     DWORD cb = 0, type = 0;
     BYTE *old = NULL;
     BYTE *buf;
@@ -196,10 +199,28 @@ static void MultiSzAppend(HKEY k, LPCWSTR name, LPCWSTR line)
         if (oldLen) memcpy(buf, old, oldLen);
         memcpy(buf + oldLen, line, addLen);
         *(WCHAR *)(buf + oldLen + addLen) = L'\0'; /* terminating empty string */
-        RegSetValueExW(k, name, 0, REG_MULTI_SZ, buf, oldLen + addLen + sizeof(WCHAR));
+        ok = RegSetValueExW(k, name, 0, REG_MULTI_SZ, buf, oldLen + addLen + sizeof(WCHAR)) == ERROR_SUCCESS;
         HeapFree(GetProcessHeap(), 0, buf);
     }
     if (old) HeapFree(GetProcessHeap(), 0, old);
+    return ok;
+}
+
+/* Take the last line off a REG_MULTI_SZ value (a change that was recorded and then not made). */
+static void MultiSzDropLast(HKEY k, LPCWSTR name)
+{
+    WCHAR *buf = MultiSzRead(k, name), *p, *last = NULL;
+
+    if (!buf) return;
+    for (p = buf; *p; p += wcslen(p) + 1) last = p;
+    if (last && last != buf)
+    {
+        *last = L'\0';
+        RegSetValueExW(k, name, 0, REG_MULTI_SZ, (const BYTE *)buf, (DWORD)((last - buf + 1) * sizeof(WCHAR)));
+    }
+    else
+        RegDeleteValueW(k, name);
+    HeapFree(GetProcessHeap(), 0, buf);
 }
 
 /* Read a whole REG_MULTI_SZ; caller frees with HeapFree. NULL if absent. */
@@ -1117,43 +1138,160 @@ static HKEY HiveFromName(LPCWSTR s)
     return NULL;
 }
 
-/* Copy one payload file; records absolute dest into the state "Files" list.
- * A file that already exists at the destination (e.g. the in-box softpipe
- * libgallium_wgl.dll that the lavapipe pack replaces) is moved aside to
- * <dest>.fmbak first and recorded in "Backups" as "dest|bak", so disable can
- * put the original back instead of just deleting it. */
+/* The order that makes an interrupted enable (a power cut, a killed process) revertible: what is going to be changed is written
+ * into the state record and the record is flushed to the disk, then the change is made. The record is therefore never behind: it
+ * can name a change that was not made, and RevertState tells the two apart (a backup that does not exist was never made, so the
+ * file under the real name is the original). "Enabled" is written when all the changes are on the disk. A record with one of the
+ * lists and without "Enabled" is an unfinished one: RevertUnfinished runs before anything else is done with it. */
+static const LPCWSTR g_undoLists[] = { L"Files", L"RegUndo", L"Backups", L"Services", L"PathUndo" };
+
+/* The state record is on the disk when this returns: the registry writes its files lazily. */
+static void FlushRecord(HKEY state, FILE *log)
+{
+    LONG r = RegFlushKey(state);
+
+    if (r != ERROR_SUCCESS)
+        LOGF(log, L"  warn: the record of this feature could not be flushed to the disk (%ld)\n", r);
+}
+
+static void FlushFileData(LPCWSTR path)
+{
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        FlushFileBuffers(h);
+        CloseHandle(h);
+    }
+}
+
+/* FALSE only when the system says that there is no such file; a file that cannot be looked at counts as one that exists */
+static BOOL FileExists(LPCWSTR path)
+{
+    DWORD e;
+
+    if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return TRUE;
+    e = GetLastError();
+    return e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND;
+}
+
+/* The backup name that the Backups list ("dest|bak" lines) has for dest */
+static BOOL BackupOf(const WCHAR *baks, LPCWSTR dest, LPWSTR bak, size_t cch)
+{
+    const WCHAR *p;
+    size_t l = wcslen(dest);
+
+    if (!baks) return FALSE;
+    for (p = baks; *p; p += wcslen(p) + 1)
+        if (!_wcsnicmp(p, dest, l) && p[l] == L'|') return SUCCEEDED(StringCchCopyW(bak, cch, p + l + 1));
+    return FALSE;
+}
+
+/* Where [Payload] puts a file; FALSE when the expanded name does not fit */
+static BOOL PayloadDest(LPCWSTR destRaw, LPWSTR dest)
+{
+    DWORD n = ExpandEnvironmentStringsW(destRaw, dest, MAX_PATH);
+
+    return n && n <= MAX_PATH;
+}
+
+/* Write the files of [Payload] into the record before the first one is touched: "Files" gets the absolute destination, and for a
+ * file that exists there (e.g. the in-box softpipe libgallium_wgl.dll that the lavapipe pack replaces) "Backups" gets "dest|bak".
+ * The backup name is a free one, <dest>.fmbak or <dest>.fmbak1 and so on: a .fmbak that exists is somebody's original file and is
+ * never replaced or deleted here. */
+static HRESULT RecordPayload(const FM_FEATURE *f, HKEY state, FILE *log)
+{
+    WCHAR *sect, *p, dest[MAX_PATH], bak[MAX_PATH + 16], rec[2 * MAX_PATH + 32];
+    HRESULT hr = S_OK;
+
+    sect = ReadSection(f->ManifestPath, L"Payload");
+    if (!sect) return S_OK;
+    for (p = sect; *p && SUCCEEDED(hr); p += wcslen(p) + 1)
+    {
+        WCHAR *eq = wcschr(p, L'='), *sep = eq ? wcschr(eq + 1, L'|') : NULL, *files, *q;
+        BOOL dup = FALSE;
+        int n;
+
+        if (!sep || (DestIsWow64(sep + 1) && !FmWow64SidePresent())) continue;
+        if (!PayloadDest(sep + 1, dest))
+        {
+            LOGF(log, L"  ERROR: the destination is too long: %s\n", sep + 1);
+            hr = E_INVALIDARG;
+            break;
+        }
+        files = MultiSzRead(state, L"Files");
+        for (q = files; q && *q; q += wcslen(q) + 1)
+            if (!_wcsicmp(q, dest)) dup = TRUE;
+        if (files) HeapFree(GetProcessHeap(), 0, files);
+        if (dup) continue;                              /* listed twice: the last copy counts, one backup */
+
+        StringCchPrintfW(bak, ARRAYSIZE(bak), L"%s.fmbak", dest);
+        if (!FileExists(dest) && FileExists(bak))
+        {
+            /* an original that was moved aside and never came back: it is the file of this name */
+            LOGF(log, L"  restore file: %s <- %s (left by an interrupted change)\n", dest, bak);
+            if (!MoveFileExW(bak, dest, MOVEFILE_WRITE_THROUGH))
+            {
+                hr = HRESULT_FROM_WIN32(GetLastError());
+                LOGF(log, L"  ERROR: cannot restore it (%lu)\n", GetLastError());
+                break;
+            }
+        }
+        if (FileExists(dest))
+        {
+            for (n = 1; n < 100 && FileExists(bak); n++)
+            {
+                if (n == 1) LOGF(log, L"  note: %s exists already and is kept\n", bak);
+                StringCchPrintfW(bak, ARRAYSIZE(bak), L"%s.fmbak%d", dest, n);
+            }
+            StringCchPrintfW(rec, ARRAYSIZE(rec), L"%s|%s", dest, bak);
+            if (FileExists(bak) || !MultiSzAppend(state, L"Backups", rec)) hr = HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
+        }
+        if (SUCCEEDED(hr) && !MultiSzAppend(state, L"Files", dest)) hr = HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
+        if (FAILED(hr)) LOGF(log, L"  ERROR: cannot record the change of %s; it is not made\n", dest);
+    }
+    HeapFree(GetProcessHeap(), 0, sect);
+    if (SUCCEEDED(hr)) FlushRecord(state, log);
+    return hr;
+}
+
+/* Copy one payload file that RecordPayload has recorded. A file that is there is moved to its recorded backup name first, so
+ * disable can put the original back instead of just deleting it. */
 static HRESULT ApplyPayloadFile(LPCWSTR payloadDir, LPCWSTR srcRel, LPCWSTR destRaw,
                                 LPCWSTR wantSha, HKEY state, FILE *log)
 {
-    WCHAR src[MAX_PATH], dest[MAX_PATH], destDir[MAX_PATH], bak[MAX_PATH + 8], rec[2 * MAX_PATH + 16];
+    WCHAR src[MAX_PATH], dest[MAX_PATH], destDir[MAX_PATH], bak[MAX_PATH + 16], *baks;
+    BOOL backedUp;
+
     StringCchPrintfW(src, MAX_PATH, L"%s\\%s", payloadDir, srcRel);
-    ExpandEnvironmentStringsW(destRaw, dest, MAX_PATH);
+    if (!PayloadDest(destRaw, dest)) return E_INVALIDARG;
 
     StringCchCopyW(destDir, MAX_PATH, dest);
     PathRemoveFileSpecW(destDir);
     SHCreateDirectoryExW(NULL, destDir, NULL);
 
-    if (GetFileAttributesW(dest) != INVALID_FILE_ATTRIBUTES)
+    baks = MultiSzRead(state, L"Backups");
+    backedUp = BackupOf(baks, dest, bak, ARRAYSIZE(bak));
+    if (baks) HeapFree(GetProcessHeap(), 0, baks);
+    if (backedUp && !FileExists(bak))
     {
-        StringCchPrintfW(bak, MAX_PATH + 8, L"%s.fmbak", dest);
-        DeleteFileW(bak);
         LOGF(log, L"  backup: %s -> %s\n", dest, bak);
-        if (!MoveFileW(dest, bak))
+        if (!MoveFileExW(dest, bak, MOVEFILE_WRITE_THROUGH))
         {
-            LOGF(log, L"  ERROR: cannot back up existing file (%lu)\n", GetLastError());
-            return HRESULT_FROM_WIN32(GetLastError());
+            DWORD e = GetLastError();
+
+            LOGF(log, L"  ERROR: cannot back up existing file (%lu)\n", e);
+            return HRESULT_FROM_WIN32(e);
         }
-        StringCchPrintfW(rec, ARRAYSIZE(rec), L"%s|%s", dest, bak);
-        MultiSzAppend(state, L"Backups", rec);
     }
 
     LOGF(log, L"  file: %s -> %s\n", src, dest);
-    MultiSzAppend(state, L"Files", dest);
     if (!CopyFileW(src, dest, FALSE))
     {
         LOGF(log, L"  ERROR: CopyFile failed (%lu)\n", GetLastError());
         return HRESULT_FROM_WIN32(GetLastError());
     }
+    FlushFileData(dest);
     if (wantSha)
     {
         /* hosted pack: check what actually landed at the destination against the pinned hash */
@@ -1273,6 +1411,10 @@ static HRESULT ApplyRegAction(LPCWSTR spec, HKEY state, FILE *log)
     else
         StringCchPrintfW(undo, 1200, L"D|%s|%s|%s", tok[0], tok[1], tok[2]);
     MultiSzAppend(state, L"RegUndo", undo);
+    /* a value in the file of the record itself (the software hive) reaches the disk together with the record or after it;
+     * any other registry file is written on its own */
+    if (hive == HKEY_CURRENT_USER || (hive == HKEY_LOCAL_MACHINE && _wcsnicmp(tok[1], L"SOFTWARE\\", 9)))
+        FlushRecord(state, log);
 
     LOGF(log, L"  reg: %s\\%s [%s] = %s\n", tok[0], tok[1], tok[2], tok[4] ? tok[4] : L"");
     if (!_wcsicmp(tok[3], L"REG_DWORD"))
@@ -1505,6 +1647,7 @@ static HRESULT ApplyServiceAction(LPCWSTR spec, HKEY state, FILE *log)
     WCHAR *p, *start;
     SC_HANDLE scm, svc;
     HRESULT hr = S_OK;
+    BOOL recorded;
 
     StringCchCopyW(buf, 1024, spec);
     start = buf;
@@ -1548,6 +1691,16 @@ static HRESULT ApplyServiceAction(LPCWSTR spec, HKEY state, FILE *log)
     scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_ALL_ACCESS);
     if (!scm) { LOGF(log, L"  ERROR: OpenSCManager (%lu)\n", GetLastError()); return HRESULT_FROM_WIN32(GetLastError()); }
 
+    /* recorded before it is made, and only when the name is free: a service of somebody else is never in the record */
+    svc = OpenServiceW(scm, tok[0], SERVICE_QUERY_STATUS);
+    recorded = !svc && GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST;
+    if (svc) CloseServiceHandle(svc);
+    if (recorded)
+    {
+        MultiSzAppend(state, L"Services", tok[0]);
+        FlushRecord(state, log);
+    }
+
     svc = CreateServiceW(scm, tok[0], (ti > 4 && tok[4][0]) ? tok[4] : tok[0],
                          SERVICE_ALL_ACCESS, ParseSvcType(tok[1]), ParseSvcStart(tok[2]),
                          SERVICE_ERROR_NORMAL, image, NULL, NULL, NULL,
@@ -1555,6 +1708,7 @@ static HRESULT ApplyServiceAction(LPCWSTR spec, HKEY state, FILE *log)
     if (!svc)
     {
         DWORD e = GetLastError();
+        if (recorded) MultiSzDropLast(state, L"Services");
         /* a pre-existing service is not ours: refuse rather than adopt + later delete it */
         LOGF(log, L"  ERROR: CreateService %s failed (%lu)%s\n", tok[0], e,
              e == ERROR_SERVICE_EXISTS ? L" - already registered by something else" : L"");
@@ -1563,7 +1717,7 @@ static HRESULT ApplyServiceAction(LPCWSTR spec, HKEY state, FILE *log)
     else
     {
         LOGF(log, L"  service: created %s (type=%s start=%s image=%s)\n", tok[0], tok[1], tok[2], tok[3]);
-        MultiSzAppend(state, L"Services", tok[0]);
+        if (!recorded) MultiSzAppend(state, L"Services", tok[0]);      /* the name became free in between */
         if (ti > 5 && _wtoi(tok[5]))
         {
             if (StartServiceW(svc, 0, NULL) || GetLastError() == ERROR_SERVICE_ALREADY_RUNNING)
@@ -2511,6 +2665,29 @@ static BOOL ScoopRootHandable(LPCWSTR root)
     return !wcspbrk(root, L"\"%;'\x2018\x2019\x201A\x201B\r\n");
 }
 
+/* A root the removal script cannot be told about stays as it is: say how to take it out by hand, in the order that
+ * leaves no PATH entry naming a folder that is gone. */
+static HRESULT RefuseScoopRemoval(WCHAR *root, FILE *log)
+{
+    WCHAR why[1600];
+    size_t n = wcslen(root);
+
+    while (n > 3 && root[n - 1] == L'\\') root[--n] = L'\0';
+    StringCchPrintfW(why, ARRAYSIZE(why),
+                     L"Scoop was not removed and nothing was changed: the machine SCOOP variable holds a %%, a ;, a quote "
+                     L"or an apostrophe, and such a folder cannot be handed to the removal script. To remove it by hand: "
+                     L"FIRST take %s\\shims out of the machine PATH%s and delete the machine SCOOP variable, THEN move "
+                     L"%s away.%s",
+                     root, wcschr(root, L';') ? L" (the ; cuts that entry into pieces there: take out every piece)" : L"",
+                     root,
+                     /* the commands for single apps refuse these (FmScoopCommandArgs) */
+                     wcspbrk(root, L"\"%\r\n") ? L"" : L" Until then the apps of this Scoop can still be installed and "
+                                                        L"removed.");
+    LOGF(log, L"error: %s\n", why);
+    SetLastMsg(L"%s", why);
+    return HRESULT_FROM_WIN32(ERROR_BAD_PATHNAME);
+}
+
 /* The removal script is told which root featmgr checked; it does not look for one itself. FALSE when that cannot be
  * done (a root a command line would change, or a command that is not the removal script's): the script is not run. */
 static BOOL AppendScoopRoot(WCHAR *cmd, size_t cch)
@@ -3110,8 +3287,10 @@ static HRESULT SoftwareUninstallRun(const FM_FEATURE *f, HKEY state, FILE *log)
     else if (f && !_wcsicmp(f->Id, L"scoop"))
     {
         /* Scoop's own uninstaller is run out of the root */
-        WCHAR standIn[MAX_PATH];
+        WCHAR standIn[MAX_PATH], root[MAX_PATH];
 
+        if (!FmScoopStandIn(standIn, MAX_PATH) && FmScoopRoot(root, MAX_PATH) && !ScoopRootHandable(root))
+            return RefuseScoopRemoval(root, log);
         hr = FmScoopRootPrepare(log);
         if (FAILED(hr)) return hr;
         /* before SCOOP and PATH are touched: the script must be told the folder that was checked (the test stand-in
@@ -3119,8 +3298,7 @@ static HRESULT SoftwareUninstallRun(const FM_FEATURE *f, HKEY state, FILE *log)
         if (!AppendScoopRoot(cmd, ARRAYSIZE(cmd)) && !FmScoopStandIn(standIn, MAX_PATH))
         {
             static const WCHAR why[] = L"Scoop was not removed and nothing was changed: its folder cannot be handed to the "
-                                       L"removal script (the machine SCOOP variable holds a %, a ;, a quote "
-                                       L"or an apostrophe, or the recorded removal command is not the expected one).";
+                                       L"removal script (the recorded removal command is not the expected one).";
             LOGF(log, L"error: %s\n", why);
             SetLastMsg(L"%s", why);
             return HRESULT_FROM_WIN32(ERROR_BAD_PATHNAME);
@@ -3422,7 +3600,13 @@ static HRESULT ApplyPathSection(const FM_FEATURE *f, HKEY state, FILE *log)
             hr = E_INVALIDARG;
             break;
         }
-        if (!FmMachinePathAdd(eq, &added, text, ARRAYSIZE(text)))
+        /* asked first, recorded, then added */
+        if (FmMachinePathAdd(eq, TRUE, &added, text, ARRAYSIZE(text)) && added)
+        {
+            MultiSzAppend(state, L"PathUndo", text);
+            FlushRecord(state, log);
+        }
+        if (!FmMachinePathAdd(eq, FALSE, &added, text, ARRAYSIZE(text)))
         {
             LOGF(log, L"  ERROR: cannot add %s to the machine PATH\n", eq);
             hr = E_FAIL;
@@ -3430,7 +3614,6 @@ static HRESULT ApplyPathSection(const FM_FEATURE *f, HKEY state, FILE *log)
         }
         if (added)
         {
-            MultiSzAppend(state, L"PathUndo", text);
             LOGF(log, L"  path: added %s\n", text);
             any = TRUE;
         }
@@ -3923,7 +4106,27 @@ static BOOL InstalledNewerThanPack(const FM_FEATURE *f, LPWSTR found, DWORD cch)
     return FALSE;
 }
 
+static BOOL RevertUnfinished(const FM_FEATURE *f, HKEY state, FILE *log);
+static HRESULT EnableLocked(LPCWSTR id, FILE *log);
+
+/* A record that another process is still writing looks like an unfinished one: the whole enable runs under the lock that
+ * serializes the installers (a thread that holds it can take it again: EnableDeps, SoftwareInstall). */
 static HRESULT FmEnableInner(LPCWSTR id, FILE *log)
+{
+    HANDLE lock = NULL;
+    HRESULT hr;
+
+    if (FmGetState(id) != FM_STATE_ENABLED)
+    {
+        hr = AcquireInstallLock(L"installing", &lock, log);
+        if (FAILED(hr)) return hr;
+    }
+    hr = EnableLocked(id, log);
+    ReleaseInstallLock(lock);
+    return hr;
+}
+
+static HRESULT EnableLocked(LPCWSTR id, FILE *log)
 {
     FM_FEATURE f;
     HKEY state = NULL;
@@ -3990,11 +4193,15 @@ static HRESULT FmEnableInner(LPCWSTR id, FILE *log)
     if (OpenStateKey(id, FALSE, KEY_READ | KEY_WRITE, &state) == ERROR_SUCCESS)
     {
         BOOL pend = PendingRebootActive(state);
+
+        /* before anything looks at the files of this feature or writes a new record */
+        if (!pend && RevertUnfinished(&f, state, log)) pend = PendingRebootActive(state);
         RegCloseKey(state);
         state = NULL;
         if (pend)
         {
             LOGF(log, L"error: '%s' was disabled but is still being removed; reboot, then enable again\n", id);
+            SetLastMsg(L"%s is still being removed: some of its files are in use. Restart the system, then turn it on again.", f.Name);
             return HRESULT_FROM_WIN32(ERROR_SUCCESS_REBOOT_REQUIRED);
         }
     }
@@ -4087,15 +4294,12 @@ static HRESULT FmEnableInner(LPCWSTR id, FILE *log)
         return S_OK;
     }
 
-    /* fresh undo lists for this activation */
-    RegDeleteValueW(state, L"Files");
-    RegDeleteValueW(state, L"RegUndo");
-    RegDeleteValueW(state, L"Backups");
-    RegDeleteValueW(state, L"Services");
-    RegDeleteValueW(state, L"PathUndo");
+    /* the undo lists are empty here: an earlier record was reverted above. The whole list of files goes in first. */
+    hosted = HostedPack(&f);
+    hr = RecordPayload(&f, state, log);
+    if (FAILED(hr)) goto done;
 
     /* payload files (a hosted pack: each one checked against its pinned hash where it lands) */
-    hosted = HostedPack(&f);
     FmOpPhase(FM_PHASE_APPLY);
     FmOpStep(L"Installing %s", f.Name);
     FmGetPayloadDir(id, payloadDir, MAX_PATH);
@@ -4157,6 +4361,8 @@ static HRESULT FmEnableInner(LPCWSTR id, FILE *log)
 
     /* [Hooks] Enable: whatever the files and services cannot express (an access list, a firewall rule) */
     hookRan = TRUE;
+    SetStateSz(state, L"HookStarted", L"Yes");          /* an interrupted enable: RevertUnfinished runs the Disable hook */
+    FlushRecord(state, log);
     hr = RunHook(f.ManifestPath, L"Enable", log);
     if (FAILED(hr)) goto done;
     if (hr == S_FALSE) { hr = S_OK; hookRan = FALSE; }
@@ -4164,12 +4370,16 @@ static HRESULT FmEnableInner(LPCWSTR id, FILE *log)
     /* programs that run in the signed-in session (after the hook: the agent of a feature needs what the hook set up) */
     StartSessionPrograms(&f, log);
 
+    /* everything that was changed is on the disk before the record says so (services and the PATH are in another registry file) */
+    RegFlushKey(HKEY_LOCAL_MACHINE);
     UtcNow(now, 32);
+    RegDeleteValueW(state, L"HookStarted");
     SetStateSz(state, L"State", L"Enabled");
     SetStateSz(state, L"Name", f.Name);
     SetStateSz(state, L"Version", f.Version);
     SetStateSz(state, L"Tier", FmTierStr(f.Tier));
     SetStateSz(state, L"InstallDate", now);
+    FlushRecord(state, log);
     LOGF(log, L"'%s' enabled.\n", id);
 
 done:
@@ -4188,22 +4398,14 @@ done:
     return hr;
 }
 
-/* Is dest one of the "dest|bak" records of the Backups list? */
-static BOOL HasBackup(const WCHAR *baks, LPCWSTR dest)
-{
-    const WCHAR *p;
-    size_t l = wcslen(dest);
-    if (!baks) return FALSE;
-    for (p = baks; *p; p += wcslen(p) + 1)
-        if (!_wcsnicmp(p, dest, l) && p[l] == L'|') return TRUE;
-    return FALSE;
-}
-
 /* Undo everything recorded in the state key: registry, placed files, then
- * restore any backed-up originals. Used by disable and by enable rollback. */
+ * restore any backed-up originals. Used by disable, by enable rollback and for an
+ * unfinished record, so it can start over after a cut at any point: a file whose
+ * recorded backup is not there is the original (never moved, or back already) and stays. */
 static void RevertState(HKEY state, FILE *log)
 {
     WCHAR *files, *undo, *baks, *p, *paths;
+    size_t i;
 
     /* unregister services first: the driver image must not be in use when deleted */
     RemoveRecordedServices(state, log);
@@ -4252,12 +4454,26 @@ static void RevertState(HKEY state, FILE *log)
     {
         for (p = files; *p; p += wcslen(p) + 1)
         {
+            WCHAR orig[MAX_PATH + 16];
+            BOOL backedUp = BackupOf(baks, p, orig, ARRAYSIZE(orig));
+
+            if (backedUp && !FileExists(orig))
+            {
+                LOGF(log, L"  kept: %s (its backup %s does not exist, so nothing was moved or it is back)\n", p, orig);
+                continue;
+            }
+            if (backedUp && MoveFileExW(orig, p, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            {
+                /* in one step: there is always a file of this name */
+                LOGF(log, L"  restore file: %s <- %s\n", p, orig);
+                continue;
+            }
             LOGF(log, L"  remove file: %s\n", p);
             if (!DeleteFileW(p) && GetLastError() != ERROR_FILE_NOT_FOUND)
             {
                 DWORD e = GetLastError();
                 WCHAR aside[MAX_PATH + 16];
-                BOOL moved = FALSE, backedUp = HasBackup(baks, p);
+                BOOL moved = FALSE;
                 int n;
                 /* in use (a loaded DLL): rename it to a free aside name and delete THAT at reboot, so a backed-up
                  * original can go back under the real name at once. A reboot-delete is never queued for the real
@@ -4313,6 +4529,7 @@ static void RevertState(HKEY state, FILE *log)
             WCHAR *sep = wcschr(p, L'|');
             if (!sep) continue;
             *sep = L'\0';
+            if (!FileExists(sep + 1)) { *sep = L'|'; continue; }        /* back already, or never moved */
             LOGF(log, L"  restore file: %s <- %s\n", p, sep + 1);
             DeleteFileW(p);
             if (!MoveFileW(sep + 1, p))
@@ -4333,14 +4550,117 @@ static void RevertState(HKEY state, FILE *log)
         HeapFree(GetProcessHeap(), 0, baks);
     }
 
-    RegDeleteValueW(state, L"Files");
-    RegDeleteValueW(state, L"RegUndo");
-    RegDeleteValueW(state, L"Backups");
-    RegDeleteValueW(state, L"Services");
-    RegDeleteValueW(state, L"PathUndo");
+    /* the lists go when what they undo is on the disk */
+    RegFlushKey(HKEY_LOCAL_MACHINE);
+    RegFlushKey(HKEY_CURRENT_USER);
+    for (i = 0; i < ARRAYSIZE(g_undoLists); i++) RegDeleteValueW(state, g_undoLists[i]);
+    RegDeleteValueW(state, L"HookStarted");
 }
 
+/* Does the record hold something that is not undone yet? */
+static BOOL HasUndo(HKEY state)
+{
+    size_t i;
+
+    for (i = 0; i < ARRAYSIZE(g_undoLists); i++)
+        if (RegQueryValueExW(state, g_undoLists[i], NULL, NULL, NULL, NULL) == ERROR_SUCCESS) return TRUE;
+    return RegQueryValueExW(state, L"HookStarted", NULL, NULL, NULL, NULL) == ERROR_SUCCESS;
+}
+
+/* A record with undo lists of a feature that is not enabled: an enable that was cut off. Everything it did is undone, as the
+ * rollback of a failed enable does it. TRUE when there was something to undo. */
+static BOOL RevertUnfinished(const FM_FEATURE *f, HKEY state, FILE *log)
+{
+    DWORD cb = 0;
+
+    if (!HasUndo(state)) return FALSE;
+    LOGF(log, L"'%s': an earlier change was interrupted; undoing it first\n", f->Id);
+    if (RegQueryValueExW(state, L"HookStarted", NULL, NULL, NULL, NULL) == ERROR_SUCCESS &&
+        FAILED(RunHook(f->ManifestPath, L"Disable", log)))
+        LOGF(log, L"warn: the Disable hook failed; undoing the rest anyway\n");
+    RevertState(state, log);
+    if (RegQueryValueExW(state, L"PendingFiles", NULL, NULL, NULL, &cb) == ERROR_SUCCESS ||
+        RegQueryValueExW(state, L"PendingServices", NULL, NULL, NULL, &cb) == ERROR_SUCCESS)
+        SetStateSz(state, L"PendingReboot", L"Yes");
+    /* a record without a state stays without one: "Disabled" means that somebody turned the feature off (first boot asks) */
+    if (RawState(f->Id) == FM_STATE_ENABLED) SetStateSz(state, L"State", L"Disabled");
+    FlushRecord(state, log);
+    return TRUE;
+}
+
+/* The same for a request that names a feature which is not enabled (turn it off, uninstall it) */
+static BOOL RevertUnfinishedId(LPCWSTR id, FILE *log)
+{
+    FM_FEATURE f;
+    HKEY state;
+    HANDLE lock;
+    BOOL done;
+
+    if (OpenStateKey(id, FALSE, KEY_READ | KEY_WRITE, &state) != ERROR_SUCCESS) return FALSE;
+    /* not unfinished but being written: wait for the process that does it, and look again */
+    if (!HasUndo(state) || FAILED(AcquireInstallLock(L"undoing the interrupted change", &lock, log)))
+    {
+        RegCloseKey(state);
+        return FALSE;
+    }
+    if (FmGetState(id) == FM_STATE_ENABLED)
+    {
+        ReleaseInstallLock(lock);
+        RegCloseKey(state);
+        return FALSE;
+    }
+    if (!FmFindFeature(id, &f))
+    {
+        ZeroMemory(&f, sizeof(f));                  /* its catalog entry is gone: no hook, the record is enough */
+        StringCchCopyW(f.Id, ARRAYSIZE(f.Id), id);
+    }
+    done = RevertUnfinished(&f, state, log);
+    if (done)
+    {
+        SetStateSz(state, L"State", L"Disabled");
+        FlushRecord(state, log);
+    }
+    ReleaseInstallLock(lock);
+    RegCloseKey(state);
+    return done;
+}
+
+/* Does the feature have an unfinished record? */
+static BOOL UndoLeft(LPCWSTR id)
+{
+    HKEY state;
+    BOOL undo;
+
+    if (FmGetState(id) == FM_STATE_ENABLED || OpenStateKey(id, FALSE, KEY_READ, &state) != ERROR_SUCCESS) return FALSE;
+    undo = HasUndo(state);
+    RegCloseKey(state);
+    return undo;
+}
+
+static HRESULT DisableLocked(LPCWSTR id, DWORD flags, FILE *log);
+
+/* Under the lock of the installers, as FmEnableInner: a record that is being undone looks like an unfinished one. */
 static HRESULT DisableOne(LPCWSTR id, DWORD flags, FILE *log)
+{
+    HANDLE lock = NULL;
+    HRESULT hr;
+
+    if (FmGetState(id) != FM_STATE_ENABLED)
+    {
+        if (RevertUnfinishedId(id, log)) return S_OK;
+        if (UndoLeft(id)) return HRESULT_FROM_WIN32(ERROR_CANCELLED);  /* the wait for the lock was cancelled: the record stays */
+    }
+    else
+    {
+        hr = AcquireInstallLock(L"uninstalling", &lock, log);
+        if (FAILED(hr)) return hr;
+    }
+    hr = DisableLocked(id, flags, log);
+    ReleaseInstallLock(lock);
+    return hr;
+}
+
+static HRESULT DisableLocked(LPCWSTR id, DWORD flags, FILE *log)
 {
     HKEY state = NULL;
 
@@ -4380,9 +4700,15 @@ static HRESULT DisableOne(LPCWSTR id, DWORD flags, FILE *log)
     {
         /* [Hooks] Disable runs first: it may need the service and the files that RevertState removes */
         FM_FEATURE hf;
-        if (FmFindFeature(id, &hf) && hf.Tier == FM_TIER_OS)
-            if (FAILED(RunHook(hf.ManifestPath, L"Disable", log)))
-                LOGF(log, L"warn: the Disable hook failed; removing the feature anyway\n");
+        BOOL hook = FmFindFeature(id, &hf) && hf.Tier == FM_TIER_OS;
+
+        /* not "Enabled" from here on: when this is interrupted, the lists make it an unfinished record and the next request
+         * undoes the rest, with the hook */
+        if (hook) SetStateSz(state, L"HookStarted", L"Yes");
+        SetStateSz(state, L"State", L"Disabled");
+        FlushRecord(state, log);
+        if (hook && FAILED(RunHook(hf.ManifestPath, L"Disable", log)))
+            LOGF(log, L"warn: the Disable hook failed; removing the feature anyway\n");
     }
     RevertState(state, log);
     {
@@ -4394,7 +4720,7 @@ static HRESULT DisableOne(LPCWSTR id, DWORD flags, FILE *log)
             LOGF(log, L"note: some components are in use; removal completes at the next reboot\n");
         }
     }
-    SetStateSz(state, L"State", L"Disabled");
+    FlushRecord(state, log);
     LOGF(log, L"'%s' disabled.\n", id);
     RegCloseKey(state);
     return S_OK;
@@ -4516,10 +4842,12 @@ HRESULT FmUninstallEx(LPCWSTR id, DWORD flags, FILE *log)
     hr = CheckRemovable(id, log);
     if (FAILED(hr)) return hr;
 
-    if (FmGetState(id) == FM_STATE_NOT_INSTALLED)
+    /* an unfinished record is undone before it is dropped (it is "Disabled" then and goes the ordinary way) */
+    if (FmGetState(id) == FM_STATE_NOT_INSTALLED && !RevertUnfinishedId(id, log))
     {
         LOGF(log, L"feature '%s' is not installed; nothing to do\n", id);
         if (!_wcsicmp(id, L"scoop")) FmScoopNoteLeftover(log);
+        if (UndoLeft(id)) return HRESULT_FROM_WIN32(ERROR_CANCELLED);  /* the wait for the lock was cancelled: the record stays */
         StringCchPrintfW(sub, 512, L"%s\\%s", STATE_KEY, id);
         RegDeleteKeyW(HKEY_LOCAL_MACHINE, sub);          /* a stale record (app removed outside featmgr) */
         return S_OK;

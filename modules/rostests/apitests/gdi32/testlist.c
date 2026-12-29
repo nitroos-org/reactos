@@ -15,6 +15,7 @@ extern void func_BezierExtremeCoords(void);
 extern void func_BitBltBrushOrigin(void);
 extern void func_BitBltPointer(void);
 extern void func_BitmapSizeOverflow(void);
+extern void func_BlitSourceOutside(void);
 extern void func_ClipExtremeCoords(void);
 extern void func_LineToHugeCoordinate(void);
 extern void func_LineRop2(void);
@@ -47,6 +48,7 @@ extern void func_D3DKMTCreateDCFromMemory(void);
 extern void func_D3DKMTEnumAdapters2(void);
 extern void func_D3DKMTWow64Thunks(void);
 extern void func_DcAttrPool(void);
+extern void func_DcMiterLimit(void);
 extern void func_DevmodeAllocFailure(void);
 extern void func_DPtoLP(void);
 extern void func_DrawNestedPrimitives(void);
@@ -56,8 +58,11 @@ extern void func_EngAcquireSemaphore(void);
 extern void func_EngCreateSemaphore(void);
 extern void func_EngReleaseSemaphore(void);
 extern void func_EmfFontRecord(void);
+extern void func_EmfDrawRecords(void);
+extern void func_EmfPatternBrush(void);
 extern void func_EmfObjectRecords(void);
 extern void func_EmfPenRecord(void);
+extern void func_EmfPlaybackDcState(void);
 extern void func_EmfRegionRecords(void);
 extern void func_EnumFontFamilies(void);
 extern void func_EnumFontFamiliesArial(void);
@@ -178,6 +183,7 @@ extern void func_SetBoundsRect(void);
 extern void func_SetBrushOrgEx(void);
 extern void func_SetDCPenColor(void);
 extern void func_SetDIBits(void);
+extern void func_SetDIBitsCore(void);
 extern void func_SetDIBitsToDevice(void);
 extern void func_SetDIBitsToDeviceRle(void);
 extern void func_SetLayout(void);
@@ -190,6 +196,7 @@ extern void func_ShapeFillRop2(void);
 extern void func_ShapeRobustness(void);
 extern void func_ShapesMetafileDC(void);
 extern void func_ShapeTransform(void);
+extern void func_TextOutLong(void);
 extern void func_WidePen(void);
 extern void func_WidePenBrush(void);
 extern void func_WidePenShapes(void);
@@ -202,6 +209,7 @@ extern void func_TransformPointsBadPointer(void);
 extern void func_TransformPointsIdentityHistory(void);
 extern void func_TranslateCharsetInfo(void);
 extern void func_TransparentBltMono(void);
+extern void func_WmfDrawRecords(void);
 extern void func_CreateHalftonePalette(void);
 
 const struct test winetest_testlist[] =
@@ -219,6 +227,7 @@ const struct test winetest_testlist[] =
     { "BitBltBrushOrigin", func_BitBltBrushOrigin },
     { "BitBltPointer", func_BitBltPointer },
     { "BitmapSizeOverflow", func_BitmapSizeOverflow },
+    { "BlitSourceOutside", func_BlitSourceOutside },
     { "ClipExtremeCoords", func_ClipExtremeCoords },
     { "LineToHugeCoordinate", func_LineToHugeCoordinate },
     { "LineRop2", func_LineRop2 },
@@ -251,6 +260,7 @@ const struct test winetest_testlist[] =
     { "D3DKMTEnumAdapters2", func_D3DKMTEnumAdapters2 },
     { "D3DKMTWow64Thunks", func_D3DKMTWow64Thunks },
     { "DcAttrPool", func_DcAttrPool },
+    { "DcMiterLimit", func_DcMiterLimit },
     { "DevmodeAllocFailure", func_DevmodeAllocFailure },
     { "DPtoLP", func_DPtoLP },
     { "DrawNestedPrimitives", func_DrawNestedPrimitives },
@@ -260,8 +270,11 @@ const struct test winetest_testlist[] =
     { "EngCreateSemaphore", func_EngCreateSemaphore },
     { "EngReleaseSemaphore", func_EngReleaseSemaphore },
     { "EmfFontRecord", func_EmfFontRecord },
+    { "EmfDrawRecords", func_EmfDrawRecords },
+    { "EmfPatternBrush", func_EmfPatternBrush },
     { "EmfObjectRecords", func_EmfObjectRecords },
     { "EmfPenRecord", func_EmfPenRecord },
+    { "EmfPlaybackDcState", func_EmfPlaybackDcState },
     { "EmfRegionRecords", func_EmfRegionRecords },
     { "EnumFontFamilies", func_EnumFontFamilies },
     { "EnumFontFamiliesArial", func_EnumFontFamiliesArial },
@@ -382,6 +395,7 @@ const struct test winetest_testlist[] =
     { "SetBrushOrgEx", func_SetBrushOrgEx },
     { "SetDCPenColor", func_SetDCPenColor },
     { "SetDIBits", func_SetDIBits },
+    { "SetDIBitsCore", func_SetDIBitsCore },
     { "SetDIBitsToDevice", func_SetDIBitsToDevice },
     { "SetDIBitsToDeviceRle", func_SetDIBitsToDeviceRle },
     { "SetLayout", func_SetLayout },
@@ -394,6 +408,7 @@ const struct test winetest_testlist[] =
     { "ShapeRobustness", func_ShapeRobustness },
     { "ShapesMetafileDC", func_ShapesMetafileDC },
     { "ShapeTransform", func_ShapeTransform },
+    { "TextOutLong", func_TextOutLong },
     { "WidePen", func_WidePen },
     { "WidePenBrush", func_WidePenBrush },
     { "WidePenShapes", func_WidePenShapes },
@@ -406,6 +421,7 @@ const struct test winetest_testlist[] =
     { "TransformPointsIdentityHistory", func_TransformPointsIdentityHistory },
     { "TranslateCharsetInfo", func_TranslateCharsetInfo },
     { "TransparentBltMono", func_TransparentBltMono },
+    { "WmfDrawRecords", func_WmfDrawRecords },
     { "CreateHalftonePalette", func_CreateHalftonePalette },
 
     { 0, 0 }

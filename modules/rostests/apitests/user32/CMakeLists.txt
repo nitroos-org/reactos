@@ -28,6 +28,7 @@ list(APPEND SOURCE
     CallbackResult.c
     CallbackNesting.c
     CaretHideCount.c
+    CaretOwnDc.c
     CaretShowAtOnce.c
     CaretWinEventContext.c
     LifetimeHeldBlocks.c
@@ -229,6 +230,7 @@ list(APPEND SOURCE
     MessageLargeHooked.c
     MessageMarshal.c
     MessageMarshalRecords.c
+    MessageRecords.c
     MessageRecordsBitness.c
     MessageStateAnalyzer.c
     MinimizedClientArea.c
@@ -307,6 +309,7 @@ list(APPEND SOURCE
     SetWindowLongNested.c
     BlindDcIsolation.c
     DesktopSwitchStalePicture.c
+    GetDCDesktopOverWindow.c
     ScreenDesktopReads.c
     ScreenDesktopSerial.c
     ScreenSurfaceHandle.c

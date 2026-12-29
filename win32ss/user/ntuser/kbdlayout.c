@@ -2298,7 +2298,7 @@ NtUserGetKeyboardLayoutName(
 
         if (NT_SUCCESS(Status))
         {
-            *pustrName = ustrNameSafe;
+            pustrName->Length = ustrNameSafe.Length;
             bRet = TRUE;
         }
     }

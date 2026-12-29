@@ -610,7 +610,8 @@ UserOpenDisplaySettingsKey(
     DISPLAY_DEVICEW dispdev;
     NTSTATUS Status;
 
-    /* Get device info */
+    /* Get device info (an adapter without a registry path has an empty key name) */
+    RtlZeroMemory(&dispdev, sizeof(dispdev));
     Status = UserEnumDisplayDevices(pustrDevice, 0, &dispdev, 0);
     if (!NT_SUCCESS(Status))
         return Status;
@@ -1022,6 +1023,7 @@ UserChangeDisplaySettings(
                 gpsi->PUSIFlags &= ~PUSIF_PALETTEDISPLAY;
             }
             // Font is realized and this dc was previously set to internal DC_ATTR.
+            RtlZeroMemory(&tmw, sizeof(tmw));
             gpsi->cxSysFontChar = IntGetCharDimensions(hSystemBM, &tmw, (DWORD*)&gpsi->cySysFontChar);
             gpsi->tmSysFont     = tmw;
         }

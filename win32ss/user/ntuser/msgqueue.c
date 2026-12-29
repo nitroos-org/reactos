@@ -906,7 +906,7 @@ MsqPostMouseMove(PTHREADINFO pti, MSG* Msg, LONG_PTR ExtraInfo)
        if (Message->Msg.message == WM_MOUSEMOVE)
        {
           // Overwrite the message with updated data!
-          Message->Msg = *Msg;
+          RtlCopyMemory(&Message->Msg, Msg, sizeof(Message->Msg));
 
           MsqWakeQueue(pti, QS_MOUSEMOVE, TRUE);
           return;
@@ -3264,7 +3264,8 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
       {
          Walk.pCurrent = CurrentMessage;
 
-         msg = CurrentMessage->Msg;
+         /* The hooks get the whole structure, padding included */
+         RtlCopyMemory(&msg, &CurrentMessage->Msg, sizeof(msg));
          ExtraInfo = CurrentMessage->ExtraInfo;
          QS_Flags = CurrentMessage->QS_Flags;
          clk_msg = MessageQueue->msgDblClk;
@@ -3341,7 +3342,7 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
 
          if (AcceptMessage)
          {
-            *pMsg = msg;
+            RtlCopyMemory(pMsg, &msg, sizeof(*pMsg));
             // Fix all but one wine win:test_GetMessagePos WM_TIMER tests. See PostTimerMessages.
             if (!RtlEqualMemory(&pti->ptLast, &msg.pt, sizeof(POINT)))
             {
@@ -3406,7 +3407,7 @@ MsqPeekMessage(IN PTHREADINFO pti,
             ( ( ( MsgFilterLow == 0 && MsgFilterHigh == 0 ) && CurrentMessage->QS_Flags & QSflags ) ||
               ( MsgFilterLow <= CurrentMessage->Msg.message && MsgFilterHigh >= CurrentMessage->Msg.message ) ) )
       {
-         *Message   = CurrentMessage->Msg;
+         RtlCopyMemory(Message, &CurrentMessage->Msg, sizeof(*Message));
          *ExtraInfo = CurrentMessage->ExtraInfo;
          QS_Flags   = CurrentMessage->QS_Flags;
          if (dwQEvent) *dwQEvent = CurrentMessage->dwQEvent;
