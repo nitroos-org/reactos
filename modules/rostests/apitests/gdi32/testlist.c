@@ -179,6 +179,7 @@ extern void func_SetBoundsRect(void);
 extern void func_SetBrushOrgEx(void);
 extern void func_SetDCPenColor(void);
 extern void func_SetDIBits(void);
+extern void func_SetDIBitsCore(void);
 extern void func_SetDIBitsToDevice(void);
 extern void func_SetDIBitsToDeviceRle(void);
 extern void func_SetLayout(void);
@@ -191,6 +192,7 @@ extern void func_ShapeFillRop2(void);
 extern void func_ShapeRobustness(void);
 extern void func_ShapesMetafileDC(void);
 extern void func_ShapeTransform(void);
+extern void func_TextOutLong(void);
 extern void func_WidePen(void);
 extern void func_WidePenBrush(void);
 extern void func_WidePenShapes(void);
@@ -384,6 +386,7 @@ const struct test winetest_testlist[] =
     { "SetBrushOrgEx", func_SetBrushOrgEx },
     { "SetDCPenColor", func_SetDCPenColor },
     { "SetDIBits", func_SetDIBits },
+    { "SetDIBitsCore", func_SetDIBitsCore },
     { "SetDIBitsToDevice", func_SetDIBitsToDevice },
     { "SetDIBitsToDeviceRle", func_SetDIBitsToDeviceRle },
     { "SetLayout", func_SetLayout },
@@ -396,6 +399,7 @@ const struct test winetest_testlist[] =
     { "ShapeRobustness", func_ShapeRobustness },
     { "ShapesMetafileDC", func_ShapesMetafileDC },
     { "ShapeTransform", func_ShapeTransform },
+    { "TextOutLong", func_TextOutLong },
     { "WidePen", func_WidePen },
     { "WidePenBrush", func_WidePenBrush },
     { "WidePenShapes", func_WidePenShapes },
