@@ -40,6 +40,9 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(gdiplus);
 
+/* Reading a region, and everything that later walks its tree, recurses once for each level. */
+#define MAX_REGION_DEPTH 2048
+
 HRESULT WINAPI WICCreateImagingFactory_Proxy(UINT, IWICImagingFactory**);
 
 typedef ARGB EmfPlusARGB;
@@ -2080,9 +2083,6 @@ static GpStatus metafile_deserialize_path(const BYTE *record_data, UINT data_siz
     return Ok;
 }
 
-/* Reading a region, and everything that later walks its tree, recurses once for each level. */
-#define MAX_REGION_DEPTH 2048
-
 static GpStatus metafile_read_region_node(struct memory_buffer *mbuf, GpRegion *region, region_element *node,
     UINT *count, UINT depth)
 {
@@ -2790,14 +2790,55 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
     return status;
 }
 
+/* The number of combine levels in a region tree */
+static UINT region_element_depth(const region_element *element)
+{
+    UINT left, right;
+
+    switch (element->type)
+    {
+    case RegionDataRect:
+    case RegionDataPath:
+    case RegionDataEmptyRect:
+    case RegionDataInfiniteRect:
+        return 0;
+    default:
+        left = region_element_depth(element->elementdata.combine.left);
+        right = region_element_depth(element->elementdata.combine.right);
+        return max(left, right) + 1;
+    }
+}
+
 static GpStatus metafile_set_clip_region(GpMetafile *metafile, GpRegion *region, CombineMode mode)
 {
     GpMatrix world_to_device;
+    GpRegion *clip;
+    GpStatus stat;
 
     get_graphics_transform(metafile->playback_graphics, CoordinateSpaceDevice, CoordinateSpaceWorld, &world_to_device);
 
     GdipTransformRegion(region, &world_to_device);
-    GdipCombineRegionRegion(metafile->clip, region, mode);
+
+    /* Every combining record adds a level to the clip, which is kept no deeper than a region
+       object may be. */
+    stat = GdipCloneRegion(metafile->clip, &clip);
+    if (stat != Ok)
+        return stat;
+
+    stat = GdipCombineRegionRegion(clip, region, mode);
+    if (stat == Ok && region_element_depth(&clip->node) > MAX_REGION_DEPTH)
+    {
+        WARN("clip tree deeper than %u levels\n", MAX_REGION_DEPTH);
+        stat = InvalidParameter;
+    }
+    if (stat != Ok)
+    {
+        GdipDeleteRegion(clip);
+        return stat;
+    }
+
+    GdipDeleteRegion(metafile->clip);
+    metafile->clip = clip;
 
     return METAFILE_PlaybackUpdateClip(metafile);
 }
