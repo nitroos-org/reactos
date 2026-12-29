@@ -1,0 +1,51 @@
+/*
+ * PROJECT:     NitroOS
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     COM classes of inkobj
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+
+#pragma makedep register
+
+import "msinkaut.idl";
+
+[
+    threading(both),
+    progid("msinkaut.InkObject.1"),
+    vi_progid("msinkaut.InkObject"),
+    helpstring("InkObject Class"),
+    uuid(937c1a34-151d-4610-9ca6-a8cc9bdb5d83)
+]
+coclass InkDisp { [default] interface IInkDisp; }
+
+[
+    threading(both),
+    progid("msinkaut.DrawingAttributes.1"),
+    helpstring("InkDrawingAttributes Class"),
+    uuid(d8bf32a2-05a5-44c3-b3aa-5e80ac7d2576)
+]
+coclass InkDrawingAttributes { [default] interface IInkDrawingAttributes; }
+
+[
+    threading(both),
+    progid("msinkaut.InkRectangle.1"),
+    helpstring("InkRectangle Class"),
+    uuid(43b07326-aae0-4b62-a83d-5fd768b7353c)
+]
+coclass InkRectangle { [default] interface IInkRectangle; }
+
+[
+    threading(both),
+    progid("msinkaut.InkTransform.1"),
+    helpstring("InkTransform Class"),
+    uuid(e3d5d93c-1663-4a78-a1a7-22375dfebaee)
+]
+coclass InkTransform { [default] interface IInkTransform; }
+
+[
+    threading(both),
+    progid("msinkaut.InkRenderer.1"),
+    helpstring("InkRenderer Class"),
+    uuid(9c1cc6e4-d7eb-4eeb-9091-15a7c8791ed9)
+]
+coclass InkRenderer { [default] interface IInkRenderer; }

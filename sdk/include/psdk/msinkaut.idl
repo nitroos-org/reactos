@@ -42,6 +42,11 @@ library MSINKAUTLib
         IEF_Default = IEF_RemoveFromOriginal
     } InkExtractFlags;
 
+    typedef enum InkSelectionConstants {
+        ISC_FirstElement = 0,
+        ISC_AllElements = -1
+    } InkSelectionConstants;
+
     typedef enum InkPersistenceFormat {
         IPF_InkSerializeFormat = 0,
         IPF_Base64InkSerializedFormat = 1,
@@ -127,11 +132,11 @@ library MSINKAUTLib
         oleautomation
     ]
     interface IInkExtendedProperties : IDispatch {
-        HRESULT Count([out, retval] long* Count);
-        HRESULT _NewEnum([out, retval] IUnknown** _NewEnum);
+        [propget] HRESULT Count([out, retval] long* Count);
+        [propget] HRESULT _NewEnum([out, retval] IUnknown** _NewEnum);
         HRESULT Item(
             [in] VARIANT Identifier,
-            [out, retval] IInkExtendedProperty** Item);
+            [out, retval] IInkExtendedProperty** InkExtendedProperty);
         HRESULT Add(
             [in] BSTR Guid,
             [in] VARIANT Data,
@@ -140,7 +145,7 @@ library MSINKAUTLib
         HRESULT Clear();
         HRESULT DoesPropertyExist(
             [in] BSTR Guid,
-            [out, retval] VARIANT_BOOL* DoesPropertyExist);
+            [out, retval] VARIANT_BOOL* Exists);
     };
 
     [
@@ -267,7 +272,7 @@ cpp_quote("#endif /* _WINGDI_ */")
         dual,
         oleautomation
     ]
-    interface IInkRectangle
+    interface IInkRectangle : IDispatch
     {
         [id(1), propget] HRESULT Top([out, retval] long* Units);
         [id(1), propput] HRESULT Top([in] long Units);
@@ -393,7 +398,7 @@ cpp_quote("#endif /* _WINGDI_ */")
             [in, defaultvalue(0)] long FittingError,
             [out, retval] VARIANT* FlattenedBezierPoints);
         [id(0x0000001d)]             HRESULT Transform(
-            [in] IInkTransform* Transform,
+            [in] IInkTransform* InkTransform,
             [in, defaultvalue(0)] VARIANT_BOOL ApplyOnPenWidth);
         [id(0x0000001c)]             HRESULT ScaleToRectangle(
             [in] IInkRectangle* Rectangle);
@@ -448,7 +453,7 @@ cpp_quote("#endif /* _WINGDI_ */")
             [in] InkBoundingBoxMode BoundingBoxMode,
             [out, retval] IInkRectangle **BoundingBox);
         HRESULT Transform(
-            [in] IInkTransform *Transform,
+            [in] IInkTransform *InkTransform,
             [in] VARIANT_BOOL ApplyOnPenWidth);
         HRESULT ScaleToRectangle(
             [in] IInkRectangle *Rectangle);
@@ -688,26 +693,26 @@ cpp_quote("#endif /* _WINGDI_ */")
         HRESULT GetObjectTransform([in] IInkTransform* ObjectTransform);
         HRESULT SetObjectTransform([in] IInkTransform* ObjectTransform);
         HRESULT Draw(
-            [in] long hDC,
+            [in] LONG_PTR hDC,
             [in] IInkStrokes* Strokes);
         HRESULT DrawStroke(
-            [in] long hDC,
+            [in] LONG_PTR hDC,
             [in] IInkStrokeDisp* Stroke,
             [in, defaultvalue(0)]
             IInkDrawingAttributes* DrawingAttributes);
         HRESULT PixelToInkSpace(
-            [in] long hDC,
+            [in] LONG_PTR hDC,
             [in, out] long* x,
             [in, out] long* y);
         HRESULT InkSpaceToPixel(
-            [in] long hdcDisplay,
+            [in] LONG_PTR hdcDisplay,
             [in, out] long* x,
             [in, out] long* y);
         HRESULT PixelToInkSpaceFromPoints(
-            [in] long hDC,
+            [in] LONG_PTR hDC,
             [in, out] VARIANT* Points);
         HRESULT InkSpaceToPixelFromPoints(
-            [in] long hDC,
+            [in] LONG_PTR hDC,
             [in, out] VARIANT* Points);
         HRESULT Measure(
             [in] IInkStrokes* Strokes,

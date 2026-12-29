@@ -448,6 +448,8 @@ SysWOW64/glu32.dll
 SysWOW64/hlink.dll
 SysWOW64/hnetcfg.dll
 SysWOW64/icmp.dll
+# The ink objects of msinkaut (strokes and their renderer) for 32-bit programs that show handwriting
+SysWOW64/inkobj.dll
 SysWOW64/inseng.dll
 SysWOW64/itircl.dll
 SysWOW64/itss.dll
