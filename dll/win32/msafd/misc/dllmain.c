@@ -76,6 +76,11 @@ MsafdInheritListenerOptions(
 }
 
 static NTSTATUS MsafdTakeEndpointState(HANDLE Handle, PSOCK_SHARED_INFO SharedData);
+static BOOLEAN MsafdEndpointIsInState(HANDLE Handle, ULONG State);
+
+/* AFD's endpoint states that MsafdEndpointIsInState is asked for */
+#define AFD_ENDPOINT_CONNECTING 2
+#define AFD_ENDPOINT_CONNECTED  3
 
 /*
  * FUNCTION: Creates a new socket
@@ -117,6 +122,7 @@ WSPSocket(int AddressFamily,
     INT                         Status;
     PSOCK_SHARED_INFO           SharedData = NULL, SharedCopy;
     BOOLEAN                     HaveTransportName = FALSE;
+    BOOLEAN                     PeerNotKnown = FALSE;
 
     TRACE("Creating Socket, getting TDI Name - AddressFamily (%d)  SocketType (%d)  Protocol (%d).\n",
         AddressFamily, SocketType, Protocol);
@@ -178,7 +184,16 @@ WSPSocket(int AddressFamily,
             }
             SharedData->AsyncEvents = 0;
             SharedData->AsyncDisabledEvents = 0;
+
+            /* A connect that ended after the source closed: the source never knew the peer */
+            PeerNotKnown = SharedData->SocketType == SOCK_STREAM && SharedData->State == SocketConnected &&
+                           !SharedData->ConnectedAtClose;
         }
+
+        /* The same when the connect is under way now, whether the source is closed or not */
+        if (SharedData->SocketType == SOCK_STREAM && SharedData->State == SocketBound && !SharedData->Listening)
+            PeerNotKnown = MsafdEndpointIsInState(UlongToHandle(lpProtocolInfo->dwServiceFlags4), AFD_ENDPOINT_CONNECTING);
+
         AddressFamily = SharedData->AddressFamily;
         SocketType = SharedData->SocketType;
         Protocol = SharedData->Protocol;
@@ -269,6 +284,7 @@ WSPSocket(int AddressFamily,
         Socket->SharedData = SharedData;
         Socket->SharedDataHandle = UlongToHandle(lpProtocolInfo->dwServiceFlags3);
         Socket->SharedDataIsCopy = TRUE;
+        Socket->PeerNotKnown = PeerNotKnown;
         Sock = UlongToHandle(lpProtocolInfo->dwServiceFlags4);
         Socket->Handle = (SOCKET)lpProtocolInfo->dwServiceFlags4;
 
@@ -966,6 +982,13 @@ WSPCloseSocket(IN SOCKET Handle,
 
     /* Set the state to close */
     OldState = Socket->SharedData->State;
+    /* A socket made later from a duplicate of this one goes by it. A non-blocking connect that succeeded may not have
+     * reached the state here yet (see MsafdAdoptConnectedState): for a duplicated socket ask AFD */
+    Socket->SharedData->ConnectedAtClose =
+        OldState == SocketConnected ||
+        (Socket->SharedDataHandle != INVALID_HANDLE_VALUE && !Socket->SharedDataIsCopy &&
+         Socket->SharedData->SocketType == SOCK_STREAM && OldState == SocketBound && !Socket->SharedData->Listening &&
+         MsafdEndpointIsInState((HANDLE)Handle, AFD_ENDPOINT_CONNECTED));
     Socket->SharedData->State = SocketClosed;
 
     /* If SO_LINGER is ON and the Socket is connected, we need to disconnect */
@@ -3058,7 +3081,10 @@ MsafdDoConnect(
     /* A connect that AFD took up supersedes a ConnectEx that failed or was
      * cancelled, which nothing else reports; a rejected one changes nothing */
     if (NT_SUCCESS(Status))
+    {
         Socket->ConnectExPending = FALSE;
+        Socket->PeerNotKnown = FALSE;
+    }
 
     if (Socket->SharedData->NonBlocking)
     {
@@ -3287,7 +3313,10 @@ MsafdDoConnectEx(
 
     /* Only SO_UPDATE_CONNECT_CONTEXT re-arms the asynchronous events */
     if (NT_SUCCESS(Status))
+    {
         Socket->ConnectExPending = TRUE;
+        Socket->PeerNotKnown = FALSE;
+    }
 
     return Status == STATUS_SUCCESS;
 }
@@ -3620,6 +3649,13 @@ MsafdDoGetPeerName(
     PTRANSPORT_ADDRESS      SocketAddress;
     NTSTATUS                Status;
     HANDLE                  SockEvent;
+
+    /* Made from a socket that did not know its peer: that stays so when its connect ends (see SOCKET_INFORMATION) */
+    if (Socket->PeerNotKnown)
+    {
+        if (lpErrno) *lpErrno = WSAENOTCONN;
+        return SOCKET_ERROR;
+    }
 
     if (Socket->SharedData->State != SocketConnected)
     {
@@ -5791,6 +5827,36 @@ MsafdAfdQuery(
     return Status;
 }
 
+/* AFD's device is of the named pipe type here (Windows uses the network type): this keeps the ioctls away
+ * from files, disks and the other devices. A pipe answers the ioctl with an error. */
+static
+BOOL
+MsafdMayBeEndpoint(
+    _In_ HANDLE Handle)
+{
+    FILE_FS_DEVICE_INFORMATION DeviceInfo;
+    IO_STATUS_BLOCK IOSB;
+    NTSTATUS Status;
+
+    Status = NtQueryVolumeInformationFile(Handle, &IOSB, &DeviceInfo, sizeof(DeviceInfo), FileFsDeviceInformation);
+    return NT_SUCCESS(Status) &&
+           (DeviceInfo.DeviceType == FILE_DEVICE_NETWORK || DeviceInfo.DeviceType == FILE_DEVICE_NAMED_PIPE);
+}
+
+/* Whether the endpoint is in this one of AFD's states (AFD_ENDPOINT_*) */
+static
+BOOLEAN
+MsafdEndpointIsInState(
+    _In_ HANDLE Handle,
+    _In_ ULONG State)
+{
+    SOCK_SHARED_INFO KernelShared;
+
+    return MsafdMayBeEndpoint(Handle) &&
+           NT_SUCCESS(MsafdAfdQuery(Handle, IOCTL_AFD_GET_CONTEXT, NULL, 0, &KernelShared, sizeof(KernelShared))) &&
+           ((ULONG)KernelShared.State & 0xffff) == State;
+}
+
 /* Sets the state in SharedData (whose socket type is known) to the one the endpoint has now */
 static
 NTSTATUS
@@ -5801,6 +5867,9 @@ MsafdTakeEndpointState(
     SOCK_SHARED_INFO KernelShared;
     TA_IP6_ADDRESS Peer;
     NTSTATUS Status;
+
+    if (!MsafdMayBeEndpoint(Handle))
+        return STATUS_INVALID_HANDLE;
 
     /* AFD answers a request of the size of the shared data with its own copy */
     Status = MsafdAfdQuery(Handle, IOCTL_AFD_GET_CONTEXT, NULL, 0, &KernelShared, sizeof(KernelShared));
@@ -5845,8 +5914,6 @@ static
 PSOCKET_INFORMATION
 MsafdAdoptInheritedSocket(SOCKET Handle)
 {
-    FILE_FS_DEVICE_INFORMATION DeviceInfo;
-    IO_STATUS_BLOCK IOSB;
     PMSAFD_CONTEXT_BLOB Blob = NULL;
     PSOCKET_INFORMATION Socket = NULL, Existing, Found = NULL;
     UNICODE_STRING TransportName;
@@ -5854,11 +5921,7 @@ MsafdAdoptInheritedSocket(SOCKET Handle)
     INT AddressFamily, SocketType, Protocol;
     NTSTATUS Status;
 
-    /* AFD's device is of the named pipe type here (Windows uses the network type): this keeps the ioctls
-     * away from files, disks and the other devices. A pipe answers the ioctl with an error. */
-    Status = NtQueryVolumeInformationFile((HANDLE)Handle, &IOSB, &DeviceInfo, sizeof(DeviceInfo), FileFsDeviceInformation);
-    if (!NT_SUCCESS(Status) ||
-        (DeviceInfo.DeviceType != FILE_DEVICE_NETWORK && DeviceInfo.DeviceType != FILE_DEVICE_NAMED_PIPE))
+    if (!MsafdMayBeEndpoint((HANDLE)Handle))
         return NULL;
 
     Status = MsafdAfdQuery((HANDLE)Handle, IOCTL_AFD_GET_CONTEXT_SIZE, NULL, 0, &ContextSize, sizeof(ContextSize));
