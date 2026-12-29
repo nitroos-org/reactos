@@ -82,6 +82,23 @@ accessories, net-legacy, tests) are features of group "Components" (`featmgr /li
   wow64 stay in the registry after wow64 is removed (they name files that are gone); the component list has no size or compatibility
   line in the window. Test: `tests\oscomp-roundtrip.cmd` (stages 1 to 3, needs the installation disc in the CD drive).
 
+## The record of a feature and an interrupted enable (`engine.c`)
+
+What an enable changes is in the record of the feature (HKLM\SOFTWARE\ReactOS\Nitro\OptionalFeatures\<id>): `Files`, `Backups`
+("dest|bak"), `RegUndo`, `Services`, `PathUndo`, and `HookStarted` while the Enable hook may have done something. The order:
+
+1. the whole list of files with the backup names, flushed; 2. each file: the original is moved to its backup name, the pack's file is
+   copied and flushed; 3. each registry value, PATH folder and service: recorded, flushed when it is in another registry file than the
+   record, then made; 4. `HookStarted`, flushed, then the hook; 5. all registry files flushed, then `State=Enabled`, flushed.
+
+- A disable writes `State=Disabled` and `HookStarted`, flushed, then runs the Disable hook and undoes the lists; they are deleted when
+  everything is back and flushed.
+- A record with one of these lists and without `State=Enabled` is an unfinished enable or disable. The next `/enable`, `/disable` or
+  `/uninstall` undoes it first, with the same code as a disable.
+- The record can name a change that was not made. A file whose recorded backup does not exist is the original: it stays.
+- A backup gets a free name (`.fmbak`, `.fmbak1`, ...). An enable never deletes or replaces an existing `.fmbak`. When only the
+  `.fmbak` of a file exists and not the file, it is moved back first.
+
 ## Hosted payloads (OS-tier packs downloaded at enable time)
 
 An OS-tier manifest whose files are not in the image lists them in `[Download]`, one line per file:
