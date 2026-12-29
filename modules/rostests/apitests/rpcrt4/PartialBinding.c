@@ -9,7 +9,8 @@
  *              - RpcEpResolveBinding does the same without a call, and may be repeated,
  *              - a handle that has an endpoint works after the endpoint is no longer registered; a new handle does not
  *                find one, and works after the endpoint is registered again,
- *              - RpcBindingReset removes the endpoint, and the next call gets it again.
+ *              - RpcBindingReset removes the endpoint, and the next call gets it again. A copy made before that keeps
+ *                its endpoint, one made after it has none. A handle without an endpoint can be reset too.
  *              The server lives in this process (corr_check_srv.c), over ncalrpc.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
@@ -170,21 +171,42 @@ static void FirstCall(void)
 
 static void ResolveAndReset(void)
 {
-    RPC_BINDING_HANDLE Binding = Partial();
+    RPC_BINDING_HANDLE Binding = Partial(), Before, After;
     RPC_STATUS Status;
     int i;
 
     if (!Binding)
         return;
+    Status = RpcBindingReset(Binding);
+    ok(Status == RPC_S_OK, "reset of a new handle: %lu\n", Status);
+    CheckEndpoint("reset of a new handle", Binding, "");
     for (i = 0; i < CALLERS; i++)
     {
         Resolve("resolve", Binding);
         CheckEndpoint("resolve", Binding, OurEndpoint);
     }
     Call("resolved handle", Binding);
-    Status = RpcBindingReset(Binding);
-    ok(Status == RPC_S_OK, "reset: %lu\n", Status);
-    CheckEndpoint("reset", Binding, "");
+    Before = Copy(Binding);
+    for (i = 0; i < 2; i++)
+    {
+        Status = RpcBindingReset(Binding);
+        ok(Status == RPC_S_OK, "reset %d: %lu\n", i, Status);
+        CheckEndpoint("reset", Binding, "");
+    }
+    After = Copy(Binding);
+    if (Before)
+    {
+        CheckEndpoint("copy made before the reset", Before, OurEndpoint);
+        Call("copy made before the reset", Before);
+        RpcBindingFree(&Before);
+    }
+    if (After)
+    {
+        CheckEndpoint("copy made after the reset", After, "");
+        Call("copy made after the reset", After);
+        CheckEndpoint("the same copy after a call", After, OurEndpoint);
+        RpcBindingFree(&After);
+    }
     Call("reset handle", Binding);
     CheckEndpoint("reset handle after a call", Binding, OurEndpoint);
     RpcBindingFree(&Binding);
