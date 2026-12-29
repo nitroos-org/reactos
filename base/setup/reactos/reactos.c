@@ -2262,7 +2262,12 @@ PrepareAndDoCopyThread(
     {
         /* Display an error only if an unexpected failure happened, and not because the user cancelled the installation */
         if (!pSetupData->bAbortInstall)
-            MessageBoxW(hWndParent, L"Failed to prepare the list of files!", NULL, MB_ICONERROR);
+        {
+            if (pSetupData->RepairUpdateFlag)
+                DisplayError(hWndParent, 0, IDS_ERROR_UPDATE_LIST);
+            else
+                MessageBoxW(hWndParent, L"Failed to prepare the list of files!", NULL, MB_ICONERROR);
+        }
         goto Quit;
     }
 

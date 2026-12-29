@@ -333,6 +333,7 @@ Check the permissions and attributes in System32\\config."
     IDS_ERROR_REGISTRY_ENTRIES "%lu registry entries of this release could not be written, the first:\n%s\n\n\
 The system files are new, the registry is partly updated.\n\
 The copies of the registry from before are in System32\\config\\upg (and in upg.now, if that is there)."
+    IDS_ERROR_UPDATE_LIST "Setup could not make the list of files to copy.\n\nThe installation was not updated."
     IDS_ERROR_REGISTRY_INCOMPLETE "The registry could not be updated (error %lu).\n\n\
 The system files are new. The registry is old or partly updated.\n\
 The copies of the registry from before are in System32\\config\\upg (and in upg.now, if that is there)."
