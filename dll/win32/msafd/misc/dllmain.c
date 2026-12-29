@@ -3384,7 +3384,8 @@ MsafdDoShutdown(
 
     NtClose( SockEvent );
 
-    Socket->SharedData->SocketLastError = TranslateNtStatusError(Status);
+    /* The reset that a shutdown finds is reported by the shutdown only, not by SO_ERROR, as on Windows */
+    Socket->SharedData->SocketLastError = Status == STATUS_CONNECTION_RESET ? NO_ERROR : TranslateNtStatusError(Status);
     return MsafdReturnWithErrno( Status, lpErrno, 0, NULL );
 }
 

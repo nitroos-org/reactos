@@ -117,6 +117,7 @@ Test_ResetAfterEnd(int Length, BOOL Answer, LAST Last)
     int Sent, Received = 0, Result, Error, LocalLength = sizeof(Local), RemoteLength = sizeof(Remote), i;
     DWORD Timeout = 5000;
     u_long Unread = 0;
+    int ErrorLength = sizeof(Error);
 
     if (!MakePair(&Client, &Server))
         return;
@@ -159,6 +160,9 @@ Test_ResetAfterEnd(int Length, BOOL Answer, LAST Last)
         ok(Result == SOCKET_ERROR, "%d bytes: %s returned %d\n", Length, Last == LastSend ? "send" : "shutdown", Result);
         ok(Error == (Last == LastSend ? WSAECONNABORTED : WSAECONNRESET), "%d bytes: %s gave error %d\n",
            Length, Last == LastSend ? "send" : "shutdown", Error);
+        Error = -1;
+        ok(!getsockopt(Client, SOL_SOCKET, SO_ERROR, (char *)&Error, &ErrorLength), "getsockopt failed: %d\n", WSAGetLastError());
+        ok(Error == 0, "%d bytes: SO_ERROR after %s is %d\n", Length, Last == LastSend ? "send" : "shutdown", Error);
     }
 
     while ((Result = recv(Client, Buffer, sizeof(Buffer), 0)) > 0)
