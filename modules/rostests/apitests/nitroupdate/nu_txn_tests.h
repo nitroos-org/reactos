@@ -2640,6 +2640,39 @@ static void t_installation_mark(void)
         NUT_CHECK(n_ops > 10 && !bad, "a cut update, a new installation, recovery and roll-back: %u of %u runs changed it\n", bad, n_ops * FF_NVARIANT);
     }
 
+    /* a cut at every step of a roll-back, then a new installation: the same */
+    {
+        unsigned n_ops, bad = 0;
+
+        w_init(&w);
+        mark_image(&w, "1");
+        mark_apply(&w, &r2, NULL);
+        nufs_reboot(&w.fs, FF_KEPT);
+        w.fs.ops = 0;
+        mark_rollback(&w);
+        n_ops = w.fs.ops;
+        w_free(&w);
+        for (unsigned k = 1; k <= n_ops; k++)
+            for (int v = 0; v < FF_NVARIANT; v++)
+            {
+                w_init(&w);
+                mark_image(&w, "1");
+                mark_apply(&w, &r2, NULL);
+                nufs_reboot(&w.fs, FF_KEPT);
+                w.fs.ops = 0;
+                w.fs.crash_at = k;
+                mark_rollback(&w);
+                nufs_reboot(&w.fs, v);
+                mark_image(&w, "3");
+                nu_txn_recover(&w.env, NULL);
+                mark_rollback(&w);
+                if (!mark_image_is(&w, "3") && ++bad < 4)
+                    printf("  mark: roll-back cut %u variant %d changed the new installation\n", k, v);
+                w_free(&w);
+            }
+        NUT_CHECK(n_ops > 10 && !bad, "a cut roll-back, a new installation, recovery and roll-back: %u of %u runs changed it\n", bad, n_ops * FF_NVARIANT);
+    }
+
     /* the program named in another case by the release: the same installation */
     mark_pending(&w, &ru);
     rc = nu_txn_recover(&w.env, &res);
