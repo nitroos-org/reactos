@@ -1172,7 +1172,7 @@ GetSystemVersionString(OUT PWSTR pwszzVersion,
         Status = RtlStringCchPrintfW(pwszzVersion,
                                      cchDest,
                                      L"%S (NT %u.%u Build %u%s)\n",
-                                     NITRO_TITLE_STR,
+                                     NITRO_SERIES_TITLE_STR,
                                      SharedUserData->NtMajorVersion,
                                      SharedUserData->NtMinorVersion,
                                      (VerInfo.dwBuildNumber & 0xFFFF),
@@ -1212,7 +1212,7 @@ GetSystemVersionString(OUT PWSTR pwszzVersion,
                                      cchDest,
                                      L"%S\n"
                                      L"Reporting NT %u.%u (Build %u%s)\n",
-                                     NITRO_TITLE_STR,
+                                     NITRO_SERIES_TITLE_STR,
                                      SharedUserData->NtMajorVersion,
                                      SharedUserData->NtMinorVersion,
                                      (VerInfo.dwBuildNumber & 0xFFFF),
@@ -1242,7 +1242,7 @@ GetSystemVersionString(OUT PWSTR pwszzVersion,
         Status = RtlStringCchPrintfW(pwszzVersion,
                                      cchDest,
                                      L"%S\n",
-                                     NITRO_TITLE_STR);
+                                     NITRO_SERIES_TITLE_STR);
         if (!NT_SUCCESS(Status))
         {
             /* General failure, NULL-terminate the string */
