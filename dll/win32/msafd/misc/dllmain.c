@@ -75,6 +75,8 @@ MsafdInheritListenerOptions(
     Accepted->SharedData->SendTimeout = Listener->SharedData->SendTimeout;
 }
 
+static NTSTATUS MsafdTakeEndpointState(HANDLE Handle, PSOCK_SHARED_INFO SharedData);
+
 /*
  * FUNCTION: Creates a new socket
  * ARGUMENTS:
@@ -162,6 +164,21 @@ WSPSocket(int AddressFamily,
         UnmapViewOfFile(SharedData);
         SharedData = SharedCopy;
         SharedData->RefCount = 1;
+        if (SharedData->State == SocketClosed)
+        {
+            /*
+             * The source closed its socket after the duplication. That ended its socket, not the endpoint: the
+             * duplicated handle keeps that alive. The new socket starts with the state the endpoint has, and
+             * without the event mask the close left.
+             */
+            if (!NT_SUCCESS(MsafdTakeEndpointState(UlongToHandle(lpProtocolInfo->dwServiceFlags4), SharedData)))
+            {
+                Status = WSAENOTSOCK;
+                goto error;
+            }
+            SharedData->AsyncEvents = 0;
+            SharedData->AsyncDisabledEvents = 0;
+        }
         AddressFamily = SharedData->AddressFamily;
         SocketType = SharedData->SocketType;
         Protocol = SharedData->Protocol;
@@ -306,7 +323,12 @@ WSPSocket(int AddressFamily,
     Socket->SanData = NULL;
     RtlCopyMemory(&Socket->ProtocolInfo, lpProtocolInfo, sizeof(Socket->ProtocolInfo));
     if (SharedData)
+    {
+        /* The two handles were for this call: a socket made with the protocol information of this one, as accept does, is a new one */
+        Socket->ProtocolInfo.dwServiceFlags3 = 0;
+        Socket->ProtocolInfo.dwServiceFlags4 = 0;
         goto ok;
+    }
 
     /* Packet Size */
     SizeOfPacket = TransportName.Length + sizeof(AFD_CREATE_PACKET) + sizeof(WCHAR);
@@ -5769,6 +5791,49 @@ MsafdAfdQuery(
     return Status;
 }
 
+/* Sets the state in SharedData (whose socket type is known) to the one the endpoint has now */
+static
+NTSTATUS
+MsafdTakeEndpointState(
+    _In_ HANDLE Handle,
+    _Inout_ PSOCK_SHARED_INFO SharedData)
+{
+    SOCK_SHARED_INFO KernelShared;
+    TA_IP6_ADDRESS Peer;
+    NTSTATUS Status;
+
+    /* AFD answers a request of the size of the shared data with its own copy */
+    Status = MsafdAfdQuery(Handle, IOCTL_AFD_GET_CONTEXT, NULL, 0, &KernelShared, sizeof(KernelShared));
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* AFD's endpoint states: 0 created, 1 bound, 2 connecting, 3 connected, 4 listening */
+    switch ((ULONG)KernelShared.State & 0xffff)
+    {
+        case 3:
+            SharedData->State = SocketConnected;
+            break;
+        case 0:
+            SharedData->State = SocketOpen;
+            break;
+        case 4:
+            SharedData->State = SocketBound;
+            SharedData->Listening = TRUE;
+            break;
+        default:
+            SharedData->State = SharedData->SocketType == SOCK_DGRAM ? SocketBoundUdp : SocketBound;
+            /* A connected datagram endpoint is a bound one that has a peer */
+            if (SharedData->SocketType == SOCK_DGRAM &&
+                NT_SUCCESS(MsafdAfdQuery(Handle, IOCTL_AFD_GET_PEER_NAME, NULL, 0, &Peer, sizeof(Peer))))
+            {
+                SharedData->State = SocketConnected;
+            }
+            break;
+    }
+
+    return STATUS_SUCCESS;
+}
+
 /*
  * A socket handle this process did not create: the child of a process that passed the handle through
  * CreateProcess (standard handle or handle list), as OpenSSH's sshd does with the connection. Rebuild the
@@ -5782,11 +5847,10 @@ MsafdAdoptInheritedSocket(SOCKET Handle)
 {
     FILE_FS_DEVICE_INFORMATION DeviceInfo;
     IO_STATUS_BLOCK IOSB;
-    SOCK_SHARED_INFO KernelShared;
     PMSAFD_CONTEXT_BLOB Blob = NULL;
     PSOCKET_INFORMATION Socket = NULL, Existing, Found = NULL;
     UNICODE_STRING TransportName;
-    ULONG ContextSize = 0, AfdState;
+    ULONG ContextSize = 0;
     INT AddressFamily, SocketType, Protocol;
     NTSTATUS Status;
 
@@ -5810,11 +5874,6 @@ MsafdAdoptInheritedSocket(SOCKET Handle)
         Blob->Context.SharedData.State == SocketClosed)
         goto fail;
 
-    /* The state the endpoint has now. AFD answers a request of the size of the shared data with its own copy */
-    Status = MsafdAfdQuery((HANDLE)Handle, IOCTL_AFD_GET_CONTEXT, NULL, 0, &KernelShared, sizeof(KernelShared));
-    if (!NT_SUCCESS(Status))
-        goto fail;
-
     Socket = HeapAlloc(GlobalHeap, HEAP_ZERO_MEMORY, sizeof(*Socket));
     if (!Socket)
         goto fail;
@@ -5826,24 +5885,9 @@ MsafdAdoptInheritedSocket(SOCKET Handle)
     Socket->SharedData->RefCount = 1;
     Socket->SharedDataHandle = INVALID_HANDLE_VALUE;
 
-    /* AFD's endpoint states: 0 created, 1 bound, 2 connecting, 3 connected, 4 listening */
-    AfdState = (ULONG)KernelShared.State & 0xffff;
-    switch (AfdState)
-    {
-        case 3:
-            Socket->SharedData->State = SocketConnected;
-            break;
-        case 0:
-            Socket->SharedData->State = SocketOpen;
-            break;
-        case 4:
-            Socket->SharedData->State = SocketBound;
-            Socket->SharedData->Listening = TRUE;
-            break;
-        default:
-            Socket->SharedData->State = Socket->SharedData->SocketType == SOCK_DGRAM ? SocketBoundUdp : SocketBound;
-            break;
-    }
+    /* The state the endpoint has now, not the one it had when the context was stored */
+    if (!NT_SUCCESS(MsafdTakeEndpointState((HANDLE)Handle, Socket->SharedData)))
+        goto fail;
 
     AddressFamily = Socket->SharedData->AddressFamily;
     SocketType = Socket->SharedData->SocketType;

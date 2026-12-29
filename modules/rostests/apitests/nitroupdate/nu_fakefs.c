@@ -537,6 +537,7 @@ static int f_hash(void *c, const char *path, uint8_t out[32], int *exists, uint6
     ff_ent *e;
     ff_ino *f;
     if (s->crashed) return NU_FS_CRASH;
+    if (s->hash_fail_path && !strcmp(path, s->hash_fail_path)) return NU_FS_ERR;
     e = find(s, path);
     if (!e || s->pool[e->ino]->is_dir) { *exists = 0; *size = 0; return NU_FS_OK; }
     f = s->pool[e->ino];

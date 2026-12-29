@@ -612,7 +612,7 @@ LDEVOBJ_ulGetDriverModes(
     }
 
     /* Allocate a buffer for the DEVMODE array */
-    pdm = LDEVOBJ_DBG_FAIL_DEVMODE_ALLOC() ? NULL : ExAllocatePoolWithTag(PagedPool, cbSize, GDITAG_DEVMODE);
+    pdm = LDEVOBJ_DBG_FAIL_DEVMODE_ALLOC() ? NULL : ExAllocatePoolZero(PagedPool, cbSize, GDITAG_DEVMODE);
     if (!pdm)
     {
         ERR("Could not allocate devmodeinfo\n");

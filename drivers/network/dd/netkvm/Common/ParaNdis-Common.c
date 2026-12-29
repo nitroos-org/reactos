@@ -1418,7 +1418,25 @@ Parameters:
 ***********************************************************/
 VOID ParaNdis_OnShutdown(PARANDIS_ADAPTER *pContext)
 {
+    VirtIODevice *pDevice = &pContext->IODevice;
+
     DEBUG_ENTRY(0); // this is only for kdbg :)
+
+    // After a bug check, at HIGH_LEVEL, the restart waits for this handler: the device gets half a second to finish
+    // its reset. The PCI configuration space is not read, that takes a lock. The legacy interface has no wait.
+    if (KeGetCurrentIrql() > APC_LEVEL && pDevice->common)
+    {
+        ULONG_PTR status = (ULONG_PTR)&pDevice->common->device_status;
+        ULONG i;
+
+        pDevice->system->vdev_write_byte(status, 0);
+        for (i = 0; i < 500 && pDevice->system->vdev_read_byte(status) != 0; i++)
+        {
+            NdisStallExecution(1000);
+        }
+        return;
+    }
+
     ParaNdis_ResetVirtIONetDevice(pContext);
 }
 

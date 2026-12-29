@@ -11,7 +11,93 @@
 #include <strsafe.h>
 
 
-/* Append a REG_SZ to an existing REG_MULTI_SZ string in the registry.
+/*
+ * TRUE when a setting of a connection has a value of the type it is read as: a REG_DWORD of four bytes, or a REG_SZ or
+ * REG_MULTI_SZ, which with NonEmpty set has a first string.
+ */
+static
+BOOL
+HasSetting(
+    IN HKEY hKey,
+    IN PCWSTR ValueName,
+    IN DWORD ExpectedType,
+    IN BOOL NonEmpty)
+{
+    WCHAR Data[64] = { 0 };
+    DWORD Type, Size = 0;
+    LONG rc;
+
+    rc = RegQueryValueExW(hKey, ValueName, NULL, &Type, NULL, &Size);
+    if (rc != ERROR_SUCCESS || Type != ExpectedType)
+        return FALSE;
+    if (ExpectedType == REG_DWORD)
+        return Size == sizeof(DWORD);
+    if (!NonEmpty)
+        return TRUE;
+
+    /* a list too long for Data is not empty */
+    if (Size > sizeof(Data))
+        return TRUE;
+    Size = sizeof(Data);
+    rc = RegQueryValueExW(hKey, ValueName, NULL, &Type, (BYTE*)Data, &Size);
+    return rc == ERROR_SUCCESS && Type == ExpectedType && Size >= 2 * sizeof(WCHAR) && Data[0] != UNICODE_NULL;
+}
+
+/*
+ * The identifier of the connection this device instance already has: the NetCfgInstanceId of its driver key, unless the
+ * connection of that identifier names another device or cannot be read. Returns FALSE when there is none.
+ */
+static
+BOOL
+GetDeviceConnectionId(
+    _In_ HDEVINFO DeviceInfoSet,
+    _In_ PSP_DEVINFO_DATA DeviceInfoData,
+    _Out_writes_(39) PWSTR Id)
+{
+    static const WCHAR NetworkKey[] =
+        L"SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}\\";
+    WCHAR Path[_countof(NetworkKey) + 50], Inner[37], Owner[MAX_DEVICE_ID_LEN], InstanceId[MAX_DEVICE_ID_LEN];
+    DWORD Size, Type;
+    UUID Uuid;
+    HKEY hKey;
+    LONG rc;
+
+    hKey = SetupDiOpenDevRegKey(DeviceInfoSet, DeviceInfoData, DICS_FLAG_GLOBAL, 0, DIREG_DRV, KEY_QUERY_VALUE);
+    if (hKey == INVALID_HANDLE_VALUE)
+        return FALSE;
+    Size = 39 * sizeof(WCHAR);
+    rc = RegQueryValueExW(hKey, L"NetCfgInstanceId", NULL, &Type, (BYTE*)Id, &Size);
+    RegCloseKey(hKey);
+
+    /* "{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}" */
+    if (rc != ERROR_SUCCESS || Type != REG_SZ || Size != 39 * sizeof(WCHAR) || Id[38] != UNICODE_NULL ||
+        Id[0] != L'{' || Id[37] != L'}')
+    {
+        return FALSE;
+    }
+    CopyMemory(Inner, &Id[1], 36 * sizeof(WCHAR));
+    Inner[36] = UNICODE_NULL;
+    if (UuidFromStringW(Inner, &Uuid) != RPC_S_OK)
+        return FALSE;
+
+    StringCchPrintfW(Path, _countof(Path), L"%s%s\\Connection", NetworkKey, Id);
+    rc = RegOpenKeyExW(HKEY_LOCAL_MACHINE, Path, 0, KEY_QUERY_VALUE, &hKey);
+    if (rc != ERROR_SUCCESS)
+        return rc == ERROR_FILE_NOT_FOUND;
+    Size = sizeof(Owner) - sizeof(WCHAR);
+    ZeroMemory(Owner, sizeof(Owner));
+    rc = RegQueryValueExW(hKey, L"PnpInstanceID", NULL, &Type, (BYTE*)Owner, &Size);
+    RegCloseKey(hKey);
+    if (rc == ERROR_FILE_NOT_FOUND)
+        return TRUE;
+
+    /* an owner that cannot be read is not taken to be this device */
+    return rc == ERROR_SUCCESS && Type == REG_SZ &&
+           SetupDiGetDeviceInstanceIdW(DeviceInfoSet, DeviceInfoData, InstanceId, _countof(InstanceId), NULL) &&
+           !_wcsicmp(Owner, InstanceId);
+}
+
+/* Append a REG_SZ to an existing REG_MULTI_SZ string in the registry, unless it is there.
  * If the value doesn't exist, create it.
  * Returns ERROR_SUCCESS if success. Otherwise, returns an error code
  */
@@ -24,66 +110,76 @@ AppendStringToMultiSZ(
 {
     PWSTR Buffer = NULL;
     DWORD dwRegType;
-    DWORD dwRequired, dwLength;
-    DWORD dwTmp;
-    LONG rc;
+    DWORD dwSize = 0;
+    SIZE_T Length, Count = 0, Start, End;
+    LONG rc, QueryResult;
 
-    rc = RegQueryValueExW(hKey,
-                          ValueName,
-                          NULL,
-                          &dwRegType,
-                          NULL,
-                          &dwRequired);
-    if (rc != ERROR_FILE_NOT_FOUND)
+    QueryResult = RegQueryValueExW(hKey,
+                                   ValueName,
+                                   NULL,
+                                   &dwRegType,
+                                   NULL,
+                                   &dwSize);
+    if (QueryResult == ERROR_FILE_NOT_FOUND)
     {
-        if (rc != ERROR_SUCCESS)
-            goto cleanup;
-        if (dwRegType != REG_MULTI_SZ)
-        {
-            rc = ERROR_GEN_FAILURE;
-            goto cleanup;
-        }
+        dwSize = 0;
+    }
+    else if (QueryResult != ERROR_SUCCESS)
+    {
+        return QueryResult;
+    }
+    else if (dwRegType != REG_MULTI_SZ)
+    {
+        return ERROR_GEN_FAILURE;
+    }
 
-        dwTmp = dwLength = dwRequired + wcslen(ValueToAppend) * sizeof(WCHAR) + sizeof(UNICODE_NULL);
-        Buffer = HeapAlloc(GetProcessHeap(), 0, dwLength);
-        if (!Buffer)
-        {
-            rc = ERROR_NOT_ENOUGH_MEMORY;
-            goto cleanup;
-        }
+    /* room for the data, the string and three terminators */
+    Length = wcslen(ValueToAppend);
+    Buffer = HeapAlloc(GetProcessHeap(), 0, dwSize + (Length + 3) * sizeof(WCHAR));
+    if (!Buffer)
+        return ERROR_NOT_ENOUGH_MEMORY;
 
+    if (QueryResult == ERROR_SUCCESS)
+    {
         rc = RegQueryValueExW(hKey,
                               ValueName,
                               NULL,
                               NULL,
                               (BYTE*)Buffer,
-                              &dwTmp);
+                              &dwSize);
         if (rc != ERROR_SUCCESS)
             goto cleanup;
+
+        /* only what was read is looked at: the data need not be terminated or of an even size */
+        Count = dwSize / sizeof(WCHAR);
     }
-    else
+    while (Count > 0 && Buffer[Count - 1] == UNICODE_NULL)
+        Count--;
+
+    for (Start = 0; Start < Count; Start = End + 1)
     {
-        dwRequired = sizeof(WCHAR);
-        dwLength = wcslen(ValueToAppend) * sizeof(WCHAR) + 2 * sizeof(UNICODE_NULL);
-        Buffer = HeapAlloc(GetProcessHeap(), 0, dwLength);
-        if (!Buffer)
+        for (End = Start; End < Count && Buffer[End] != UNICODE_NULL; End++)
+            ;
+        if (End - Start == Length && !_wcsnicmp(&Buffer[Start], ValueToAppend, Length))
         {
-            rc = ERROR_NOT_ENOUGH_MEMORY;
+            rc = ERROR_SUCCESS;
             goto cleanup;
         }
     }
 
-    /* Append the value */
-    wcscpy(&Buffer[dwRequired / sizeof(WCHAR) - 1], ValueToAppend);
-    /* Terminate the REG_MULTI_SZ string */
-    Buffer[dwLength / sizeof(WCHAR) - 1] = UNICODE_NULL;
+    /* terminate the last string, append the value and terminate the list */
+    if (Count > 0)
+        Buffer[Count++] = UNICODE_NULL;
+    CopyMemory(&Buffer[Count], ValueToAppend, (Length + 1) * sizeof(WCHAR));
+    Count += Length + 1;
+    Buffer[Count++] = UNICODE_NULL;
 
     rc = RegSetValueExW(hKey,
                         ValueName,
                         0,
                         REG_MULTI_SZ,
                         (const BYTE*)Buffer,
-                        dwLength);
+                        (DWORD)(Count * sizeof(WCHAR)));
 
 cleanup:
     HeapFree(GetProcessHeap(), 0, Buffer);
@@ -165,6 +261,7 @@ InstallNetDevice(
     HKEY hLinkageKey = NULL;
     HKEY hConnectionKey = NULL;
     DWORD dwShowIcon, dwLength, dwValue;
+    BOOL DefaultedAddress = FALSE;
     PWSTR pszNameBuffer = NULL;
     DWORD dwRegType;
 
@@ -251,40 +348,57 @@ InstallNetDevice(
         goto cleanup;
     }
 
-    rc = RegCreateKeyExW(hInterfacesKey, UuidString, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hInterfaceKey, NULL);
+    rc = RegCreateKeyExW(hInterfacesKey, UuidString, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_QUERY_VALUE | KEY_WRITE, NULL, &hInterfaceKey, NULL);
     if (rc != ERROR_SUCCESS)
     {
         ERR("RegCreateKeyExW() failed with error 0x%lx\n", rc);
         goto cleanup;
     }
 
-    rc = RegSetValueExW(hInterfaceKey, L"DefaultGateway", 0, REG_MULTI_SZ, (const BYTE*)L"0.0.0.0\0", (wcslen(L"0.0.0.0") + 2) * sizeof(WCHAR));
-    if (rc != ERROR_SUCCESS)
+    /* The address settings of a connection the device already has stay as they are; a missing one, or one that is not
+       of its type, gets the default. An empty gateway list is a setting. An address or mask that gets the default also
+       turns DHCP on: without it the card would have no address. */
+    if (!HasSetting(hInterfaceKey, L"DefaultGateway", REG_MULTI_SZ, FALSE))
     {
-        ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
-        goto cleanup;
+        rc = RegSetValueExW(hInterfaceKey, L"DefaultGateway", 0, REG_MULTI_SZ, (const BYTE*)L"0.0.0.0\0", (wcslen(L"0.0.0.0") + 2) * sizeof(WCHAR));
+        if (rc != ERROR_SUCCESS)
+        {
+            ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
+            goto cleanup;
+        }
     }
 
-    rc = RegSetValueExW(hInterfaceKey, L"IPAddress", 0, REG_MULTI_SZ, (const BYTE*)L"0.0.0.0\0", (wcslen(L"0.0.0.0") + 2) * sizeof(WCHAR));
-    if (rc != ERROR_SUCCESS)
+    if (!HasSetting(hInterfaceKey, L"IPAddress", REG_MULTI_SZ, TRUE))
     {
-        ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
-        goto cleanup;
+        DefaultedAddress = TRUE;
+        rc = RegSetValueExW(hInterfaceKey, L"IPAddress", 0, REG_MULTI_SZ, (const BYTE*)L"0.0.0.0\0", (wcslen(L"0.0.0.0") + 2) * sizeof(WCHAR));
+        if (rc != ERROR_SUCCESS)
+        {
+            ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
+            goto cleanup;
+        }
     }
 
-    rc = RegSetValueExW(hInterfaceKey, L"SubnetMask", 0, REG_MULTI_SZ, (const BYTE*)L"0.0.0.0\0", (wcslen(L"0.0.0.0") + 2) * sizeof(WCHAR));
-    if (rc != ERROR_SUCCESS)
+    if (!HasSetting(hInterfaceKey, L"SubnetMask", REG_MULTI_SZ, TRUE))
     {
-        ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
-        goto cleanup;
+        DefaultedAddress = TRUE;
+        rc = RegSetValueExW(hInterfaceKey, L"SubnetMask", 0, REG_MULTI_SZ, (const BYTE*)L"0.0.0.0\0", (wcslen(L"0.0.0.0") + 2) * sizeof(WCHAR));
+        if (rc != ERROR_SUCCESS)
+        {
+            ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
+            goto cleanup;
+        }
     }
 
-    dwValue = 1;
-    rc = RegSetValueExW(hInterfaceKey, L"EnableDHCP", 0, REG_DWORD, (const BYTE*)&dwValue, sizeof(DWORD));
-    if (rc != ERROR_SUCCESS)
+    if (DefaultedAddress || !HasSetting(hInterfaceKey, L"EnableDHCP", REG_DWORD, FALSE))
     {
-        ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
-        goto cleanup;
+        dwValue = 1;
+        rc = RegSetValueExW(hInterfaceKey, L"EnableDHCP", 0, REG_DWORD, (const BYTE*)&dwValue, sizeof(DWORD));
+        if (rc != ERROR_SUCCESS)
+        {
+            ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
+            goto cleanup;
+        }
     }
 
     /* Write 'Linkage' key in hardware key */
@@ -421,7 +535,7 @@ InstallNetDevice(
         goto cleanup;
     }
 
-    rc = RegCreateKeyExW(hKey, L"Connection", 0, NULL, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, NULL, &hConnectionKey, NULL);
+    rc = RegCreateKeyExW(hKey, L"Connection", 0, NULL, REG_OPTION_NON_VOLATILE, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &hConnectionKey, NULL);
     RegCloseKey(hKey);
     hKey = NULL;
     if (rc != ERROR_SUCCESS)
@@ -430,11 +544,15 @@ InstallNetDevice(
         goto cleanup;
     }
 
-    rc = RegSetValueExW(hConnectionKey, L"Name", 0, REG_SZ, (const BYTE*)pszNameBuffer, (wcslen(pszNameBuffer) + 1) * sizeof(WCHAR));
-    if (rc != ERROR_SUCCESS)
+    /* an existing connection keeps its name and its icon setting */
+    if (!HasSetting(hConnectionKey, L"Name", REG_SZ, TRUE))
     {
-        ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
-        goto cleanup;
+        rc = RegSetValueExW(hConnectionKey, L"Name", 0, REG_SZ, (const BYTE*)pszNameBuffer, (wcslen(pszNameBuffer) + 1) * sizeof(WCHAR));
+        if (rc != ERROR_SUCCESS)
+        {
+            ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
+            goto cleanup;
+        }
     }
 
     rc = RegSetValueExW(hConnectionKey, L"PnpInstanceID", 0, REG_SZ, (const BYTE*)InstanceId, (wcslen(InstanceId) + 1) * sizeof(WCHAR));
@@ -444,12 +562,15 @@ InstallNetDevice(
         goto cleanup;
     }
 
-    dwShowIcon = 1;
-    rc = RegSetValueExW(hConnectionKey, L"ShowIcon", 0, REG_DWORD, (const BYTE*)&dwShowIcon, sizeof(dwShowIcon));
-    if (rc != ERROR_SUCCESS)
+    if (!HasSetting(hConnectionKey, L"ShowIcon", REG_DWORD, FALSE))
     {
-        ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
-        goto cleanup;
+        dwShowIcon = 1;
+        rc = RegSetValueExW(hConnectionKey, L"ShowIcon", 0, REG_DWORD, (const BYTE*)&dwShowIcon, sizeof(dwShowIcon));
+        if (rc != ERROR_SUCCESS)
+        {
+            ERR("RegSetValueExW() failed with error 0x%lx\n", rc);
+            goto cleanup;
+        }
     }
 
     /* Write linkage information in Tcpip service */
@@ -573,6 +694,7 @@ NetClassInstaller(
     LPWSTR UuidString = NULL;
     LONG rc;
     DWORD dwLength;
+    WCHAR ExistingId[39];
 
     if (InstallFunction != DIF_INSTALLDEVICE)
         return ERROR_DI_DO_DEFAULT;
@@ -655,6 +777,14 @@ NetClassInstaller(
                 goto cleanup;
             }
         }
+    }
+
+    /* A device that is installed again keeps its connection */
+    if (IsEqualIID(&DeviceInfoData->ClassGuid, &GUID_DEVCLASS_NET) &&
+        GetDeviceConnectionId(DeviceInfoSet, DeviceInfoData, ExistingId))
+    {
+        rc = InstallNetDevice(DeviceInfoSet, DeviceInfoData, ExistingId, Characteristics, BusType);
+        goto cleanup;
     }
 
     /* Create a new UUID */

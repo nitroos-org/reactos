@@ -146,11 +146,12 @@ NtUserBuildPropList(
     PWND Window;
     PPROPERTY Property;
     PLIST_ENTRY ListEntry;
-    PROPLISTITEM listitem = { 0 }, *li;
+    PROPLISTITEM listitem, *li;
     NTSTATUS Status;
     DWORD Cnt = 0;
 
     TRACE("Enter NtUserBuildPropList\n");
+    RtlZeroMemory(&listitem, sizeof(listitem));
     UserEnterShared();
 
     Window = UserGetWindowObject(hWnd);

@@ -201,6 +201,17 @@ set(NITRO_NAME "NitroOS" CACHE STRING "product name shown in the OS UI (central 
 set(NITRO_TITLE_TEMPLATE "@NITRO_NAME@ @NITRO_ID@ (based on ReactOS)" CACHE STRING "OS UI title: desktop watermark first line and About/winver")
 set(NITRO_NOTICE "@NITRO_NAME@ is based on ReactOS, a trademark of the ReactOS project, and is not affiliated with it. Do not report issues from this build to the ReactOS project." CACHE STRING "OS UI notice shown in About/winver")
 string(CONFIGURE "${NITRO_TITLE_TEMPLATE}" NITRO_TITLE @ONLY)
+# The kernel and win32k name the series, not the release: "2027.01" for 2027.01-1 and every later release of it. An update cannot replace
+# them, so they stay byte identical within a series. Every user-mode surface shows the release.
+if(NITRO_VERSION MATCHES "^([0-9]+[.][0-9]+)-[0-9]+$")
+    set(NITRO_SERIES "${CMAKE_MATCH_1}")
+else()
+    set(NITRO_SERIES "${NITRO_ID}")
+endif()
+set(_nitro_release_id "${NITRO_ID}")
+set(NITRO_ID "${NITRO_SERIES}")
+string(CONFIGURE "${NITRO_TITLE_TEMPLATE}" NITRO_SERIES_TITLE @ONLY)
+set(NITRO_ID "${_nitro_release_id}")
 string(CONFIGURE "${NITRO_NOTICE}" NITRO_NOTICE @ONLY)
 # Pieces used by the branding layer: BRAND_VERSION is the short form ("dev <sha>" or the release version),
 # BRAND_VERSION_DETAIL the qualifier shown after it. REVISION, BuildLab and the NT version numbers that programs read are unchanged.
@@ -208,7 +219,7 @@ set(BRAND_VERSION "${NITRO_ID}")
 set(BRAND_VERSION_MAIN "${NITRO_ID}")
 set(BRAND_VERSION_DETAIL "based on ReactOS")
 # every NITRO_* string ends up inside a C string literal in buildno.h: printable ASCII only, no quotes or backslashes
-foreach(_nitro_var NITRO_NAME NITRO_SUPPORT_URL NITRO_ISSUES_URL NITRO_VERSION NITRO_SHA NITRO_UPSTREAM_SHA NITRO_RELEASE_URL NITRO_TITLE_TEMPLATE NITRO_TITLE NITRO_NOTICE)
+foreach(_nitro_var NITRO_NAME NITRO_SUPPORT_URL NITRO_ISSUES_URL NITRO_VERSION NITRO_SHA NITRO_UPSTREAM_SHA NITRO_RELEASE_URL NITRO_TITLE_TEMPLATE NITRO_TITLE NITRO_SERIES_TITLE NITRO_NOTICE)
     string(LENGTH "${${_nitro_var}}" _nitro_len)
     if(_nitro_len GREATER 256 OR "${${_nitro_var}}" MATCHES "[^ -~]" OR "${${_nitro_var}}" MATCHES "[\"\\\\]")
         message(FATAL_ERROR "${_nitro_var} must be at most 256 printable ASCII characters without quotes or backslashes")

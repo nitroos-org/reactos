@@ -146,6 +146,7 @@ extern void func_CreateFileBackupIntent(void);
 extern void func_CreateFileDirectory(void);
 extern void func_CreateRemoteThreadEx(void);
 extern void func_CreateThreadFromUserThread(void);
+extern void func_CreateThreadRefused(void);
 extern void func_CsrAdoptedThreadChurn(void);
 extern void func_CreateSymbolicLink(void);
 extern void func_CreateProcess(void);
@@ -572,6 +573,7 @@ const struct test winetest_testlist[] =
     { "CreateFileDirectory",         func_CreateFileDirectory },
     { "CreateRemoteThreadEx",        func_CreateRemoteThreadEx },
     { "CreateThreadFromUserThread",  func_CreateThreadFromUserThread },
+    { "CreateThreadRefused",         func_CreateThreadRefused },
     { "CsrAdoptedThreadChurn",       func_CsrAdoptedThreadChurn },
     { "CreateSymbolicLink",          func_CreateSymbolicLink },
     { "CreateProcess",               func_CreateProcess },

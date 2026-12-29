@@ -364,6 +364,14 @@ static void vdev_sleep(void *context, unsigned int msecs)
 {
     UNREFERENCED_PARAMETER(context);
 
+    /* The shutdown handler resets the device and is also called after a bug check, at HIGH_LEVEL */
+    if (KeGetCurrentIrql() > APC_LEVEL)
+    {
+        while (msecs--)
+            NdisStallExecution(1000);
+        return;
+    }
+
     NdisMSleep(1000 * msecs);
 }
 

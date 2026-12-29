@@ -86,6 +86,7 @@ AddReg=Classes
 11,,iertutil.dll,1
 11,,ieproxy.dll,1
 11,,inetcomm.dll,1
+11,,inkobj.dll,1
 11,,inseng.dll,1
 11,,itss.dll,1
 11,,jscript.dll,1
@@ -197,6 +198,8 @@ vbscript.dll
 jscript.dll
 scrrun.dll
 wshom.ocx
+; The ink objects (msinkaut): 32-bit programs that show handwriting create them by CLSID
+inkobj.dll
 
 [Wow64RegisterExtra]
 ; The COM servers among the other SysWOW64 files (DirectShow, DirectMusic, DirectPlay, ATL, the shell and Internet helpers):

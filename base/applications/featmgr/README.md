@@ -5,8 +5,8 @@ through `scoop.c` / `engine.c`. Roundtrip test: `tests\roundtrip.cmd` (offline, 
 
 - The Scoop folder (`scooproot.c`): featmgr creates it, owned by Administrators, writable by administrators only. An
   existing folder is used only when it and everything in it is owned by SYSTEM or an administrator and nobody else can
-  write there (links must stay inside it); otherwise featmgr refuses and leaves it as it is. SCOOP and PATH are set for
-  all users only after that check.
+  write there (links must stay inside it); otherwise featmgr refuses, leaves it as it is and says how to repair the
+  item. SCOOP and PATH are set for all users only after that check, and are taken back before Scoop is removed.
 - NitroOS default for VS Code: after featmgr installs or updates the Scoop app `vscode` or `vscode-insiders`, it adds
   `"terminal.integrated.windowsUseConptyDll": false` to `<scoop>\persist\<app>\data\user-data\User\settings.json`
   when that key is absent (an existing value is never changed). One file, `scoopdefaults.c`; remove it when

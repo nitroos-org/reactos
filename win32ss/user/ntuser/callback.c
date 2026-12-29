@@ -347,6 +347,7 @@ co_IntCallSentMessageCallback(SENDASYNCPROC CompletionCallback,
    /* Do not allow the desktop thread to do callback to user mode */
    ASSERT(PsGetCurrentThreadWin32Thread() != gptiDesktopThread);
 
+   RtlZeroMemory(&Arguments, sizeof(Arguments));
    Arguments.Callback = CompletionCallback;
    Arguments.Wnd = hWnd;
    Arguments.Msg = Msg;
@@ -393,7 +394,7 @@ co_IntCallWindowProc(WNDPROC Proc,
                      LPARAM lParam,
                      INT lParamBufferSize)
 {
-   WINDOWPROC_CALLBACK_ARGUMENTS StackArguments = { 0 };
+   WINDOWPROC_CALLBACK_ARGUMENTS StackArguments;
    PWINDOWPROC_CALLBACK_ARGUMENTS Arguments;
    NTSTATUS Status;
    PVOID ResultPointer, pActCtx;
@@ -469,6 +470,7 @@ co_IntCallWindowProc(WNDPROC Proc,
    }
    else
    {
+      RtlZeroMemory(&StackArguments, sizeof(StackArguments));
       Arguments = &StackArguments;
       ArgumentLength = sizeof(WINDOWPROC_CALLBACK_ARGUMENTS);
    }
@@ -1932,7 +1934,14 @@ co_IntImmProcessKey(HWND hWnd, HKL hKL, UINT vKey, LPARAM lParam, DWORD dwHotKey
     NTSTATUS Status;
     ULONG ResultLength = sizeof(DWORD);
     PVOID ResultPointer = NULL;
-    IMMPROCESSKEY_CALLBACK_ARGUMENTS Common = { hWnd, hKL, vKey, lParam, dwHotKeyID };
+    IMMPROCESSKEY_CALLBACK_ARGUMENTS Common;
+
+    RtlZeroMemory(&Common, sizeof(Common));
+    Common.hWnd = hWnd;
+    Common.hKL = hKL;
+    Common.vKey = vKey;
+    Common.lParam = lParam;
+    Common.dwHotKeyID = dwHotKeyID;
 
     UserLeaveCo();
     Status = KeUserModeCallback(USER32_CALLBACK_IMMPROCESSKEY,

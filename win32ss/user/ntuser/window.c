@@ -3702,6 +3702,7 @@ NtUserCreateWindowEx(
 
     /* Fill the CREATESTRUCTW */
     /* we will keep here the original parameters */
+    RtlZeroMemory(&Cs, sizeof(Cs));
     Cs.style = dwStyle;
     Cs.lpCreateParams = lpParam;
     Cs.hInstance = hInstance;

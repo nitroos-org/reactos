@@ -68,6 +68,7 @@ typedef struct nu_fs
 #define NU_P_JOURNALOLD "system32/nitro/journal.old"
 #define NU_P_JRESERVE   "system32/nitro/journal.reserve"   /* two journal blocks kept free while a transaction runs, so that its ending record always fits */
 #define NU_P_INSTALLED  "system32/nitro/installed.json"
+#define NU_P_PROGRAM    "system32/nitro-update.exe"    /* the update program: see nu_txn_record_stale */
 #define NU_P_HOLD       "system32/nitro/hold.json"
 #define NU_P_STATE      "system32/nitro/state.json"       /* last root version, last channel seq, last signature time: never goes back */
 #define NU_P_ROOTCACHE  "system32/nitro/rootchain.json"    /* the root files of the last verified chain: a cache, never a root (see nu_rootcache) */
@@ -110,6 +111,7 @@ typedef struct nu_txn_result
 {
     int      state;             /* nu_txn_state */
     int      noop;              /* nothing to do: the system already is the release */
+    int      set_aside;         /* an unfinished transaction was closed and nothing more of it written: another update program since */
     size_t   nchanged;          /* files written, replaced or removed */
     size_t   nnew, nremoved;
     size_t   nkept;             /* config files left alone: kept, locally changed */
@@ -137,7 +139,8 @@ int nu_txn_boot_pending(const nu_txn_env *env, int *needed);
  * (boot-critical, directory, config class), and when free space is short. Nothing is changed before the plan is durable in the journal. */
 int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blobs *blobs, nu_txn_result *res);
 
-/* Puts the files of the last committed update back from the store (itself a journaled transaction; running it again redoes the update). */
+/* Puts the files of the last committed update back from the store (itself a journaled transaction; running it again redoes the update). Refused with
+ * NU_E_STALE_RECORD unless the update program on the disk is the one that update left. */
 int nu_txn_rollback(const nu_txn_env *env, nu_txn_result *res);
 
 /* verify: compares every file of the installed release record with the disk. */
@@ -166,6 +169,9 @@ int nu_hold_get(const nu_txn_env *env, int *held);
 
 /* Seq of the release recorded as installed (0 and NU_OK when there is no record). */
 int nu_txn_installed_seq(const nu_txn_env *env, int64_t *seq);
+/* *stale is 1 when the installed record was written by an earlier installation: the system was installed again and the engine's directory stayed.
+ * Such a record counts as none for planning; roll-back, verify and repair refuse it (NU_E_STALE_RECORD). */
+int nu_txn_record_stale(const nu_txn_env *env, int *stale);
 
 /* What an apply of this release would do on this system, as an apply plans it (the files on the disk, the boot list and the installed record).
  * The commands that report or prefetch use this and no plan of their own. NU_OK with *plan and *out filled (free them with nu_plan_free and

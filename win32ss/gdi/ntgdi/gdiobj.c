@@ -1675,6 +1675,9 @@ NtGdiExtGetObjectW(
     /* Normalize to the largest supported object size */
     cjMaxSize = min((UINT)cjBufferSize, sizeof(object));
 
+    /* The object types fill in members only */
+    RtlZeroMemory(&object, sizeof(object));
+
     /* Now do the actual call */
     iResult = GreGetObject(hobj, cjMaxSize, lpBuffer ? &object : NULL);
 
