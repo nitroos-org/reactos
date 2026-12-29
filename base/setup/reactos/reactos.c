@@ -1554,6 +1554,14 @@ FsVolCallback(
         PFORMAT_VOLUME_INFO FmtInfo = (PFORMAT_VOLUME_INFO)Param1;
 
         // FIXME: See also FSVOLNOTIFY_PARTITIONERROR
+        if (FmtInfo->ErrorStatus == STATUS_SETUP_PARTITION_MISMATCH)
+        {
+            DisplayError(NULL,
+                         0, // Default to "Error"
+                         IDS_ERROR_FORMAT_WRONG_DEVICE);
+            return FSVOL_ABORT;
+        }
+        else
         if (FmtInfo->ErrorStatus == STATUS_PARTITION_FAILURE)
         {
             // ERROR_WRITE_PTABLE

@@ -460,6 +460,16 @@ SetActivePartition(
     IN PPARTENTRY OldActivePart OPTIONAL);
 
 NTSTATUS
+QueryPartitionDevice(
+    _In_ PCWSTR DeviceName,
+    _Out_ PPARTITION_INFORMATION_EX PartitionInfo);
+
+BOOLEAN
+IsDeviceOfPartition(
+    _In_ PCWSTR DeviceName,
+    _In_ PPARTENTRY PartEntry);
+
+NTSTATUS
 WritePartitions(
     IN PDISKENTRY DiskEntry);
 

@@ -3290,6 +3290,17 @@ FsVolCallback(
         CHAR Buffer[MAX_PATH];
 
         // FIXME: See also FSVOLNOTIFY_PARTITIONERROR
+        if (FmtInfo->ErrorStatus == STATUS_SETUP_PARTITION_MISMATCH)
+        {
+            PopupError("Setup did not format the partition: the drive it was about to format is not\n"
+                       "the partition that was selected. Nothing was formatted.\n"
+                       "Restart the computer and run Setup again.",
+                       "ENTER = Quit Setup",
+                       Ir, POPUP_WAIT_ENTER);
+            FsVolContext->NextPageOnAbort = QUIT_PAGE;
+            return FSVOL_ABORT;
+        }
+        else
         if (FmtInfo->ErrorStatus == STATUS_PARTITION_FAILURE)
         {
             MUIDisplayError(ERROR_WRITE_PTABLE, Ir, POPUP_WAIT_ENTER);

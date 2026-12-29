@@ -312,6 +312,13 @@ the Setup program cannot install NitroOS.\
     IDS_ERROR_BOOTLDR_FAILED "Setup could not install the bootloader (Status 0x%08lx)."
 END
 
+/* en-US only, other languages show the English text. */
+STRINGTABLE
+BEGIN
+    IDS_ERROR_FORMAT_WRONG_DEVICE "Setup did not format the partition: the drive it was about to format is not \
+the partition that was selected. Nothing was formatted.\n\nRestart the computer and run Setup again."
+END
+
 /* Note to translators: this block is only defined in en-US, other languages show the English text. */
 STRINGTABLE
 BEGIN
