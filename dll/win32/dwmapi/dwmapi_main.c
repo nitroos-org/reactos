@@ -33,6 +33,10 @@
 #include "wingdi.h"
 #include "winuser.h"
 #include "dwmapi.h"
+#ifdef __REACTOS__
+#include "uxtheme.h"
+#include "vssym32.h"
+#endif
 #include "wine/debug.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(dwmapi);
@@ -120,9 +124,10 @@ HRESULT WINAPI DwmEnableComposition(UINT uCompositionAction)
  * draws in its caption is not there: the buttons are drawn here, into the picture that win32k keeps under the strip
  * (NitroSetWindowGlassImage), and DwmDefWindowProc answers WM_NCHITTEST for them.
  *
- * The size, place and look of the buttons that the Desktop Window Manager draws were not measured. These are the
- * ones of the classic frame (the metrics and the drawing of win32k's caption buttons, DrawFrameControl), where
- * the pressed button is drawn while it is held. Nothing here depends on a visual style.
+ * The size, place and look of the buttons that the Desktop Window Manager draws were not measured. Size and place
+ * are the ones of the classic frame (the metrics of win32k's caption buttons). The look is the one of the loaded
+ * visual style's caption buttons, as on the frames uxtheme draws: composition is only reported while a style is
+ * loaded. A style that cannot draw them leaves the classic buttons (DrawFrameControl).
  */
 #define NITRO_PROP_STRIP L"NitroDwmStripHeight"
 #define NITRO_PROP_SIG   L"NitroDwmStripSig"
@@ -214,13 +219,23 @@ GetStripButtons(HWND hwnd, RECT *close, RECT *max, RECT *min)
     *min = r;
 }
 
+typedef HANDLE (WINAPI *PFN_OPENTHEMEEX)(HWND, LPCWSTR, DWORD);
+typedef HRESULT (WINAPI *PFN_DRAWTHEMEBG)(HANDLE, HDC, int, int, const RECT *, const RECT *);
+typedef HRESULT (WINAPI *PFN_CLOSETHEME)(HANDLE);
+
+/* The caption button in the look of the style (part of its WINDOW class), or of the classic frame without one */
 static void
-DrawStripButton(HDC hdc, const RECT *rc, UINT type, BOOL active)
+DrawStripButton(HANDLE theme, PFN_DRAWTHEMEBG draw, HDC hdc, const RECT *rc, int part, UINT type, BOOL active)
 {
     RECT r = *rc;
 
-    if (!IsRectEmpty(&r))
-        DrawFrameControl(hdc, &r, DFC_CAPTION, type | (active ? 0 : DFCS_INACTIVE));
+    if (IsRectEmpty(&r))
+        return;
+    /* The first state of a button part is the normal one, the fourth the disabled one. The art of a button may be
+     * wider than the rectangle: it is clipped, so that it does not reach into the button beside it */
+    if (theme && SUCCEEDED(draw(theme, hdc, part, active ? MINBS_NORMAL : MINBS_DISABLED, &r, &r)))
+        return;
+    DrawFrameControl(hdc, &r, DFC_CAPTION, type | (active ? 0 : DFCS_INACTIVE));
 }
 
 /* The picture under the strip is made again when something it shows has changed (or always: bForce) */
@@ -239,7 +254,12 @@ RenderStripButtons(HWND hwnd, BOOL bForce)
     void *bits;
     HBRUSH hbr;
     HMENU hSys;
-    BOOL bCloseOk;
+    BOOL bCloseOk, bTool;
+    HMODULE hUxtheme;
+    PFN_OPENTHEMEEX pOpenTheme = NULL;
+    PFN_DRAWTHEMEBG pDraw = NULL;
+    PFN_CLOSETHEME pClose = NULL;
+    HANDLE theme = NULL;
 
     /* The property is a plain window property that any process can set: the height is checked here as win32k checks its own */
     if (cyTop <= 0 || cyTop > 0x7FFF || !GetWindowRect(hwnd, &wnd) || !GetClientRect(hwnd, &client) || !ClientToScreen(hwnd, &org))
@@ -304,9 +324,25 @@ RenderStripButtons(HWND hwnd, BOOL bForce)
         if (state != (UINT)-1 && (state & (MF_GRAYED | MF_DISABLED)))
             bCloseOk = FALSE;
     }
-    DrawStripButton(hdc, &close, DFCS_CAPTIONCLOSE, bCloseOk);
-    DrawStripButton(hdc, &max, (style & WS_MAXIMIZE) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMAX, (style & WS_MAXIMIZEBOX) != 0);
-    DrawStripButton(hdc, &min, (style & WS_MINIMIZE) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMIN, (style & WS_MINIMIZEBOX) != 0);
+    /* No window is given: the handle must not become the theme of the program's window */
+    hUxtheme = GetModuleHandleW(L"uxtheme.dll");
+    if (hUxtheme)
+    {
+        pOpenTheme = (PFN_OPENTHEMEEX)GetProcAddress(hUxtheme, "OpenThemeDataEx");
+        pDraw = (PFN_DRAWTHEMEBG)GetProcAddress(hUxtheme, "DrawThemeBackground");
+        pClose = (PFN_CLOSETHEME)GetProcAddress(hUxtheme, "CloseThemeData");
+    }
+    if (pOpenTheme && pDraw && pClose)
+        theme = pOpenTheme(NULL, L"WINDOW", OTD_NONCLIENT);
+    bTool = (exstyle & WS_EX_TOOLWINDOW) != 0;
+
+    DrawStripButton(theme, pDraw, hdc, &close, bTool ? WP_SMALLCLOSEBUTTON : WP_CLOSEBUTTON, DFCS_CAPTIONCLOSE, bCloseOk);
+    DrawStripButton(theme, pDraw, hdc, &max, (style & WS_MAXIMIZE) ? WP_RESTOREBUTTON : WP_MAXBUTTON,
+                    (style & WS_MAXIMIZE) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMAX, (style & WS_MAXIMIZEBOX) != 0);
+    DrawStripButton(theme, pDraw, hdc, &min, (style & WS_MINIMIZE) ? WP_RESTOREBUTTON : WP_MINBUTTON,
+                    (style & WS_MINIMIZE) ? DFCS_CAPTIONRESTORE : DFCS_CAPTIONMIN, (style & WS_MINIMIZEBOX) != 0);
+    if (theme)
+        pClose(theme);
 
     GdiFlush();
     SelectObject(hdc, hbmOld);
@@ -736,6 +772,10 @@ BOOL WINAPI DwmDefWindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, 
             case WM_SETTINGCHANGE:
             case WM_NCACTIVATE:
                 RenderStripButtons(hWnd, FALSE);
+                break;
+            case WM_THEMECHANGED:
+                /* Another style: its buttons */
+                RenderStripButtons(hWnd, TRUE);
                 break;
         }
         return FALSE;
