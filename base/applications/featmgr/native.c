@@ -678,6 +678,9 @@ static BOOL SystemFirstLevel(int baseIdx, LPCWSTR rel)
     return FALSE;
 }
 
+static const struct { int csidl; LPCWSTR sub; } g_installBases[] = {
+    { CSIDL_PROGRAM_FILES, NULL }, { CSIDL_PROGRAM_FILESX86, NULL }, { CSIDL_LOCAL_APPDATA, L"\\Programs" } };
+
 /* The install directory of a generated install: canonical (FmCanonPath), strictly BELOW Program Files, Program Files (x86) or
  * %LOCALAPPDATA%\Programs (the bases of the RAPPS [Generate] Dir rules), not a protected folder (FmBadInstallRoot), not inside one of
  * the system folders below Program Files (Windows Defender, Windows NT, Common Files, WindowsApps, ...), and no component below
@@ -685,16 +688,14 @@ static BOOL SystemFirstLevel(int baseIdx, LPCWSTR rel)
  * canon receives the canonical form (MAX_PATH), which is what gets created and recorded. */
 BOOL FmInstallDirOk(LPCWSTR dir, LPWSTR canon)
 {
-    static const struct { int csidl; LPCWSTR sub; } bases[] = {
-        { CSIDL_PROGRAM_FILES, NULL }, { CSIDL_PROGRAM_FILESX86, NULL }, { CSIDL_LOCAL_APPDATA, L"\\Programs" } };
     WCHAR c[MAX_PATH], b[MAX_PATH];
     size_t i;
 
     if (!FmCanonPath(dir, c, MAX_PATH) || FmBadInstallRoot(c)) return FALSE;
-    for (i = 0; i < ARRAYSIZE(bases); i++)
+    for (i = 0; i < ARRAYSIZE(g_installBases); i++)
     {
         size_t l;
-        if (!CanonFolder(bases[i].csidl, bases[i].sub, b)) continue;
+        if (!CanonFolder(g_installBases[i].csidl, g_installBases[i].sub, b)) continue;
         l = wcslen(b);
         if (!_wcsnicmp(c, b, l) && c[l] == L'\\' && c[l + 1])
         {
@@ -704,6 +705,86 @@ BOOL FmInstallDirOk(LPCWSTR dir, LPWSTR canon)
         }
     }
     return FALSE;
+}
+
+static BOOL IsPlainDir(HANDLE h)
+{
+    BY_HANDLE_FILE_INFORMATION fi;
+    if (!GetFileInformationByHandle(h, &fi)) return FALSE;
+    if ((fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return TRUE;
+    SetLastError(ERROR_ACCESS_DENIED);
+    return FALSE;
+}
+
+/* Open a folder and keep others from renaming or deleting it while the handle is open (no FILE_SHARE_DELETE). The folder itself is
+ * opened, not what a link of that name leads to, and a link is refused: the answer is about the folder that the handle holds. */
+HANDLE FmHoldDir(LPCWSTR dir)
+{
+    HANDLE h = CreateFileW(dir, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    DWORD e;
+    if (h == INVALID_HANDLE_VALUE || IsPlainDir(h)) return h;
+    e = GetLastError();
+    CloseHandle(h);
+    SetLastError(e);
+    return INVALID_HANDLE_VALUE;
+}
+
+/* The held folder is still no link (an empty folder can be made one while it is open) */
+BOOL FmHeldDirOk(HANDLE h)
+{
+    return IsPlainDir(h);
+}
+
+/* Hold every folder of an install directory that FmInstallDirOk accepted, from the first one below the base down to dir itself,
+ * each after the one it is in. FALSE: one of them is a link or cannot be opened; nothing is held then. */
+BOOL FmHoldInstallDir(LPCWSTR dir, FM_HELDDIRS *held)
+{
+    WCHAR p[MAX_PATH], b[MAX_PATH];
+    size_t i, n, l = 0;
+
+    held->count = 0;
+    if (FAILED(StringCchCopyW(p, ARRAYSIZE(p), dir))) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return FALSE; }
+    n = wcslen(p);
+    for (i = 0; i < ARRAYSIZE(g_installBases) && !l; i++)
+    {
+        if (!CanonFolder(g_installBases[i].csidl, g_installBases[i].sub, b)) continue;
+        l = wcslen(b);
+        if (_wcsnicmp(p, b, l) || p[l] != L'\\' || !p[l + 1]) l = 0;
+    }
+    if (!l) { SetLastError(ERROR_BAD_PATHNAME); return FALSE; }
+    for (i = l + 1; i <= n; i++)
+    {
+        WCHAR sv = p[i];
+        HANDLE h;
+        if (sv != L'\\' && sv != L'\0') continue;
+        p[i] = L'\0';
+        SetLastError(ERROR_BAD_PATHNAME);
+        h = held->count < ARRAYSIZE(held->h) ? FmHoldDir(p) : INVALID_HANDLE_VALUE;
+        p[i] = sv;
+        if (h == INVALID_HANDLE_VALUE)
+        {
+            DWORD e = GetLastError();
+            FmReleaseDirs(held);
+            SetLastError(e);
+            return FALSE;
+        }
+        held->h[held->count++] = h;
+    }
+    return TRUE;
+}
+
+BOOL FmHeldDirsOk(const FM_HELDDIRS *held)
+{
+    UINT i;
+    for (i = 0; i < held->count; i++)
+        if (!FmHeldDirOk(held->h[i])) return FALSE;
+    return TRUE;
+}
+
+void FmReleaseDirs(FM_HELDDIRS *held)
+{
+    while (held->count) CloseHandle(held->h[--held->count]);
 }
 
 /* TRUE: path is below the Start menu Programs folder (user or all users), not the folder itself, and no folder between is a link */

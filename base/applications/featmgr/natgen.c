@@ -182,9 +182,13 @@ static BOOL InstallFiles(LPCWSTR srcBase, LPCWSTR spec, LPCWSTR dstDir)
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
         {
             if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
-            if (IsReparse(to)) { Fail(L"refusing to install through a link", ERROR_ACCESS_DENIED); ok = FALSE; break; }
+            HANDLE held;
             if (!CreateDirectoryW(to, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) { Fail(L"cannot create a directory", GetLastError()); ok = FALSE; break; }
+            held = FmHoldDir(to);               /* stays the folder that was looked at until its files are in */
+            if (held == INVALID_HANDLE_VALUE) { Fail(L"a directory of the app is a link, or it cannot be opened", GetLastError()); ok = FALSE; break; }
             ok = InstallFiles(from, filespec, to);
+            if (ok && !FmHeldDirOk(held)) { Fail(L"refusing to install through a link", ERROR_ACCESS_DENIED); ok = FALSE; }
+            CloseHandle(held);
             AddEntry(L'd', to + g_installLen);
             if (!ok) break;
         }
@@ -331,12 +335,40 @@ static BOOL DeviceDir(LPCWSTR dir)
     return TRUE;
 }
 
+/* A new folder in the install directory for the unpacked files (out: MAX_PATH), held open: one that exists already is never taken */
+static BOOL MakeTempDir(LPWSTR out, HANDLE *held)
+{
+    DWORD i;
+    for (i = 0; i < 100; i++)
+    {
+        if (FAILED(StringCchPrintfW(out, MAX_PATH, L"%s\\~featmgr%lx-%lx.tmp", g_installDir, GetCurrentProcessId(), GetTickCount() + i)))
+        {
+            SetLastError(ERROR_FILENAME_EXCED_RANGE);
+            return FALSE;
+        }
+        if (CreateDirectoryW(out, NULL))
+        {
+            DWORD e;
+            *held = FmHoldDir(out);
+            if (*held != INVALID_HANDLE_VALUE) return TRUE;
+            e = GetLastError();
+            RemoveDirectoryW(out);
+            SetLastError(e);
+            return FALSE;
+        }
+        if (GetLastError() != ERROR_ALREADY_EXISTS) return FALSE;
+    }
+    return FALSE;
+}
+
 static int GenInstall(LPCWSTR archive)
 {
     WCHAR files[512], scope[32], dirKey[MAX_PATH], base[MAX_PATH], tmp[MAX_PATH * 2], lnk[MAX_PATH], icon[MAX_PATH], lnkArgs[512];
     WCHAR arpName[128], arpPath[300], version[64], publisher[128], fm[MAX_PATH], tempDir[MAX_PATH];
     BOOL perUser = TRUE;
     HKEY arp = NULL, hRoot;
+    FM_HELDDIRS held;
+    HANDLE heldTemp;
     DWORD disp;
     SYSTEMTIME st;
     WCHAR *tok, *ctx = NULL;
@@ -407,10 +439,18 @@ static int GenInstall(LPCWSTR archive)
         return Fail(L"cannot create the install directory", GetLastError()), g_err;
     /* again, now that it exists: a link planted in between (or at the last name) is seen */
     if (!FmInstallDirOk(g_installDir, NULL)) return Fail(L"the install directory is (or is reached through) a link", ERROR_ACCESS_DENIED), g_err;
+    /* and from here to the end of the install the folders are held: what was checked is what gets the files */
+    if (!FmHoldInstallDir(g_installDir, &held)) return Fail(L"the install directory is (or is reached through) a link, or it cannot be opened", GetLastError()), g_err;
 
-    StringCchPrintfW(tempDir, MAX_PATH, L"%s\\~featmgr%lu.tmp", g_installDir, GetCurrentProcessId());
-    FmDeleteTree(tempDir);
-    if (!CreateDirectoryW(tempDir, NULL)) return Fail(L"cannot create the temporary directory", GetLastError()), g_err;
+    if (!MakeTempDir(tempDir, &heldTemp))
+    {
+        Fail(L"cannot create the temporary directory", GetLastError());
+        FmReleaseDirs(&held);
+        RemoveDirectoryW(g_installDir);      /* goes only when it is empty */
+        return g_err;
+    }
+    /* every held folder now has something in it, and a folder that is not empty cannot be made a link */
+    if (!FmHeldDirsOk(&held)) { Fail(L"the install directory is (or is reached through) a link", ERROR_ACCESS_DENIED); goto out; }
 
     /* the Add/Remove Programs record: <ARP key>\RApps lists what to remove */
     StringCchCopyW(arpName, ARRAYSIZE(arpName), g_f.Name);
@@ -478,8 +518,10 @@ static int GenInstall(LPCWSTR archive)
 out:
     if (g_entries) RegCloseKey(g_entries);
     if (arp) RegCloseKey(arp);
+    CloseHandle(heldTemp);
     FmDeleteTree(tempDir);
-    RemoveDirectoryW(g_installDir);          /* harmless when something was installed (it is not empty) */
+    FmReleaseDirs(&held);
+    RemoveDirectoryW(g_installDir);         /* harmless when something was installed (it is not empty) */
     if (g_err && arp == NULL) return g_err;
     if (g_err)
     {
