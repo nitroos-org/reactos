@@ -47,7 +47,7 @@ typedef struct _RpcAssoc
     BOOL is_client;
     /* connections available to be used (protected by cs) */
     struct list free_connection_pool;
-    LONG connection_cnt;
+    LONG connection_cnt; /* protected by cs */
     /* one bind at a time while the server has not named the association group (assoc_group_id is 0) */
     CRITICAL_SECTION group_cs;
 

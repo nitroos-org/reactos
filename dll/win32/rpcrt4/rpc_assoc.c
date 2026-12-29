@@ -573,7 +573,9 @@ RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc,
         NewConnection->assoc = assoc;
         NewConnection->token_key_valid = token_key_valid;
         if (token_key_valid) NewConnection->token_key = token_key;
-        InterlockedIncrement(&assoc->connection_cnt);
+        EnterCriticalSection(&assoc->cs);
+        assoc->connection_cnt++;
+        LeaveCriticalSection(&assoc->cs);
         status = RPCRT4_OpenClientConnection(NewConnection);
         if (status != RPC_S_OK)
         {
@@ -666,11 +668,15 @@ void RpcAssoc_ReleaseIdleConnection(RpcAssoc *assoc, RpcConnection *Connection)
 
 void RpcAssoc_ConnectionReleased(RpcAssoc *assoc)
 {
-    if (InterlockedDecrement(&assoc->connection_cnt))
-        return;
-
-    TRACE("Last %p connection released\n", assoc);
-    assoc->assoc_group_id = 0;
+    /* The server forgets the group with its last connection. The count and the id change together: a connection that is
+     * counted from here on finds no group and names a new one, which stays. */
+    EnterCriticalSection(&assoc->cs);
+    if (!--assoc->connection_cnt)
+    {
+        TRACE("Last %p connection released\n", assoc);
+        assoc->assoc_group_id = 0;
+    }
+    LeaveCriticalSection(&assoc->cs);
 }
 
 RPC_STATUS RpcServerAssoc_AllocateContextHandle(RpcAssoc *assoc, void *CtxGuard,
