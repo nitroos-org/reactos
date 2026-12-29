@@ -79,6 +79,7 @@ static BOOL BoxFromSides(const double *sides, RECT *box)
            RoundToLong(sides[2] + 1, &box->right) && RoundToLong(sides[3] + 1, &box->bottom);
 }
 
+/* The strokes that were deleted from the ink stay in a collection, but nothing is done with them */
 static HRESULT ListBox(const CStrokeList *list, InkBoundingBoxMode mode, IInkRectangle **rect)
 {
     RECT box = { 0, 0, 0, 0 };
@@ -88,7 +89,10 @@ static HRESULT ListBox(const CStrokeList *list, InkBoundingBoxMode mode, IInkRec
     if (!rect) return E_POINTER;
     {
         CLock lock;
-        for (LONG i = 0; i < list->m_count; i++) list->m_items[i]->AddBounds(mode, &any, sides);
+        for (LONG i = 0; i < list->m_count; i++)
+        {
+            if (!list->m_items[i]->m_deleted) list->m_items[i]->AddBounds(mode, &any, sides);
+        }
     }
     if (any && !BoxFromSides(sides, &box)) return E_INVALIDARG;
     return NewRectangle(&box, rect);
@@ -117,6 +121,7 @@ static HRESULT ReadFit(const double *points, const double *outer, IInkRectangle 
     memcpy(fit->from, points, sizeof(fit->from));
     FitAxis(to.left, to.right, points[0] - outer[0], outer[2] - points[2], &fit->to[0], &fit->to[2]);
     FitAxis(to.top, to.bottom, points[1] - outer[1], outer[3] - points[3], &fit->to[1], &fit->to[3]);
+    fit->pen_scale = 1.0;
     return S_OK;
 }
 
@@ -128,6 +133,7 @@ static HRESULT FitList(const CStrokeList *list, IInkRectangle *rect, FIT *fit)
         CLock lock;
         for (LONG i = 0; i < list->m_count; i++)
         {
+            if (list->m_items[i]->m_deleted) continue;
             list->m_items[i]->AddBounds(IBBM_PointsOnly, &any_points, points);
             list->m_items[i]->AddBounds(IBBM_Default, &any_outer, outer);
         }
@@ -205,6 +211,7 @@ CStroke *CStroke::Copy(CInk *ink, LONG id) const
     if (!copy) return NULL;
     copy->m_attrs = m_attrs->Copy();
     copy->m_pen_scale = m_pen_scale;
+    copy->m_attrs_given = m_attrs_given;
     if (copy->m_attrs && SUCCEEDED(copy->Init(m_count, m_values, m_desc, m_data)) && SUCCEEDED(copy->m_props->CopyFrom(m_props)))
         return copy;
     delete copy;
@@ -286,6 +293,12 @@ void CStroke::ApplyFit(const FIT *fit)
         ToCoordinate(FitCoordinate(fit, 0, packet[m_x]), &packet[m_x]);
         ToCoordinate(FitCoordinate(fit, 1, packet[m_y]), &packet[m_y]);
     }
+    if (fit->pen_scale != 1.0)
+    {
+        double size = max(m_attrs->m_pen.Width, m_attrs->m_pen.Height);
+        m_pen_scale *= fit->pen_scale;
+        if (size * m_pen_scale > LONG_MAX) m_pen_scale = LONG_MAX / size;
+    }
     m_ink->m_dirty = TRUE;
 }
 
@@ -307,7 +320,16 @@ STDMETHODIMP CStroke::get_Id(LONG *id)
 STDMETHODIMP CStroke::get_DrawingAttributes(IInkDrawingAttributes **attrs)
 {
     if (!attrs) return E_POINTER;
+    *attrs = NULL;
     CLock lock;
+    if (m_deleted) return TPC_E_INVALID_STROKE;
+    if (!m_attrs_given)
+    {
+        m_attrs->m_pen.Width = (float)(m_attrs->m_pen.Width * m_pen_scale);
+        m_attrs->m_pen.Height = (float)(m_attrs->m_pen.Height * m_pen_scale);
+        m_pen_scale = 1.0;
+        m_attrs_given = TRUE;
+    }
     *attrs = m_attrs;
     m_attrs->AddRef();
     return S_OK;
@@ -331,6 +353,7 @@ HRESULT CStroke::SetAttributes(CAttributes *attrs)
     attrs->AddRef();
     m_attrs->Release();
     m_attrs = attrs;
+    m_attrs_given = TRUE;
     m_pen_scale = 1.0;
     m_ink->m_dirty = TRUE;
     return S_OK;
@@ -410,8 +433,10 @@ STDMETHODIMP CStroke::GetBoundingBox(InkBoundingBoxMode mode, IInkRectangle **re
     RECT box;
 
     if (!rect) return E_POINTER;
+    *rect = NULL;
     {
         CLock lock;
+        if (m_deleted) return TPC_E_INVALID_STROKE;
         AddBounds(mode, &any, sides);
     }
     return BoxFromSides(sides, &box) ? NewRectangle(&box, rect) : E_INVALIDARG;
@@ -828,6 +853,7 @@ STDMETHODIMP CStrokes::ModifyDrawingAttributes(IInkDrawingAttributes *attrs)
         CLock lock;
         for (LONG i = 0; i < m_list.m_count && SUCCEEDED(hr); i++)
         {
+            if (m_list.m_items[i]->m_deleted) continue;
             CAttributes *copy = obj->Copy(); /* one for each stroke */
             hr = copy ? m_list.m_items[i]->SetAttributes(copy) : E_OUTOFMEMORY;
             if (copy) copy->Release();
@@ -842,14 +868,20 @@ STDMETHODIMP CStrokes::GetBoundingBox(InkBoundingBoxMode mode, IInkRectangle **r
     return ListBox(&m_list, mode, rect);
 }
 
-/* All strokes or none */
+/* All strokes or none; those that were deleted do not count */
 HRESULT CStrokes::DoTransform(const XFORM *xf, BOOL pen)
 {
     CLock lock;
     HRESULT hr = S_OK;
 
-    for (LONG i = 0; i < m_list.m_count && SUCCEEDED(hr); i++) hr = m_list.m_items[i]->CheckTransform(xf, pen);
-    for (LONG i = 0; i < m_list.m_count && SUCCEEDED(hr); i++) m_list.m_items[i]->ApplyTransform(xf, pen);
+    for (LONG i = 0; i < m_list.m_count && SUCCEEDED(hr); i++)
+    {
+        if (!m_list.m_items[i]->m_deleted) hr = m_list.m_items[i]->CheckTransform(xf, pen);
+    }
+    for (LONG i = 0; i < m_list.m_count && SUCCEEDED(hr); i++)
+    {
+        if (!m_list.m_items[i]->m_deleted) m_list.m_items[i]->ApplyTransform(xf, pen);
+    }
     return hr;
 }
 
@@ -872,9 +904,8 @@ STDMETHODIMP CStrokes::ScaleToRectangle(IInkRectangle *rect)
     CLock lock;
     for (LONG i = 0; i < m_list.m_count; i++)
     {
-        if (m_list.m_items[i]->m_deleted) return TPC_E_INVALID_STROKE;
+        if (!m_list.m_items[i]->m_deleted) m_list.m_items[i]->ApplyFit(&fit);
     }
-    for (LONG i = 0; i < m_list.m_count; i++) m_list.m_items[i]->ApplyFit(&fit);
     return S_OK;
 }
 
@@ -1132,7 +1163,7 @@ STDMETHODIMP CInk::CreateStrokes(VARIANT ids, IInkStrokes **strokes)
     return hr;
 }
 
-/* The points of the copies fill the rectangle */
+/* The box of the strokes with their pens gets the size of the rectangle; the pens of the copies are scaled like the area */
 STDMETHODIMP CInk::AddStrokesAtRectangle(IInkStrokes *strokes, IInkRectangle *rect)
 {
     double sides[4] = { 0, 0, 0, 0 };
@@ -1150,12 +1181,19 @@ STDMETHODIMP CInk::AddStrokesAtRectangle(IInkStrokes *strokes, IInkRectangle *re
         LONG old = m_list.m_count;
         for (LONG i = 0; i < obj->m_list.m_count; i++)
         {
-            if (!obj->m_list.m_items[i]->m_deleted) obj->m_list.m_items[i]->AddBounds(IBBM_PointsOnly, &any, sides);
+            if (!obj->m_list.m_items[i]->m_deleted) obj->m_list.m_items[i]->AddBounds(IBBM_Default, &any, sides);
         }
-        FIT fit = { { sides[0], sides[1], sides[2], sides[3] },
+        /* The right and the lower side of a box are the first ones outside */
+        FIT fit = { { sides[0], sides[1], sides[2] + 1, sides[3] + 1 },
                     { (double)to.left, (double)to.top, (double)to.right, (double)to.bottom } };
+        fit.pen_scale = sqrt(fabs((fit.to[2] - fit.to[0]) * (fit.to[3] - fit.to[1]) /
+                                  ((fit.from[2] - fit.from[0]) * (fit.from[3] - fit.from[1]))));
         hr = CopyStrokes(&obj->m_list, FALSE);
-        for (LONG i = old; i < m_list.m_count && SUCCEEDED(hr); i++) m_list.m_items[i]->ApplyFit(&fit);
+        for (LONG i = old; i < m_list.m_count && SUCCEEDED(hr); i++)
+        {
+            m_list.m_items[i]->m_attrs_given = FALSE; /* nobody has those of a copy */
+            m_list.m_items[i]->ApplyFit(&fit);
+        }
     }
     obj->Release();
     return hr;
