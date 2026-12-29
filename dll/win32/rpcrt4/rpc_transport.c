@@ -637,21 +637,26 @@ static RPC_STATUS rpcrt4_open_pipe(const RpcQualityOfService *QOS, LPCSTR pname,
     } else if (err == ERROR_BAD_NETPATH) {
       TRACE("connection failed, error=%x\n", err);
       return RPC_S_SERVER_UNAVAILABLE;
-    } else if ((err == ERROR_ACCESS_DENIED || err == ERROR_BAD_IMPERSONATION_LEVEL ||
-                err == ERROR_CANT_OPEN_ANONYMOUS) && wait) {
+    } else if (err == ERROR_ACCESS_DENIED || err == ERROR_BAD_IMPERSONATION_LEVEL || err == ERROR_CANT_OPEN_ANONYMOUS) {
       /*
-       * ncalrpc: the endpoint exists and its descriptor refuses this client (an AppContainer whose package the
-       * descriptor does not name, a client below the endpoint's label), or the thread impersonates a token at the
-       * identification or anonymous level, with which no object can be opened. Waiting for an instance changes
-       * nothing: the wait returns at once while an instance listens, and the open is refused again, for ever (the
-       * call spun until the server stopped). The call fails at once instead with RPC_S_ACCESS_DENIED, as a refused
-       * connection to an ncalrpc endpoint does on Windows (measured for both impersonation levels too).
+       * The pipe exists and its descriptor refuses this client (its access list, or its label), or the thread
+       * impersonates a token at the identification or anonymous level, with which no object can be opened. The server
+       * may well be there, so the call fails with RPC_S_ACCESS_DENIED and not as if it were unavailable (measured on
+       * Windows over ncacn_np for all of these, and over ncalrpc for the access list and both levels).
+       * ncalrpc does not wait for an instance here: the wait returns at once while an instance listens, and the open
+       * is refused again, for ever (the call spun until the server stopped).
        */
       WARN("connection refused, error=%lx\n", err);
       return RPC_S_ACCESS_DENIED;
+    } else if (err == ERROR_INVALID_NAME && !wait) {
+      /* No pipe has such a name, one below the name of a pipe for example (measured on Windows) */
+      WARN("invalid endpoint %s\n", debugstr_a(pname));
+      return RPC_S_INVALID_ENDPOINT_FORMAT;
 #endif
     }
-    if (!wait || !WaitNamedPipeA(pname, NMPWAIT_WAIT_FOREVER)) {
+    /* ncalrpc waits for an endpoint that is just being made, and only for that: after any other error the wait can
+     * succeed at once (it finds the pipe whose name the rest of this one follows) and the open fails again, for ever */
+    if (!wait || err != ERROR_FILE_NOT_FOUND || !WaitNamedPipeA(pname, NMPWAIT_WAIT_FOREVER)) {
       err = GetLastError();
       WARN("connection failed, error=%lx\n", err);
       return RPC_S_SERVER_UNAVAILABLE;
