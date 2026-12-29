@@ -2511,6 +2511,29 @@ static BOOL ScoopRootHandable(LPCWSTR root)
     return !wcspbrk(root, L"\"%;'\x2018\x2019\x201A\x201B\r\n");
 }
 
+/* A root the removal script cannot be told about stays as it is: say how to take it out by hand, in the order that
+ * leaves no PATH entry naming a folder that is gone. */
+static HRESULT RefuseScoopRemoval(WCHAR *root, FILE *log)
+{
+    WCHAR why[1600];
+    size_t n = wcslen(root);
+
+    while (n > 3 && root[n - 1] == L'\\') root[--n] = L'\0';
+    StringCchPrintfW(why, ARRAYSIZE(why),
+                     L"Scoop was not removed and nothing was changed: the machine SCOOP variable holds a %%, a ;, a quote "
+                     L"or an apostrophe, and such a folder cannot be handed to the removal script. To remove it by hand: "
+                     L"FIRST take %s\\shims out of the machine PATH%s and delete the machine SCOOP variable, THEN move "
+                     L"%s away.%s",
+                     root, wcschr(root, L';') ? L" (the ; cuts that entry into pieces there: take out every piece)" : L"",
+                     root,
+                     /* the commands for single apps refuse these (FmScoopCommandArgs) */
+                     wcspbrk(root, L"\"%\r\n") ? L"" : L" Until then the apps of this Scoop can still be installed and "
+                                                        L"removed.");
+    LOGF(log, L"error: %s\n", why);
+    SetLastMsg(L"%s", why);
+    return HRESULT_FROM_WIN32(ERROR_BAD_PATHNAME);
+}
+
 /* The removal script is told which root featmgr checked; it does not look for one itself. FALSE when that cannot be
  * done (a root a command line would change, or a command that is not the removal script's): the script is not run. */
 static BOOL AppendScoopRoot(WCHAR *cmd, size_t cch)
@@ -3110,8 +3133,10 @@ static HRESULT SoftwareUninstallRun(const FM_FEATURE *f, HKEY state, FILE *log)
     else if (f && !_wcsicmp(f->Id, L"scoop"))
     {
         /* Scoop's own uninstaller is run out of the root */
-        WCHAR standIn[MAX_PATH];
+        WCHAR standIn[MAX_PATH], root[MAX_PATH];
 
+        if (!FmScoopStandIn(standIn, MAX_PATH) && FmScoopRoot(root, MAX_PATH) && !ScoopRootHandable(root))
+            return RefuseScoopRemoval(root, log);
         hr = FmScoopRootPrepare(log);
         if (FAILED(hr)) return hr;
         /* before SCOOP and PATH are touched: the script must be told the folder that was checked (the test stand-in
@@ -3119,8 +3144,7 @@ static HRESULT SoftwareUninstallRun(const FM_FEATURE *f, HKEY state, FILE *log)
         if (!AppendScoopRoot(cmd, ARRAYSIZE(cmd)) && !FmScoopStandIn(standIn, MAX_PATH))
         {
             static const WCHAR why[] = L"Scoop was not removed and nothing was changed: its folder cannot be handed to the "
-                                       L"removal script (the machine SCOOP variable holds a %, a ;, a quote "
-                                       L"or an apostrophe, or the recorded removal command is not the expected one).";
+                                       L"removal script (the recorded removal command is not the expected one).";
             LOGF(log, L"error: %s\n", why);
             SetLastMsg(L"%s", why);
             return HRESULT_FROM_WIN32(ERROR_BAD_PATHNAME);
