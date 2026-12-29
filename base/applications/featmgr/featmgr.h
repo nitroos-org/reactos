@@ -312,7 +312,7 @@ typedef struct _FM_COMPONENT
     BOOL     Default;            /* installed by the first-boot installer */
     BOOL     ArchOk;             /* Arch= lists this build's architecture */
     ULONGLONG MaxSize;           /* > 0: the download is aborted once it is larger (hosted packs: the pinned size) */
-    WCHAR    Cleanup[512];       /* Also= components: run after every package's Uninstall line succeeded (Gecko: its two MSIs share a component, each leaves files) */
+    WCHAR    Cleanup[1024];       /* Also= components: run after every package's Uninstall line succeeded (Gecko: its two MSIs share a component, each leaves files) */
     WCHAR    Also[FM_MAX_ID];    /* another section of the list that belongs to this one (Wine Gecko: the 64-bit package after the 32-bit one) */
     WCHAR    SignedBy[96];       /* SignedBy=: no pinned hash; the file must carry a valid Authenticode signature whose signer certificate has this display name */
     WCHAR    Hosts[192];         /* Hosts=: ";"-separated exact host names; the address the download ends at (after redirects) must be https on one of them */

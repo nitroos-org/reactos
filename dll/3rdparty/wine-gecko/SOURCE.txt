@@ -1,0 +1,18 @@
+Wine Gecko 2.47.4, the HTML engine of the system (mshtml).
+
+The files are unmodified, from the build published by the Wine project; its browser and gmp-clearkey directories,
+which the system does not use, are left out. It is distributed under the Mozilla Public License 2.0; parts
+of it are under the GNU LGPL and other free software licenses. LICENSE.html next to this file is the licence page of
+this version (about:license) with those texts and notices.
+
+Source code: https://dl.winehq.org/wine/wine-gecko/2.47.4/wine-gecko-2.47.4-src.tar.xz
+SHA-256 bf31b6619570ce289f07298bdd670081635cd12104010050f06c16e44ccd153f
+
+The packages the files come from, in the same directory:
+wine-gecko-2.47.4-x86.tar.xz
+SHA-256 2cfc8d5c948602e21eff8a78613e1826f2d033df9672cace87fed56e8310afb6
+wine-gecko-2.47.4-x86_64.tar.xz
+SHA-256 fd88fc7e537d058d7a8abf0c1ebc90c574892a466de86706a26d254710a82814
+
+This engine is old and has no current security fixes. It is meant for application help and embedded pages, not for
+browsing the web.

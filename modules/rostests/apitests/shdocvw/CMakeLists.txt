@@ -5,6 +5,7 @@ list(APPEND SOURCE
     AttachmentExecute.cpp
     DownloadNames.c
     FileDownload.c
+    GeckoControl.c
     IexploreGecko.c
     InternetShortcut.c
     MRUList.cpp

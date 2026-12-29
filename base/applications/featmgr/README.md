@@ -167,13 +167,16 @@ on), refuses it unless the SHA-256 matches, and unpacks it itself (`featmgr /zip
   use delayed expansion. A version bump: take the new asset digests from the release page and change `Url.*`, `Sha256.*`, `SizeBytes.*`,
   `FileName.*` in components.ini and `Version=` / the Description in `openssh-client.ini`.
 
-## Wine Gecko 2.47.4 (the mshtml engine), on demand
+## Wine Gecko 2.47.4 (the mshtml engine)
 
-Entry `wine-gecko` (`catalog/wine-gecko.ini`, i386 and amd64; Provider=component, recipe in `catalog/components.ini`). Gecko is not
-in the image: Install downloads the official packages, refuses them unless the SHA-256 (and the SHA-1) match, and runs them silently.
+Entry `wine-gecko` (`catalog/wine-gecko.ini`, i386 and amd64; Provider=component, recipe in `catalog/components.ini`). Setup
+installs the engine from the image (`dll/3rdparty/wine-gecko`: the files of the MSI packages without their `browser` and `gmp-clearkey` directories, no `GeckoPath` value; amd64 both
+engines, i386 one), so the entry shows it Enabled; the LiveCD does not have it. After a
+removal, Install downloads the official packages, refuses them unless the SHA-256 (and the SHA-1) match, and runs them silently.
 It is compatibility-only (an old engine for WebBrowser controls, help viewers and installers; not for browsing untrusted
 sites). Licence: MPL 2.0, with the LGPL and the third-party licences of the engine's about:license page (the package's `LICENSE`
-points to it); nothing is redistributed. mshtml (synced to Wine 10.0) accepts exactly Gecko 2.47.4 (`GECKO_VERSION` in `dll/win32/mshtml/nsiface.idl`), WineHQ has nothing newer.
+points to it); the media carry files of the unmodified WineHQ build, and Setup installs its licence page and the address of its source
+with it. mshtml (synced to Wine 10.0) accepts exactly Gecko 2.47.4 (`GECKO_VERSION` in `dll/win32/mshtml/nsiface.idl`), WineHQ has nothing newer.
 
 - Two packages on a 64-bit system, as for the add-on prompt of appwiz.cpl (the same sources and SHA-1 pins; `tools\check-gecko-pins.sh`
   compares `dll\cpl\appwiz\addons.c` with `components.ini`): `[wine-gecko]` is the WineHQ 32-bit MSI (installed by the
@@ -182,11 +185,13 @@ points to it); nothing is redistributed. mshtml (synced to Wine 10.0) accepts ex
   skipped, a failing second package takes the first out again, and the entry is Enabled only when every package of this build is there.
   appwiz's prompt installs only the package of its own architecture, so after it on amd64 featmgr shows Wine Gecko as not installed
   (the 32-bit programs have no engine yet) and Install adds the missing one.
-- Detected by the engine's `gecko\2.47.4\wine_gecko\xul.dll` in System32 (and SysWOW64); the packages also write
-  `HKLM\Software\Wine\MSHTML\2.47.4\GeckoPath`, which iexplore's check and mshtml read.
+- Detected by the engine's `gecko\2.47.4\wine_gecko\VERSION` in System32 (and SysWOW64). mshtml and iexplore look
+  there first and then at `HKLM\Software\Wine\MSHTML\2.47.4\GeckoPath`, taken only as `REG_SZ`: the path never depends
+  on the environment of the process.
 - Uninstall runs `msiexec /x` for each product (an already removed one, error 1605, counts as removed), then the list's `Cleanup=`
-  line: the 32-bit and the 64-bit MSI register one component, so removing both leaves the files of one of them behind, and a stale
-  32-bit `GeckoPath`. Without a recorded install (appwiz did it) the same lines are derived from the component list.
+  line, which deletes the VERSION files first: the files Setup installed belong to no product, and the 32-bit and the 64-bit MSI register one component, so removing
+  both leaves the files of one of them behind, and a stale 32-bit `GeckoPath`. Without a recorded install (Setup or appwiz did
+  it) the same lines are derived from the component list.
 - Tests: `tests\gecko-live.cmd` (real downloads; `mshtmlrender.c` is the mshtml consumer: it builds with any Windows compiler for
   both architectures and checks title, script and layout), `tests\components-live.cmd` C25-C45 (the `Also=` rules with fixtures).
   `tests\notice-confirm.cmd` N1-N13 (a feature with `NoticeConfirm=1` is refused without a confirmation, as a dependency too; offline, with
@@ -222,7 +227,7 @@ Everything it did for us is done here:
   `NTVersion` is honoured. Dropped: entries without a checksum, and `firefox`, `firefox-esr`, `firefox28`, `firefox36` (the native
   `firefox` entry, current release, replaces the old overlay).
 - `featmgr /install <name>` resolves a bare RAPPS package name to `rapps-<name>` and fetches the catalog when there is none (the Japanese
-  language package, scripts). Setup installs and asks for neither Gecko nor WineVDM; both are catalog entries (`wine-gecko`; `winevdm`, i386 only: a
+  language package, scripts). Setup installs Gecko from the image and asks for neither it nor WineVDM; both are catalog entries (`wine-gecko`; `winevdm`, i386 only: a
   `Provider=component` manifest plus its `components.ini` section), so they need no RAPPS catalog download.
 - **Entry points**: Start menu "Optional Features" replaces "Applications Manager"; appwiz.cpl "Programs and Features" is its own
   list of installed programs (uninstall / change) with a "Turn features on or off" button, and has no software catalog (as in

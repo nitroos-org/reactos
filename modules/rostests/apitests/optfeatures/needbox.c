@@ -21,6 +21,28 @@ typedef struct
     HWND Box;
 } FIND_BOX;
 
+/* The feature asked for and a word of its name. Setup installs the HTML engine, which mshtml asks for; where it is there,
+ * no question is asked for it, and the box is tested with a feature that no image carries. */
+static const WCHAR *Feature = L"wine-gecko";
+static const WCHAR *FeatureWord = L"gecko";
+
+static void PickFeature(void)
+{
+    static const WCHAR Engine[] = L"\\gecko\\2.47.4\\wine_gecko\\xul.dll";
+    WCHAR Path[MAX_PATH + 40];
+    UINT Len;
+
+    Len = GetSystemWow64DirectoryW(Path, MAX_PATH);
+    if (!Len)
+        Len = GetSystemDirectoryW(Path, MAX_PATH);
+    wcscpy(Path + Len, Engine);
+    if (GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES)
+    {
+        Feature = L"dotnet-framework-4.8";
+        FeatureWord = L"framework";
+    }
+}
+
 static BOOL CALLBACK FindBoxProc(HWND hwnd, LPARAM lParam)
 {
     FIND_BOX *Find = (FIND_BOX *)lParam;
@@ -158,7 +180,7 @@ static void NeedFromDescribedParent(void)
     swprintf(PidFile, ARRAYSIZE(PidFile), L"%lsoptfeatures_needparent.pid", Dir);
     DeleteFileW(PidFile);
 
-    swprintf(Cmd, ARRAYSIZE(Cmd), L"\"%ls\" \"%ls\"", Helper, PidFile);
+    swprintf(Cmd, ARRAYSIZE(Cmd), L"\"%ls\" \"%ls\" %ls", Helper, PidFile, Feature);
     if (!CreateProcessW(Helper, Cmd, NULL, NULL, FALSE, 0, NULL, NULL, &Si, &Pi))
     {
         ok(0, "CreateProcessW failed: %lu\n", GetLastError());
@@ -206,9 +228,9 @@ static void NeedFromDescribedParent(void)
     {
         GetExitCodeProcess(Child, &ExitCode);
         if (Wait == WAIT_OBJECT_0 && ExitCode == 0)
-            skip("wine-gecko is installed already: no question is asked\n");
+            skip("%ls is installed already: no question is asked\n", Feature);
         else
-            ok(0, "no box from optfeatures /need:wine-gecko (exit code %lu, wait %lu)\n", ExitCode, Wait);
+            ok(0, "no box from optfeatures /need:%ls (exit code %lu, wait %lu)\n", Feature, ExitCode, Wait);
         if (Wait != WAIT_OBJECT_0)
             TerminateProcess(Child, 1);
     }
@@ -243,7 +265,8 @@ START_TEST(NeedBox)
     SelfName = wcsrchr(Self, L'\\');
     SelfName = SelfName ? SelfName + 1 : Self;
 
-    swprintf(Cmd, ARRAYSIZE(Cmd), L"\"%ls\" /need:wine-gecko", App);
+    PickFeature();
+    swprintf(Cmd, ARRAYSIZE(Cmd), L"\"%ls\" /need:%ls", App, Feature);
     if (!CreateProcessW(App, Cmd, NULL, NULL, FALSE, 0, NULL, NULL, &Si, &Pi))
     {
         ok(0, "CreateProcessW failed: %lu\n", GetLastError());
@@ -255,9 +278,9 @@ START_TEST(NeedBox)
     {
         GetExitCodeProcess(Pi.hProcess, &ExitCode);
         if (Wait == WAIT_OBJECT_0 && ExitCode == 0)
-            skip("wine-gecko is installed already: no question is asked\n");
+            skip("%ls is installed already: no question is asked\n", Feature);
         else
-            ok(0, "no box from optfeatures /need:wine-gecko (exit code %lu, wait %lu)\n", ExitCode, Wait);
+            ok(0, "no box from optfeatures /need:%ls (exit code %lu, wait %lu)\n", Feature, ExitCode, Wait);
         if (Wait != WAIT_OBJECT_0)
             TerminateProcess(Pi.hProcess, 1);
         CloseHandle(Pi.hProcess);
@@ -273,7 +296,7 @@ START_TEST(NeedBox)
     for (p = SelfName; *p; ++p)
         *p = towlower(*p);
     ok(wcsstr(Text, SelfName) != NULL, "the box does not name the program %ls\n", SelfName);
-    ok(wcsstr(Text, L"gecko") != NULL, "the box does not name the feature\n");
+    ok(wcsstr(Text, FeatureWord) != NULL, "the box does not name the feature\n");
     ok(wcsstr(Text, L"without it") != NULL, "the box does not say what is missing without the feature\n");
 
     AnswerNo(Box, Pi.hProcess);

@@ -2877,14 +2877,14 @@ static HRESULT SoftwareInstallRun(const FM_FEATURE *f, HKEY state, FILE *log)
     return hr;
 }
 
-/* A multi-package component may name a Cleanup= command (the first section's): it is the last uninstall line, marked with a
- * leading '?' (run only when every line before it succeeded). Wine Gecko: the 32-bit and the 64-bit MSI register one
- * component, so removing both products leaves the files of one of them; the cleanup removes the engine's folders. */
+/* A component may name a Cleanup= command (the first section's): it is the last uninstall line, marked with a leading
+ * '?' (run only when every line before it succeeded). Wine Gecko: the files Setup installed belong to no MSI product, and
+ * the 32-bit and the 64-bit MSI register one component; the cleanup removes the engine's folders and keys. */
 static void AppendCleanupLine(const FM_FEATURE *f, LPWSTR uninst, DWORD cch)
 {
-    FM_COMPONENT c, nxt;
+    FM_COMPONENT c;
     size_t len = wcslen(uninst);
-    if (_wcsicmp(f->Provider, L"component") || !FmCompLoad(f->Id, &c) || !c.Cleanup[0] || !FmCompNext(&c, &nxt)) return;
+    if (_wcsicmp(f->Provider, L"component") || !FmCompLoad(f->Id, &c) || !c.Cleanup[0]) return;
     if (len + 3 >= cch) return;
     if (len) uninst[len++] = L'\n';
     uninst[len++] = L'?';
