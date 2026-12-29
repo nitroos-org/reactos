@@ -21,6 +21,7 @@ VOID (NTAPI *HalpAcpiResetRoutine)(VOID) = NULL;
 static VOID
 HalpWriteResetCommand(VOID)
 {
+    USHORT NoIdt[5] = { 0 };
     ULONG i;
 
     /* The mechanism that the firmware names comes first (it is an I/O port or a memory register that is not
@@ -45,7 +46,14 @@ HalpWriteResetCommand(VOID)
     WRITE_PORT_UCHAR((PUCHAR)0xCF9, 0x02);
     KeStallExecutionProcessor(50);
     WRITE_PORT_UCHAR((PUCHAR)0xCF9, 0x06);
-    KeStallExecutionProcessor(50);
+    for (i = 0; i < 20; i++)
+        KeStallExecutionProcessor(1000);
+
+    /* Nothing has reset the machine. The last resort needs no device: with an empty interrupt descriptor table the
+       exception cannot be delivered, nor the double fault that follows, and the processor shuts down. The chipset
+       answers that with a reset. Limit and base of the table are 6 bytes on i386 and 10 on amd64. */
+    __lidt(NoIdt);
+    __debugbreak();
 };
 
 DECLSPEC_NORETURN
