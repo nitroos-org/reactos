@@ -308,16 +308,36 @@ ASN1encoding_t WINAPI I_CryptGetAsn1Encoder(HCRYPTASN1MODULE x)
     return NULL;
 }
 
+/* RtlEncryptMemory and RtlDecryptMemory of advapi32. They take the three documented flags and any multiple of 8 bytes,
+ * although CRYPTPROTECTMEMORY_BLOCK_SIZE is 16. Windows 10 takes flag 4 as well: it is refused here. */
+NTSTATUS WINAPI SystemFunction040(void *memory, ULONG length, ULONG flags);
+NTSTATUS WINAPI SystemFunction041(void *memory, ULONG length, ULONG flags);
+
+#ifndef NT_SUCCESS
+#define NT_SUCCESS(status) (((NTSTATUS)(status)) >= 0)
+#endif
+
+static BOOL crypt_memory(NTSTATUS (WINAPI *worker)(void *, ULONG, ULONG), void *data, DWORD len, DWORD flags)
+{
+    NTSTATUS status = worker(data, len, flags);
+
+    if (!NT_SUCCESS(status))
+    {
+        WARN("(%p %lu %08lx) failed: %08lx\n", data, len, flags, status);
+        SetLastError(RtlNtStatusToDosError(status));
+        return FALSE;
+    }
+    return TRUE;
+}
+
 BOOL WINAPI CryptProtectMemory(void *data, DWORD len, DWORD flags)
 {
-    static int fixme_once;
-    if (!fixme_once++) FIXME("(%p %lu %08lx): stub\n", data, len, flags);
-    return TRUE;
+    TRACE("(%p %lu %08lx)\n", data, len, flags);
+    return crypt_memory(SystemFunction040, data, len, flags);
 }
 
 BOOL WINAPI CryptUnprotectMemory(void *data, DWORD len, DWORD flags)
 {
-    static int fixme_once;
-    if (!fixme_once++) FIXME("(%p %lu %08lx): stub\n", data, len, flags);
-    return TRUE;
+    TRACE("(%p %lu %08lx)\n", data, len, flags);
+    return crypt_memory(SystemFunction041, data, len, flags);
 }

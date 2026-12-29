@@ -21,10 +21,10 @@ ThemeListInit(
 /*
  * The list view fills the background of a label only when it has a text background colour, and draws the
  * label of the selected, focused item in the highlight text colour either way. So the labels get the face
- * colour of the page, which the highlight replaces on the selected item. The colour is asked for at every
- * paint: it changes with the visual style the page applies.
+ * colour of the page and the text colour that goes with it; the highlight replaces both on the selected
+ * item. The colours are asked for at every paint: they change with the visual style the page applies.
  */
-LRESULT
+static LRESULT
 ThemeListCustomDraw(
     _Inout_ LPNMLVCUSTOMDRAW CustomDraw)
 {
@@ -34,10 +34,24 @@ ThemeListCustomDraw(
             return CDRF_NOTIFYITEMDRAW;
 
         case CDDS_ITEMPREPAINT:
+            CustomDraw->clrText = GetSysColor(COLOR_BTNTEXT);
             CustomDraw->clrTextBk = GetSysColor(COLOR_BTNFACE);
             return CDRF_DODEFAULT;
 
         default:
             return CDRF_DODEFAULT;
     }
+}
+
+/* The part of the page's dialog procedure that draws the list; returns whether it handled the notification */
+BOOL
+ThemeListNotify(
+    _In_ HWND hwndDlg,
+    _In_ LPNMHDR Header)
+{
+    if (Header->idFrom != IDC_THEMEPICKER || Header->code != NM_CUSTOMDRAW)
+        return FALSE;
+
+    SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, ThemeListCustomDraw((LPNMLVCUSTOMDRAW)Header));
+    return TRUE;
 }

@@ -11,6 +11,7 @@ list(APPEND SOURCE
     RootStoreSeed.c
     UserRootStore.c
     CryptExportPublicKeyInfoFromBCryptKeyHandle.c
+    CryptProtectMemory.c
     CryptTimeStamp.c
     CryptStringToBinaryStrict.c
     testlist.c)

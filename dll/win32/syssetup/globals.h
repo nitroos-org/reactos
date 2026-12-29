@@ -187,9 +187,10 @@ VOID
 ThemeListInit(
     _In_ HWND hListView);
 
-LRESULT
-ThemeListCustomDraw(
-    _Inout_ LPNMLVCUSTOMDRAW CustomDraw);
+BOOL
+ThemeListNotify(
+    _In_ HWND hwndDlg,
+    _In_ LPNMHDR Header);
 
 /* wizard.c */
 VOID

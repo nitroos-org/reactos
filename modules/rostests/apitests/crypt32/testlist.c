@@ -14,6 +14,7 @@ extern void func_ProtectDataKeys(void);
 extern void func_RootStoreSeed(void);
 extern void func_UserRootStore(void);
 extern void func_CryptExportPublicKeyInfoFromBCryptKeyHandle(void);
+extern void func_CryptProtectMemory(void);
 extern void func_CryptTimeStamp(void);
 extern void func_CryptStringToBinaryStrict(void);
 
@@ -31,6 +32,7 @@ const struct test winetest_testlist[] =
     { "RootStoreSeed", func_RootStoreSeed },
     { "UserRootStore", func_UserRootStore },
     { "CryptExportPublicKeyInfoFromBCryptKeyHandle", func_CryptExportPublicKeyInfoFromBCryptKeyHandle },
+    { "CryptProtectMemory", func_CryptProtectMemory },
     { "CryptTimeStamp", func_CryptTimeStamp },
     { "CryptStringToBinaryStrict", func_CryptStringToBinaryStrict },
 
