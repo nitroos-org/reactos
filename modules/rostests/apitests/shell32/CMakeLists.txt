@@ -95,6 +95,7 @@ list(APPEND SOURCE
     ShellExecuteDdeFirstTry.cpp
     ShellExecuteIfExec.cpp
     ShellExecuteLongName.cpp
+    ShellExecutePowerShellName.cpp
     ShortItemID.cpp
     ShellExecuteRunAs.cpp
     #ShellExecuteW.cpp # Broke on Windows

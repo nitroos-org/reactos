@@ -1475,7 +1475,10 @@ static void BytesToHex(const BYTE *b, DWORD cb, LPWSTR out)
 
 /* Set one registry value, recording undo info. Value spec: HIVE|subkey|name|type|data
  * name "@" => default value. type REG_SZ, REG_DWORD or REG_BINARY (data = hex digits, up to 512 bytes).
- * type KEY (name empty, no data) only creates the key; when it did not exist, disable removes it again (if empty). */
+ * type KEY (name empty, no data) only creates the key; when it did not exist, disable removes it again (if empty).
+ * type REG_SZ_IF_ABSENT is for a value that others set too: a value that exists, of any type, is left alone and nothing is
+ * recorded. One that is written is recorded with its data ("O" line), and disable removes it only while it is still a
+ * REG_SZ with exactly that data. */
 static HRESULT ApplyRegAction(LPCWSTR spec, HKEY state, FILE *log)
 {
     WCHAR buf[1024];
@@ -1536,6 +1539,31 @@ static HRESULT ApplyRegAction(LPCWSTR spec, HKEY state, FILE *log)
             RegCloseKey(k);
             return S_OK;
         }
+    }
+
+    if (!_wcsicmp(tok[3], L"REG_SZ_IF_ABSENT"))
+    {
+        LPCWSTR data = tok[4] ? tok[4] : L"";
+
+        r = RegQueryValueExW(k, valName, NULL, NULL, NULL, NULL);
+        if (r != ERROR_FILE_NOT_FOUND)
+        {
+            LOGF(log, L"  reg: %s\\%s [%s] %s; it is left alone\n", tok[0], tok[1], tok[2],
+                 r == ERROR_SUCCESS ? L"exists" : L"cannot be read");
+            RegCloseKey(k);
+            return S_OK;
+        }
+        if (FAILED(StringCchPrintfW(undo, 1200, L"O|%s|%s|%s|%s", tok[0], tok[1], tok[2], data)) ||
+            !MultiSzAppend(state, L"RegUndo", undo))
+        {
+            LOGF(log, L"  ERROR: cannot record the change of %s\\%s [%s]; it is not made\n", tok[0], tok[1], tok[2]);
+            RegCloseKey(k);
+            return HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
+        }
+        LOGF(log, L"  reg: %s\\%s [%s] = %s\n", tok[0], tok[1], tok[2], data);
+        RegSetValueExW(k, valName, 0, REG_SZ, (const BYTE *)data, (DWORD)((wcslen(data) + 1) * sizeof(WCHAR)));
+        RegCloseKey(k);
+        return S_OK;
     }
 
     /* record undo: existed? save prior; else mark for delete */
@@ -1636,10 +1664,25 @@ static void RevertRegUndo(LPCWSTR line, FILE *log)
     }
     valName = (!wcscmp(tok[3] ? tok[3] : L"@", L"@")) ? L"" : tok[3];
 
-    if (RegOpenKeyExW(hive, tok[2], 0, KEY_WRITE, &k) != ERROR_SUCCESS)
+    if (RegOpenKeyExW(hive, tok[2], 0, KEY_READ | KEY_WRITE, &k) != ERROR_SUCCESS)
         return;
 
-    if (!wcscmp(tok[0], L"D"))
+    if (!wcscmp(tok[0], L"O") && ti >= 5)
+    {
+        WCHAR cur[1200];
+        DWORD type = 0, cb = sizeof(cur), want = (DWORD)((wcslen(tok[4]) + 1) * sizeof(WCHAR));
+
+        /* ours only while nobody has changed it */
+        if (RegQueryValueExW(k, valName, NULL, &type, (LPBYTE)cur, &cb) == ERROR_SUCCESS && type == REG_SZ &&
+            cb == want && !memcmp(cur, tok[4], want))
+        {
+            LOGF(log, L"  reg-undo: delete %s\\%s [%s]\n", tok[1], tok[2], tok[3]);
+            RegDeleteValueW(k, valName);
+        }
+        else
+            LOGF(log, L"  reg-undo: %s\\%s [%s] is not what was written; it is left alone\n", tok[1], tok[2], tok[3]);
+    }
+    else if (!wcscmp(tok[0], L"D"))
     {
         LOGF(log, L"  reg-undo: delete %s\\%s [%s]\n", tok[1], tok[2], tok[3] ? tok[3] : L"@");
         RegDeleteValueW(k, valName);
@@ -1665,6 +1708,27 @@ static void RevertRegUndo(LPCWSTR line, FILE *log)
         }
     }
     RegCloseKey(k);
+}
+
+/* The REG_SZ_IF_ABSENT values of an earlier install, still on record: applied over itself such a line finds the value
+ * there and records nothing, so the old one is undone first, and then the keys made for it. */
+static void RevertIfAbsentValues(HKEY state, FILE *log)
+{
+    WCHAR *undo = MultiSzRead(state, L"RegUndo"), *p;
+    BOOL any = FALSE;
+
+    if (!undo) return;
+    for (p = undo; *p; p += wcslen(p) + 1)
+    {
+        if (p[0] != L'O') continue;
+        RevertRegUndo(p, log);
+        any = TRUE;
+    }
+    for (p = undo; any && *p; p += wcslen(p) + 1)
+    {
+        if (p[0] == L'K') RevertRegUndo(p, log);
+    }
+    HeapFree(GetProcessHeap(), 0, undo);
 }
 
 /* ---- driver/service registration ----------------------------------------- */
@@ -3869,12 +3933,26 @@ static HRESULT EnableDeps(const FM_FEATURE *f, FILE *log)
 
 static HRESULT RevertState(HKEY state, FILE *log);
 
+/* Setup's second stage runs before %ProgramFiles% is in the environment (Setup records the folder during that same
+ * boot): a manifest line that names it would be written with the variable unexpanded. */
+static void EnsureProgramFilesVariable(void)
+{
+    WCHAR dir[MAX_PATH];
+    DWORD cb = sizeof(dir);
+
+    if (GetEnvironmentVariableW(L"ProgramFiles", NULL, 0)) return;
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", L"ProgramFilesDir",
+                     RRF_RT_REG_SZ, NULL, dir, &cb) == ERROR_SUCCESS)
+        SetEnvironmentVariableW(L"ProgramFiles", dir);
+}
+
 /* Apply the manifest's [Registry] actions, recording undo info in the state key. */
 static HRESULT ApplyRegistrySection(const FM_FEATURE *f, HKEY state, FILE *log)
 {
     WCHAR *sect, *p;
     HRESULT hr = S_OK;
 
+    EnsureProgramFilesVariable();
     sect = ReadSection(f->ManifestPath, L"Registry");
     if (!sect) return S_OK;
     for (p = sect; *p; p += wcslen(p) + 1)
@@ -4596,6 +4674,7 @@ static HRESULT EnableLocked(LPCWSTR id, FILE *log)
         }
         /* per-app configuration the installer cannot do (install-time registry: protocol
          * handlers, compatibility settings), reverted with the app on disable */
+        RevertIfAbsentValues(state, log);       /* an earlier install's own values: taken out and made again */
         RegDeleteValueW(state, L"RegUndo");
         hr = ApplyRegistrySection(&f, state, log);
         if (FAILED(hr))

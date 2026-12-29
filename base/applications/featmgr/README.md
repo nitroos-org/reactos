@@ -127,6 +127,9 @@ aborted as soon as it is larger than its pinned size. A file in use when the pac
 renamed to a free `<name>.fmdel[N]` and deleted at reboot, so the original goes back at once; if it cannot be renamed,
 the original replaces it at the next boot (a reboot-delete is never queued for the real name of a backed-up file).
 
+A `[Registry]` line of type `REG_SZ_IF_ABSENT` is for a value that others set too: a value that exists, of any type, is
+left alone; one that is written is removed with the feature only while it is still a `REG_SZ` with exactly that data.
+
 - `<base>`: `HKLM\SOFTWARE\ReactOS\Nitro\Featmgr`, value `PayloadBaseUrl` (REG_SZ), when set; otherwise `[Source] BaseUrl`
   of the manifest (`lavapipe-pack`: `https://repo.nitroos.org/featmgr`). A base that still holds a `REPLACE-WITH-...`
   placeholder, or that is not `https://`, makes the pack listed as "not available yet" (no broken enable).
