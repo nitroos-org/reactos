@@ -2503,6 +2503,25 @@ static BOOL ScoopRootIsFresh(void)
     return fresh;
 }
 
+/* The removal script is told which root featmgr checked; it does not look for one itself. FALSE when that cannot be
+ * done (a root a command line would change, or a command that is not the removal script's): the script is not run. */
+static BOOL AppendScoopRoot(WCHAR *cmd, size_t cch)
+{
+    WCHAR root[MAX_PATH];
+    size_t n, used = wcslen(cmd);
+
+    if (!wcsstr(cmd, L"scoop-uninstall.ps1\"") || wcsstr(cmd, L" -Root ")
+        /* the script puts the root between single quotes, which the typographic ones end too */
+        || !FmScoopRoot(root, MAX_PATH) || wcspbrk(root, L"\"%'\x2018\x2019\x201A\x201B\r\n") || used >= cch)
+        return FALSE;
+    n = wcslen(root);
+    while (n > 3 && root[n - 1] == L'\\') root[--n] = L'\0';
+    if (SUCCEEDED(StringCchPrintfW(cmd + used, cch - used, L" -Root \"%s\"", root)))
+        return TRUE;
+    cmd[used] = L'\0';
+    return FALSE;
+}
+
 /* the components whose install or removal changes the desktop / Start menu / default browser (shelldefaults.c) */
 static BOOL ShellDefaultsId(LPCWSTR id)
 {
@@ -2704,7 +2723,7 @@ static HRESULT SoftwareInstallPiece(const FM_FEATURE *f, HKEY state, FILE *log, 
             code = 0;
         }
     }
-    if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && scoopFresh && uninst[0] && SUCCEEDED(FmScoopRootCheck(log)))
+    if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && scoopFresh && uninst[0])
     {
         /* a half-written C:\scoop would make the next install refuse ("exists and is not empty"):
          * remove it with the feature's own uninstall script, which must run to the end */
@@ -2713,9 +2732,15 @@ static HRESULT SoftwareInstallPiece(const FM_FEATURE *f, HKEY state, FILE *log, 
         LOGF(log, L"  cancelled: removing the partial Scoop install\n");
         FmOpStep(L"Cancelled: removing the partly installed Scoop");
         StringCchCopyW(why, ARRAYSIZE(why), g_LastMsg);
-        g_NoCancel = TRUE;
-        RunAndWait(uninst, 10u * 60u * 1000u, &ucode, log);
-        g_NoCancel = FALSE;
+        if (SUCCEEDED(FmScoopRootCheck(log)) && AppendScoopRoot(uninst, ARRAYSIZE(uninst)))
+        {
+            g_NoCancel = TRUE;
+            RunAndWait(uninst, 10u * 60u * 1000u, &ucode, log);
+            g_NoCancel = FALSE;
+        }
+        else
+            FmScoopRootForgetUser(log, NULL);
+        /* what the user did, whatever the folder turned out to be */
         SetLastMsg(L"%s", why);
     }
     if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && g_MsiFinished && uninst[0])
@@ -2770,10 +2795,19 @@ static HRESULT SoftwareInstallPiece(const FM_FEATURE *f, HKEY state, FILE *log, 
             if (FAILED(hrSpace)) return hrSpace;
         }
         if (scoopFresh && FAILED(FmScoopRootCheck(log)))
+        {
             scoopFresh = FALSE;
+            FmScoopRootForgetUser(log, NULL);
+        }
         SetLastMsg(L"The %s installer for '%s' failed (exit code %lu).\n\n%s",
                    f->Provider, f->Id, code, g_Tail);
-        if (scoopFresh && uninst[0])
+        if (scoopFresh && uninst[0] && !AppendScoopRoot(uninst, ARRAYSIZE(uninst)))
+        {
+            LOGF(log, L"  failed: the partial Scoop install is left in place (its folder cannot be handed to the removal "
+                      L"script)\n");
+            FmScoopRootForgetUser(log, NULL);
+        }
+        else if (scoopFresh && uninst[0])
         {
             /* Scoop's root was empty before this run, so whatever it holds is the failed run's: remove it, or
              * "Try again" meets a half-written C:\scoop (core without shim) and cannot recover */
@@ -2802,6 +2836,8 @@ static HRESULT SoftwareInstallPiece(const FM_FEATURE *f, HKEY state, FILE *log, 
         hr = FmScoopRootPublish(log);
         if (FAILED(hr))
         {
+            FmScoopRootForgetUser(log, NULL);
+            NotifyEnvironmentChanged();
             if (pathBefore) HeapFree(GetProcessHeap(), 0, pathBefore);
             return hr;
         }
@@ -3057,7 +3093,22 @@ static HRESULT SoftwareUninstallRun(const FM_FEATURE *f, HKEY state, FILE *log)
     else if (f && !_wcsicmp(f->Id, L"scoop"))
     {
         /* Scoop's own uninstaller is run out of the root */
+        WCHAR standIn[MAX_PATH];
+
         hr = FmScoopRootPrepare(log);
+        if (FAILED(hr)) return hr;
+        /* before SCOOP and PATH are touched: the script must be told the folder that was checked (the test stand-in
+         * of checked builds brings a removal command of its own) */
+        if (!AppendScoopRoot(cmd, ARRAYSIZE(cmd)) && !FmScoopStandIn(standIn, MAX_PATH))
+        {
+            static const WCHAR why[] = L"Scoop was not removed and nothing was changed: its folder cannot be handed to the "
+                                       L"removal script (the machine SCOOP variable holds a %, a quote or an "
+                                       L"apostrophe, or the recorded removal command is not the expected one).";
+            LOGF(log, L"error: %s\n", why);
+            SetLastMsg(L"%s", why);
+            return HRESULT_FROM_WIN32(ERROR_BAD_PATHNAME);
+        }
+        hr = FmScoopRootUnpublish(log);
         if (FAILED(hr)) return hr;
     }
     FmOpPhase(FM_PHASE_APPLY);
@@ -3206,6 +3257,11 @@ static HRESULT SoftwareInstall(const FM_FEATURE *f, HKEY state, FILE *log)
     if (FAILED(hr)) return hr;
     if (lock && DetectInstalledNow(f) == 1)
     {
+        if (!_wcsicmp(f->Id, L"scoop") && FAILED(hr = FmScoopRootCheck(log)))
+        {
+            ReleaseInstallLock(lock);
+            return hr;
+        }
         /* whoever held the lock put it there: do not run the installer again */
         LOGF(log, L"  '%s' is already installed (by the install that just finished)\n", f->Id);
         FmOpStep(L"%s is already installed", f->Name);
@@ -4277,6 +4333,7 @@ static HRESULT DisableOne(LPCWSTR id, DWORD flags, FILE *log)
         || OpenStateKey(id, TRUE, KEY_READ | KEY_WRITE, &state) != ERROR_SUCCESS)
     {
         LOGF(log, L"feature '%s' is not enabled; nothing to do\n", id);
+        if (!_wcsicmp(id, L"scoop")) FmScoopNoteLeftover(log);
         if (state) RegCloseKey(state);
         return S_OK;
     }
@@ -4445,6 +4502,7 @@ HRESULT FmUninstallEx(LPCWSTR id, DWORD flags, FILE *log)
     if (FmGetState(id) == FM_STATE_NOT_INSTALLED)
     {
         LOGF(log, L"feature '%s' is not installed; nothing to do\n", id);
+        if (!_wcsicmp(id, L"scoop")) FmScoopNoteLeftover(log);
         StringCchPrintfW(sub, 512, L"%s\\%s", STATE_KEY, id);
         RegDeleteKeyW(HKEY_LOCAL_MACHINE, sub);          /* a stale record (app removed outside featmgr) */
         return S_OK;
