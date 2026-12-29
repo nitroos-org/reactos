@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     Astra audit #8 - PopupMenuWndProc stores the per-window POPUPMENU
+ * PURPOSE:     Security audit - PopupMenuWndProc stores the per-window POPUPMENU
  *              pointer into the window extra bytes via (PMENUWND)Wnd->ppopupmenu.
  *              The fix (a) refuses to flip a window to FNID_MENU / store that
  *              pointer unless the class reserves room (cbwndExtra >= sizeof(PVOID)),
@@ -38,7 +38,7 @@ START_TEST(NtUserPopupMenuClassExtra)
     if (ok_info)
     {
         ok(wc.cbWndExtra >= (int)sizeof(PVOID),
-           "SECURITY(Astra#8): menu class cbWndExtra=%d < sizeof(PVOID)=%u - the "
+           "SECURITY: menu class cbWndExtra=%d < sizeof(PVOID)=%u - the "
            "hardened PopupMenuWndProc would reject legitimate menu windows\n",
            wc.cbWndExtra, (unsigned)sizeof(PVOID));
     }

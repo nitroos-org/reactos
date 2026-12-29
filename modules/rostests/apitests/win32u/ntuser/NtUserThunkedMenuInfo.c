@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     T68 - win32k menu type-confusion / kernel-pointer EoP contract
- *              tests (Astra#3 P1). The cbSize-extended ROSMENUINFO /
+ *              tests (security audit, P1). The cbSize-extended ROSMENUINFO /
  *              ROSMENUITEMINFO transfer tail must NEVER be usable to inject a
  *              kernel pointer into a MENU (spwndNotify / hWnd) or to leak one
  *              back to user mode (spwndNotify / lpstr), while legitimate

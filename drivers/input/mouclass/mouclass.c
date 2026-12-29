@@ -788,7 +788,7 @@ HandleReadIrp(
 
     /*
      * Fork (input-stall fix): every decision about PendingIrp / InputCount is made with ReadData->SpinLock held.
-     * The upstream rewrite read PendingIrp and InputCount unlocked, which allowed
+     * A rewrite of this routine read PendingIrp and InputCount unlocked, which allowed
      *  - a concurrent producer (the port DPC can run on two CPUs under host load) to complete one pending IRP
      *    twice / clear PendingIrp of an IRP that was just pended (that IRP is then never completed and the
      *    raw input thread stops reading for good),

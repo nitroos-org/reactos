@@ -2,7 +2,7 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later
  * PURPOSE:     IP_UNICAST_IF of an IPv4 datagram socket
- * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@e2b.dev>
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * Measured on Windows Server 2022 (build 20348): the option is the interface index in NETWORK byte order, it reads
  * back in host order and 0 by default, 0 takes it back, an index no interface has is WSAEINVAL, and a value whose top

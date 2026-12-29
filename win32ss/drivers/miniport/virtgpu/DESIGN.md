@@ -177,7 +177,7 @@ semantics).
 
 ---
 
-## 11. Results (2026-10-24, on vultr-kvm-1, QEMU 8.2.2, fork/main bbe9454)
+## 11. Results (2026-10-24, on a build host, QEMU 8.2.2, fork/main bbe9454)
 
 **Working 2D/modesetting KMD.** Built into bootcd.iso; boots the ReactOS "Live
 Environment" GUI.

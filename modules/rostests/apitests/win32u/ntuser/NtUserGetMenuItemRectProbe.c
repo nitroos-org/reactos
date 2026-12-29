@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     Astra audit #8 - NtUserGetMenuItemRect must ProbeForWrite the
+ * PURPOSE:     Security audit - NtUserGetMenuItemRect must ProbeForWrite the
  *              caller RECT before copying. Previously the RtlCopyMemory was
  *              guarded only by SEH, so a caller passing a valid *kernel*
  *              address faulted nothing and got an arbitrary kernel write.
@@ -53,7 +53,7 @@ START_TEST(NtUserGetMenuItemRectProbe)
     /* --- Negative: a misaligned/unmapped destination is rejected cleanly. --- */
     ret = NtUserGetMenuItemRect(hWnd, hMenu, 0, (LPRECT)(ULONG_PTR)0x3);
     ok(ret == FALSE,
-       "SECURITY(Astra#8): NtUserGetMenuItemRect accepted a bogus lprcItem "
+       "SECURITY: NtUserGetMenuItemRect accepted a bogus lprcItem "
        "(ProbeForWrite missing?)\n");
 
     /* --- Negative: a PAGE_NOACCESS destination is rejected cleanly (no write,
@@ -64,7 +64,7 @@ START_TEST(NtUserGetMenuItemRectProbe)
     {
         ret = NtUserGetMenuItemRect(hWnd, hMenu, 0, (LPRECT)faultPage);
         ok(ret == FALSE,
-           "SECURITY(Astra#8): NtUserGetMenuItemRect accepted a no-access "
+           "SECURITY: NtUserGetMenuItemRect accepted a no-access "
            "lprcItem destination\n");
         VirtualFree(faultPage, 0, MEM_RELEASE);
     }

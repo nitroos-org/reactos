@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     ASTRA8-FU contract test: user mode must not be able to get an
+ * PURPOSE:     Security contract test: user mode must not be able to get an
  *              arbitrary (user-class) window treated as a server-side system
  *              window, which would run DesktopWindowProc / PopupMenuWndProc /
  *              UserMessageWindowProc on a mismatched class -> type-confusion /
@@ -322,7 +322,7 @@ START_TEST(NtUserServerSideFnidForge)
         DestroyWindow(hWnd);
     }
 
-    /* ===== The genuine-system-class exploit (ASTRA8-FU follow-up hole) =====
+    /* ===== The genuine-system-class exploit (security follow-up hole) =====
        A process may legitimately OWN a real WC_MENU (#32768) window. It passes
        every class gate above (CSF_SYSTEMCLASS, pcls->fnid==FNID_MENU), and the
        kernel stores a real PPOPUPMENU in its extra bytes at offset 0. The extra

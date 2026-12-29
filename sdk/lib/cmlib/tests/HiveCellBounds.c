@@ -165,7 +165,7 @@ static void BuildBaseBlock(PHBASE_BLOCK bb, ULONG HiveLength)
     bb->CheckSum  = HvpHiveHeaderChecksum(bb);
 }
 
-/* Craft the malicious hive from the Astra finding. */
+/* Craft the malicious hive from the audit finding. */
 static NTSTATUS RunCrafted(void)
 {
     unsigned char *img = calloc(1, 0x2000);

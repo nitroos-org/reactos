@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     Astra audit #8 (completeness) - bounding MENUINFO.iItem only at
+ * PURPOSE:     Security audit (completeness) - bounding MENUINFO.iItem only at
  *              SET time is bypassable: IntRemoveMenuItem shrinks cItems (and
  *              frees rgItems when it hits 0) without touching Menu->iItem, so a
  *              previously-valid focused index becomes stale and >= cItems. It is
