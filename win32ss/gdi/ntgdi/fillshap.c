@@ -197,7 +197,8 @@ IntDrawPolygons(
 {
     POINT FixBuffer[8], *Fix = NULL;
     RECTL FixBounds;
-    BOOL bFix = FALSE;
+    BOOL bFix = FALSE, bRotated, bScanlines;
+    ROP4 rop4;
     SURFACE *psurf;
     PBRUSH pbrLine, pbrFill;
     BOOL ret = FALSE; // Default to failure
@@ -233,22 +234,20 @@ IntDrawPolygons(
     pbrLine = dc->dclevel.pbrLine;
 
     /* A rotated or sheared polygon without an outline is filled between the points in 1/16 pixel. An outline goes through
-       whole pixels, and the fill with it: nothing of the fill shows outside of the outline, and there is no gap. */
-    if ((pbrLine->flAttrs & BR_IS_NULL) && !(DC_pmxWorldToDevice(dc)->flAccel & XFORM_SCALE))
+       whole pixels, and the fill with it; one polygon is then filled from edge to edge in each scanline (ALTERNATE). */
+    bRotated = !(DC_pmxWorldToDevice(dc)->flAccel & XFORM_SCALE);
+    bScanlines = bRotated && Count == 1 && !(pbrLine->flAttrs & BR_IS_NULL) && IntGetFillMode(dc) != WINDING;
+    if (bRotated && (pbrLine->flAttrs & BR_IS_NULL))
     {
         Fix = FixBuffer;
         if (Total > RTL_NUMBER_OF(FixBuffer))
         {
+            /* Without the memory the points are taken in whole pixels */
             Fix = NULL;
             if (Total <= MAXLONG / sizeof(POINT))
                 Fix = ExAllocatePoolWithTag(PagedPool, Total * sizeof(POINT), TAG_SHAPE);
-            if (!Fix)
-            {
-                EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
-                return FALSE;
-            }
         }
-        bFix = IntPolygonPointsToFix(dc, Points, Total, bRectangle, Fix, &FixBounds);
+        bFix = Fix && IntPolygonPointsToFix(dc, Points, Total, bRectangle, Fix, &FixBounds);
     }
 
     /* Convert to screen coordinates */
@@ -279,16 +278,31 @@ IntDrawPolygons(
         BrushOrigin = *((PPOINTL)&pbrFill->ptOrigin);
         BrushOrigin.x += dc->ptlDCOrig.x;
         BrushOrigin.y += dc->ptlDCOrig.y;
-        ret = IntFillPolyPolygon(dc,
+        rop4 = IntGetShapeFillRop(dc, FIXUP_ROP2(pdcattr->jROP2));
+        if (bScanlines)
+        {
+            ret = IntFillPolygon(dc,
                                  psurf,
                                  &dc->eboFill.BrushObject,
-                                 bFix ? Fix : Points,
-                                 PolyCounts,
-                                 Count,
-                                 bFix ? &FixBounds : &Bounds,
-                                 bFix,
+                                 Points,
+                                 Total,
+                                 Bounds,
                                  &BrushOrigin,
-                                 IntGetShapeFillRop(dc, FIXUP_ROP2(pdcattr->jROP2)));
+                                 rop4);
+        }
+        else
+        {
+            ret = IntFillPolyPolygon(dc,
+                                     psurf,
+                                     &dc->eboFill.BrushObject,
+                                     bFix ? Fix : Points,
+                                     PolyCounts,
+                                     Count,
+                                     bFix ? &FixBounds : &Bounds,
+                                     bFix,
+                                     &BrushOrigin,
+                                     rop4);
+        }
     }
 
     // Draw the Polygon Edges with the current pen ( if not a NULL pen )
@@ -333,16 +347,59 @@ IntGdiPolygon(PDC    dc,
     return IntDrawPolygons(dc, Points, &PolyCount, 1, FALSE);
 }
 
+/* Without an outline the polygons are always filled together. With one, the raster operation decides whether they are
+   filled together and outlined after that, or each polygon is filled and outlined before the next one. */
+static
+BOOL
+IntIsOneShape(PDC dc)
+{
+    if (dc->dclevel.pbrLine->flAttrs & BR_IS_NULL)
+        return TRUE;
+
+    switch (dc->pdcattr->jROP2)
+    {
+        case R2_NOTCOPYPEN:
+        case R2_NOT:
+        case R2_XORPEN:
+        case R2_COPYPEN:
+        case R2_MERGEPEN:
+            return TRUE;
+        default:
+            return FALSE;
+    }
+}
+
 BOOL FASTCALL
 IntGdiPolyPolygon(DC      *dc,
                   LPPOINT Points,
                   PULONG  PolyCounts,
                   int     Count)
 {
+    ULONG Total = 0;
+    int i;
+
     if (PATH_IsPathOpen(dc->dclevel))
         return PATH_PolyPolygon ( dc, Points, (PINT)PolyCounts, Count);
 
-    return IntDrawPolygons(dc, Points, PolyCounts, Count, FALSE);
+    if (dc->pdcattr->ulDirty_ & (DIRTY_LINE | DC_PEN_DIRTY))
+        DC_vUpdateLineBrush(dc);
+
+    for (i = 0; i < Count; i++)
+    {
+        if (PolyCounts[i] < 2 || !NT_SUCCESS(RtlULongAdd(Total, PolyCounts[i], &Total)))
+            break;
+    }
+    if (i == Count && Count > 0 && IntIsOneShape(dc))
+        return IntDrawPolygons(dc, Points, PolyCounts, Count, FALSE);
+
+    /* One after the other, up to a count that is not valid */
+    for (i = 0; i < Count; i++)
+    {
+        if (!IntDrawPolygons(dc, Points, &PolyCounts[i], 1, FALSE))
+            return FALSE;
+        Points += PolyCounts[i];
+    }
+    return TRUE;
 }
 
 BOOL FASTCALL
@@ -635,13 +692,6 @@ NtGdiEllipse(
 // This value is defined as the number of times a pen used to draw the polygon would go around the region.
 // The direction of each edge of the polygon is important.
 
-extern BOOL FillPolygon(PDC dc,
-                            SURFOBJ *SurfObj,
-                            PBRUSHOBJ BrushObj,
-                            MIX RopMode,
-                            CONST PPOINT Points,
-                            int Count,
-                            RECTL BoundRect);
 
 #endif
 

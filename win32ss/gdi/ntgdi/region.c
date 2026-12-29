@@ -3653,7 +3653,8 @@ REGION_SetPolyPolygonRgnEx(
     POINTBLOCK FirstPtBlock, *curPtBlock; /* PtBlock buffers          */
     POINTBLOCK *tmpPtBlock;
     UINT numFullPtBlocks = 0;
-    UINT poly, total;
+    UINT poly;
+    ULONG total;
     BOOL bResult = FALSE;
     BOOLEAN bCachedEdges;
 
@@ -3688,7 +3689,10 @@ REGION_SetPolyPolygonRgnEx(
     }
 
     for (poly = total = 0; poly < cPolygons; poly++)
-        total += pcPoints[poly];
+    {
+        if (!NT_SUCCESS(RtlULongAdd(total, pcPoints[poly], &total)))
+            return FALSE;
+    }
 
     pETEs = REGION_AllocEdges(total, &bCachedEdges);
     if (pETEs == NULL)
