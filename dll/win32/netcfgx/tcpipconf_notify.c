@@ -3751,12 +3751,15 @@ LoadGatewaySettings(
     if (dwSize == 0)
         return S_OK;
 
-    pszBuffer1 = CoTaskMemAlloc(dwSize);
+    /* The lists are read one string past another: a value that lacks its terminators gets them from the zeros after
+       the size read */
+    pszBuffer1 = CoTaskMemAlloc(dwSize + 3 * sizeof(WCHAR));
     if (pszBuffer1 == NULL)
     {
         hr = E_OUTOFMEMORY;
         goto done;
     }
+    ZeroMemory(pszBuffer1, dwSize + 3 * sizeof(WCHAR));
 
     if (RegQueryValueExW(hAdapterKey, L"DefaultGateway", NULL, NULL, (PBYTE)pszBuffer1, &dwSize) != ERROR_SUCCESS)
     {
@@ -3769,12 +3772,13 @@ LoadGatewaySettings(
     if (dwSize == 0)
         return S_OK;
 
-    pszBuffer2 = CoTaskMemAlloc(dwSize);
+    pszBuffer2 = CoTaskMemAlloc(dwSize + 3 * sizeof(WCHAR));
     if (pszBuffer2 == NULL)
     {
         hr = E_OUTOFMEMORY;
         goto done;
     }
+    ZeroMemory(pszBuffer2, dwSize + 3 * sizeof(WCHAR));
 
     if (RegQueryValueExW(hAdapterKey, L"DefaultGatewayMetric", NULL, NULL, (PBYTE)pszBuffer2, &dwSize) != ERROR_SUCCESS)
     {
@@ -3803,9 +3807,15 @@ LoadGatewaySettings(
 
         TRACE("Adress: %lx\n", Address.S_un.S_addr);
 
-        dwMetric = wcstoul(pStart2, &pEnd2, 10);
-        if (dwMetric > 9999)
-            dwMetric = 9999;
+        /* A gateway past the end of the metric list has metric 0 */
+        dwMetric = 0;
+        if (*pStart2 != UNICODE_NULL)
+        {
+            dwMetric = wcstoul(pStart2, &pEnd2, 10);
+            if (dwMetric > 9999)
+                dwMetric = 9999;
+            pStart2 = pEnd2 + 1;
+        }
 
         TRACE("Metric: %lu\n", dwMetric);
 
@@ -3840,9 +3850,8 @@ LoadGatewaySettings(
         }
 
         pStart1 = pEnd1 + 1;
-        pStart2 = pEnd2 + 1;
 
-        if ((*pStart1 == UNICODE_NULL) || (*pStart2 == UNICODE_NULL))
+        if (*pStart1 == UNICODE_NULL)
             break;
     }
 
@@ -4573,6 +4582,7 @@ INetCfgComponentControl_fnApplyPnpChanges(
     DWORD DhcpApiVersion;
     DWORD dwSize;
     AdapterSettings *pAdapter;
+    BOOL bRoutesChange;
 
     TRACE("INetCfgComponentControl_fnApplyPnpChanges()\n");
 
@@ -4581,6 +4591,36 @@ INetCfgComponentControl_fnApplyPnpChanges(
     pAdapter = This->pAdapterListHead;
     while (pAdapter)
     {
+        bRoutesChange = (pAdapter->NewDhcpEnabled != pAdapter->OldDhcpEnabled) ||
+                        IpAddressesChanged(pAdapter) ||
+                        GatewaysChanged(pAdapter);
+        if (bRoutesChange)
+        {
+            /* Delete all default routes for this adapter, before the address: a DHCP client that wakes up when the
+               address goes adds the route of its lease, and that one stays */
+            dwSize = 0;
+            if (GetIpForwardTable(NULL, &dwSize, FALSE) == ERROR_INSUFFICIENT_BUFFER)
+            {
+                DWORD Index;
+                PMIB_IPFORWARDTABLE pIpForwardTable = (PMIB_IPFORWARDTABLE)CoTaskMemAlloc(dwSize);
+                if (pIpForwardTable)
+                {
+                    if (GetIpForwardTable(pIpForwardTable, &dwSize, FALSE) == NO_ERROR)
+                    {
+                        for (Index = 0; Index < pIpForwardTable->dwNumEntries; Index++)
+                        {
+                            if (pIpForwardTable->table[Index].dwForwardIfIndex == pAdapter->Index &&
+                                pIpForwardTable->table[Index].dwForwardDest == 0)
+                            {
+                                DeleteIpForwardEntry(&pIpForwardTable->table[Index]);
+                            }
+                        }
+                    }
+                    CoTaskMemFree(pIpForwardTable);
+                }
+            }
+        }
+
         /* The addresses beside the first one go when the list of addresses changes or the adapter goes to DHCP; the
            ones the new list has are added again below */
         if (pAdapter->NewDhcpEnabled ? (pAdapter->NewDhcpEnabled != pAdapter->OldDhcpEnabled) :
@@ -4651,33 +4691,8 @@ INetCfgComponentControl_fnApplyPnpChanges(
             }
         }
 
-        if ((pAdapter->NewDhcpEnabled != pAdapter->OldDhcpEnabled) ||
-            IpAddressesChanged(pAdapter) ||
-            GatewaysChanged(pAdapter))
+        if (bRoutesChange)
         {
-            /* Delete all default routes for this adapter */
-            dwSize = 0;
-            if (GetIpForwardTable(NULL, &dwSize, FALSE) == ERROR_INSUFFICIENT_BUFFER)
-            {
-                DWORD Index;
-                PMIB_IPFORWARDTABLE pIpForwardTable = (PMIB_IPFORWARDTABLE)CoTaskMemAlloc(dwSize);
-                if (pIpForwardTable)
-                {
-                    if (GetIpForwardTable(pIpForwardTable, &dwSize, FALSE) == NO_ERROR)
-                    {
-                        for (Index = 0; Index < pIpForwardTable->dwNumEntries; Index++)
-                        {
-                            if (pIpForwardTable->table[Index].dwForwardIfIndex == pAdapter->Index &&
-                                pIpForwardTable->table[Index].dwForwardDest == 0)
-                            {
-                                DeleteIpForwardEntry(&pIpForwardTable->table[Index]);
-                            }
-                        }
-                    }
-                    CoTaskMemFree(pIpForwardTable);
-                }
-            }
-
             if (pAdapter->NewGw)
             {
                 MIB_IPFORWARDROW RouterMib;

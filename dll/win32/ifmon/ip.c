@@ -1798,8 +1798,8 @@ IpSetAddress(
         (!bHaveAddress && bHaveMask))
         return ERROR_INVALID_SYNTAX;
 
-    /* If we have an address, we need a source */
-    if (bHaveAddress && !bHaveSource)
+    /* The source is mandatory: it says what to do with the other values */
+    if (!bHaveSource)
         return ERROR_INVALID_SYNTAX;
 
     /* A metric needs a gateway; the gateway metric is optional (0 = automatic) */
