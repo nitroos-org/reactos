@@ -174,6 +174,7 @@ typedef struct _updowncall_entry {
     KEVENT cond;
     DWORD errno;
     BOOLEAN async_op;
+    BOOLEAN replied; /* a reply was taken, protected by downcallLock */
     SECURITY_CLIENT_CONTEXT sec_ctx;
     PSECURITY_CLIENT_CONTEXT psec_ctx;
     HANDLE open_state;
@@ -1553,6 +1554,7 @@ process_upcall:
         entry = (nfs41_updowncall_entry *)CONTAINING_RECORD(pEntry,
                     nfs41_updowncall_entry, next);
         ExAcquireFastMutex(&entry->lock);
+        entry->replied = FALSE; /* an entry can go out more than once */
         nfs41_AddEntry(downcallLock, downcall, entry);
         status = handle_upcall(RxContext, entry, &len);
         if (status == STATUS_SUCCESS &&
@@ -1629,12 +1631,10 @@ VOID unmarshal_nfs41_setattr(
 #endif
 }
 
-NTSTATUS unmarshal_nfs41_rw(
+void unmarshal_nfs41_rw(
     nfs41_updowncall_entry *cur,
     unsigned char **buf)
 {
-    NTSTATUS status = STATUS_SUCCESS;
-
     RtlCopyMemory(&cur->buf_len, *buf, sizeof(cur->buf_len));
     *buf += sizeof(cur->buf_len);
     RtlCopyMemory(&cur->ChangeTime, *buf, sizeof(ULONGLONG));
@@ -1642,23 +1642,6 @@ NTSTATUS unmarshal_nfs41_rw(
     DbgP("unmarshal_nfs41_rw: returned len %lu ChangeTime %llu\n",
         cur->buf_len, cur->ChangeTime);
 #endif
-#if 1
-    /* 08/27/2010: it looks like we really don't need to call
-        * MmUnmapLockedPages() eventhough we called
-        * MmMapLockedPagesSpecifyCache() as the MDL passed to us
-        * is already locked.
-        */
-    _SEH2_TRY {
-        MmUnmapLockedPages(cur->buf, cur->u.ReadWrite.MdlAddress);
-    } _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
-        NTSTATUS code;
-        code = _SEH2_GetExceptionCode();
-        print_error("Call to MmUnmapLockedPages failed due to"
-            " exception 0x%0x\n", code);
-        status = STATUS_ACCESS_DENIED;
-    } _SEH2_END;
-#endif
-    return status;
 }
 
 NTSTATUS unmarshal_nfs41_open(
@@ -1666,15 +1649,6 @@ NTSTATUS unmarshal_nfs41_open(
     unsigned char **buf)
 {
     NTSTATUS status = STATUS_SUCCESS;
-
-    _SEH2_TRY {
-        if (cur->u.Open.EaBuffer)
-            MmUnmapLockedPages(cur->u.Open.EaBuffer, cur->u.Open.EaMdl);
-    } _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
-        print_error("MmUnmapLockedPages thrown exception=0x%0x\n", _SEH2_GetExceptionCode());
-        status = cur->status = STATUS_ACCESS_DENIED;
-        goto out;
-    } _SEH2_END;
 
     RtlCopyMemory(&cur->u.Open.binfo, *buf, sizeof(FILE_BASIC_INFORMATION));
     *buf += sizeof(FILE_BASIC_INFORMATION);
@@ -1718,11 +1692,10 @@ out:
     return status;
 }
 
-NTSTATUS unmarshal_nfs41_dirquery(
+void unmarshal_nfs41_dirquery(
     nfs41_updowncall_entry *cur,
     unsigned char **buf)
 {
-    NTSTATUS status = STATUS_SUCCESS;
     ULONG buf_len;
 
     RtlCopyMemory(&buf_len, *buf, sizeof(ULONG));
@@ -1730,19 +1703,9 @@ NTSTATUS unmarshal_nfs41_dirquery(
     DbgP("unmarshal_nfs41_dirquery: reply size %d\n", buf_len);
 #endif
     *buf += sizeof(ULONG);
-    _SEH2_TRY {
-        MmUnmapLockedPages(cur->u.QueryFile.mdl_buf, cur->u.QueryFile.mdl);
-    } _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
-        NTSTATUS code;
-        code = _SEH2_GetExceptionCode();
-        print_error("MmUnmapLockedPages thrown exception=0x%0x\n", code);
-        status = STATUS_ACCESS_DENIED;
-    } _SEH2_END;
     if (buf_len > cur->buf_len)
         cur->status = STATUS_BUFFER_TOO_SMALL;
     cur->buf_len = buf_len;
-
-    return status;
 }
 
 void unmarshal_nfs41_attrget(
@@ -1831,6 +1794,39 @@ void unmarshal_nfs41_symlink(
     cur->u.Symlink.target->Length -= sizeof(UNICODE_NULL);
 }
 
+/* take the buffer of a request out of the address space of the service */
+static void unmap_request_buffer(
+    IN nfs41_updowncall_entry *cur)
+{
+    PVOID buf = NULL;
+    PMDL mdl = NULL;
+
+    switch (cur->opcode) {
+    case NFS41_WRITE:
+    case NFS41_READ:
+        buf = cur->buf;
+        mdl = cur->u.ReadWrite.MdlAddress;
+        break;
+    case NFS41_DIR_QUERY:
+        buf = cur->u.QueryFile.mdl_buf;
+        mdl = cur->u.QueryFile.mdl;
+        break;
+    case NFS41_OPEN:
+        buf = cur->u.Open.EaBuffer;
+        mdl = cur->u.Open.EaMdl;
+        break;
+    }
+    if (buf == NULL || mdl == NULL)
+        return;
+
+    _SEH2_TRY {
+        MmUnmapLockedPages(buf, mdl);
+    } _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
+        print_error("MmUnmapLockedPages thrown exception=0x%0x\n",
+            _SEH2_GetExceptionCode());
+    } _SEH2_END;
+}
+
 NTSTATUS nfs41_downcall(
     IN PRX_CONTEXT RxContext)
 {
@@ -1850,19 +1846,17 @@ NTSTATUS nfs41_downcall(
 
     unmarshal_nfs41_header(tmp, &buf);
 
+    /* only the first reply is taken. whoever waits for it frees the entry
+     * after that, so a second one must not touch it */
     ExAcquireFastMutex(&downcallLock);
-    pEntry = &downcall.head;
-    pEntry = pEntry->Flink;
-    while (pEntry != NULL) {
-        cur = (nfs41_updowncall_entry *)CONTAINING_RECORD(pEntry,
-                nfs41_updowncall_entry, next);
+    for (pEntry = downcall.head.Flink; pEntry != &downcall.head;
+            pEntry = pEntry->Flink) {
+        cur = CONTAINING_RECORD(pEntry, nfs41_updowncall_entry, next);
         if (cur->xid == tmp->xid) {
-            found = 1;
+            found = !cur->replied;
+            cur->replied = TRUE;
             break;
         }
-        if (pEntry->Flink == &downcall.head)
-            break;
-        pEntry = pEntry->Flink;
     }
     ExReleaseFastMutex(&downcallLock);
     SeStopImpersonatingClient();
@@ -1872,24 +1866,16 @@ NTSTATUS nfs41_downcall(
     }
 
     ExAcquireFastMutex(&cur->lock);
+    unmap_request_buffer(cur);
     if (cur->state == NFS41_NOT_WAITING) {
         DbgP("[downcall] Nobody is waiting for this request!!!\n");
         switch(cur->opcode) {
-        case NFS41_WRITE:
-        case NFS41_READ:
-            MmUnmapLockedPages(cur->buf, cur->u.ReadWrite.MdlAddress);
-            break;
         case NFS41_DIR_QUERY:
-            MmUnmapLockedPages(cur->u.QueryFile.mdl_buf,
-                    cur->u.QueryFile.mdl);
             IoFreeMdl(cur->u.QueryFile.mdl);
             break;
         case NFS41_OPEN:
-            if (cur->u.Open.EaMdl) {
-                MmUnmapLockedPages(cur->u.Open.EaBuffer,
-                        cur->u.Open.EaMdl);
+            if (cur->u.Open.EaMdl)
                 IoFreeMdl(cur->u.Open.EaMdl);
-            }
             break;
         }
         ExReleaseFastMutex(&cur->lock);
@@ -1903,20 +1889,25 @@ NTSTATUS nfs41_downcall(
     cur->errno = tmp->errno;
     status = STATUS_SUCCESS;
 
-    if (!tmp->status) {
-        switch (tmp->opcode) {
+    if (!tmp->status && tmp->opcode != cur->opcode) {
+        print_error("[downcall] xid=%lld is %s, the reply is for %s\n", cur->xid,
+            opcode2string(cur->opcode), opcode2string(tmp->opcode));
+        cur->status = ERROR_BAD_NET_RESP;
+        status = STATUS_INVALID_PARAMETER;
+    } else if (!tmp->status) {
+        switch (cur->opcode) {
         case NFS41_MOUNT:
             unmarshal_nfs41_mount(cur, &buf);
             break;
         case NFS41_WRITE:
         case NFS41_READ:
-            status = unmarshal_nfs41_rw(cur, &buf);
+            unmarshal_nfs41_rw(cur, &buf);
             break;
         case NFS41_OPEN:
             status = unmarshal_nfs41_open(cur, &buf);
             break;
         case NFS41_DIR_QUERY:
-            status = unmarshal_nfs41_dirquery(cur, &buf);
+            unmarshal_nfs41_dirquery(cur, &buf);
             break;
         case NFS41_FILE_QUERY:
             unmarshal_nfs41_getattr(cur, &buf);
