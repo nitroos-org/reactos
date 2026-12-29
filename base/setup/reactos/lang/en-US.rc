@@ -325,6 +325,9 @@ BEGIN
     IDS_ERROR_SYSTEM_PARTITION_UNREADABLE "The EFI system partition of this disk has no file system that \
 Setup can read. Setup does not format it, and nothing on the disk was changed.\n\n\
 If nothing on it is needed, delete that partition in the partition list and install again."
+    IDS_ERROR_UPDATE_SYSTEM_PARTITION "The EFI system partition of this disk has no file system that \
+Setup can read. Setup does not format it, and nothing on the disk was changed.\n\n\
+The installation cannot be updated or repaired like this."
     IDS_ERROR_INSTALLDIR_IN_USE "The installation directory %s already exists on the selected partition, \
 or lies inside another Windows or ReactOS directory. Setup will not overwrite it.\n\n\
 This installer cannot choose another directory. Format the partition, \
