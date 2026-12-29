@@ -3292,8 +3292,8 @@ FsVolCallback(
         // FIXME: See also FSVOLNOTIFY_PARTITIONERROR
         if (FmtInfo->ErrorStatus == STATUS_SETUP_PARTITION_MISMATCH)
         {
-            PopupError("Setup did not format the partition: the drive it was about to format is not\n"
-                       "the partition that was selected. Nothing was formatted.\n"
+            PopupError("Setup did not format a partition: the drive it was about to format is not\n"
+                       "the partition that was selected. That partition was not formatted.\n"
                        "Restart the computer and run Setup again.",
                        "ENTER = Quit Setup",
                        Ir, POPUP_WAIT_ENTER);

@@ -937,8 +937,8 @@ FormatPartition(
 
     /*
      * Every format of Setup passes here. Whatever gave the volume its device name, format only
-     * the device that starts and ends where the selected partition does: anything else is another
-     * partition, and what is on it would be lost.
+     * the device that is on the disk of the selected partition and starts and ends where it does:
+     * anything else is another partition, and what is on it would be lost.
      */
     if (!IsDeviceOfPartition(PartEntry->Volume->Info.DeviceName, PartEntry))
     {

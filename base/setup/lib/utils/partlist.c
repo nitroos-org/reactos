@@ -8,6 +8,7 @@
 
 #include "precomp.h"
 #include <ntddscsi.h>
+#include <ntddstor.h> // For IOCTL_STORAGE_GET_DEVICE_NUMBER
 #include <mountdev.h> // For IOCTL_MOUNTDEV_QUERY_DEVICE_NAME
 
 #include "partlist.h"
@@ -1100,38 +1101,42 @@ InitPartitionDeviceName(
     ASSERT(NT_SUCCESS(Status));
 }
 
-/* What the partition manager says about the partition behind a device */
-NTSTATUS
-QueryPartitionDevice(
-    _In_ PCWSTR DeviceName,
-    _Out_ PPARTITION_INFORMATION_EX PartitionInfo)
-{
-    NTSTATUS Status;
-    HANDLE Handle;
-    IO_STATUS_BLOCK Iosb;
-
-    /* Attributes only: the open must not mount a file system */
-    Status = pOpenDeviceEx(DeviceName, &Handle, FILE_READ_ATTRIBUTES, FILE_SHARE_ALL);
-    if (!NT_SUCCESS(Status))
-        return Status;
-
-    Status = NtDeviceIoControlFile(Handle, NULL, NULL, NULL, &Iosb,
-                                   IOCTL_DISK_GET_PARTITION_INFO_EX,
-                                   NULL, 0,
-                                   PartitionInfo, sizeof(*PartitionInfo));
-    NtClose(Handle);
-    return Status;
-}
-
-/* Whether the device is the one of the partition: same start and same length */
+/*
+ * Whether the device is the one of the partition: on the same disk, with the same start and length.
+ * All of it is asked of the device itself (a volume device answers too); no answer means no.
+ * Start and length alone do not tell: two disks can be partitioned alike.
+ */
 BOOLEAN
 IsDeviceOfPartition(
     _In_ PCWSTR DeviceName,
     _In_ PPARTENTRY PartEntry)
 {
+    NTSTATUS Status;
+    HANDLE Handle;
+    IO_STATUS_BLOCK Iosb;
+    STORAGE_DEVICE_NUMBER Number;
     PARTITION_INFORMATION_EX Info;
 
-    return NT_SUCCESS(QueryPartitionDevice(DeviceName, &Info)) &&
+    /* Attributes only: the open must not mount a file system */
+    Status = pOpenDeviceEx(DeviceName, &Handle, FILE_READ_ATTRIBUTES, FILE_SHARE_ALL);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    Status = NtDeviceIoControlFile(Handle, NULL, NULL, NULL, &Iosb,
+                                   IOCTL_STORAGE_GET_DEVICE_NUMBER,
+                                   NULL, 0,
+                                   &Number, sizeof(Number));
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtDeviceIoControlFile(Handle, NULL, NULL, NULL, &Iosb,
+                                       IOCTL_DISK_GET_PARTITION_INFO_EX,
+                                       NULL, 0,
+                                       &Info, sizeof(Info));
+    }
+    NtClose(Handle);
+
+    return NT_SUCCESS(Status) &&
+           Number.DeviceNumber == PartEntry->DiskEntry->DiskNumber &&
            Info.StartingOffset.QuadPart == GetPartEntryOffsetInBytes(PartEntry) &&
            Info.PartitionLength.QuadPart == GetPartEntrySizeInBytes(PartEntry);
 }
@@ -1145,7 +1150,7 @@ IsDeviceOfPartition(
  * The number in the partition table is not it: the partition manager keeps the device of a partition
  * that was there until the next start, and gives a new partition a number that no other one has, so
  * once a table has been written the two can differ, and the table's number can name another partition.
- * The devices are therefore asked which of them starts and ends where this partition does.
+ * The devices are therefore asked which of them, on this disk, starts and ends where this partition does.
  * The device of a new partition appears a moment after the table has been written: wait for it.
  */
 static
