@@ -124,7 +124,10 @@ Test_ResetAfterEnd(int Length, BOOL Answer, LAST Last)
 
     ok(!getsockname(Client, (struct sockaddr *)&Local, &LocalLength), "getsockname failed: %d\n", WSAGetLastError());
     ok(!getpeername(Client, (struct sockaddr *)&Remote, &RemoteLength), "getpeername failed: %d\n", WSAGetLastError());
-    setsockopt(Client, SOL_SOCKET, SO_RCVTIMEO, (const char *)&Timeout, sizeof(Timeout));
+    /* Every call that can wait ends after this time: the client does not read while the server sends */
+    ok(!setsockopt(Client, SOL_SOCKET, SO_RCVTIMEO, (const char *)&Timeout, sizeof(Timeout)), "setsockopt failed: %d\n", WSAGetLastError());
+    ok(!setsockopt(Client, SOL_SOCKET, SO_SNDTIMEO, (const char *)&Timeout, sizeof(Timeout)), "setsockopt failed: %d\n", WSAGetLastError());
+    ok(!setsockopt(Server, SOL_SOCKET, SO_SNDTIMEO, (const char *)&Timeout, sizeof(Timeout)), "setsockopt failed: %d\n", WSAGetLastError());
     if (!Answer)
     {
         ok(send(Client, "u", 1, 0) == 1, "send failed: %d\n", WSAGetLastError());
@@ -137,6 +140,9 @@ Test_ResetAfterEnd(int Length, BOOL Answer, LAST Last)
     if (Last == LastUrgent)
     {
         Sent = send(Server, Data, Length / 2, 0);
+        ok(Sent == Length / 2, "sent %d of %d bytes: %d\n", Sent, Length / 2, WSAGetLastError());
+        if (Sent < 0)
+            Sent = 0;
         ok(send(Server, "!", 1, MSG_OOB) == 1, "send failed: %d\n", WSAGetLastError());
     }
     for (; Sent < Length; Sent += Result)
