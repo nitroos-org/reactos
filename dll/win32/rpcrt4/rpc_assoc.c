@@ -365,6 +365,13 @@ static RPC_STATUS RpcAssoc_BindConnection(const RpcAssoc *assoc, RpcConnection *
     if (status != RPC_S_OK)
     {
         ERR("receive failed with error %ld\n", status);
+#ifdef __REACTOS__
+        /* ncacn_np: the server closed the pipe of the new connection without answering its bind; Windows reports
+         * that as an unavailable server */
+        if (status == RPC_S_CALL_FAILED && conn->closed_before_header &&
+            !strcmp(rpcrt4_conn_get_name(conn), "ncacn_np"))
+            status = RPC_S_SERVER_UNAVAILABLE;
+#endif
         return status;
     }
 

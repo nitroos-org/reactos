@@ -1218,6 +1218,9 @@ static int rpcrt4_conn_np_read(RpcConnection *conn, void *buffer, unsigned int c
     HANDLE event;
     NTSTATUS status;
 
+#ifdef __REACTOS__
+    conn->read_end_of_pipe = FALSE;
+#endif
     event = get_np_event(connection);
     if (!event)
         return -1;
@@ -1255,6 +1258,10 @@ static int rpcrt4_conn_np_read(RpcConnection *conn, void *buffer, unsigned int c
         status = connection->io_status.Status;
     }
     release_np_event(connection, event);
+#ifdef __REACTOS__
+    conn->read_end_of_pipe = status == STATUS_PIPE_BROKEN || status == STATUS_END_OF_FILE ||
+                             status == STATUS_PIPE_DISCONNECTED;
+#endif
     return status && status != STATUS_BUFFER_OVERFLOW ? -1 : connection->io_status.Information;
 }
 
