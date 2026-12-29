@@ -1001,7 +1001,7 @@ IntRectangle(PDC dc,
     POINTL BrushOrigin;
     PPATH pPath;
     POINT ptCorner[4];
-    BOOL bPathOk;
+    BOOL bPathOk, bTurned;
     INT i;
     RECTL rclOuter;
 
@@ -1023,6 +1023,8 @@ IntRectangle(PDC dc,
     DestRect.bottom = BottomRect;
 
     IntLPtoDP(dc, (LPPOINT)&DestRect, 2);
+    /* A box whose sides are exchanged, and not because the mapping turns them round */
+    bTurned = (LeftRect > RightRect && DestRect.left > DestRect.right) || (TopRect > BottomRect && DestRect.top > DestRect.bottom);
     RECTL_vMakeWellOrdered(&DestRect);
 
     DestRect.left   += dc->ptlDCOrig.x;
@@ -1142,8 +1144,20 @@ IntRectangle(PDC dc,
                 ptCorner[2].x = ptCorner[1].x;                    ptCorner[2].y = DestRect.bottom - dc->ptlDCOrig.y;
                 ptCorner[3].x = ptCorner[0].x;                    ptCorner[3].y = ptCorner[2].y;
             }
+            else if (!bTurned && DestRect.left < DestRect.right && DestRect.top < DestRect.bottom &&
+                     (pbrLine->flAttrs & BR_IS_SOLID) &&
+                     !(pbrLine->ulPenStyle & (PS_STYLE_MASK | PS_ENDCAP_MASK | PS_JOIN_MASK)))
+            {
+                /* The middle of a solid round pen goes over the pixels that a pen of one pixel draws (measured) */
+                ptCorner[0].x = DestRect.left - dc->ptlDCOrig.x;  ptCorner[0].y = DestRect.top - dc->ptlDCOrig.y;
+                ptCorner[1].x = DestRect.right - dc->ptlDCOrig.x; ptCorner[1].y = ptCorner[0].y;
+                ptCorner[2].x = ptCorner[1].x;                    ptCorner[2].y = DestRect.bottom - dc->ptlDCOrig.y;
+                ptCorner[3].x = ptCorner[0].x;                    ptCorner[3].y = ptCorner[2].y;
+            }
             else
             {
+                /* The corners as they are given, with the right and the bottom edge. Not known on Windows: other pens, and boxes
+                   whose sides are exchanged or that have no area on the device */
                 ptCorner[0].x = LeftRect;  ptCorner[0].y = TopRect;
                 ptCorner[1].x = RightRect; ptCorner[1].y = TopRect;
                 ptCorner[2].x = RightRect; ptCorner[2].y = BottomRect;
