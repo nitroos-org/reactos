@@ -221,6 +221,13 @@ static VOID StoreIo(ULONG Address, const IO_STATUS_BLOCK *Io)
     }
 }
 
+/* As StoreIo, for a call that Windows 10 22H2 refuses with Refused1 or Refused2: then the guest block stays as it was. */
+static VOID StoreIoUnlessRefused(ULONG Address, const IO_STATUS_BLOCK *Io, NTSTATUS Status,
+                                 NTSTATUS Refused1, NTSTATUS Refused2)
+{
+    if (Status != Refused1 && Status != Refused2) StoreIo(Address, Io);
+}
+
 /* Resources remain owned here until every translated output was copied.
  * Native calls only see native temporaries, so their own output probes cannot
  * validate the guest destinations. */
@@ -3191,13 +3198,15 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
         /* Failed native calls do not transfer handle ownership. In particular,
          * an undefined failure output must not be closed if StoreIo faults. */
         if (!NT_SUCCESS(Status)) Cleanup->Handle = NULL;
-        StoreIo(a[3], &Io); RETURN_HANDLE();
+        StoreIoUnlessRefused(a[3], &Io, Status, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_OBJECT_NAME_NOT_FOUND);
+        RETURN_HANDLE();
     case W64_NtCreateFile:
         PROBE(0); ProbeOutput(a[3], sizeof(WOW64_IOSB));
         FILEATTR(2);
         Status = NtCreateFile(&Cleanup->Handle, a[1], OA(2), &Io, P(4), a[5], a[6], a[7], a[8], P(9), a[10]);
         if (!NT_SUCCESS(Status)) Cleanup->Handle = NULL;
-        StoreIo(a[3], &Io); RETURN_HANDLE();
+        StoreIoUnlessRefused(a[3], &Io, Status, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_OBJECT_NAME_NOT_FOUND);
+        RETURN_HANDLE();
     case W64_NtCreateNamedPipeFile:
         PROBE(0); ProbeOutput(a[3], sizeof(WOW64_IOSB));
         FILEATTR(2);
@@ -3205,13 +3214,15 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
                                        a[4], a[5], a[6], a[7], a[8], a[9],
                                        a[10], a[11], a[12], P(13));
         if (!NT_SUCCESS(Status)) Cleanup->Handle = NULL;
-        StoreIo(a[3], &Io); RETURN_HANDLE();
+        StoreIoUnlessRefused(a[3], &Io, Status, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_INSTANCE_NOT_AVAILABLE);
+        RETURN_HANDLE();
     case W64_NtCreateMailslotFile:
         PROBE(0); ProbeOutput(a[3], sizeof(WOW64_IOSB));
         FILEATTR(2);
         Status = NtCreateMailslotFile(&Cleanup->Handle, a[1], OA(2), &Io, a[4], a[5], a[6], P(7));
         if (!NT_SUCCESS(Status)) Cleanup->Handle = NULL;
-        StoreIo(a[3], &Io); RETURN_HANDLE();
+        StoreIoUnlessRefused(a[3], &Io, Status, STATUS_OBJECT_PATH_NOT_FOUND, STATUS_OBJECT_NAME_COLLISION);
+        RETURN_HANDLE();
     case W64_NtLockFile:
         return NtLockFile(H(0), H(1),
                          a[2] ? (PIO_APC_ROUTINE)(ULONG_PTR)(-((LONG64)a[2] << 2)) : NULL,
@@ -3221,7 +3232,7 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
         ProbeOutput(a[1], sizeof(WOW64_IOSB));
         /* Native unlock waits for completion, including asynchronous handles. */
         Status = NtUnlockFile(H(0), &Io, P(2), P(3), a[4]);
-        StoreIo(a[1], &Io);
+        StoreIoUnlessRefused(a[1], &Io, Status, STATUS_INVALID_HANDLE, STATUS_INVALID_HANDLE);
         return Status;
     case W64_NtDeviceIoControlFile:
     {
@@ -3741,7 +3752,8 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
     case W64_NtCancelIoFile:
         ProbeOutput(a[1], sizeof(WOW64_IOSB));
         Status = NtCancelIoFile(H(0), &Io);
-        StoreIo(a[1], &Io); return Status;
+        StoreIoUnlessRefused(a[1], &Io, Status, STATUS_INVALID_HANDLE, STATUS_INVALID_HANDLE);
+        return Status;
     case W64_NtCancelIoFileEx:
         /* The request to cancel is only compared with the IOSB pointer the
          * kernel keeps in each IRP. For requests issued through these thunks
@@ -3749,12 +3761,14 @@ static NTSTATUS Dispatch(ULONG Number, const ULONG *a, WOW64_CLEANUP *Cleanup)
          * on capture), so pass it zero-extended and without the marker. */
         ProbeOutput(a[2], sizeof(WOW64_IOSB));
         Status = NtCancelIoFileEx(H(0), a[1] ? (PIO_STATUS_BLOCK)(ULONG_PTR)a[1] : NULL, &Io);
-        StoreIo(a[2], &Io); return Status;
+        StoreIoUnlessRefused(a[2], &Io, Status, STATUS_INVALID_HANDLE, STATUS_INVALID_HANDLE);
+        return Status;
     case W64_NtCancelSynchronousIoFile:
         /* Like NtCancelIoFileEx the request to cancel is compared with the guest address kept in the IRP */
         ProbeOutput(a[2], sizeof(WOW64_IOSB));
         Status = NtCancelSynchronousIoFile(H(0), a[1] ? (PIO_STATUS_BLOCK)(ULONG_PTR)a[1] : NULL, &Io);
-        StoreIo(a[2], &Io); return Status;
+        StoreIoUnlessRefused(a[2], &Io, Status, STATUS_INVALID_HANDLE, STATUS_INVALID_HANDLE);
+        return Status;
     case W64_NtCompareObjects:
         return NtCompareObjects(H(0), H(1));
     case W64_NtAlertThreadByThreadId:
