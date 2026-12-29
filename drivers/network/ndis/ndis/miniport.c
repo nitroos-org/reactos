@@ -2663,7 +2663,8 @@ NdisMDeregisterAdapterShutdownHandler(
 /* Takes the shutdown handler registration back and frees what NdisMRegisterAdapterShutdownHandler
    allocated for it (the context and the bugcheck callback record); does nothing if there is none.
    A handler that runs for a shutdown request has returned when this returns: the miniport may free the
-   handler's context then. No lock is held while waiting for it. */
+   handler's context then. Two callers cannot wait and return at once: the handler itself, and a miniport
+   that deregisters at DISPATCH_LEVEL. No lock is held while waiting. */
 static
 VOID
 MiniFreeShutdownRegistration(
@@ -3150,6 +3151,7 @@ NdisIPnPStartDevice(
       {
           NDIS_DbgPrint(MIN_TRACE, ("Insufficient resources\n"));
           ExFreePool(Adapter->NdisMiniportBlock.AllocatedResources);
+          Adapter->NdisMiniportBlock.AllocatedResources = NULL;
           ExInterlockedRemoveEntryList(&Adapter->ListEntry, &AdapterListLock);
           return STATUS_INSUFFICIENT_RESOURCES;
       }
@@ -3685,6 +3687,10 @@ NdisIDispatchPnp(
         if (NT_SUCCESS(Status) && NT_SUCCESS(Irp->IoStatus.Status))
           {
 	      Status = NdisIPnPStartDevice(DeviceObject, Irp);
+              /* A miniport can fail with an NDIS status that is a success code for the PnP manager
+                 (NDIS_STATUS_NOT_RECOGNIZED): the adapter does not run then */
+              if (Status != STATUS_SUCCESS && NT_SUCCESS(Status))
+                  Status = STATUS_UNSUCCESSFUL;
           }
           else
               NDIS_DbgPrint(MIN_TRACE, ("Lower driver failed device start\n"));

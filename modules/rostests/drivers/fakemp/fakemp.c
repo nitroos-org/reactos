@@ -442,6 +442,8 @@ MpQueryInformation(
     if ((Oid == OID_802_3_MAXIMUM_LIST_SIZE && G.FailStart == FAKEMP_START_NO_LIST_SIZE) ||
         (Oid == OID_GEN_MAC_OPTIONS && G.FailStart == FAKEMP_START_NO_MAC_OPTIONS))
         Status = NDIS_STATUS_FAILURE;
+    else if (Oid == OID_GEN_MAC_OPTIONS && G.FailStart == FAKEMP_START_NOT_RECOGNIZED)
+        Status = NDIS_STATUS_NOT_RECOGNIZED;
     else if (Oid == FAKEMP_OID_TEST_QUERY)
         Status = TestRequest(FALSE, InformationBuffer, InformationBufferLength, BytesWritten, BytesNeeded);
     else
@@ -1082,7 +1084,8 @@ MpInitialize(
         Lock(&OldIrql);
         G.St.InitializeFailures++;
         Unlock(OldIrql);
-        return NDIS_STATUS_FAILURE;
+        /* (a success code for NT_SUCCESS: NDIS must not pass it on to the PnP manager) */
+        return NDIS_STATUS_NOT_RECOGNIZED;
     }
 
     NdisMInitializeTimer(&G.Timer, MiniportAdapterHandle, TimerFunction, NULL);

@@ -1724,6 +1724,7 @@ TestStartFail(PFAKE Fake)
         { FAKEMP_START_NO_LIST_SIZE, "no multicast list size" },
         { FAKEMP_START_BAD_MEDIUM, "a bad medium index" },
         { FAKEMP_START_NO_MAC_OPTIONS, "no MAC options" },
+        { FAKEMP_START_NOT_RECOGNIZED, "MAC options not recognized" },
     };
     FAKEMP_STATS St, Before;
     ULONG What, i;
