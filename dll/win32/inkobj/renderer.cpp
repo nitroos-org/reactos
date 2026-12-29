@@ -523,13 +523,14 @@ HRESULT CRenderer::DrawList(HDC hdc, const CStrokeList *list, const INKPEN *pen)
     return hr;
 }
 
-/* The box of the points after both transforms, with half of the pen on each side */
-HRESULT CRenderer::MeasureList(const CStrokeList *list, const INKPEN *pen, BOOL with_deleted, IInkRectangle **rect)
+/* The box of the points after both transforms, with half of the pen on each side; one pixel at 0,0 if there are no
+ * points. A stroke that was deleted does not count in a list and has no box of its own (single) */
+HRESULT CRenderer::MeasureList(const CStrokeList *list, const INKPEN *pen, BOOL single, IInkRectangle **rect)
 {
     double left = 0, top = 0, right = 0, bottom = 0, pen_scale;
-    RECT box = { 0, 0, 0, 0 };
     BOOL any = FALSE;
     XFORM all;
+    RECT box;
 
     if (!GetTransforms(&all, &pen_scale)) return E_INVALIDARG;
     {
@@ -538,7 +539,8 @@ HRESULT CRenderer::MeasureList(const CStrokeList *list, const INKPEN *pen, BOOL 
         {
             const CStroke *stroke = list->m_items[i];
             double half_x, half_y;
-            if (stroke->m_deleted && !with_deleted) continue;
+            if (stroke->m_deleted && single) return TPC_E_INVALID_STROKE;
+            if (stroke->m_deleted) continue;
             PenHalf(pen ? pen : &stroke->m_attrs->m_pen, pen ? pen_scale : stroke->m_pen_scale * pen_scale, &half_x, &half_y);
 
             for (LONG j = 0; j < stroke->m_count; j++)
@@ -556,8 +558,8 @@ HRESULT CRenderer::MeasureList(const CStrokeList *list, const INKPEN *pen, BOOL 
             }
         }
     }
-    if (any && !(RoundToLong(left, &box.left) && RoundToLong(top, &box.top) &&
-                 RoundToLong(right + 1, &box.right) && RoundToLong(bottom + 1, &box.bottom))) return E_INVALIDARG;
+    if (!RoundToLong(left, &box.left) || !RoundToLong(top, &box.top) ||
+        !RoundToLong(right + 1, &box.right) || !RoundToLong(bottom + 1, &box.bottom)) return E_INVALIDARG;
     return NewRectangle(&box, rect);
 }
 
