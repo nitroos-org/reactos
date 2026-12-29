@@ -8424,6 +8424,7 @@ ClassDeviceControl(
                 status = ClassReadDriveCapacity(DeviceObject);
                 if (NT_SUCCESS(status) && fdoData->IsCachedDriveCapDataValid) {
 
+                    RtlZeroMemory(readCapacity, sizeof(STORAGE_READ_CAPACITY));
                     readCapacity->Version = sizeof(STORAGE_READ_CAPACITY);
                     readCapacity->Size = sizeof(STORAGE_READ_CAPACITY);
 
@@ -14311,6 +14312,7 @@ Return Value:
     irp = OffloadReadContext->OffloadReadDsmIrp;
     fdo = OffloadReadContext->Fdo;
 
+    RtlZeroMemory(dsmAttributes, sizeof(STORAGE_OFFLOAD_READ_OUTPUT));
     ((PSTORAGE_OFFLOAD_READ_OUTPUT)dsmAttributes)->OffloadReadFlags = 0;
     ((PSTORAGE_OFFLOAD_READ_OUTPUT)dsmAttributes)->Reserved = 0;
 

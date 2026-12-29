@@ -639,16 +639,15 @@ PartitionHandleDeviceControl(
 
             PPARTITION_INFORMATION partInfo = Irp->AssociatedIrp.SystemBuffer;
 
-            *partInfo = (PARTITION_INFORMATION){
-                .PartitionType = partExt->Mbr.PartitionType,
-                .StartingOffset.QuadPart = partExt->StartingOffset,
-                .PartitionLength.QuadPart = partExt->PartitionLength,
-                .HiddenSectors = partExt->Mbr.HiddenSectors,
-                .PartitionNumber = partExt->DetectedNumber,
-                .BootIndicator = partExt->Mbr.BootIndicator,
-                .RecognizedPartition = partExt->Mbr.RecognizedPartition,
-                .RewritePartition = FALSE,
-            };
+            RtlZeroMemory(partInfo, sizeof(*partInfo));
+            partInfo->PartitionType = partExt->Mbr.PartitionType;
+            partInfo->StartingOffset.QuadPart = partExt->StartingOffset;
+            partInfo->PartitionLength.QuadPart = partExt->PartitionLength;
+            partInfo->HiddenSectors = partExt->Mbr.HiddenSectors;
+            partInfo->PartitionNumber = partExt->DetectedNumber;
+            partInfo->BootIndicator = partExt->Mbr.BootIndicator;
+            partInfo->RecognizedPartition = partExt->Mbr.RecognizedPartition;
+            partInfo->RewritePartition = FALSE;
 
             PartMgrReleaseLayoutLock(fdoExtension);
 
@@ -668,30 +667,25 @@ PartitionHandleDeviceControl(
 
             PartMgrAcquireLayoutLock(fdoExtension);
 
-            *partInfoEx = (PARTITION_INFORMATION_EX){
-                .StartingOffset.QuadPart = partExt->StartingOffset,
-                .PartitionLength.QuadPart = partExt->PartitionLength,
-                .PartitionNumber = partExt->DetectedNumber,
-                .PartitionStyle = fdoExtension->DiskData.PartitionStyle,
-                .RewritePartition = FALSE,
-            };
+            RtlZeroMemory(partInfoEx, sizeof(*partInfoEx));
+            partInfoEx->StartingOffset.QuadPart = partExt->StartingOffset;
+            partInfoEx->PartitionLength.QuadPart = partExt->PartitionLength;
+            partInfoEx->PartitionNumber = partExt->DetectedNumber;
+            partInfoEx->PartitionStyle = fdoExtension->DiskData.PartitionStyle;
+            partInfoEx->RewritePartition = FALSE;
 
             if (fdoExtension->DiskData.PartitionStyle == PARTITION_STYLE_MBR)
             {
-                partInfoEx->Mbr = (PARTITION_INFORMATION_MBR){
-                    .PartitionType = partExt->Mbr.PartitionType,
-                    .HiddenSectors = partExt->Mbr.HiddenSectors,
-                    .BootIndicator = partExt->Mbr.BootIndicator,
-                    .RecognizedPartition = partExt->Mbr.RecognizedPartition,
-                };
+                partInfoEx->Mbr.PartitionType = partExt->Mbr.PartitionType;
+                partInfoEx->Mbr.HiddenSectors = partExt->Mbr.HiddenSectors;
+                partInfoEx->Mbr.BootIndicator = partExt->Mbr.BootIndicator;
+                partInfoEx->Mbr.RecognizedPartition = partExt->Mbr.RecognizedPartition;
             }
             else
             {
-                partInfoEx->Gpt = (PARTITION_INFORMATION_GPT){
-                    .PartitionType = partExt->Gpt.PartitionType,
-                    .PartitionId = partExt->Gpt.PartitionId,
-                    .Attributes = partExt->Gpt.Attributes,
-                };
+                partInfoEx->Gpt.PartitionType = partExt->Gpt.PartitionType;
+                partInfoEx->Gpt.PartitionId = partExt->Gpt.PartitionId;
+                partInfoEx->Gpt.Attributes = partExt->Gpt.Attributes;
 
                 RtlCopyMemory(partInfoEx->Gpt.Name,
                               partExt->Gpt.Name,
@@ -895,14 +889,11 @@ PartitionHandleDeviceControl(
             // the only type of volume we support right now is disk partition
             // so this structure is simple
 
-            *volExts = (VOLUME_DISK_EXTENTS) {
-                .NumberOfDiskExtents = 1,
-                .Extents = {{
-                    .DiskNumber = fdoExtension->DiskData.DeviceNumber,
-                    .StartingOffset.QuadPart = partExt->StartingOffset,
-                    .ExtentLength.QuadPart = partExt->PartitionLength
-                }}
-            };
+            RtlZeroMemory(volExts, sizeof(*volExts));
+            volExts->NumberOfDiskExtents = 1;
+            volExts->Extents[0].DiskNumber = fdoExtension->DiskData.DeviceNumber;
+            volExts->Extents[0].StartingOffset.QuadPart = partExt->StartingOffset;
+            volExts->Extents[0].ExtentLength.QuadPart = partExt->PartitionLength;
 
             PartMgrReleaseLayoutLock(fdoExtension);
 
@@ -1003,6 +994,7 @@ PartitionHandleDeviceControl(
                 break;
             }
 
+            RtlZeroMemory(name, sizeof(MOUNTDEV_NAME));
             name->NameLength = partExt->DeviceName.Length;
 
             // return NameLength back
@@ -1032,6 +1024,8 @@ PartitionHandleDeviceControl(
                 status = STATUS_INVALID_PARAMETER;
                 break;
             }
+
+            RtlZeroMemory(uniqueId, sizeof(MOUNTDEV_UNIQUE_ID));
 
             PartMgrAcquireLayoutLock(fdoExtension);
 

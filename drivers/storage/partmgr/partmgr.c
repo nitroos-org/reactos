@@ -44,6 +44,8 @@ PartMgrConvertExtendedToLayout(
         return NULL;
     }
 
+    RtlZeroMemory(Layout, layoutSize);
+
     Layout->Signature = LayoutEx->Mbr.Signature;
     Layout->PartitionCount = LayoutEx->PartitionCount;
 
@@ -849,6 +851,9 @@ FdoIoctlDiskGetDriveGeometryEx(
     ULONG outBufferLength = ioStack->Parameters.DeviceIoControl.OutputBufferLength;
     NTSTATUS status;
 
+    // the length reported below does not depend on how much the lower driver writes
+    RtlZeroMemory(geometryEx, min(outBufferLength, sizeof(DISK_GEOMETRY_EX_INTERNAL)));
+
     status = IssueSyncIoControlRequest(IOCTL_DISK_GET_DRIVE_GEOMETRY_EX,
                                        FdoExtension->LowerDevice,
                                        NULL,
@@ -912,16 +917,9 @@ FdoIoctlDiskGetPartitionInfo(
 
     PartMgrAcquireLayoutLock(FdoExtension);
 
-    *partInfo = (PARTITION_INFORMATION){
-        .PartitionType = PARTITION_ENTRY_UNUSED,
-        .StartingOffset.QuadPart = 0,
-        .PartitionLength.QuadPart = FdoExtension->DiskData.DiskSize,
-        .HiddenSectors = 0,
-        .PartitionNumber = 0,
-        .BootIndicator = FALSE,
-        .RewritePartition = FALSE,
-        .RecognizedPartition = FALSE,
-    };
+    // everything but the length is zero for Partition0 (the type too: PARTITION_ENTRY_UNUSED)
+    RtlZeroMemory(partInfo, sizeof(*partInfo));
+    partInfo->PartitionLength.QuadPart = FdoExtension->DiskData.DiskSize;
 
     PartMgrReleaseLayoutLock(FdoExtension);
 
@@ -948,10 +946,9 @@ FdoIoctlDiskGetPartitionInfoEx(
     PartMgrAcquireLayoutLock(FdoExtension);
 
     // most of the fields a zeroed for Partition0
-    *partInfoEx = (PARTITION_INFORMATION_EX){
-        .PartitionLength.QuadPart = FdoExtension->DiskData.DiskSize,
-        .PartitionStyle = FdoExtension->DiskData.PartitionStyle,
-    };
+    RtlZeroMemory(partInfoEx, sizeof(*partInfoEx));
+    partInfoEx->PartitionLength.QuadPart = FdoExtension->DiskData.DiskSize;
+    partInfoEx->PartitionStyle = FdoExtension->DiskData.PartitionStyle;
 
     PartMgrReleaseLayoutLock(FdoExtension);
 
@@ -1039,7 +1036,54 @@ FdoIoctlDiskGetDriveLayoutEx(
         return STATUS_BUFFER_TOO_SMALL;
     }
 
-    RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer, layoutEx, size);
+    // field by field into a zeroed buffer: the cached layout has padding and union parts nobody wrote
+    PDRIVE_LAYOUT_INFORMATION_EX out = Irp->AssociatedIrp.SystemBuffer;
+
+    RtlZeroMemory(out, size);
+    out->PartitionStyle = layoutEx->PartitionStyle;
+    out->PartitionCount = layoutEx->PartitionCount;
+
+    if (layoutEx->PartitionStyle == PARTITION_STYLE_GPT)
+    {
+        out->Gpt.DiskId = layoutEx->Gpt.DiskId;
+        out->Gpt.StartingUsableOffset = layoutEx->Gpt.StartingUsableOffset;
+        out->Gpt.UsableLength = layoutEx->Gpt.UsableLength;
+        out->Gpt.MaxPartitionCount = layoutEx->Gpt.MaxPartitionCount;
+    }
+    else if (layoutEx->PartitionStyle == PARTITION_STYLE_MBR)
+    {
+        out->Mbr = layoutEx->Mbr;
+    }
+
+    for (UINT32 i = 0; i < layoutEx->PartitionCount; i++)
+    {
+        PPARTITION_INFORMATION_EX to = &out->PartitionEntry[i];
+        PPARTITION_INFORMATION_EX from = &layoutEx->PartitionEntry[i];
+
+        to->PartitionStyle = from->PartitionStyle;
+        to->StartingOffset = from->StartingOffset;
+        to->PartitionLength = from->PartitionLength;
+        to->PartitionNumber = from->PartitionNumber;
+        to->RewritePartition = from->RewritePartition;
+#if (NTDDI_VERSION >= NTDDI_WIN10_RS3)
+        to->IsServicePartition = from->IsServicePartition;
+#endif
+
+        if (layoutEx->PartitionStyle == PARTITION_STYLE_GPT)
+        {
+            to->Gpt.PartitionType = from->Gpt.PartitionType;
+            to->Gpt.PartitionId = from->Gpt.PartitionId;
+            to->Gpt.Attributes = from->Gpt.Attributes;
+            RtlCopyMemory(to->Gpt.Name, from->Gpt.Name, sizeof(to->Gpt.Name));
+        }
+        else if (layoutEx->PartitionStyle == PARTITION_STYLE_MBR)
+        {
+            to->Mbr.PartitionType = from->Mbr.PartitionType;
+            to->Mbr.BootIndicator = from->Mbr.BootIndicator;
+            to->Mbr.RecognizedPartition = from->Mbr.RecognizedPartition;
+            to->Mbr.HiddenSectors = from->Mbr.HiddenSectors;
+        }
+    }
 
     PartMgrReleaseLayoutLock(FdoExtension);
 

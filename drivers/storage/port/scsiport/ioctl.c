@@ -56,6 +56,8 @@ SpiGetInquiryData(
 
     DPRINT("Data size: %lu\n", Length);
 
+    RtlZeroMemory(Buffer, Length);
+
     AdapterBusInfo = (PSCSI_ADAPTER_BUS_INFO)Buffer;
 
     AdapterBusInfo->NumberOfBuses = (UCHAR)BusCount;
@@ -153,11 +155,16 @@ PdoHandleQueryProperty(
     PSCSI_PORT_LUN_EXTENSION lunExt = DeviceObject->DeviceExtension;
     NTSTATUS status;
 
-    ASSERT(ioStack->Parameters.DeviceIoControl.InputBufferLength >= sizeof(STORAGE_PROPERTY_QUERY));
     ASSERT(Irp->AssociatedIrp.SystemBuffer);
     ASSERT(!lunExt->Common.IsFDO);
 
     PSTORAGE_PROPERTY_QUERY PropertyQuery = Irp->AssociatedIrp.SystemBuffer;
+
+    if (ioStack->Parameters.DeviceIoControl.InputBufferLength < FIELD_OFFSET(STORAGE_PROPERTY_QUERY, AdditionalParameters))
+    {
+        status = STATUS_INFO_LENGTH_MISMATCH;
+        goto completeIrp;
+    }
 
     // check property type
     if (PropertyQuery->PropertyId != StorageDeviceProperty &&
@@ -221,6 +228,7 @@ PdoHandleQueryProperty(
 
             // initialize the device descriptor
             PSTORAGE_DEVICE_DESCRIPTOR deviceDescriptor = Irp->AssociatedIrp.SystemBuffer;
+            RtlZeroMemory(deviceDescriptor, TotalLength);
 
             deviceDescriptor->Version = sizeof(STORAGE_DEVICE_DESCRIPTOR);
             deviceDescriptor->Size = TotalLength;
@@ -348,11 +356,16 @@ FdoHandleQueryProperty(
     PSCSI_PORT_DEVICE_EXTENSION portExt = DeviceObject->DeviceExtension;
     NTSTATUS status;
 
-    ASSERT(ioStack->Parameters.DeviceIoControl.InputBufferLength >= sizeof(STORAGE_PROPERTY_QUERY));
     ASSERT(Irp->AssociatedIrp.SystemBuffer);
     ASSERT(portExt->Common.IsFDO);
 
     PSTORAGE_PROPERTY_QUERY PropertyQuery = Irp->AssociatedIrp.SystemBuffer;
+
+    if (ioStack->Parameters.DeviceIoControl.InputBufferLength < FIELD_OFFSET(STORAGE_PROPERTY_QUERY, AdditionalParameters))
+    {
+        status = STATUS_INFO_LENGTH_MISMATCH;
+        goto completeIrp;
+    }
 
     // check property type (handle only StorageAdapterProperty)
     if (PropertyQuery->PropertyId != StorageAdapterProperty)
@@ -407,20 +420,19 @@ FdoHandleQueryProperty(
     // fill out descriptor
     // NOTE: STORAGE_ADAPTER_DESCRIPTOR_WIN8 may vary in size, so it's important to zero out
     // all unused fields
-    *adapterDescriptor = (STORAGE_ADAPTER_DESCRIPTOR_WIN8) {
-        .Version = sizeof(STORAGE_ADAPTER_DESCRIPTOR_WIN8),
-        .Size = sizeof(STORAGE_ADAPTER_DESCRIPTOR_WIN8),
-        .MaximumTransferLength = portExt->PortCapabilities.MaximumTransferLength,
-        .MaximumPhysicalPages = portExt->PortCapabilities.MaximumPhysicalPages,
-        .AlignmentMask = portExt->PortCapabilities.AlignmentMask,
-        .AdapterUsesPio = portExt->PortCapabilities.AdapterUsesPio,
-        .AdapterScansDown = portExt->PortCapabilities.AdapterScansDown,
-        .CommandQueueing = portExt->PortCapabilities.TaggedQueuing,
-        .AcceleratedTransfer = TRUE,
-        .BusType = BusTypeScsi, // FIXME
-        .BusMajorVersion = 2,
-        .BusMinorVersion = 0
-    };
+    RtlZeroMemory(adapterDescriptor, sizeof(STORAGE_ADAPTER_DESCRIPTOR_WIN8));
+    adapterDescriptor->Version = sizeof(STORAGE_ADAPTER_DESCRIPTOR_WIN8);
+    adapterDescriptor->Size = sizeof(STORAGE_ADAPTER_DESCRIPTOR_WIN8);
+    adapterDescriptor->MaximumTransferLength = portExt->PortCapabilities.MaximumTransferLength;
+    adapterDescriptor->MaximumPhysicalPages = portExt->PortCapabilities.MaximumPhysicalPages;
+    adapterDescriptor->AlignmentMask = portExt->PortCapabilities.AlignmentMask;
+    adapterDescriptor->AdapterUsesPio = portExt->PortCapabilities.AdapterUsesPio;
+    adapterDescriptor->AdapterScansDown = portExt->PortCapabilities.AdapterScansDown;
+    adapterDescriptor->CommandQueueing = portExt->PortCapabilities.TaggedQueuing;
+    adapterDescriptor->AcceleratedTransfer = TRUE;
+    adapterDescriptor->BusType = BusTypeScsi; // FIXME
+    adapterDescriptor->BusMajorVersion = 2;
+    adapterDescriptor->BusMinorVersion = 0;
 
     // store returned length
     Irp->IoStatus.Information = sizeof(STORAGE_ADAPTER_DESCRIPTOR_WIN8);
@@ -533,6 +545,7 @@ ScsiPortDeviceControl(
                 break;
             }
 
+            RtlZeroMemory(dumpPointers, sizeof(DUMP_POINTERS));
             dumpPointers->DeviceObject = DeviceObject;
             /* More data.. ? */
 
