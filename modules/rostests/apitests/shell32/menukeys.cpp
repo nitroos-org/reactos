@@ -105,8 +105,27 @@ static HMENU MakeMenu()
     return hmenu;
 }
 
+/* What is done to the bar after the keys and before the menu is closed */
+typedef void (*TEARDOWN)(IMenuPopup *menuPopup);
+
+/* The bar loses its site and is then told to close. Only that the calls return is checked. */
+static void DetachSiteThenSelect(IMenuPopup *menuPopup)
+{
+    IUnknown_SetSite(menuPopup, NULL);
+    menuPopup->OnSelect(MPOS_FULLCANCEL);
+    menuPopup->OnSelect(MPOS_CANCELLEVEL);
+    menuPopup->OnSelect(MPOS_EXECUTE);
+}
+
+/* The same without a client only */
+static void DetachClientThenSelect(IMenuPopup *menuPopup)
+{
+    menuPopup->SetClient(NULL);
+    menuPopup->OnSelect(MPOS_FULLCANCEL);
+}
+
 /* show the menu, send the keys, return the callback state; returns FALSE if the menu could not be shown */
-static BOOL RunCase(HWND hwndOwner, const WORD *keys, int nkeys, int *pExec, int *pCount)
+static BOOL RunCase(HWND hwndOwner, const WORD *keys, int nkeys, int *pExec, int *pCount, TEARDOWN teardown = NULL)
 {
     HRESULT hr;
     IShellMenu *shellMenu = NULL;
@@ -148,6 +167,9 @@ static BOOL RunCase(HWND hwndOwner, const WORD *keys, int nkeys, int *pExec, int
 
     *pExec = callback->m_exec;
     *pCount = callback->m_execCount;
+
+    if (teardown)
+        teardown(menuPopup);
 
     /* close the menu again; the objects are left to the process (releasing them while the menu loop is going down crashed in
      * an earlier version of this test) */
@@ -195,6 +217,19 @@ START_TEST(menukeys)
         int exec = -2, count = -2;
         if (RunCase(hwndOwner, keys, 3, &exec, &count))
             ok(exec == 3 && count == 1, "B, B, Enter: executed %d (%d times), expected item 3 (1)\n", exec, count);
+    }
+
+    {   /* a detached bar takes OnSelect: after an item was run, and with the menu still shown */
+        WORD key = 'A';
+        int exec = -2, count = -2;
+        if (RunCase(hwndOwner, &key, 1, &exec, &count, DetachSiteThenSelect))
+            ok(exec == 1 && count == 1, "run, then detach: executed %d (%d times)\n", exec, count);
+        if (RunCase(hwndOwner, &key, 0, &exec, &count, DetachSiteThenSelect))
+            ok(exec == 0 && count == 0, "shown, then detach: executed %d (%d times)\n", exec, count);
+        if (RunCase(hwndOwner, &key, 1, &exec, &count, DetachClientThenSelect))
+            ok(exec == 1 && count == 1, "run, then no client: executed %d (%d times)\n", exec, count);
+        if (RunCase(hwndOwner, &key, 0, &exec, &count, DetachClientThenSelect))
+            ok(exec == 0 && count == 0, "shown, then no client: executed %d (%d times)\n", exec, count);
     }
 
     ok(IsWindow(hwndOwner), "the test process and its window are still alive\n");

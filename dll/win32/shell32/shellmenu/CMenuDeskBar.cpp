@@ -653,16 +653,23 @@ HRESULT CMenuDeskBar::_CloseBar()
             return hr;
     }
 
-    hr = m_Client->QueryInterface(IID_PPV_ARG(IDeskBarClient, &dbc));
-    if (FAILED_UNEXPECTEDLY(hr))
-        return hr;
+    /* There is no client any more after SetClient(NULL), which SetSite(NULL) also does */
+    if (m_Client)
+    {
+        hr = m_Client->QueryInterface(IID_PPV_ARG(IDeskBarClient, &dbc));
+        if (FAILED_UNEXPECTEDLY(hr))
+            return hr;
 
-    hr = dbc->UIActivateDBC(FALSE);
-    if (FAILED_UNEXPECTEDLY(hr))
-        return hr;
+        hr = dbc->UIActivateDBC(FALSE);
+        if (FAILED_UNEXPECTEDLY(hr))
+            return hr;
+    }
 
     if (m_hWnd)
         SetWindowPos(NULL, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE);
+
+    if (!m_Client)
+        return S_OK;
 
     return UIActivateIO(FALSE, NULL);
 }
