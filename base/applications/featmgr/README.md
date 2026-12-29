@@ -76,6 +76,8 @@ accessories, net-legacy, tests) are features of group "Components" (`featmgr /li
   WinRT class entries, and `Start` of the services tcpsvcs and telnetd; a new component with other places extends the list); and any component whose files include a protected system file (`ProtectedRel`: the
   kernel, hal, ntdll, kernel32, the session and logon programs, `system32\config\`, `system32\drivers\` except `etc`, the feature
   manager itself).
+- `registry.inf` is read whole or not at all (`ReadInfText`): a file above 64 MB, or one that cannot be read, refuses the operation
+  before anything is changed. An add that fails while it copies deletes the files that it made; a file that replaced an older copy stays.
 - An interrupted removal (power cut, killed guest): the record gets `Removing=1` (flushed) and the file
   `<windir>\Featmgr\Removing-<id>.txt` is written and flushed, before the first file is touched; both go when the removal ends (the hive
   is written lazily, the file is flushed with FlushFileBuffers). While it is set the component reports `Disabled` (description says so); `/disable` finishes the removal
@@ -104,6 +106,9 @@ the Enable hook may have done something. The order:
   `.fmbak` of a file exists and not the file, it is moved back first.
 - One lock for the machine: enables, disables and uninstalls of features, programs and operating system components wait for each
   other. The lock is in a private namespace of the Administrators group. When it cannot be opened, nothing is changed.
+- Installers, uninstallers and hooks run with System32 as their current folder, whatever folder featmgr was started from. A command line
+  that gives only a program name (`msiexec.exe`) starts the one in System32, the Windows folder or an absolute folder of PATH, in
+  this order; a relative path is refused.
 
 ## Hosted payloads (OS-tier packs downloaded at enable time)
 
@@ -236,7 +241,8 @@ Everything it did for us is done here:
   neither is refused and not imported), then installs silently: `msiexec /i ... /qn /norestart <MsiProperties>`, Inno / NSIS
   switches (from `Installer=` or detected from the file), the entry's `SilentParameters`, or `Installer=Generate` (unpack a zip or
   cab, move the `[Generate] Files`, write the Add/Remove Programs record and the Start menu shortcut) / `Installer=ExeInZip`.
-  Generate and ExeInZip run in a `featmgr /nat-install` child; archive entry names are checked (no `..`, no drive), files are
+  ExeInZip unpacks below `%SystemRoot%\Featmgr\Temp`, which only SYSTEM and Administrators can open (an existing folder of another
+  owner is refused). Generate and ExeInZip run in a `featmgr /nat-install` child; archive entry names are checked (no `..`, no drive), files are
   created `CREATE_NEW`, and an existing reparse point is never written through.
 - **Uninstall**: the recorded line is `featmgr /nat-uninstall <RegName|-> <name> <tag>`: it finds the program's Uninstall key
   (HKCU, HKLM, HKLM WoW64; key name = RegName or name, or DisplayName), then removes what a Generate install recorded, or runs

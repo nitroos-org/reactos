@@ -728,12 +728,12 @@ static BOOL SidIsSystemOrAdmins(PSID sid)
     return ret;
 }
 
-/* The folder a downloaded installer waits in between its check and its start. Only SYSTEM and Administrators can create,
- * change, replace or delete anything in it: the DACL is explicit, protected from inheritance, and set on every use. A
+/* The folder a downloaded installer waits in between its check and its start, or is unpacked in. Only SYSTEM and
+ * Administrators can create, change, replace or delete anything in it: the DACL is explicit, protected from inheritance, and set on every use. A
  * folder that exists already is used only when it is a plain directory (no reparse point) owned by SYSTEM or
  * Administrators; anyone else may have left something in it or kept a handle to it. A file that was checked in here
  * cannot be replaced before it is started by anything that is not already an administrator. */
-static BOOL MakeSecureDir(LPCWSTR dir)
+BOOL FmMakeSecureDir(LPCWSTR dir)
 {
     static const WCHAR sddl[] = L"D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
     SECURITY_ATTRIBUTES sa;
@@ -898,7 +898,7 @@ HRESULT FmCompDownload(const FM_COMPONENT *c, LPWSTR path, DWORD cch, FILE *log)
     CharLowerW(want1);
     if (!FmGetRootDir(root, MAX_PATH)) return E_FAIL;
     StringCchPrintfW(dir, ARRAYSIZE(dir), L"%s\\Downloads", root);
-    if (!MakeDir(root) || !MakeSecureDir(dir))
+    if (!MakeDir(root) || !FmMakeSecureDir(dir))
     {
         FmSetLastMessage(L"Cannot create %s as a folder that only administrators can change (error %lu). If the folder exists, it must belong to SYSTEM or the Administrators group.", dir, GetLastError());
         return HRESULT_FROM_WIN32(GetLastError());

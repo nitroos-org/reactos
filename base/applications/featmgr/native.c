@@ -490,10 +490,12 @@ static DWORD RunWait(LPWSTR cmd, DWORD timeoutMs)
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     DWORD code = (DWORD)-1;
+    WCHAR prog[MAX_PATH], sysdir[MAX_PATH];
 
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
-    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
+    if (!GetSystemDirectoryW(sysdir, ARRAYSIZE(sysdir)) || !FmProgramOfLine(cmd, prog, ARRAYSIZE(prog)) ||
+        !CreateProcessW(prog[0] ? prog : NULL, cmd, NULL, NULL, FALSE, 0, NULL, sysdir, &si, &pi))
     {
         wprintf(L"error: cannot start %s (%lu)\n", cmd, GetLastError());
         return (DWORD)-1;

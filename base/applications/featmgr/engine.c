@@ -2285,7 +2285,82 @@ static void KillChild(HANDLE job, HANDLE proc)
     WaitForSingleObject(proc, 15000);
 }
 
-/* Run a command line, wait, return its exit code in *code. A run that exceeds the
+/* The program that CreateProcessW is to start for a command line. prog is empty when the line names it by its full path
+ * already. A bare name (msiexec.exe) is looked for in System32, the Windows folder and the absolute folders of PATH, never
+ * in the current folder. A relative path, or a name that is in none of these folders: FALSE, with the last error set. */
+BOOL FmProgramOfLine(LPCWSTR line, LPWSTR prog, DWORD cch)
+{
+    WCHAR name[MAX_PATH], dir[MAX_PATH], *path = NULL, *p, *next;
+    BOOL quoted = *line == L'"', ok = FALSE;
+    LPCWSTR e;
+    DWORD n, at, i;
+
+    prog[0] = L'\0';
+    if (quoted) line++;
+    if (line[0] && line[1] == L':' && (line[2] == L'\\' || line[2] == L'/')) return TRUE;
+    if (line[0] == L'\\' && line[1] == L'\\') return TRUE;
+    for (e = line; *e && (quoted ? *e != L'"' : *e != L' ' && *e != L'\t'); e++) ;
+    if (e == line || (size_t)(e - line) >= ARRAYSIZE(name) - 4)
+    {
+        SetLastError(ERROR_BAD_PATHNAME);
+        return FALSE;
+    }
+    StringCchCopyNW(name, ARRAYSIZE(name), line, e - line);
+    if (wcspbrk(name, L"\\/:"))
+    {
+        SetLastError(ERROR_BAD_PATHNAME);
+        return FALSE;
+    }
+    if (!wcschr(name, L'.')) StringCchCatW(name, ARRAYSIZE(name), L".exe");
+
+    n = GetEnvironmentVariableW(L"PATH", NULL, 0);
+    if (n)
+    {
+        path = HeapAlloc(GetProcessHeap(), 0, n * sizeof(WCHAR));
+        if (!path)
+        {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
+        at = GetEnvironmentVariableW(L"PATH", path, n);
+        if (!at || at >= n) path[0] = L'\0';
+    }
+    p = path;
+    for (i = 0; !ok; i++)
+    {
+        if (i < 2)
+        {
+            n = i == 0 ? GetSystemDirectoryW(dir, ARRAYSIZE(dir)) : GetSystemWindowsDirectoryW(dir, ARRAYSIZE(dir));
+            if (!n || n >= ARRAYSIZE(dir)) continue;
+        }
+        else
+        {
+            if (!p || !*p) break;
+            next = wcschr(p, L';');
+            if (next) *next++ = L'\0';
+            if (*p == L'"')
+            {
+                p++;
+                if (wcschr(p, L'"')) *wcschr(p, L'"') = L'\0';
+            }
+            n = SUCCEEDED(StringCchCopyW(dir, ARRAYSIZE(dir), p)) && p[0] && p[1] == L':' && p[2] == L'\\';
+            p = next;
+            if (!n) continue;
+        }
+        if (FAILED(StringCchPrintfW(prog, cch, L"%s%s%s", dir, dir[wcslen(dir) - 1] == L'\\' ? L"" : L"\\", name))) continue;
+        at = GetFileAttributesW(prog);
+        ok = at != INVALID_FILE_ATTRIBUTES && !(at & FILE_ATTRIBUTE_DIRECTORY);
+    }
+    if (path) HeapFree(GetProcessHeap(), 0, path);
+    if (!ok)
+    {
+        prog[0] = L'\0';
+        SetLastError(ERROR_FILE_NOT_FOUND);
+    }
+    return ok;
+}
+
+/* Run a command line in System32, wait, return its exit code in *code. A run that exceeds the
  * timeout is terminated (exact process handle) and reported as ERROR_TIMEOUT. While the GUI has
  * armed cancel (FmOpBegin) the wait also watches the cancel event: FmOpCancel ends the child at
  * once and the result is HRESULT_FROM_WIN32(ERROR_CANCELLED). */
@@ -2294,7 +2369,7 @@ static HRESULT RunAndWait(LPCWSTR cmdline, DWORD timeoutMs, DWORD *code, FILE *l
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     SECURITY_ATTRIBUTES sa;
-    WCHAR cl[2048], tmpDir[MAX_PATH], tmpFile[MAX_PATH];
+    WCHAR cl[2048], prog[MAX_PATH], sysdir[MAX_PATH], tmpDir[MAX_PATH], tmpFile[MAX_PATH];
     HANDLE hOut = INVALID_HANDLE_VALUE, hIn = INVALID_HANDLE_VALUE, hRd = INVALID_HANDLE_VALUE;
     HANDLE job = NULL, wh[2];
     DWORD nwh;
@@ -2338,8 +2413,9 @@ static HRESULT RunAndWait(LPCWSTR cmdline, DWORD timeoutMs, DWORD *code, FILE *l
     /* a cancelable run starts suspended and joins a job first, so cancel reaches the children too */
     if (FmOpCancelHandle() && (job = CreateJobObjectW(NULL, NULL)) != NULL)
         flags |= CREATE_SUSPENDED;
-    ok = CreateProcessW(NULL, cl, NULL, NULL, si.dwFlags & STARTF_USESTDHANDLES ? TRUE : FALSE, flags,
-                        NULL, NULL, &si, &pi);
+    ok = GetSystemDirectoryW(sysdir, ARRAYSIZE(sysdir)) && FmProgramOfLine(cl, prog, ARRAYSIZE(prog)) &&
+         CreateProcessW(prog[0] ? prog : NULL, cl, NULL, NULL, si.dwFlags & STARTF_USESTDHANDLES ? TRUE : FALSE, flags,
+                        NULL, sysdir, &si, &pi);
     if (!ok)
     {
         DWORD e = GetLastError();
