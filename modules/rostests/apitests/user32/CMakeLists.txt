@@ -69,6 +69,7 @@ list(APPEND SOURCE
     DestroyCurrentCursor.c
     DM_REPOSITION.c
     DpiFunctions.c
+    DrawEdge.c
     DrawFrameControlMarks.c
     DragDetect.c
     DrawIconEx.c
