@@ -2500,6 +2500,34 @@ BOOL FmProgramOfLine(LPWSTR *cmd, LPWSTR prog, DWORD cch)
     return ok;
 }
 
+/* the prototype is not in winbase.h of the SDK headers */
+WINBASEAPI HANDLE WINAPI ReOpenFile(HANDLE hOriginalFile, DWORD dwDesiredAccess, DWORD dwShareMode, DWORD dwFlags);
+
+/* The file that takes the output of a child: a new file in the temporary folder, which is deleted when the last handle is closed.
+ * *hWr (inheritable, for the child) is opened from the handle that made the file, not by name; the two have file pointers of their
+ * own, so reading does not move the place where the child writes. */
+static BOOL OpenOutputFile(HANDLE *hRd, HANDLE *hWr)
+{
+    static LONG counter;
+    WCHAR dir[MAX_PATH], file[MAX_PATH];
+    DWORD n = GetTempPathW(ARRAYSIZE(dir), dir);
+    int i;
+
+    *hRd = *hWr = INVALID_HANDLE_VALUE;
+    if (!n || n >= ARRAYSIZE(dir)) return FALSE;
+    for (i = 0; i < 100 && *hRd == INVALID_HANDLE_VALUE; i++)
+    {
+        if (FAILED(StringCchPrintfW(file, ARRAYSIZE(file), L"%sfmr%lx-%lx-%lx.tmp", dir, GetCurrentProcessId(),
+                                    GetTickCount(), (DWORD)InterlockedIncrement(&counter)))) return FALSE;
+        *hRd = CreateFileW(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_NEW,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+        if (*hRd == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_EXISTS) return FALSE;
+    }
+    if (*hRd == INVALID_HANDLE_VALUE) return FALSE;
+    *hWr = ReOpenFile(*hRd, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0);
+    return *hWr != INVALID_HANDLE_VALUE && SetHandleInformation(*hWr, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+}
+
 /* Run a command line in System32, wait, return its exit code in *code. A run that exceeds the
  * timeout is terminated (exact process handle) and reported as ERROR_TIMEOUT. While the GUI has
  * armed cancel (FmOpBegin) the wait also watches the cancel event: FmOpCancel ends the child at
@@ -2509,7 +2537,7 @@ static HRESULT RunAndWait(LPCWSTR cmdline, DWORD timeoutMs, DWORD *code, FILE *l
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     SECURITY_ATTRIBUTES sa;
-    WCHAR cl[2048], *run = cl, prog[MAX_PATH], sysdir[MAX_PATH], tmpDir[MAX_PATH], tmpFile[MAX_PATH];
+    WCHAR cl[2048], *run = cl, prog[MAX_PATH], sysdir[MAX_PATH];
     HANDLE hOut = INVALID_HANDLE_VALUE, hIn = INVALID_HANDLE_VALUE, hRd = INVALID_HANDLE_VALUE;
     HANDLE job = NULL, wh[2];
     DWORD nwh;
@@ -2533,17 +2561,9 @@ static HRESULT RunAndWait(LPCWSTR cmdline, DWORD timeoutMs, DWORD *code, FILE *l
     LOGF(log, L"  run: %s\n", cl);
 
     sa.nLength = sizeof(sa); sa.lpSecurityDescriptor = NULL; sa.bInheritHandle = TRUE;
-    tmpFile[0] = L'\0';
-    if (GetTempPathW(MAX_PATH, tmpDir)
-        && GetTempFileNameW(tmpDir, L"fmr", 0, tmpFile))
-    {
-        hOut = CreateFileW(tmpFile, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS,
-                           FILE_ATTRIBUTE_TEMPORARY, NULL);
-        hRd = CreateFileW(tmpFile, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (OpenOutputFile(&hRd, &hOut))
         hIn = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
-    }
-    if (hOut != INVALID_HANDLE_VALUE && hRd != INVALID_HANDLE_VALUE && hIn != INVALID_HANDLE_VALUE)
+    if (hIn != INVALID_HANDLE_VALUE)
     {
         si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
         si.wShowWindow = SW_HIDE;
@@ -2639,7 +2659,6 @@ out:
     if (hOut != INVALID_HANDLE_VALUE) CloseHandle(hOut);
     if (hRd != INVALID_HANDLE_VALUE) CloseHandle(hRd);
     if (hIn != INVALID_HANDLE_VALUE) CloseHandle(hIn);
-    if (tmpFile[0]) DeleteFileW(tmpFile);
     return hr;
 }
 
