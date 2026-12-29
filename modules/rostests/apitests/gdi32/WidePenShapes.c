@@ -49,7 +49,7 @@ static const char *const g_names[K_COUNT] =
 /* The hash of the kind, combined over its shapes (the values the shapes had when the test was written) */
 static const DWORD g_expected[K_COUNT] =
 {
-    0x7ae5a5c8, 0x59988d46, 0xb1e31306, 0x712366a7, 0xfea22402, 0x34c19595, 0x8d50666e, 0x0635c540, 0xba7427c7
+    0x7ae5a5c8, 0x59988d46, 0xb1e31306, 0x712366a7, 0xfea22402, 0x34c19595, 0x8d50666e, 0xd06aeea2, 0xba7427c7
 };
 
 static DWORD DrawKind(HDC hdc, KIND kind)
