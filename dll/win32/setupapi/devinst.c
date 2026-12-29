@@ -4299,6 +4299,13 @@ BOOL WINAPI SetupDiSetClassInstallParamsA(
 
     TRACE("%p %p %p %lu\n", DeviceInfoSet, DeviceInfoData, ClassInstallParams, ClassInstallParamsSize);
 
+    /* A bad set fails without a last error of its own */
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE ||
+        ((struct DeviceInfoSet *)DeviceInfoSet)->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+    {
+        return FALSE;
+    }
+
     if (ClassInstallParams && ClassInstallParams->cbSize != sizeof(SP_CLASSINSTALL_HEADER))
     {
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -4322,6 +4329,7 @@ BOOL WINAPI SetupDiSetClassInstallParamsA(
     SelectA = (PSP_SELECTDEVICE_PARAMS_A)ClassInstallParams;
     ZeroMemory(&SelectW, sizeof(SelectW));
     SelectW.ClassInstallHeader = *ClassInstallParams;
+    /* The conversion of an empty string fails and leaves the zeroed field empty */
 #define TO_WIDE(Field) \
     MultiByteToWideChar(CP_ACP, 0, SelectA->Field, (int)strnlen(SelectA->Field, ARRAYSIZE(SelectW.Field) - 1), \
                         SelectW.Field, ARRAYSIZE(SelectW.Field) - 1)

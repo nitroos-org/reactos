@@ -30,6 +30,6 @@ list(APPEND SOURCE
 include_directories(${REACTOS_SOURCE_DIR}/modules/rostests/drivers/fakemp)
 add_executable(setupapi_apitest ${SOURCE})
 set_module_type(setupapi_apitest win32cui)
-add_importlibs(setupapi_apitest advapi32 netapi32 setupapi shlwapi user32 msvcrt kernel32)
+add_importlibs(setupapi_apitest advapi32 comctl32 netapi32 setupapi shlwapi user32 msvcrt kernel32)
 add_dependencies(setupapi_apitest fakemps fakebus)
 add_rostests_file(TARGET setupapi_apitest)

@@ -636,6 +636,21 @@ cleanup:
 }
 
 static BOOL
+SETUP_IsSetAndElement(
+    IN HDEVINFO DeviceInfoSet,
+    IN PSP_DEVINFO_DATA DeviceInfoData OPTIONAL)
+{
+    struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
+
+    if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE || set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
+        return FALSE;
+    if (!DeviceInfoData)
+        return TRUE;
+    return DeviceInfoData->cbSize == sizeof(SP_DEVINFO_DATA) && DeviceInfoData->Reserved &&
+           ((struct DeviceInfo *)DeviceInfoData->Reserved)->set == set;
+}
+
+static BOOL
 SETUP_GetClassInstallParams(
     IN HDEVINFO DeviceInfoSet,
     IN PSP_DEVINFO_DATA DeviceInfoData OPTIONAL,
@@ -649,7 +664,18 @@ SETUP_GetClassInstallParams(
     PSP_CLASSINSTALL_HEADER Params = NULL;
     DWORD i, Size = 0;
 
-    /* This checks the set and the element */
+    /* A bad set or element fails without a last error of its own */
+    if (!SETUP_IsSetAndElement(DeviceInfoSet, DeviceInfoData))
+        return FALSE;
+
+    /* Unlike the W function, the A function checks the buffer before it looks for parameters */
+    if (Ansi && ClassInstallParams && (ClassInstallParams->cbSize != sizeof(SP_CLASSINSTALL_HEADER) ||
+                                       ClassInstallParamsSize < sizeof(SP_CLASSINSTALL_HEADER)))
+    {
+        SetLastError(ERROR_INVALID_USER_BUFFER);
+        return FALSE;
+    }
+
     InstallParams.cbSize = sizeof(InstallParams);
     if (!SetupDiGetDeviceInstallParamsW(DeviceInfoSet, DeviceInfoData, &InstallParams))
         return FALSE;
@@ -669,11 +695,14 @@ SETUP_GetClassInstallParams(
         }
     }
 
-    if (!(InstallParams.Flags & DI_CLASSINSTALLPARAMS) || !Params)
+    if (!(InstallParams.Flags & DI_CLASSINSTALLPARAMS))
     {
         SetLastError(ERROR_NO_CLASSINSTALL_PARAMS);
         return FALSE;
     }
+    /* The flag was set by the caller and nothing is stored */
+    if (!Params)
+        return FALSE;
     if (ClassInstallParams && (ClassInstallParams->cbSize != sizeof(SP_CLASSINSTALL_HEADER) ||
                                ClassInstallParamsSize < sizeof(SP_CLASSINSTALL_HEADER)))
     {
@@ -681,10 +710,7 @@ SETUP_GetClassInstallParams(
         return FALSE;
     }
     if (!ClassInstallParams && ClassInstallParamsSize != 0)
-    {
-        SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
-    }
 
     if (Ansi && Stored->InstallFunction == DIF_SELECTDEVICE)
         Size = sizeof(SP_SELECTDEVICE_PARAMS_A);
@@ -703,6 +729,7 @@ SETUP_GetClassInstallParams(
 
         ZeroMemory(SelectA, sizeof(*SelectA));
         SelectA->ClassInstallHeader = SelectW->ClassInstallHeader;
+        /* The conversion of an empty string fails and leaves the zeroed field empty */
 #define TO_ANSI(Field) \
     WideCharToMultiByte(CP_ACP, 0, SelectW->Field, (int)wcsnlen(SelectW->Field, ARRAYSIZE(SelectW->Field) - 1), \
                         SelectA->Field, ARRAYSIZE(SelectA->Field) - 1, NULL, NULL)
@@ -734,14 +761,6 @@ SetupDiGetClassInstallParamsA(
 {
     TRACE("%p %p %p %lu %p\n", DeviceInfoSet, DeviceInfoData, ClassInstallParams,
           ClassInstallParamsSize, RequiredSize);
-
-    /* Unlike the W function, this checks the buffer before it looks for parameters */
-    if (ClassInstallParams && (ClassInstallParams->cbSize != sizeof(SP_CLASSINSTALL_HEADER) ||
-                               ClassInstallParamsSize < sizeof(SP_CLASSINSTALL_HEADER)))
-    {
-        SetLastError(ERROR_INVALID_USER_BUFFER);
-        return FALSE;
-    }
 
     return SETUP_GetClassInstallParams(DeviceInfoSet, DeviceInfoData, ClassInstallParams,
                                        ClassInstallParamsSize, RequiredSize, TRUE);
@@ -1255,6 +1274,14 @@ SetupDiSetClassInstallParamsW(
         {
             InstallParams.Flags &= ~DI_CLASSINSTALLPARAMS;
             ret = SetupDiSetDeviceInstallParamsW(DeviceInfoSet, DeviceInfoData, &InstallParams);
+            if (ret)
+            {
+                /* Setting the flag again does not bring the cleared parameters back */
+                if (DeviceInfoData)
+                    ((struct DeviceInfo *)DeviceInfoData->Reserved)->ClassInstallParams.InstallFunction = 0;
+                else
+                    list->ClassInstallParams.InstallFunction = 0;
+            }
         }
     }
 
@@ -1368,102 +1395,6 @@ SETUP_GetValueString(
     return ERROR_SUCCESS;
 }
 
-static
-BOOL
-SETUP_CallInstaller(
-    IN DI_FUNCTION InstallFunction,
-    IN HDEVINFO DeviceInfoSet,
-    IN PSP_DEVINFO_DATA DeviceInfoData OPTIONAL,
-    IN PSP_ADDPROPERTYPAGE_DATA PageData)
-{
-    PSP_CLASSINSTALL_HEADER pClassInstallParams = NULL;
-    DWORD dwSize = 0;
-    DWORD dwError;
-    BOOL ret = TRUE;
-
-    /* Get the size of the old class install parameters */
-    if (!SetupDiGetClassInstallParams(DeviceInfoSet,
-                                      DeviceInfoData,
-                                      NULL,
-                                      0,
-                                      &dwSize))
-    {
-        dwError = GetLastError();
-        if (dwError != ERROR_INSUFFICIENT_BUFFER)
-        {
-            ERR("SetupDiGetClassInstallParams failed (Error %lu)\n", dwError);
-            return FALSE;
-        }
-    }
-
-    /* Allocate a buffer for the old class install parameters */
-    pClassInstallParams = HeapAlloc(GetProcessHeap(), 0, dwSize);
-    if (pClassInstallParams == NULL)
-    {
-        ERR("Failed to allocate the parameters buffer!\n");
-        return FALSE;
-    }
-
-    /* Save the old class install parameters */
-    if (!SetupDiGetClassInstallParams(DeviceInfoSet,
-                                      DeviceInfoData,
-                                      pClassInstallParams,
-                                      dwSize,
-                                      &dwSize))
-    {
-        ERR("SetupDiGetClassInstallParams failed (Error %lu)\n", GetLastError());
-        ret = FALSE;
-        goto done;
-    }
-
-    /* Set the new class install parameters */
-    if (!SetupDiSetClassInstallParams(DeviceInfoSet,
-                                      DeviceInfoData,
-                                      &PageData->ClassInstallHeader,
-                                      sizeof(SP_ADDPROPERTYPAGE_DATA)))
-    {
-        ERR("SetupDiSetClassInstallParams failed (Error %lu)\n", dwError);
-        ret = FALSE;
-        goto done;
-    }
-
-    /* Call the installer */
-    ret = SetupDiCallClassInstaller(InstallFunction,
-                                    DeviceInfoSet,
-                                    DeviceInfoData);
-    if (ret == FALSE)
-    {
-        ERR("SetupDiCallClassInstaller failed\n");
-        goto done;
-    }
-
-    /* Read the new class installer parameters */
-    if (!SetupDiGetClassInstallParams(DeviceInfoSet,
-                                      DeviceInfoData,
-                                      &PageData->ClassInstallHeader,
-                                      sizeof(SP_ADDPROPERTYPAGE_DATA),
-                                      NULL))
-    {
-        ERR("SetupDiGetClassInstallParams failed (Error %lu)\n", GetLastError());
-        ret = FALSE;
-        goto done;
-    }
-
-done:
-    /* Restore and free the old class install parameters */
-    if (pClassInstallParams != NULL)
-    {
-        SetupDiSetClassInstallParams(DeviceInfoSet,
-                                     DeviceInfoData,
-                                     pClassInstallParams,
-                                     dwSize);
-
-        HeapFree(GetProcessHeap(), 0, pClassInstallParams);
-    }
-
-    return ret;
-}
-
 /***********************************************************************
  *		SetupDiGetClassDevPropertySheetsW(SETUPAPI.@)
  */
@@ -1511,8 +1442,7 @@ SetupDiGetClassDevPropertySheetsW(
         HMODULE hModule = NULL;
         PROPERTY_PAGE_PROVIDER pPropPageProvider = NULL;
         struct ClassDevPropertySheetsData PropPageData;
-        SP_ADDPROPERTYPAGE_DATA InstallerPropPageData;
-        DWORD InitialNumberOfPages, i;
+        DWORD InitialNumberOfPages;
         DWORD rc;
 
         if (DeviceInfoData)
@@ -1595,29 +1525,8 @@ SetupDiGetClassDevPropertySheetsW(
         if (devInfo != NULL && devInfo->pDevicePropPageProvider != NULL)
             ((PROPERTY_PAGE_PROVIDER)devInfo->pDevicePropPageProvider)(&Request, SETUP_GetClassDevPropertySheetsCallback, (LPARAM)&PropPageData);
 
-        /* Call the class installer and add the returned pages */
-        ZeroMemory(&InstallerPropPageData, sizeof(SP_ADDPROPERTYPAGE_DATA));
-        InstallerPropPageData.ClassInstallHeader.cbSize = sizeof(SP_CLASSINSTALL_HEADER);
-        InstallerPropPageData.ClassInstallHeader.InstallFunction = DIF_ADDPROPERTYPAGE_ADVANCED;
-        InstallerPropPageData.hwndWizardDlg = PropertySheetHeader->hwndParent;
-
-        if (SETUP_CallInstaller(DIF_ADDPROPERTYPAGE_ADVANCED,
-                                DeviceInfoSet,
-                                DeviceInfoData,
-                                &InstallerPropPageData))
-        {
-            for (i = 0; i < InstallerPropPageData.NumDynamicPages; i++)
-            {
-                if (PropPageData.PropertySheetHeader->nPages < PropertySheetHeaderPageListSize)
-                {
-                    PropPageData.PropertySheetHeader->phpage[PropPageData.PropertySheetHeader->nPages] =
-                        InstallerPropPageData.DynamicPages[i];
-                    PropPageData.PropertySheetHeader->nPages++;
-                }
-            }
-
-            PropPageData.NumberOfPages += InstallerPropPageData.NumDynamicPages;
-        }
+        /* FIXME: The class installer and the co-installers are not asked for
+           pages (DIF_ADDPROPERTYPAGE_ADVANCED) */
 
         if (RequiredSize)
             *RequiredSize = PropPageData.NumberOfPages;

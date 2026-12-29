@@ -177,6 +177,138 @@ static void TestOtherFunctions(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceIn
     }
 }
 
+/* Get calls that fail and leave the last error alone */
+static void TestSilentFailures(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData)
+{
+    SP_PROPCHANGE_PARAMS Params = { { sizeof(SP_CLASSINSTALL_HEADER), DIF_PROPERTYCHANGE },
+                                    DICS_ENABLE, DICS_FLAG_GLOBAL, 0 };
+    SP_DEVINSTALL_PARAMS_W InstallParams;
+    SP_DEVINFO_DATA Bad = *DeviceInfoData;
+    BOOL Ret, Ansi;
+
+    Bad.cbSize = 0;
+    for (Ansi = FALSE; Ansi <= TRUE; Ansi++)
+    {
+        CheckGet(Ansi, NULL, NULL, 64, 0xdeadbeef, 0xdeadbeef, __LINE__);
+        CheckGet(Ansi, NULL, NULL, 7, 0xdeadbeef, 0xdeadbeef, __LINE__);
+        CheckGet(Ansi, DeviceInfoSet, &Bad, 64, 0xdeadbeef, 0xdeadbeef, __LINE__);
+    }
+
+    Params.ClassInstallHeader.cbSize = 0;
+    SetLastError(0xdeadbeef);
+    Ret = SetupDiSetClassInstallParamsA(NULL, NULL, &Params.ClassInstallHeader, sizeof(Params));
+    ok(!Ret && GetLastError() == 0xdeadbeef, "ret %d, error 0x%lx\n", Ret, GetLastError());
+    Params.ClassInstallHeader.cbSize = sizeof(SP_CLASSINSTALL_HEADER);
+
+    /* Cleared parameters stay cleared when the caller sets the flag again */
+    Ret = SetupDiSetClassInstallParamsW(DeviceInfoSet, DeviceInfoData, &Params.ClassInstallHeader,
+                                        sizeof(Params));
+    ok(Ret, "Setting failed, 0x%lx\n", GetLastError());
+    Ret = SetupDiSetClassInstallParamsW(DeviceInfoSet, DeviceInfoData, NULL, 0);
+    ok(Ret, "Clearing failed, 0x%lx\n", GetLastError());
+    InstallParams.cbSize = sizeof(InstallParams);
+    Ret = SetupDiGetDeviceInstallParamsW(DeviceInfoSet, DeviceInfoData, &InstallParams);
+    InstallParams.Flags |= DI_CLASSINSTALLPARAMS;
+    Ret = Ret && SetupDiSetDeviceInstallParamsW(DeviceInfoSet, DeviceInfoData, &InstallParams);
+    ok(Ret, "Setting the flag failed, 0x%lx\n", GetLastError());
+    CheckGet(FALSE, DeviceInfoSet, DeviceInfoData, 64, 0xdeadbeef, 0xdeadbeef, __LINE__);
+}
+
+static LONG InstallerCalls;
+
+__declspec(dllexport)
+DWORD
+CALLBACK
+CountingCoInstaller(DI_FUNCTION InstallFunction, HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData,
+                    PCOINSTALLER_CONTEXT_DATA Context)
+{
+    InstallerCalls++;
+    return NO_ERROR;
+}
+
+/*
+ * Asking for property sheets calls no installer, with parameters stored or without. The counting
+ * co-installer belongs to a class of the test's own; SetupDiCallClassInstaller takes the class from
+ * the caller's element structure.
+ */
+static void TestPropertySheets(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData)
+{
+    static const WCHAR KeyName[] = L"System\\CurrentControlSet\\Control\\CoDeviceInstallers";
+    static const WCHAR ValueName[] = L"{5b0f9a41-3d0c-4a6e-9f57-1c2b7e8d4a90}";
+    static const GUID TestClass = { 0x5b0f9a41, 0x3d0c, 0x4a6e, { 0x9f, 0x57, 0x1c, 0x2b, 0x7e, 0x8d, 0x4a, 0x90 } };
+    static const CHAR *const Names[] = { "CountingCoInstaller", "CountingCoInstaller@16",
+                                         "_CountingCoInstaller@16" };
+    SP_PROPCHANGE_PARAMS Params = { { sizeof(SP_CLASSINSTALL_HEADER), DIF_PROPERTYCHANGE },
+                                    DICS_DISABLE, DICS_FLAG_GLOBAL, 0 };
+    SP_PROPCHANGE_PARAMS Read = { { sizeof(SP_CLASSINSTALL_HEADER) } };
+    SP_DEVINFO_DATA Element = *DeviceInfoData;
+    HPROPSHEETPAGE Pages[32];
+    PROPSHEETHEADERW Header;
+    WCHAR Value[MAX_PATH + 40];
+    DWORD Length, Required, i, Stored;
+    HKEY Key;
+    LONG Error;
+    BOOL Ret;
+
+    for (i = 0; i < ARRAYSIZE(Names); i++)
+    {
+        if (GetProcAddress(GetModuleHandleW(NULL), Names[i]))
+            break;
+    }
+    ok(i < ARRAYSIZE(Names), "the co-installer is not exported\n");
+    if (i == ARRAYSIZE(Names))
+        return;
+
+    Length = GetModuleFileNameW(NULL, Value, MAX_PATH);
+    Length += wsprintfW(Value + Length, L",%S", Names[i]) + 1;
+    Value[Length++] = 0;
+
+    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, KeyName, 0, NULL, 0, KEY_SET_VALUE, NULL, &Key, NULL);
+    if (Error == ERROR_SUCCESS)
+        Error = RegSetValueExW(Key, ValueName, 0, REG_MULTI_SZ, (const BYTE *)Value, Length * sizeof(WCHAR));
+    if (Error != ERROR_SUCCESS)
+    {
+        skip("cannot register the co-installer, error %ld\n", Error);
+        return;
+    }
+
+    Element.ClassGuid = TestClass;
+    InstallerCalls = 0;
+    SetupDiCallClassInstaller(DIF_ADDPROPERTYPAGE_ADVANCED, DeviceInfoSet, &Element);
+    if (InstallerCalls != 1)
+    {
+        skip("the co-installer is not reached, %ld calls\n", InstallerCalls);
+        goto done;
+    }
+
+    for (Stored = 0; Stored < 2; Stored++)
+    {
+        Ret = SetupDiSetClassInstallParamsW(DeviceInfoSet, &Element,
+                                            Stored ? &Params.ClassInstallHeader : NULL,
+                                            Stored ? sizeof(Params) : 0);
+        ok(Ret, "%lu: Setting failed, 0x%lx\n", Stored, GetLastError());
+
+        ZeroMemory(&Header, sizeof(Header));
+        Header.dwSize = sizeof(Header);
+        Header.phpage = Pages;
+        Required = 0;
+        InstallerCalls = 0;
+        Ret = SetupDiGetClassDevPropertySheetsW(DeviceInfoSet, &Element, &Header, ARRAYSIZE(Pages),
+                                                &Required, DIGCDP_FLAG_ADVANCED);
+        ok(Ret, "%lu: SetupDiGetClassDevPropertySheetsW failed, 0x%lx\n", Stored, GetLastError());
+        ok(InstallerCalls == 0, "%lu: the installer was called %ld times\n", Stored, InstallerCalls);
+        for (i = 0; i < Header.nPages; i++)
+            DestroyPropertySheetPage(Pages[i]);
+    }
+
+    Ret = SetupDiGetClassInstallParamsW(DeviceInfoSet, &Element, &Read.ClassInstallHeader, sizeof(Read), NULL);
+    ok(Ret && !memcmp(&Read, &Params, sizeof(Read)), "the stored parameters changed, ret %d\n", Ret);
+
+done:
+    RegDeleteValueW(Key, ValueName);
+    RegCloseKey(Key);
+}
+
 START_TEST(SetupDiClassInstallParams)
 {
     SP_DEVINFO_DATA DeviceInfoData = { sizeof(DeviceInfoData) };
@@ -184,7 +316,7 @@ START_TEST(SetupDiClassInstallParams)
     HDEVINFO DeviceInfoSet;
     BOOL Ret;
 
-    /* A set of the test's own with a present device; nothing is created and no installer is called */
+    /* A set of the test's own with a present device; no device is created or changed */
     DeviceInfoSet = SetupDiGetClassDevsW(&SystemClass, NULL, NULL, DIGCF_PRESENT);
     ok(DeviceInfoSet != INVALID_HANDLE_VALUE, "SetupDiGetClassDevsW failed, 0x%lx\n", GetLastError());
     if (DeviceInfoSet == INVALID_HANDLE_VALUE)
@@ -208,6 +340,8 @@ START_TEST(SetupDiClassInstallParams)
         TestSetErrors(DeviceInfoSet, &DeviceInfoData);
         TestGetErrors(DeviceInfoSet, &DeviceInfoData);
         TestOtherFunctions(DeviceInfoSet, &DeviceInfoData);
+        TestSilentFailures(DeviceInfoSet, &DeviceInfoData);
+        TestPropertySheets(DeviceInfoSet, &DeviceInfoData);
     }
 
     /* The same parameters belong to the set as a whole when no device is named */
