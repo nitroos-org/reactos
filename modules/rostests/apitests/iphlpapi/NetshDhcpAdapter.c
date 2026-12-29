@@ -15,9 +15,10 @@
 #include <time.h>
 
 /* Every wait ends at a limit counted from the start, and no netsh begins past it: the rounds at STEPS_LIMIT ms, the
-   way back to DHCP at END_LIMIT ms */
+   way back to DHCP at END_LIMIT ms, and the enable of an adapter that is still disabled then at LAST_LIMIT ms */
 #define STEPS_LIMIT 40000
-#define END_LIMIT   52000
+#define END_LIMIT   47000
+#define LAST_LIMIT  55000
 #define NETSH_WAIT  8000
 #define BACK_WAIT   10000
 #define SETTLE_TIME 4000    /* longer than the service waits between two looks at the adapters */
@@ -368,10 +369,16 @@ START_TEST(NetshDhcpAdapter)
     if (Running)
         ok(WaitForSingleObject(Running, TimeFor(END_LIMIT)) == WAIT_OBJECT_0, "a command is still running\n");
     A = GetAdapter();
-    if (A && !A->DhcpEnabled)
+    if (!A || !A->DhcpEnabled)
     {
-        ok(FALSE, "source=dhcp did not take, DHCP is written to the registry\n");
+        /* a disabled adapter does not tell what it is set to: its key is written either way, then it is enabled */
+        ok(FALSE, "%s, DHCP is written to the registry\n", A ? "source=dhcp did not take" : "the adapter is disabled");
         WriteDhcpToRegistry();
+        if (!A)
+        {
+            Limit = LAST_LIMIT;
+            SetAdmin(TRUE);
+        }
     }
     ok(IsBack(), "the adapter is not back on DHCP with a lease, its address and gateway\n");
     ok(DhcpServiceProcess() == Process, "the DHCP service is not the process of the start\n");
