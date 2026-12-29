@@ -1098,13 +1098,20 @@ RPC_STATUS RPC_ENTRY RpcBindingCopy(
 RPC_STATUS RPC_ENTRY RpcBindingReset(RPC_BINDING_HANDLE Binding)
 {
     RpcBinding *bind = Binding;
+    RpcAssoc *assoc;
+    LPSTR endpoint;
 
     TRACE("(%p)\n", Binding);
 
-    free(bind->Endpoint);
+    AcquireSRWLockExclusive(&bind->resolve_lock);
+    endpoint = bind->Endpoint;
+    assoc = bind->Assoc;
     bind->Endpoint = NULL;
-    if (bind->Assoc) RpcAssoc_Release(bind->Assoc);
     bind->Assoc = NULL;
+    ReleaseSRWLockExclusive(&bind->resolve_lock);
+
+    free(endpoint);
+    if (assoc) RpcAssoc_Release(assoc);
 
     return RPC_S_OK;
 }
