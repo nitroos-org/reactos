@@ -1975,7 +1975,8 @@ done:
 
 
 static DWORD
-ScmCreateOrReferenceServiceImage(PSERVICE pService)
+ScmCreateOrReferenceServiceImage(PSERVICE pService,
+                                 PBOOL pbNewImage)
 {
     RTL_QUERY_REGISTRY_TABLE QueryTable[3];
     UNICODE_STRING ImagePath;
@@ -1988,6 +1989,9 @@ ScmCreateOrReferenceServiceImage(PSERVICE pService)
     BOOL bSecurityService;
 
     DPRINT("ScmCreateOrReferenceServiceImage(%p)\n", pService);
+
+    /* A new image has no process yet: the start makes it (or, for the security service, waits for its connect) */
+    *pbNewImage = FALSE;
 
     RtlInitUnicodeString(&ImagePath, NULL);
     RtlInitUnicodeString(&ObjectName, NULL);
@@ -2036,6 +2040,7 @@ ScmCreateOrReferenceServiceImage(PSERVICE pService)
             goto done;
         }
 
+        *pbNewImage = TRUE;
         pServiceImage->dwImageRunCount = 1;
         pServiceImage->bSharedProcess = (pService->Status.dwServiceType & SERVICE_WIN32_SHARE_PROCESS) != 0;
         pServiceImage->hControlPipe = INVALID_HANDLE_VALUE;
@@ -4277,9 +4282,9 @@ done:
  */
 static VOID
 ScmEnableServiceSidInProcess(
-    _In_ PSERVICE pService)
+    _In_ PSERVICE pService,
+    _In_ PSERVICE_IMAGE pImage)
 {
-    PSERVICE_IMAGE pImage = pService->lpImage;
     SCM_TOKEN_CONFIG Config;
     TOKEN_GROUPS Groups;
     HANDLE hToken;
@@ -4352,7 +4357,7 @@ ScmGetShownStatus(
 /*
  * The service is about to get its start command. Its record stays SERVICE_STOPPED until it reports a state or the start
  * command is answered; the flag tells a report of SERVICE_STOPPED that ends this start from one that changes nothing.
- * Only a start that makes the process gets the flag: a process that runs already may still report the end of the
+ * Only a start with a new image gets the flag: a process that runs already may still report the end of the
  * previous run of the service.
  */
 static VOID
@@ -4390,6 +4395,7 @@ ScmSendStartCommand(
 static DWORD
 ScmStartUserModeService(PSERVICE Service,
                         PSERVICE_IMAGE pImage,
+                        BOOL bNewImage,
                         DWORD argc,
                         const PCWSTR* argv)
 {
@@ -4403,9 +4409,9 @@ ScmStartUserModeService(PSERVICE Service,
     DPRINT("ScmStartUserModeService(%p)\n", Service);
 
     /* If the image is already running, just send a start command */
-    if (pImage->dwImageRunCount > 1)
+    if (!bNewImage)
     {
-        ScmEnableServiceSidInProcess(Service);
+        ScmEnableServiceSidInProcess(Service, pImage);
         return ScmSendStartCommand(Service, pImage, argc, argv);
     }
 
@@ -4631,6 +4637,23 @@ Done:
 }
 
 
+/* A service that is not started after all gives back its image, if it still has one (database lock held exclusively) */
+static VOID
+ScmDropServiceImage(
+    _In_ PSERVICE Service)
+{
+    PSERVICE_IMAGE pImage = Service->lpImage;
+
+    if (pImage == NULL)
+        return;
+
+    Service->lpImage = NULL;
+    pImage->dwImageRunCount--;
+    if (pImage->dwImageRunCount == 0)
+        ScmRemoveServiceImage(pImage);
+}
+
+
 static DWORD
 ScmLoadService(PSERVICE Service,
                DWORD argc,
@@ -4639,6 +4662,7 @@ ScmLoadService(PSERVICE Service,
     PSERVICE_GROUP Group = Service->lpGroup;
     PSERVICE_IMAGE pImage = NULL;
     HANDLE hControlPipe;
+    BOOL bNewImage;
     DWORD dwError = ERROR_SUCCESS;
     LPCWSTR lpLogStrings[2];
     WCHAR szLogBuffer[80];
@@ -4673,7 +4697,7 @@ ScmLoadService(PSERVICE Service,
             DPRINT("Service %S is already running\n", Service->lpServiceName);
             return ERROR_SERVICE_ALREADY_RUNNING;
         }
-        dwError = ScmCreateOrReferenceServiceImage(Service);
+        dwError = ScmCreateOrReferenceServiceImage(Service, &bNewImage);
         if (dwError == ERROR_SUCCESS)
         {
             Service->lStartSent = FALSE;
@@ -4681,12 +4705,15 @@ ScmLoadService(PSERVICE Service,
             /* A service that stops during its start gives up its image: the start keeps the record and the pipe */
             pImage = ScmAcquireImageForControl(Service, &hControlPipe);
             if (pImage == NULL)
+            {
+                ScmDropServiceImage(Service);
                 dwError = ERROR_PIPE_NOT_CONNECTED;
+            }
         }
         ScmUnlockDatabase();
         if (dwError == ERROR_SUCCESS)
         {
-            dwError = ScmStartUserModeService(Service, pImage, argc, argv);
+            dwError = ScmStartUserModeService(Service, pImage, bNewImage, argc, argv);
             if (dwError == ERROR_SUCCESS)
             {
                 /*
@@ -4716,13 +4743,7 @@ ScmLoadService(PSERVICE Service,
                     Service->Status.dwCurrentState = SERVICE_STOPPED;
                 }
                 Service->bStarting = FALSE;
-                if (Service->lpImage != NULL)
-                {
-                    Service->lpImage->dwImageRunCount--;
-                    if (Service->lpImage->dwImageRunCount == 0)
-                        ScmRemoveServiceImage(Service->lpImage);
-                    Service->lpImage = NULL;
-                }
+                ScmDropServiceImage(Service);
                 ScmUnlockDatabase();
             }
 
