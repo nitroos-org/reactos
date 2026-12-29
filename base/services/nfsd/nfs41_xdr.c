@@ -346,7 +346,7 @@ static bool_t decode_pathname4(
     nfs41_abs_path *path)
 {
     char *pos;
-    u_int32_t i, count, len, remaining;
+    u_int32_t i, count, len, remaining; /* room in path->path */
 
     /* decode the number of components */
     if (!xdr_u_int32_t(xdr, &count))
@@ -357,8 +357,7 @@ static bool_t decode_pathname4(
 
     /* decode each component */
     for (i = 0; i < count; i++) {
-        len = remaining;
-        if (!xdr_bytes(xdr, (char **)&pos, &len, NFS41_MAX_PATH_LEN))
+        if (!xdr_bytes(xdr, (char **)&pos, &len, remaining))
             return FALSE;
         remaining -= len;
         pos += len;
@@ -406,10 +405,9 @@ static bool_t decode_fs_location4(
     for (i = 0; i < count; i++) {
         len = NFS41_HOSTNAME_LEN;
         address = arr[i].address;
-        if (!xdr_bytes(xdr, &address, &len, NFS41_HOSTNAME_LEN)) {
-            free(arr);
+        /* the caller frees the array */
+        if (!xdr_bytes(xdr, &address, &len, NFS41_HOSTNAME_LEN))
             return FALSE;
-        }
         arr[i].address[len] = '\0';
     }
 
@@ -447,10 +445,9 @@ static bool_t decode_fs_locations4(
     locations->location_count = count;
 
     for (i = 0; i < count; i++) {
-        if (!decode_fs_location4(xdr, &arr[i])) {
-            free(arr);
+        /* the caller frees the array */
+        if (!decode_fs_location4(xdr, &arr[i]))
             return FALSE;
-        }
     }
     return TRUE;
 }
