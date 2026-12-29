@@ -1262,12 +1262,13 @@ static HRESULT RecordPayload(const FM_FEATURE *f, HKEY state, FILE *log)
 
 /* Copy one payload file that RecordPayload has recorded. It is written under its recorded new name, flushed and checked there; only
  * then a file that is there is moved to its recorded backup name, so that disable can put the original back instead of just
- * deleting it, and the complete new file takes the name. */
+ * deleting it, and the complete new file takes the name. A new name that is taken by now fails the change. */
 static HRESULT ApplyPayloadFile(LPCWSTR payloadDir, LPCWSTR srcRel, LPCWSTR destRaw,
                                 LPCWSTR wantSha, HKEY state, FILE *log)
 {
     WCHAR src[MAX_PATH], dest[MAX_PATH], destDir[MAX_PATH], bak[MAX_PATH + 16], fresh[MAX_PATH + 16], *list;
     BOOL backedUp, named;
+    HRESULT hr;
     DWORD e;
 
     StringCchPrintfW(src, MAX_PATH, L"%s\\%s", payloadDir, srcRel);
@@ -1286,11 +1287,21 @@ static HRESULT ApplyPayloadFile(LPCWSTR payloadDir, LPCWSTR srcRel, LPCWSTR dest
     if (!named) return HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
 
     LOGF(log, L"  file: %s -> %s\n", src, dest);
-    if (!CopyFileW(src, fresh, FALSE))
+    e = ERROR_SUCCESS;
+    if (FileExists(fresh)) e = ERROR_FILE_EXISTS;
+    else if (!CopyFileW(src, fresh, TRUE)) e = GetLastError();
+    if (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS)
     {
-        e = GetLastError();
+        /* free when it was recorded: this one is not ours, it is neither written nor deleted */
+        LOGF(log, L"  ERROR: %s exists; it was not there when this change was recorded and is left as it is\n", fresh);
+        SetLastMsg(L"Another program created %s during the change; the change was undone.", fresh);
+        return HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
+    }
+    if (e != ERROR_SUCCESS)
+    {
         LOGF(log, L"  ERROR: CopyFile failed (%lu)\n", e);
-        return HRESULT_FROM_WIN32(e);
+        hr = HRESULT_FROM_WIN32(e);
+        goto fail;
     }
     FlushFileData(fresh);
     if (wantSha)
@@ -1301,7 +1312,8 @@ static HRESULT ApplyPayloadFile(LPCWSTR payloadDir, LPCWSTR srcRel, LPCWSTR dest
         {
             LOGF(log, L"  ERROR: %s does not match its pinned SHA-256 after the copy (expected %s)\n", dest, wantSha);
             SetLastMsg(L"An installed file of this pack does not match its pinned SHA-256 checksum; the change was undone.");
-            return HRESULT_FROM_WIN32(ERROR_CRC);
+            hr = HRESULT_FROM_WIN32(ERROR_CRC);
+            goto fail;
         }
     }
     if (backedUp && !FileExists(bak))
@@ -1311,16 +1323,23 @@ static HRESULT ApplyPayloadFile(LPCWSTR payloadDir, LPCWSTR srcRel, LPCWSTR dest
         {
             e = GetLastError();
             LOGF(log, L"  ERROR: cannot back up existing file (%lu)\n", e);
-            return HRESULT_FROM_WIN32(e);
+            hr = HRESULT_FROM_WIN32(e);
+            goto fail;
         }
     }
     if (!MoveFileExW(fresh, dest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
     {
         e = GetLastError();
         LOGF(log, L"  ERROR: cannot give the new file its name (%lu)\n", e);
-        return HRESULT_FROM_WIN32(e);
+        hr = HRESULT_FROM_WIN32(e);
+        goto fail;
     }
     return S_OK;
+
+fail:
+    /* the copy made here goes here: the rollback of a running change does not delete by the recorded new names */
+    if (FileExists(fresh) && !DeleteFileW(fresh)) LOGF(log, L"  warn: cannot delete %s (%lu)\n", fresh, GetLastError());
+    return hr;
 }
 
 /* hex text (two digits per byte, no separators) -> bytes; returns the byte count or -1 */
@@ -4514,6 +4533,9 @@ done:
     {
         LOGF(log, L"enable FAILED (0x%08lx); rolling back\n", hr);
         if (hookRan) RunHook(f.ManifestPath, L"Disable", log);   /* before the files it uses go away */
+        /* no new file waits for its name here (ApplyPayloadFile): a file that has one of these names is somebody else's.
+         * The names are for a change that was cut off. */
+        if (state) RegDeleteValueW(state, L"NewFiles");
         if (state) RevertState(state, log);
     }
     if (state) RegCloseKey(state);
