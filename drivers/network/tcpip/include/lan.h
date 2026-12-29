@@ -58,6 +58,7 @@ typedef struct LAN_ADAPTER {
     KEVENT Event;                           /* Opening event */
     PVOID Context;                          /* Upper layer context information */
     NDIS_HANDLE NdisHandle;                 /* NDIS binding handle */
+    EX_RUNDOWN_REF NdisHandleUsers;         /* Calls into NDIS with the handle outside Lock; the binding is closed after them */
     NDIS_STATUS NdisStatus;                 /* NDIS status of last request */
     NDIS_MEDIUM Media;                      /* Media type */
     ULONG FwIfType;                         /* NITROFW_IFTYPE_* of this adapter (fwiftype.h), set once at registration */
