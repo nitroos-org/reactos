@@ -642,7 +642,8 @@ call_again:
                     if (cl->cb_thread != INVALID_HANDLE_VALUE)  
 #endif
 			            release_fd_lock(ct->ct_fd, mask);
-                    SwitchToThread();
+                    /* no reply yet: long enough for a caller that waits to send */
+                    Sleep(1);
 			        continue;
                 }
                 goto out;
@@ -660,12 +661,13 @@ call_again:
             } 
 
             if (ct->reply_msg.rm_direction != REPLY) {
+                /* a caller without a callback thread keeps the lock until its reply is here */
                 if (cl->cb_thread == INVALID_HANDLE_VALUE) {
                     ct->reply_msg.rm_xid = 0;
                 } else {
                     ct->use_stored_reply_msg = TRUE;
+                    release_fd_lock(ct->ct_fd, mask);
                 }
-                release_fd_lock(ct->ct_fd, mask);
                 SwitchToThread();
                 continue;
             }
@@ -673,8 +675,10 @@ call_again:
 		if (ct->reply_msg.rm_xid == x_id) {
             ct->use_stored_reply_msg = FALSE;
             ct->reply_msg.rm_xid = 0;
-            if (!xdr_getreplyunion(xdrs, &ct->reply_msg))
+            if (!xdr_getreplyunion(xdrs, &ct->reply_msg)) {
+                ct->ct_error.re_status = RPC_CANTDECODERES;
                 goto out;
+            }
 			break;
         }
         else {
