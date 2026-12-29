@@ -94,6 +94,7 @@ list(APPEND SOURCE
     rcvbuf.c
     rcvmemory.c
     rcvwindow.c
+    readafterpeergone.c
     recv.c
     WSARecvMsg.c
     WSASendMsg.c
