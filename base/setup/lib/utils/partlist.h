@@ -352,6 +352,12 @@ GetPartition(
     _In_ ULONG PartitionNumber);
 
 PPARTENTRY
+SelectPartitionByTableNumber(
+    _In_ PPARTLIST List,
+    _In_ ULONG DiskNumber,
+    _In_ ULONG PartitionNumber);
+
+PPARTENTRY
 SelectPartition(
     _In_ PPARTLIST List,
     _In_ ULONG DiskNumber,

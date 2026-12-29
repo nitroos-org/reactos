@@ -2923,6 +2923,40 @@ SelectPartition(
     return PartEntry;
 }
 
+/*
+ * The partition that has this number in the partition table of the disk: what a number in an answer
+ * file means. The number of its device can be another one, once the table has been written.
+ */
+PPARTENTRY
+SelectPartitionByTableNumber(
+    _In_ PPARTLIST List,
+    _In_ ULONG DiskNumber,
+    _In_ ULONG PartitionNumber)
+{
+    PDISKENTRY DiskEntry;
+    PPARTENTRY PartEntry;
+    PLIST_ENTRY ListHead, Entry;
+
+    DiskEntry = GetDiskByNumber(List, DiskNumber);
+    if (!DiskEntry || PartitionNumber == 0)
+        return NULL;
+
+    /* The primary partitions, then the logical ones */
+    for (ListHead = &DiskEntry->PrimaryPartListHead; ; ListHead = &DiskEntry->LogicalPartListHead)
+    {
+        for (Entry = ListHead->Flink; Entry != ListHead; Entry = Entry->Flink)
+        {
+            PartEntry = CONTAINING_RECORD(Entry, PARTENTRY, ListEntry);
+
+            if (PartEntry->IsPartitioned && PartEntry->OnDiskPartitionNumber == PartitionNumber)
+                return PartEntry;
+        }
+
+        if (ListHead == &DiskEntry->LogicalPartListHead || DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
+            return NULL;
+    }
+}
+
 PPARTENTRY
 FindPartitionByGptId(
     _In_ PPARTLIST List,

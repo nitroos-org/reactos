@@ -1876,9 +1876,9 @@ SelectPartitionPage(PINPUT_RECORD Ir)
         AutoDisk = USetupData.DestinationDiskNumber;
 
         /* Determine the selected installation disk & partition */
-        CurrentPartition = SelectPartition(PartitionList,
-                                           USetupData.DestinationDiskNumber,
-                                           USetupData.DestinationPartitionNumber);
+        CurrentPartition = SelectPartitionByTableNumber(PartitionList,
+                                                        USetupData.DestinationDiskNumber,
+                                                        USetupData.DestinationPartitionNumber);
 
         /* Now reset DestinationDiskNumber and DestinationPartitionNumber
          * to *invalid* values, so that if the corresponding partition is
