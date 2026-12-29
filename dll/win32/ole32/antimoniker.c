@@ -27,6 +27,7 @@
 #include "objbase.h"
 #include "wine/debug.h"
 #include "moniker.h"
+#include "streamread.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(ole);
 

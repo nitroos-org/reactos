@@ -59,6 +59,7 @@
 
 #include "compobj_private.h"
 #include "storage32.h"
+#include "streamread.h"
 
 #include "wine/debug.h"
 

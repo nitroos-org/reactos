@@ -30,6 +30,7 @@
 #include "winerror.h"
 #include "ole2.h"
 #include "moniker.h"
+#include "streamread.h"
 
 #include "wine/debug.h"
 

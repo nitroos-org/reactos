@@ -429,6 +429,7 @@
 @ stdcall StgOpenStorageOnILockBytes(ptr ptr long ptr long ptr)
 @ stub StgPropertyLengthAsVariant
 @ stdcall StgSetTimes(wstr ptr ptr ptr )
+@ stdcall StgStream_ReadFilled(ptr ptr long ptr) # for coml2
 @ stdcall StringFromCLSID(ptr ptr) combase.StringFromCLSID
 @ stdcall StringFromGUID2(ptr ptr long) combase.StringFromGUID2
 @ stdcall StringFromIID(ptr ptr) combase.StringFromIID
