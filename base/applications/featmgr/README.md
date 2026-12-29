@@ -3,6 +3,10 @@
 Feature catalog, `featmgr.exe` (CLI) and the Optional Features applet (`optfeatures.exe`); Scoop apps are installed
 through `scoop.c` / `engine.c`. Roundtrip test: `tests\roundtrip.cmd` (offline, in a guest); Scoop live test: `tests\scoop-live.cmd`.
 
+- The Scoop folder (`scooproot.c`): featmgr creates it, owned by Administrators, writable by administrators only. An
+  existing folder is used only when it and everything in it is owned by SYSTEM or an administrator and nobody else can
+  write there (links must stay inside it); otherwise featmgr refuses and leaves it as it is. SCOOP and PATH are set for
+  all users only after that check.
 - NitroOS default for VS Code: after featmgr installs or updates the Scoop app `vscode` or `vscode-insiders`, it adds
   `"terminal.integrated.windowsUseConptyDll": false` to `<scoop>\persist\<app>\data\user-data\User\settings.json`
   when that key is absent (an existing value is never changed). One file, `scoopdefaults.c`; remove it when

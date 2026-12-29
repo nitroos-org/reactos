@@ -217,6 +217,11 @@ BOOL   FmScoopValidApp(LPCWSTR s);
 BOOL   FmScoopValidBucket(LPCWSTR s);
 BOOL   FmScoopCommand(LPCWSTR verb, LPCWSTR bucket, LPCWSTR app, LPWSTR out, DWORD cch);
 void   FmScoopPrepareEnv(void);
+/* The Scoop root (scooproot.c): nothing is run out of it, and SCOOP and PATH are not pointed at it, unless only
+ * administrators can change it. A refusal leaves the folder as it is and sets the last message. */
+HRESULT FmScoopRootPrepare(FILE *log);   /* create the root when it is missing, then check it */
+HRESULT FmScoopRootCheck(FILE *log);     /* check an existing root; a missing one is an error */
+HRESULT FmScoopRootPublish(FILE *log);   /* check, then set the machine SCOOP variable and PATH */
 BOOL   FmPwshPath(LPWSTR buf, DWORD cch);
 BOOL   FmVolumeIsNtfs(LPCWSTR path, LPWSTR fs, DWORD cchFs);
 

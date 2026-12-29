@@ -2637,7 +2637,29 @@ static HRESULT SoftwareInstallPiece(const FM_FEATURE *f, HKEY state, FILE *log, 
     }
     LOGF(log, L"  software install via '%s' provider\n", f->Provider);
     if (!_wcsicmp(f->Provider, L"scoop"))
+    {
+        hr = FmScoopRootCheck(log);
+        if (FAILED(hr)) return hr;
         FmScoopPrepareEnv();
+    }
+    else if (!_wcsicmp(f->Id, L"scoop"))
+    {
+        /* the root is made or checked before anything is put into it; the script gets the checked path */
+        WCHAR root[MAX_PATH];
+        size_t n;
+
+        hr = FmScoopRootPrepare(log);
+        if (FAILED(hr)) return hr;
+        if (!_wcsicmp(f->Provider, L"command") && wcsstr(inst, L".ps1\"") && FmScoopRoot(root, MAX_PATH)
+            && !wcspbrk(root, L"\"%\r\n"))
+        {
+            n = wcslen(root);
+            while (n > 3 && root[n - 1] == L'\\') root[--n] = L'\0';
+            StringCchCatW(inst, ARRAYSIZE(inst), L" -Root \"");
+            StringCchCatW(inst, ARRAYSIZE(inst), root);
+            StringCchCatW(inst, ARRAYSIZE(inst), L"\"");
+        }
+    }
     ReportInstallStep(f, inst);
     scoopFresh = !_wcsicmp(f->Id, L"scoop") && ScoopRootIsFresh();
     pathBefore = HeapAlloc(GetProcessHeap(), 0, PATHSNAP_CCH * sizeof(WCHAR));
@@ -2682,7 +2704,7 @@ static HRESULT SoftwareInstallPiece(const FM_FEATURE *f, HKEY state, FILE *log, 
             code = 0;
         }
     }
-    if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && scoopFresh && uninst[0])
+    if (hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) && scoopFresh && uninst[0] && SUCCEEDED(FmScoopRootCheck(log)))
     {
         /* a half-written C:\scoop would make the next install refuse ("exists and is not empty"):
          * remove it with the feature's own uninstall script, which must run to the end */
@@ -2747,6 +2769,8 @@ static HRESULT SoftwareInstallPiece(const FM_FEATURE *f, HKEY state, FILE *log, 
             HRESULT hrSpace = CheckSoftwareDiskSpace(f, log, TRUE);
             if (FAILED(hrSpace)) return hrSpace;
         }
+        if (scoopFresh && FAILED(FmScoopRootCheck(log)))
+            scoopFresh = FALSE;
         SetLastMsg(L"The %s installer for '%s' failed (exit code %lu).\n\n%s",
                    f->Provider, f->Id, code, g_Tail);
         if (scoopFresh && uninst[0])
@@ -2773,7 +2797,16 @@ static HRESULT SoftwareInstallPiece(const FM_FEATURE *f, HKEY state, FILE *log, 
     if (!_wcsicmp(f->Provider, L"scoop"))
         FmScoopAppDefaults(f->App, log);        /* NitroOS default for VS Code (scoopdefaults.c) */
     else if (!_wcsicmp(f->Id, L"scoop"))
+    {
+        /* everything the installer put there is checked, then SCOOP and PATH point at it */
+        hr = FmScoopRootPublish(log);
+        if (FAILED(hr))
+        {
+            if (pathBefore) HeapFree(GetProcessHeap(), 0, pathBefore);
+            return hr;
+        }
         FmScoopAppDefaultsSeed(log);            /* ...ready before a later plain "scoop install" */
+    }
     if (uninstOut)
         StringCchCopyW(uninstOut, 2048, uninst);          /* a piece of a multi-package component: the caller records the lines */
     else
@@ -3016,7 +3049,17 @@ static HRESULT SoftwareUninstallRun(const FM_FEATURE *f, HKEY state, FILE *log)
     }
     cmd[ARRAYSIZE(cmd) - 1] = L'\0';
     if (f && !_wcsicmp(f->Provider, L"scoop"))
+    {
+        hr = FmScoopRootCheck(log);
+        if (FAILED(hr)) return hr;
         FmScoopPrepareEnv();
+    }
+    else if (f && !_wcsicmp(f->Id, L"scoop"))
+    {
+        /* Scoop's own uninstaller is run out of the root */
+        hr = FmScoopRootPrepare(log);
+        if (FAILED(hr)) return hr;
+    }
     FmOpPhase(FM_PHASE_APPLY);
     FmOpStep(L"Running the uninstaller for %s", f ? f->Name : L"the feature");
     if (wcschr(cmd, L'\n'))
@@ -3823,6 +3866,12 @@ static HRESULT FmEnableInner(LPCWSTR id, FILE *log)
     }
     if (f.State == FM_STATE_ENABLED)
     {
+        /* "Installed" is read from the folder itself: do not answer "fine" for a folder that would not be used */
+        if (!_wcsicmp(f.Id, L"scoop"))
+        {
+            hr = FmScoopRootCheck(log);
+            if (FAILED(hr)) return hr;
+        }
         LOGF(log, L"feature '%s' already enabled\n", id);
         return S_OK;
     }
@@ -4469,6 +4518,8 @@ static HRESULT RunScoop(LPCWSTR args, FILE *log)
         SetLastMsg(L"Cannot build a valid Scoop command line for '%s'.", args);
         return E_INVALIDARG;
     }
+    hr = FmScoopRootCheck(log);
+    if (FAILED(hr)) return hr;
     FmScoopPrepareEnv();
     FmOpStep(L"Running: scoop %s", args);
     hr = RunAndWait(cmd, SW_RUN_TIMEOUT_MS, &code, log);

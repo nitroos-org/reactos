@@ -54,9 +54,9 @@ reg query "%ENVKEY%" /v SCOOP | find "C:\scoop" >nul
 call :rc0 "L11 machine SCOOP variable set"
 reg query "%ENVKEY%" /v Path | find "C:\scoop\shims" >nul
 call :rc0 "L12 machine PATH has C:\scoop\shims"
-findstr /c:"scoop-install: ACL on" /c:"WARNING" %O%\install-scoop.txt >> %LOG%
-find "inheritance off" %O%\install-scoop.txt >nul
-call :rc0 "L12a C:\scoop ACL: inheritance from C:\ disabled (see ACL lines above)"
+findstr /c:"only administrators can change them" /c:"WARNING" %O%\install-scoop.txt >> %LOG%
+"%PSDIR%\pwsh.exe" -NoProfile -Command "$a=Get-Acl 'C:\scoop'; if ($a.AreAccessRulesProtected -and $a.GetOwner([Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-32-544') { exit 0 } else { exit 1 }"
+call :rc0 "L12a C:\scoop is owned by Administrators and inherits nothing from C:\"
 "%PSDIR%\pwsh.exe" -NoProfile -Command "foreach($p in 'C:\scoop','C:\scoop\shims','C:\scoop\shims\scoop.cmd','C:\scoop\apps\scoop\current\bin\scoop.ps1'){ '{0}: protected={1}' -f $p,(Get-Acl $p).AreAccessRulesProtected; foreach($a in (Get-Acl $p).Access){ '   {0} {1} inherited={2}' -f $a.IdentityReference,$a.FileSystemRights,$a.IsInherited } }" > %O%\acl.txt 2>&1
 type %O%\acl.txt >> %LOG%
 find "BUILTIN\Users" %O%\acl.txt | find "Modify" >nul
