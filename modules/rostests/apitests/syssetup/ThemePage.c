@@ -12,13 +12,16 @@
 #include "../../../../dll/win32/syssetup/themepage.c"
 
 #define ITEMS 3
-#define IDC_LIST 100
 
-static LRESULT CALLBACK ParentProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+/* The text colour of the list, unlike the button text colour as the window text of another scheme may be */
+#define TEXT_OF_LIST RGB(255, 0, 255)
+
+/* The page is a dialog and hands the notifications of the list to the production code */
+static INT_PTR CALLBACK PageProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
-    if (msg == WM_NOTIFY && ((LPNMHDR)lParam)->idFrom == IDC_LIST && ((LPNMHDR)lParam)->code == NM_CUSTOMDRAW)
-        return ThemeListCustomDraw((LPNMLVCUSTOMDRAW)lParam);
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
+    if (msg == WM_NOTIFY)
+        return ThemeListNotify(hwnd, (LPNMHDR)lParam);
+    return FALSE;
 }
 
 static int Distance(COLORREF a, COLORREF b)
@@ -88,7 +91,10 @@ START_TEST(ThemePage)
 {
     static const PCWSTR Names[ITEMS] = { L"Classic", L"Lautus", L"A longer name of a style" };
     INITCOMMONCONTROLSEX icc = { sizeof(icc), ICC_LISTVIEW_CLASSES };
-    WNDCLASSW wc = { 0 };
+    /* A dialog without controls: no menu, the standard class, no title */
+    static struct { DLGTEMPLATE Template; WORD Menu, Class, Title; } Page =
+        { { WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 0, 0, 320, 200 } };
+    HINSTANCE hInstance = GetModuleHandleW(NULL);
     HWND hParent, hList, hOther;
     HIMAGELIST himl;
     HBITMAP hbmImage;
@@ -97,22 +103,17 @@ START_TEST(ThemePage)
     int i, j, Found, Area;
 
     InitCommonControlsEx(&icc);
-    wc.lpfnWndProc = ParentProc;
-    wc.hInstance = GetModuleHandleW(NULL);
-    wc.lpszClassName = L"ThemePageTest";
-    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
-    RegisterClassW(&wc);
 
-    hParent = CreateWindowW(wc.lpszClassName, L"", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                            0, 0, 640, 400, NULL, NULL, wc.hInstance, NULL);
-    ok(hParent != NULL, "CreateWindowW failed, %lu\n", GetLastError());
+    hParent = CreateDialogIndirectParamW(hInstance, &Page.Template, NULL, PageProc, 0);
+    ok(hParent != NULL, "CreateDialogIndirectParamW failed, %lu\n", GetLastError());
+    SetWindowPos(hParent, NULL, 0, 0, 640, 400, SWP_NOZORDER);
     /* The styles of the list on the page */
     hList = CreateWindowW(WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP |
                           LVS_ICON | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_ALIGNLEFT,
-                          0, 0, 600, 260, hParent, (HMENU)IDC_LIST, wc.hInstance, NULL);
+                          0, 0, 600, 260, hParent, (HMENU)IDC_THEMEPICKER, hInstance, NULL);
     ok(hList != NULL, "CreateWindowW failed, %lu\n", GetLastError());
     hOther = CreateWindowW(L"BUTTON", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                           0, 270, 50, 20, hParent, NULL, wc.hInstance, NULL);
+                           0, 270, 50, 20, hParent, NULL, hInstance, NULL);
 
     hdcScreen = GetDC(NULL);
     hbmImage = CreateCompatibleBitmap(hdcScreen, 180, 163);
@@ -131,6 +132,7 @@ START_TEST(ThemePage)
     }
     ListView_SetImageList(hList, himl, LVSIL_NORMAL);
     ThemeListInit(hList);
+    ListView_SetTextColor(hList, TEXT_OF_LIST);
     ok(ListView_GetBkColor(hList) == CLR_NONE, "The page does not show through the list\n");
 
     for (i = 0; i < ITEMS; i++)
@@ -145,8 +147,11 @@ START_TEST(ThemePage)
 
         for (j = 0; j < ITEMS; j++)
         {
-            if (j != i)
-                CheckBackground(hList, j, COLOR_BTNFACE, "other");
+            if (j == i)
+                continue;
+            CheckBackground(hList, j, COLOR_BTNFACE, "other");
+            CountLabel(hList, j, GetSysColor(COLOR_BTNTEXT), GetSysColor(COLOR_BTNFACE), &Found, &Area);
+            ok(Found > 0, "other item %d: no text in the button text colour\n", j);
         }
 
         /* The selection that has not the focus is on the face colour */
@@ -158,5 +163,4 @@ START_TEST(ThemePage)
 
     DestroyWindow(hParent);
     ImageList_Destroy(himl);
-    UnregisterClassW(wc.lpszClassName, wc.hInstance);
 }

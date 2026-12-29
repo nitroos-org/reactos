@@ -2432,9 +2432,8 @@ ThemePageDlgProc(HWND hwndDlg,
             switch (((LPNMHDR)lParam)->code)
             {
                 case NM_CUSTOMDRAW:
-                    if (((LPNMHDR)lParam)->idFrom != IDC_THEMEPICKER)
+                    if (!ThemeListNotify(hwndDlg, (LPNMHDR)lParam))
                         break;
-                    SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, ThemeListCustomDraw((LPNMLVCUSTOMDRAW)lParam));
                     return TRUE;
 
                 //case LVN_ITEMCHANGING:
