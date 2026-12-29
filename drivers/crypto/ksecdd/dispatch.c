@@ -189,6 +189,27 @@ KsecDeviceControl(
     return Status;
 }
 
+/* The codes that encrypt or decrypt the memory of the caller: all METHOD_OUT_DIRECT, the data is in the output buffer */
+static
+BOOLEAN
+KsecIsMemoryEncryptionCode(
+    ULONG IoControlCode)
+{
+    switch (IoControlCode)
+    {
+        case IOCTL_KSEC_ENCRYPT_SAME_PROCESS:
+        case IOCTL_KSEC_DECRYPT_SAME_PROCESS:
+        case IOCTL_KSEC_ENCRYPT_CROSS_PROCESS:
+        case IOCTL_KSEC_DECRYPT_CROSS_PROCESS:
+        case IOCTL_KSEC_ENCRYPT_SAME_LOGON:
+        case IOCTL_KSEC_DECRYPT_SAME_LOGON:
+            return TRUE;
+
+        default:
+            return FALSE;
+    }
+}
+
 NTSTATUS
 NTAPI
 KsecDdDispatch(
@@ -273,6 +294,14 @@ KsecDdDispatch(
             InputLength = IoStackLocation->Parameters.DeviceIoControl.InputBufferLength;
             OutputLength = IoStackLocation->Parameters.DeviceIoControl.OutputBufferLength;
             IoControlCode = IoStackLocation->Parameters.DeviceIoControl.IoControlCode;
+
+            /* The memory is encrypted and decrypted in the pages of the caller. The system buffer of these requests is
+             * a copy of the input that nothing reads: clear it first, whatever the result of the request will be */
+            if (KsecIsMemoryEncryptionCode(IoControlCode) &&
+                (Irp->AssociatedIrp.SystemBuffer != NULL))
+            {
+                RtlSecureZeroMemory(Irp->AssociatedIrp.SystemBuffer, InputLength);
+            }
 
             /* Check for METHOD_OUT_DIRECT method */
             if ((METHOD_FROM_CTL_CODE(IoControlCode) == METHOD_OUT_DIRECT) &&
