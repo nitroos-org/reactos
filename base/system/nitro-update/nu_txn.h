@@ -83,6 +83,15 @@ typedef struct nu_fs
 #define NU_TXN_MAX_FILE  NU_MAX_FILE         /* largest file a release may install */
 #define NU_TXN_MAX_META  (16u << 20)         /* installed.json, journal and the manifests */
 
+/* The format of what an update leaves on the disk: the journal (its plan record), installed.json, last.json and the record before it. It is written
+ * into each and read back. A program leaves a journal or record of another number alone: nothing is finished, undone, rewritten or removed
+ * (NU_E_FORMAT). The program that runs before the logon is never replaced by an update, so whatever changes the meaning of these files must take a
+ * new number, a wider directory table or another built-in list included. A journal of another number still begins {"k":"PLAN","v":<number>, so that
+ * it is known whatever else changed. A program that hands a system back to an older one leaves the records in the older format. */
+#define NU_TXN_FORMAT   1
+#define NU_FORMAT_TEXT  "the update records of this system are of another format than this update program reads (a newer program wrote them): they are left as they are"
+int nu_txn_format_check(const nu_fs *fs);      /* NU_E_FORMAT, or NU_OK: what is absent or damaged is for the reader of it to say */
+
 /* what the host knows besides the file system */
 typedef struct nu_txn_env
 {
