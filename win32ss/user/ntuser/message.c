@@ -870,7 +870,7 @@ IntCaptureUserCreateStruct(_In_ LPARAM lParam, _Out_ PUSER_MSG_COPY Copy)
     _SEH2_TRY
     {
         ProbeForRead((PVOID)lParam, sizeof(CREATESTRUCTW), 1);
-        Cs = *(CREATESTRUCTW *)lParam;
+        RtlCopyMemory(&Cs, (PVOID)lParam, sizeof(Cs));
         NameIsString = Cs.lpszName && !IS_INTRESOURCE(Cs.lpszName);
         ClassIsAtom = IS_ATOM(Cs.lpszClass);
         if (NameIsString)
@@ -938,7 +938,7 @@ IntCaptureUserCreateStruct(_In_ LPARAM lParam, _Out_ PUSER_MSG_COPY Copy)
 
     Cs.lpszName = (LPCWSTR)Name;
     Cs.lpszClass = (LPCWSTR)Class;
-    *(CREATESTRUCTW *)Block = Cs;
+    RtlCopyMemory(Block, &Cs, sizeof(Cs));
 
     Copy->Kernel = Block;
     Copy->Size = Size;
@@ -3807,7 +3807,7 @@ co_IntSendMarshalledMessage(HWND hWnd,
         case MMK_MDICREATE:
             /* the record and each string are read once here; the copy below uses these values */
             ProbeForRead(User, sizeof(MDICREATESTRUCTW), 1);
-            MdiCs = *(MDICREATESTRUCTW *)User;
+            RtlCopyMemory(&MdiCs, User, sizeof(MdiCs));
             if (!IS_INTRESOURCE(MdiCs.szClass))
             {
                 /* each string is measured against what is left of the copy: no scan runs past the cap, and a string
@@ -3890,7 +3890,7 @@ co_IntSendMarshalledMessage(HWND hWnd,
         {
             PUCHAR Tail = (PUCHAR)Buffer + sizeof(MDICREATESTRUCTW);
 
-            *(MDICREATESTRUCTW *)Buffer = MdiCs;
+            RtlCopyMemory(Buffer, &MdiCs, sizeof(MdiCs));
             if (MdiClassSize)
             {
                 RtlCopyMemory(Tail, MdiCs.szClass, MdiClassSize);
