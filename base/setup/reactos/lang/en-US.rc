@@ -327,4 +327,6 @@ The registry was not changed. Free some space and run the update again."
     IDS_ERROR_UPDATE_NO_SPACE "There is not enough free space to update this installation: %I64u MB are needed, %I64u MB are free.\n\n\
 No file of the installation was changed."
     IDS_ERROR_UPDATE_COPY "Setup could not copy this file (error 0x%08lx):\n%s\n\nThe update is not complete."
+    IDS_ERROR_UPDATE_CHECK "The file system check of the volume %s failed (status 0x%08lx).\n\n\
+The installation was not updated."
 END

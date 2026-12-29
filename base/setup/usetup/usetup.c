@@ -3394,6 +3394,23 @@ FsVolCallback(
         {
             DPRINT1("ChkdskPartition() failed: Status 0x%08lx\n", ChkInfo->ErrorStatus);
 
+            /* An installation is not updated on a volume that failed its check */
+            if (RepairUpdateFlag)
+            {
+                RtlStringCbPrintfA(Buffer,
+                                   sizeof(Buffer),
+                                   "The file system check of the volume %S\n"
+                                   "failed (status 0x%08lx).\n\n"
+                                   "The installation was not updated.",
+                                   ChkInfo->Volume->Info.DeviceName,
+                                   ChkInfo->ErrorStatus);
+                PopupError(Buffer,
+                           MUIGetString(STRING_REBOOTCOMPUTER),
+                           Ir, POPUP_WAIT_ENTER);
+                FsVolContext->NextPageOnAbort = QUIT_PAGE;
+                return FSVOL_ABORT;
+            }
+
             RtlStringCbPrintfA(Buffer,
                                sizeof(Buffer),
                                "ChkDsk detected some disk errors.\n(Status 0x%08lx).\n",

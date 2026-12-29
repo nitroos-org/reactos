@@ -1375,6 +1375,7 @@ typedef struct _FSVOL_CONTEXT
 {
     PSETUPDATA pSetupData;
     // PAGE_NUMBER NextPageOnAbort;
+    BOOLEAN CheckFailed;    /* An update stopped at a failed check, and said so */
 } FSVOL_CONTEXT, *PFSVOL_CONTEXT;
 
 static
@@ -1638,6 +1639,21 @@ FsVolCallback(
         {
             DPRINT1("ChkdskPartition() failed with status 0x%08lx\n", ChkInfo->ErrorStatus);
 
+            /* An installation is not updated on a volume that failed its check */
+            if (FsVolContext->pSetupData->RepairUpdateFlag)
+            {
+                /* The end of the check queue, which restores the progress bar, is not reached */
+                SendMessageW(UiContext.hWndProgress, PBM_SETMARQUEE, FALSE, 0);
+                SetWindowLongPtrW(UiContext.hWndProgress, GWL_STYLE, UiContext.dwPbStyle);
+
+                DisplayMessage(GetParent(UiContext.hwndDlg), MB_ICONERROR, NULL,
+                               MAKEINTRESOURCEW(IDS_ERROR_UPDATE_CHECK),
+                               ChkInfo->Volume->Info.DeviceName,
+                               ChkInfo->ErrorStatus);
+                FsVolContext->CheckFailed = TRUE;
+                return FSVOL_ABORT;
+            }
+
             DisplayError(NULL,
                          0, // Default to "Error"
                          IDS_ERROR_CHECKING_PARTITION,
@@ -1726,12 +1742,13 @@ FsVolCallback(
         ASSERT((FSVOL_OP)Param2 == FSVOL_CHECK);
 
         /* Find the volume info in the partition TreeList UI.
-         * If none, don't check it. */
+         * If none, don't check it: an update or repair formats nothing,
+         * and checks the volumes of the installation all the same. */
         VolCreate = FindVolCreateInTreeByVolume(UiContext.hPartList,
                                                 ChkInfo->Volume);
-        if (!VolCreate)
+        if (!VolCreate && !FsVolContext->pSetupData->RepairUpdateFlag)
             return FSVOL_SKIP;
-        ASSERT(VolCreate->Volume == ChkInfo->Volume);
+        ASSERT(!VolCreate || VolCreate->Volume == ChkInfo->Volume);
 
         ASSERT(*ChkInfo->Volume->Info.DeviceName);
 
@@ -2061,6 +2078,7 @@ PrepareAndDoCopyThread(
 
     /* Create context for the volume/partition operations */
     FsVolContext.pSetupData = pSetupData;
+    FsVolContext.CheckFailed = FALSE;
 
     /* Set status text */
     SetWindowResTextW(GetDlgItem(hwndDlg, IDC_ACTIVITY),
@@ -2127,7 +2145,8 @@ PrepareAndDoCopyThread(
     if (!Success)
     {
         /* Display an error if an unexpected failure happened */
-        MessageBoxW(hWndParent, L"Failed to prepare the partitions!", NULL, MB_ICONERROR);
+        if (!FsVolContext.CheckFailed)
+            MessageBoxW(hWndParent, L"Failed to prepare the partitions!", NULL, MB_ICONERROR);
 
         /* Re-enable the Close/Cancel buttons */
         PropSheet_SetCloseCancel(hWndParent, TRUE);
