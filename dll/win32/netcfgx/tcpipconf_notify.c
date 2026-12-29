@@ -96,6 +96,8 @@ typedef struct _AdapterSettings
 
     AlternateConfiguration AltConfig;
 
+    BOOL GatewaysDropped;   // netsh: the registry lists are written empty
+
 } AdapterSettings;
 
 typedef struct
@@ -3782,6 +3784,11 @@ LoadGatewaySettings(
 
     pStart1 = pszBuffer1;
     pStart2 = pszBuffer2;
+
+    /* An empty list is what an adapter without a gateway has, as one that was switched to DHCP */
+    if (*pStart1 == UNICODE_NULL)
+        goto done;
+
     for (;;)
     {
         TRACE("Start1: %S\n", pStart1);
@@ -4447,7 +4454,7 @@ INetCfgComponentControl_fnApplyRegistryChanges(
                 }
             }
 
-            if (GatewaysChanged(pAdapter))
+            if (GatewaysChanged(pAdapter) || pAdapter->GatewaysDropped)
             {
                 if (pAdapter->NewGw)
                 {
@@ -4468,7 +4475,9 @@ INetCfgComponentControl_fnApplyRegistryChanges(
                 else
                 {
                     RegSetValueExW(hKey, L"DefaultGateway", 0, REG_MULTI_SZ, (LPBYTE)L"", 1 * sizeof(WCHAR));
-                    RegSetValueExW(hKey, L"DefaultGatewayMetric", 0, REG_MULTI_SZ, (LPBYTE)L"\0", sizeof(WCHAR) * 2);
+                    /* netsh leaves an empty list of one character in both values */
+                    RegSetValueExW(hKey, L"DefaultGatewayMetric", 0, REG_MULTI_SZ, (LPBYTE)L"\0",
+                                   pAdapter->GatewaysDropped ? sizeof(WCHAR) : 2 * sizeof(WCHAR));
                 }
             }
 
@@ -4963,6 +4972,16 @@ done:
     return hr;
 }
 
+static
+VOID
+DropGateways(
+    AdapterSettings *pAdapter)
+{
+    FreeIPAddr(pAdapter->NewGw);
+    pAdapter->NewGw = NULL;
+    pAdapter->GatewaysDropped = TRUE;
+}
+
 /* The IP_ADDR list of the addresses in pszIp and the masks in pszMask (strings of addresses separated by commas, the
    same number of each). The first entry of an existing list keeps its place (the NTE context of the first address of an
    adapter is kept with it), the rest of it is freed and replaced. On failure the list is not changed. */
@@ -5113,6 +5132,10 @@ ITcpipProperties_fnUnknown2(
     if (pAdapter->NewDhcpEnabled)
     {
         TRACE("DHCP\n");
+        /* The gateways of a fixed configuration go with it */
+        if (!pAdapter->OldDhcpEnabled)
+            DropGateways(pAdapter);
+
         /* An adapter that is on DHCP has no static address list: nothing to clear */
         if (pAdapter->NewIp)
         {
@@ -5139,7 +5162,12 @@ ITcpipProperties_fnUnknown2(
         TRACE("Metric: %S\n", pszMetric);
         if ((wcslen(pszGateway) == 0) && (wcslen(pszMetric) == 0))
         {
-            FIXME("Delete Gateway and Metric!\n");
+            /* The caller names no gateway: a switch to DHCP dropped them above */
+        }
+        else if (wcscmp(pszGateway, L"none") == 0)
+        {
+            /* The caller takes the gateways away */
+            DropGateways(pAdapter);
         }
         else
         {
@@ -5155,6 +5183,13 @@ ITcpipProperties_fnUnknown2(
 
             TRACE("Gateway: %u.%u.%u.%u\n",
                   Gateway.S_un.S_un_b.s_b1, Gateway.S_un.S_un_b.s_b2, Gateway.S_un.S_un_b.s_b3, Gateway.S_un.S_un_b.s_b4);
+
+            /* An adapter that leaves DHCP for an address without a gateway gets none, not one of 0.0.0.0 */
+            if (Gateway.S_un.S_addr == 0 && pAdapter->OldDhcpEnabled && !pAdapter->NewDhcpEnabled)
+            {
+                DropGateways(pAdapter);
+                goto gateway_done;
+            }
 
             TRACE("pAdapter->NewGw %p\n", pAdapter->NewGw);
             if (pAdapter->NewGw == NULL)
@@ -5177,6 +5212,7 @@ ITcpipProperties_fnUnknown2(
             pAdapter->NewGw->u.Metric = (USHORT)dwMetric;
         }
     }
+gateway_done:
 
     /* A "DNS=" key replaces the whole name server list; an empty value removes it (DHCP supplies the servers) */
     if (pProperties->pszParameters && wcsstr(pProperties->pszParameters, L"DNS="))

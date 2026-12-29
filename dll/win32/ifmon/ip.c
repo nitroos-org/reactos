@@ -1587,10 +1587,10 @@ IpSetAddress(
     PDWORD pdwTagType = NULL;
     DWORD i, dwSource = SOURCE_UNCHANGED, dwGateway = 0;
     BOOL bHaveName = FALSE, bHaveSource = FALSE, bHaveAddress = FALSE,
-         bHaveMask = FALSE, bHaveGateway = FALSE, bHaveMetric = FALSE;
+         bHaveMask = FALSE, bHaveGateway = FALSE, bHaveMetric = FALSE, bGatewayNone = FALSE;
     IN_ADDR Address, Mask, Gateway;
     PWSTR pszName = NULL, pszAddress = NULL, pszMask = NULL, pszGateway = NULL, pszGwMetric = NULL;
-    PWSTR pszParameterBuffer = NULL;
+    PWSTR pszParameterBuffer = NULL, pszOldGateway;
     DWORD dwMetric;
     PCWSTR Term;
     PTCPIP_PROPERTIES pProperties = NULL;
@@ -1607,6 +1607,13 @@ IpSetAddress(
     if (pdwTagType == NULL)
     {
         return ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    /* Only the tagged, lower case form removes the gateways; look for it before the tag names are cut off */
+    for (i = dwCurrentIndex; i < dwArgCount; i++)
+    {
+        if (wcscmp(argv[i], L"gateway=none") == 0)
+            bGatewayNone = TRUE;
     }
 
     dwError = MatchTagsInCmdLine(hDllInstance,
@@ -1829,6 +1836,19 @@ IpSetAddress(
         NewProperties.pszIpAddress = pszAddress;
         NewProperties.pszSubnetMask = pszMask;
         NewProperties.pszParameters = pszParameterBuffer;
+
+        /* On a fixed configuration with a gateway, a new address with gateway=none takes the gateway away */
+        /* There are no properties when another process holds the configuration lock */
+        if (bGatewayNone && bHaveAddress && !bHaveMetric && pszGateway == NULL &&
+            pProperties != NULL && !pProperties->dwDhcp)
+        {
+            pszOldGateway = ExtractParameterValue(pProperties->pszParameters, L"DefGw");
+            if (pszOldGateway != NULL)
+            {
+                pszGateway = L"none";
+                HeapFree(GetProcessHeap(), 0, pszOldGateway);
+            }
+        }
 
         if (bHaveGateway)
         {
