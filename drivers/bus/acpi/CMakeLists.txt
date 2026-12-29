@@ -1,7 +1,8 @@
 
 include_directories(
     include
-    acpica/include)
+    acpica/include
+    ${REACTOS_SOURCE_DIR}/sdk/include/reactos/drivers)
 
 if(ARCH STREQUAL "amd64")
     add_definitions(-DWIN64)
@@ -194,6 +195,7 @@ list(APPEND ACPI_SOURCE
     acpienum.c
     eval.c
     interface.c
+    pciline.c
     pnp.c
     power.c
     buspdo.c

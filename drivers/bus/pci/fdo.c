@@ -9,6 +9,9 @@
 
 #include "pci.h"
 
+#include <initguid.h>
+#include <acpi/pciline.h>
+
 #define NDEBUG
 #include <debug.h>
 
@@ -204,6 +207,132 @@ FdoEnumerateDevices(
 }
 
 
+/* Asks the bus driver of a root bus, the ACPI bus driver, for its routing of interrupt pins */
+static
+VOID
+FdoQueryLineInterface(
+    _In_ PFDO_DEVICE_EXTENSION DeviceExtension)
+{
+    PCI_LINE_INTERFACE Interface = { 0 };
+    PIO_STACK_LOCATION IrpSp;
+    IO_STATUS_BLOCK IoStatus;
+    KEVENT Event;
+    PIRP Irp;
+    NTSTATUS Status;
+
+    KeInitializeEvent(&Event, NotificationEvent, FALSE);
+    Irp = IoBuildSynchronousFsdRequest(IRP_MJ_PNP, DeviceExtension->Ldo, NULL, 0, NULL, &Event, &IoStatus);
+    if (!Irp)
+        return;
+
+    Irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+    IrpSp = IoGetNextIrpStackLocation(Irp);
+    IrpSp->MinorFunction = IRP_MN_QUERY_INTERFACE;
+    IrpSp->Parameters.QueryInterface.InterfaceType = &GUID_PCI_LINE_INTERFACE;
+    IrpSp->Parameters.QueryInterface.Size = sizeof(Interface);
+    IrpSp->Parameters.QueryInterface.Version = PCI_LINE_INTERFACE_VERSION;
+    IrpSp->Parameters.QueryInterface.Interface = (PINTERFACE)&Interface;
+    IrpSp->Parameters.QueryInterface.InterfaceSpecificData = NULL;
+
+    Status = IoCallDriver(DeviceExtension->Ldo, Irp);
+    if (Status == STATUS_PENDING)
+    {
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
+        Status = IoStatus.Status;
+    }
+
+    if (NT_SUCCESS(Status))
+        DeviceExtension->LineInterface = Interface;
+}
+
+/*
+ * Finds the I/O APIC input the interrupt pin of a new device is wired to. The interrupt line register of the device has
+ * the number the firmware set up for the 8259; it stays in use when the firmware does not name an input.
+ */
+static
+VOID
+FdoFindLineInput(
+    _In_ PFDO_DEVICE_EXTENSION DeviceExtension,
+    _Inout_ PPCI_DEVICE Device)
+{
+    PCI_SLOT_NUMBER Path[16];
+    ULONG First = RTL_NUMBER_OF(Path), Input;
+    PPDO_DEVICE_EXTENSION Bridge;
+    HAL_PCI_LINE_DEVICE_INFORMATION Information;
+    USHORT Command, DeviceStatus;
+    NTSTATUS Status;
+    ULONG i;
+
+    if ((PCI_CONFIGURATION_TYPE(&Device->PciConfig) != PCI_DEVICE_TYPE) ||
+        (Device->PciConfig.u.type0.InterruptPin == 0) ||
+        Device->IsDebuggingDevice)
+    {
+        return;
+    }
+
+    /* The path from the root bus down to the device */
+    Path[--First] = Device->SlotNumber;
+    while (DeviceExtension->Pdo->DriverObject == Device->Pdo->DriverObject)
+    {
+        if (First == 0)
+            return;
+        Bridge = DeviceExtension->Pdo->DeviceExtension;
+        Path[--First] = Bridge->PciDevice->SlotNumber;
+        DeviceExtension = Bridge->Fdo->DeviceExtension;
+    }
+    if (!DeviceExtension->LineInterface.FindInput)
+        return;
+
+    Status = DeviceExtension->LineInterface.FindInput(DeviceExtension->LineInterface.Context,
+                                                      &Path[First],
+                                                      RTL_NUMBER_OF(Path) - First,
+                                                      Device->PciConfig.u.type0.InterruptPin,
+                                                      &Input);
+    if (NT_SUCCESS(Status))
+    {
+        /* For a driver that finds the device on its own, as the SCSI port driver does */
+        Information.BusNumber = Device->BusNumber;
+        Information.SlotNumber = Device->SlotNumber;
+        Information.Pin = Device->PciConfig.u.type0.InterruptPin;
+        Information.Input = (UCHAR)Input;
+        Status = HalSetSystemInformation(HalPciLineDeviceInformation, sizeof(Information), &Information);
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("PCI %lu:%u.%u pin %u keeps interrupt %u (Status 0x%08lx)\n",
+                Device->BusNumber, Device->SlotNumber.u.bits.DeviceNumber, Device->SlotNumber.u.bits.FunctionNumber,
+                Device->PciConfig.u.type0.InterruptPin, Device->PciConfig.u.type0.InterruptLine, Status);
+        return;
+    }
+
+    DPRINT1("PCI %lu:%u.%u pin %u is I/O APIC input %lu (interrupt line %u)\n",
+            Device->BusNumber, Device->SlotNumber.u.bits.DeviceNumber, Device->SlotNumber.u.bits.FunctionNumber,
+            Device->PciConfig.u.type0.InterruptPin, Input, Device->PciConfig.u.type0.InterruptLine);
+    Device->LineInput = (UCHAR)Input;
+
+    /* Several devices share an input. One that the firmware left with a pending interrupt and that has no driver would
+       hold it for the others: it may drive the line once it is started (PdoStartDevice) or a driver that found it on its
+       own asks for its resources (HalAssignSlotResources). */
+    for (i = 0; i < 10; i++)
+    {
+        if (HalGetBusDataByOffset(PCIConfiguration, Device->BusNumber, Device->SlotNumber.u.AsULONG,
+                                  &DeviceStatus, FIELD_OFFSET(PCI_COMMON_CONFIG, Status),
+                                  sizeof(DeviceStatus)) != sizeof(DeviceStatus))
+        {
+            return;
+        }
+        if (!(DeviceStatus & PCI_STATUS_INTERRUPT_PENDING))
+            return;
+        KeStallExecutionProcessor(1000);
+    }
+
+    DPRINT1("PCI %lu:%u.%u has an interrupt pending, its pin is off until it is started\n",
+            Device->BusNumber, Device->SlotNumber.u.bits.DeviceNumber, Device->SlotNumber.u.bits.FunctionNumber);
+    Command = Device->PciConfig.Command | PCI_DISABLE_LEVEL_INTERRUPT;
+    HalSetBusDataByOffset(PCIConfiguration, Device->BusNumber, Device->SlotNumber.u.AsULONG,
+                          &Command, FIELD_OFFSET(PCI_COMMON_CONFIG, Command), sizeof(Command));
+}
+
 static NTSTATUS
 FdoQueryBusRelations(
     IN PDEVICE_OBJECT DeviceObject,
@@ -294,6 +423,8 @@ FdoQueryBusRelations(
             PdoDeviceExtension->Fdo = DeviceObject;
 
             PdoDeviceExtension->PciDevice = Device;
+
+            FdoFindLineInput(DeviceExtension, Device);
 
             /* Add Device ID string */
             Status = PciCreateDeviceIDString(&PdoDeviceExtension->DeviceID, Device);
@@ -533,6 +664,8 @@ FdoPnpControl(
                 if (NT_SUCCESS(Status))
                 {
                     Status = FdoStartDevice(DeviceObject, Irp);
+                    if (NT_SUCCESS(Status) && (DeviceExtension->Pdo->DriverObject != DeviceObject->DriverObject))
+                        FdoQueryLineInterface(DeviceExtension);
                 }
             }
 

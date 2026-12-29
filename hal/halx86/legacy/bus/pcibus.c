@@ -793,6 +793,100 @@ HalpAdjustPCIResourceList(IN PBUS_HANDLER BusHandler,
     return Status;
 }
 
+#ifndef _MINIHAL_
+/* The I/O APIC inputs of interrupt pins, see HalPciLineDeviceInformation. Entries are only added. */
+static struct
+{
+    ULONG BusNumber;
+    UCHAR DeviceNumber;
+    UCHAR FunctionNumber;
+    UCHAR Pin;
+    UCHAR Input;
+} HalpPciLineInputs[256];
+static ULONG HalpPciLineInputCount;
+static KSPIN_LOCK HalpPciLineInputLock;
+
+BOOLEAN
+NTAPI
+HalpSetPciLineInput(
+    _In_ ULONG BusNumber,
+    _In_ PCI_SLOT_NUMBER SlotNumber,
+    _In_ UCHAR Pin,
+    _In_ UCHAR Input)
+{
+    BOOLEAN Success = FALSE;
+    KIRQL OldIrql;
+    ULONG i;
+
+    KeAcquireSpinLock(&HalpPciLineInputLock, &OldIrql);
+    for (i = 0; i < HalpPciLineInputCount; i++)
+    {
+        if ((HalpPciLineInputs[i].BusNumber == BusNumber) &&
+            (HalpPciLineInputs[i].DeviceNumber == SlotNumber.u.bits.DeviceNumber) &&
+            (HalpPciLineInputs[i].FunctionNumber == SlotNumber.u.bits.FunctionNumber) &&
+            (HalpPciLineInputs[i].Pin == Pin))
+        {
+            break;
+        }
+    }
+    if (i < RTL_NUMBER_OF(HalpPciLineInputs))
+    {
+        HalpPciLineInputs[i].BusNumber = BusNumber;
+        HalpPciLineInputs[i].DeviceNumber = (UCHAR)SlotNumber.u.bits.DeviceNumber;
+        HalpPciLineInputs[i].FunctionNumber = (UCHAR)SlotNumber.u.bits.FunctionNumber;
+        HalpPciLineInputs[i].Pin = Pin;
+        HalpPciLineInputs[i].Input = Input;
+        if (i == HalpPciLineInputCount)
+            HalpPciLineInputCount++;
+        Success = TRUE;
+    }
+    KeReleaseSpinLock(&HalpPciLineInputLock, OldIrql);
+
+    return Success;
+}
+
+/* A driver that finds its device on its own gets the input of the interrupt pin, and the device may drive the line:
+   the PCI bus driver turns the pin off when an interrupt was pending as it found the device. */
+static
+VOID
+HalpUsePciLineInput(
+    _In_ PBUS_HANDLER BusHandler,
+    _In_ PCI_SLOT_NUMBER SlotNumber,
+    _Inout_ PPCI_COMMON_CONFIG PciConfig)
+{
+    UCHAR Input = 0;
+    KIRQL OldIrql;
+    ULONG i;
+
+    if (PCI_CONFIGURATION_TYPE(PciConfig) != PCI_DEVICE_TYPE)
+        return;
+
+    KeAcquireSpinLock(&HalpPciLineInputLock, &OldIrql);
+    for (i = 0; i < HalpPciLineInputCount; i++)
+    {
+        if ((HalpPciLineInputs[i].BusNumber == BusHandler->BusNumber) &&
+            (HalpPciLineInputs[i].DeviceNumber == SlotNumber.u.bits.DeviceNumber) &&
+            (HalpPciLineInputs[i].FunctionNumber == SlotNumber.u.bits.FunctionNumber) &&
+            (HalpPciLineInputs[i].Pin == PciConfig->u.type0.InterruptPin))
+        {
+            Input = HalpPciLineInputs[i].Input;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&HalpPciLineInputLock, OldIrql);
+    if (Input == 0)
+        return;
+
+    PciConfig->u.type0.InterruptLine = Input;
+    if (PciConfig->Command & PCI_DISABLE_LEVEL_INTERRUPT)
+    {
+        PciConfig->Command &= ~PCI_DISABLE_LEVEL_INTERRUPT;
+        HalpWritePCIConfig(BusHandler, SlotNumber, &PciConfig->Command,
+                           FIELD_OFFSET(PCI_COMMON_CONFIG, Command), sizeof(PciConfig->Command));
+    }
+}
+#endif // _MINIHAL_
+
 NTSTATUS
 NTAPI
 HalpAssignPCISlotResources(IN PBUS_HANDLER BusHandler,
@@ -824,6 +918,10 @@ HalpAssignPCISlotResources(IN PBUS_HANDLER BusHandler,
     /* Check if we read it correctly */
     if (PciConfig.VendorID == PCI_INVALID_VENDORID)
         return STATUS_NO_SUCH_DEVICE;
+
+#ifndef _MINIHAL_
+    HalpUsePciLineInput(BusHandler, SlotNumber, &PciConfig);
+#endif
 
     /* Read the PCI configuration space for the device and store base address and
     size information in temporary storage. Count the number of valid base addresses */

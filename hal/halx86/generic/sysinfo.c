@@ -11,6 +11,7 @@
 
 #include <hal.h>
 #include <reactos/rosclock.h>
+#include <reactos/drivers/acpi/pciline.h>
 typedef unsigned int UINT;
 #include <x86x64/Cpuid.h>
 
@@ -105,6 +106,9 @@ HaliQueryProcessorBrandString(
 /* Set by the clock code when its interrupt counts lost periods */
 BOOLEAN HalpClockCountsLostInterrupts;
 
+/* Set by the I/O APIC code; the 8259 has no such inputs */
+BOOLEAN (NTAPI *HalpSetLineInputPolarity)(_In_ ULONG Input, _In_ BOOLEAN ActiveLow) = NULL;
+
 NTSTATUS
 NTAPI
 HaliQuerySystemInformation(IN HAL_QUERY_INFORMATION_CLASS InformationClass,
@@ -186,6 +190,39 @@ HaliSetSystemInformation(IN HAL_SET_INFORMATION_CLASS InformationClass,
                          IN ULONG BufferSize,
                          IN OUT PVOID Buffer)
 {
+    if (InformationClass == HalPciLineInputInformation)
+    {
+        PHAL_PCI_LINE_INPUT_INFORMATION Information = Buffer;
+
+        if (BufferSize != sizeof(*Information))
+            return STATUS_INFO_LENGTH_MISMATCH;
+        if (!HalpSetLineInputPolarity)
+            return STATUS_NOT_SUPPORTED;
+        if (Information->Input == 0)
+            return STATUS_SUCCESS;
+        if ((Information->Input < PCI_LINE_FIRST_INPUT) || (Information->Input > PCI_LINE_LAST_INPUT))
+            return STATUS_INVALID_PARAMETER;
+
+        if (!HalpSetLineInputPolarity(Information->Input, Information->ActiveLow))
+            return STATUS_DEVICE_BUSY;
+        return STATUS_SUCCESS;
+    }
+    if (InformationClass == HalPciLineDeviceInformation)
+    {
+        PHAL_PCI_LINE_DEVICE_INFORMATION Information = Buffer;
+
+        if (BufferSize != sizeof(*Information))
+            return STATUS_INFO_LENGTH_MISMATCH;
+        if (!HalpSetLineInputPolarity)
+            return STATUS_NOT_SUPPORTED;
+        if ((Information->Input < PCI_LINE_FIRST_INPUT) || (Information->Input > PCI_LINE_LAST_INPUT))
+            return STATUS_INVALID_PARAMETER;
+
+        if (!HalpSetPciLineInput(Information->BusNumber, Information->SlotNumber, Information->Pin, Information->Input))
+            return STATUS_INSUFFICIENT_RESOURCES;
+        return STATUS_SUCCESS;
+    }
+
     UNIMPLEMENTED;
     return STATUS_NOT_IMPLEMENTED;
 }

@@ -1,5 +1,7 @@
 #include "precomp.h"
 
+#include <acpi/pciline.h>
+
 #define NDEBUG
 #include <debug.h>
 
@@ -128,6 +130,10 @@ Bus_PDO_QueryInterface(PPDO_DEVICE_DATA DeviceData,
      AcpiInterface->UnregisterForDeviceNotifications = AcpiInterfaceNotificationsUnregister;
 
      return STATUS_SUCCESS;
+  }
+  else if (IsEqualGUID(IrpSp->Parameters.QueryInterface.InterfaceType, &GUID_PCI_LINE_INTERFACE))
+  {
+      return AcpiPciLineQueryInterface(DeviceData, IrpSp);
   }
   else
   {
