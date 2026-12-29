@@ -310,6 +310,7 @@ list(APPEND KMTEST_SOURCE
     ntos_ps/PsExitStatus_user.c
     rdbss/RdbssLoop_user.c
     tcpip/TcpIp_user.c
+    ntos_io/UsbDiskRead_user.c
     wdfldr/WdfClassBind_user.c
     wdfldr/WdfClassModule_user.c
     wdfldr/WdfClassUnlink_user.c

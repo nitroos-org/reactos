@@ -78,6 +78,7 @@ KMT_TESTFUNC Test_TcpIpIoctl;
 KMT_TESTFUNC Test_TcpIpTdi;
 KMT_TESTFUNC Test_TcpIpConnect;
 KMT_TESTFUNC Test_TcpIpListenCancel;
+KMT_TESTFUNC Test_UsbDiskRead;
 KMT_TESTFUNC Test_WdfClassBind;
 KMT_TESTFUNC Test_WdfClassModule;
 KMT_TESTFUNC Test_WdfClassUnlink;
@@ -154,6 +155,7 @@ const KMT_TEST TestList[] =
     { "TcpIpTdi",                     Test_TcpIpTdi },
     { "TcpIpConnect",                 Test_TcpIpConnect },
     { "TcpIpListenCancel",            Test_TcpIpListenCancel },
+    { "UsbDiskRead",                  Test_UsbDiskRead },
     { "WdfClassBind",                 Test_WdfClassBind },
     { "WdfClassModule",               Test_WdfClassModule },
     { "WdfClassUnlink",               Test_WdfClassUnlink },
