@@ -586,9 +586,22 @@ static void test_release_limits(void)
         { "2027.01-1", "abc123", "", 536870913, 10, 0, "a file too large" },
         { "2027.01-1", "abc123", "", 10, 537919489, 0, "a blob too large" },
     };
-    char buf[1024];
+    char buf[1024], name[130];
     size_t i;
 
+    for (i = 128; i <= 129; i++)
+    {
+        nu_release *r = NULL;
+        int rc;
+
+        memset(name, 'v', sizeof(name));
+        name[i] = 0;
+        sprintf(buf, tmpl, name, "abc", "", 0, 0, 0, 10LL, 10LL);
+        rc = nu_release_parse((const uint8_t *)buf, strlen(buf), &r);
+        ok((rc == NU_OK) == (i == 128), "a name of %u characters: %s\n", (unsigned)i, nu_code_name(rc));
+        if (rc == NU_OK)
+            nu_release_free(r);
+    }
     for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
     {
         nu_release *r = NULL;
@@ -889,7 +902,20 @@ static void test_vectors(void)
             for (k = 0; k < set.n; k++)
                 if (!strcmp(set.v[k].name, "01-good"))
                     good = &set.v[k];
+            static const char later[] = "{\"channels\":{\"test\":{\"seq\":0,\"signed_at\":\"2026-11-12T10:00:01Z\"}}}";
+
             ok(good != NULL, "no vector 01-good\n");
+            if (good)
+            {
+                nu_vfile *sf = (nu_vfile *)nu_vec_find(good, "state.json"), keeps = *sf;
+                int rc;
+
+                sf->data = (uint8_t *)later;
+                sf->len = sizeof(later) - 1;
+                rc = nu_vec_run(good);
+                *sf = keeps;
+                ok(rc == NU_E_CLOCK_BACK, "metadata signed before the kept time: %s\n", nu_code_name(rc));
+            }
             for (k = 0; good && k < sizeof(cl) / sizeof(cl[0]); k++)
             {
                 nu_vfile *sf = (nu_vfile *)nu_vec_find(good, "state.json"), *rq = (nu_vfile *)nu_vec_find(good, "request.json");
