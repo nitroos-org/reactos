@@ -6355,7 +6355,8 @@ ftGdiGetFontData(
 
 /*
  * The face that is preferred when no font has the requested name and several fonts fit the request equally well
- * (Windows 10), or NULL for the first font that fits.
+ * (Windows 10), or NULL for the first font that fits. IntIsUnknownFaceRequest decides which weights, slants and output
+ * precisions get here; the answers below are known for those only.
  */
 static PCWSTR
 IntGetPreferredFaceName(_In_ const LOGFONTW *LogFont)

@@ -19,6 +19,17 @@ typedef struct
     BYTE OutPrecision;
 } REQUEST_KIND;
 
+/* The kinds of requests that the rules for unknown names cover */
+static const REQUEST_KIND s_Kinds[] =
+{
+    { FW_DONTCARE, FALSE, OUT_DEFAULT_PRECIS },
+    { FW_NORMAL, FALSE, OUT_DEFAULT_PRECIS },
+    { FW_BOLD, FALSE, OUT_DEFAULT_PRECIS },
+    { FW_DONTCARE, TRUE, OUT_DEFAULT_PRECIS },
+    { FW_NORMAL, TRUE, OUT_DEFAULT_PRECIS },
+    { FW_DONTCARE, FALSE, OUT_TT_PRECIS },
+};
+
 static REQUEST_KIND s_Kind; /* All 0: nothing but the charset, the pitch and family, and the height */
 
 static void
@@ -83,7 +94,7 @@ Test_UnknownName(HDC hdc)
                 CheckFace(hdc, CharSets[c], FF_MODERN | s_Pitches[p], Height, L"Courier New", TRUE);
             CheckFace(hdc, CharSets[c], FF_ROMAN | DEFAULT_PITCH, Height, L"Times New Roman", TRUE);
             CheckFace(hdc, CharSets[c], FF_ROMAN | VARIABLE_PITCH, Height, L"Times New Roman", TRUE);
-            /* ... but no font of the roman family has a fixed pitch */
+            /* ... but no font of the roman family has a fixed pitch: Windows answers Consolas */
             CheckFace(hdc, CharSets[c], FF_ROMAN | FIXED_PITCH, Height, L"Times New Roman", FALSE);
         }
 
@@ -116,21 +127,12 @@ Test_UnknownName(HDC hdc)
 static void
 Test_Kinds(HDC hdc)
 {
-    static const REQUEST_KIND Kinds[] =
-    {
-        { FW_DONTCARE, FALSE, OUT_DEFAULT_PRECIS },
-        { FW_NORMAL, FALSE, OUT_DEFAULT_PRECIS },
-        { FW_BOLD, FALSE, OUT_DEFAULT_PRECIS },
-        { FW_DONTCARE, TRUE, OUT_DEFAULT_PRECIS },
-        { FW_NORMAL, TRUE, OUT_DEFAULT_PRECIS },
-        { FW_DONTCARE, FALSE, OUT_TT_PRECIS },
-    };
     static const BYTE CharSets[] = { TURKISH_CHARSET, VIETNAMESE_CHARSET, EASTEUROPE_CHARSET };
     UINT k, h, c, p, f;
 
-    for (k = 0; k < _countof(Kinds); ++k)
+    for (k = 0; k < _countof(s_Kinds); ++k)
     {
-        s_Kind = Kinds[k];
+        s_Kind = s_Kinds[k];
 
         for (h = 0; h < 2; ++h)
         {
@@ -151,6 +153,7 @@ Test_Kinds(HDC hdc)
                 for (f = 0; f < _countof(s_Families) && s_Kind.Weight != FW_BOLD; ++f)
                     CheckFace(hdc, SYMBOL_CHARSET, s_Families[f] | s_Pitches[p], Height, L"Wingdings", TRUE);
             }
+            /* Windows answers Wingdings. Marlett has the weight, but its glyphs are parts of window frames. */
             if (s_Kind.Weight == FW_BOLD)
                 CheckFace(hdc, SYMBOL_CHARSET, FF_SWISS | VARIABLE_PITCH, Height, L"Marlett", FALSE);
 
@@ -200,8 +203,10 @@ Test_OtherNames(HDC hdc)
                     GetFace(hdc, &lf, Face, _countof(Face));
                     lf.lfOutPrecision = OUT_OUTLINE_PRECIS;
                     GetFace(hdc, &lf, Reference, _countof(Reference));
-                    ok(lstrcmpiW(Face, Reference) == 0, "'%S' charset %u pf %02x: '%S', expected '%S'\n",
-                       lf.lfFaceName, lf.lfCharSet, lf.lfPitchAndFamily, Face, Reference);
+                    ok(lstrcmpiW(Face, Reference) == 0,
+                       "'%S' weight %ld italic %u precision %u charset %u pf %02x: '%S', expected '%S'\n",
+                       lf.lfFaceName, s_Kind.Weight, s_Kind.Italic, s_Kind.OutPrecision, lf.lfCharSet,
+                       lf.lfPitchAndFamily, Face, Reference);
                 }
             }
         }
@@ -211,6 +216,7 @@ Test_OtherNames(HDC hdc)
 START_TEST(UnknownFaceName)
 {
     HDC hdc = CreateCompatibleDC(NULL);
+    UINT k;
 
     ok(hdc != NULL, "CreateCompatibleDC failed\n");
     if (!hdc)
@@ -220,9 +226,11 @@ START_TEST(UnknownFaceName)
     Test_Kinds(hdc);
     if (is_reactos())
     {
-        Test_OtherNames(hdc);
-        s_Kind.Weight = FW_NORMAL;
-        Test_OtherNames(hdc);
+        for (k = 0; k < _countof(s_Kinds); ++k)
+        {
+            s_Kind = s_Kinds[k];
+            Test_OtherNames(hdc);
+        }
     }
     else
         skip("Known and empty names are compared on ReactOS only\n");
