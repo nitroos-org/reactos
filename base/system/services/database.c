@@ -4374,6 +4374,9 @@ ScmSendStartCommand(
     _In_ DWORD argc,
     _In_reads_opt_(argc) const PCWSTR* argv)
 {
+    /* The service can report as soon as it has the command. No database lock: the control lock can be held here. */
+    InterlockedExchange(&Service->lStartSent, TRUE);
+
     return ScmControlServiceEx(pImage,
                                Service->lpServiceName,
                                (Service->Status.dwServiceType & SERVICE_WIN32_OWN_PROCESS)
@@ -4601,7 +4604,6 @@ SdQuit:
     if (pImage->hToken != NULL || pImage->hProcessToken != NULL)
         ScmSetServiceTokenSd(ProcessInformation.hProcess);
 
-    /* From here on the service can report a state */
     ScmBeginServiceStart(Service, pImage);
 
     /* The pipe belongs to this thread until the start command has been answered: a control that is sent to the process
@@ -4674,6 +4676,8 @@ ScmLoadService(PSERVICE Service,
         dwError = ScmCreateOrReferenceServiceImage(Service);
         if (dwError == ERROR_SUCCESS)
         {
+            Service->lStartSent = FALSE;
+
             /* A service that stops during its start gives up its image: the start keeps the record and the pipe */
             pImage = ScmAcquireImageForControl(Service, &hControlPipe);
             if (pImage == NULL)

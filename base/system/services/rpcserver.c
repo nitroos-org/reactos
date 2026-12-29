@@ -558,25 +558,72 @@ ScmIsServiceVisible(
  * image), not from any other process of the same account or logon session. The process id is the one of the pipe
  * the call came over (I_RpcBindingInqLocalClientPID), never anything the client sends. As on Windows, a helper
  * or child process of a service cannot report for it.
+ * Called with the database lock held, shared or exclusive.
  */
+static BOOL
+ScmIsServiceProcess(
+    _In_ PSERVICE lpService,
+    _In_ ULONG ulProcessId)
+{
+    PSERVICE_IMAGE lpImage = lpService->lpImage;
+
+    return ulProcessId != 0 && lpImage != NULL && !lpImage->bProcessEnded && lpImage->dwProcessId == ulProcessId;
+}
+
+
+/* The process id of the RPC client of the current call, 0 if it is not known */
+static ULONG
+ScmGetCallerProcessId(VOID)
+{
+    ULONG ulClientPid = 0;
+
+    if (I_RpcBindingInqLocalClientPID(NULL, &ulClientPid) != RPC_S_OK)
+        return 0;
+    return ulClientPid;
+}
+
+
 static BOOL
 ScmIsCallerServiceProcess(
     _In_ PSERVICE lpService)
 {
-    PSERVICE_IMAGE lpImage;
-    ULONG ulClientPid = 0;
-    BOOL bResult = FALSE;
-
-    if (I_RpcBindingInqLocalClientPID(NULL, &ulClientPid) != RPC_S_OK || ulClientPid == 0)
-        return FALSE;
+    ULONG ulClientPid = ScmGetCallerProcessId();
+    BOOL bResult;
 
     ScmLockDatabaseShared();
-    lpImage = lpService->lpImage;
-    if (lpImage != NULL && !lpImage->bProcessEnded && lpImage->dwProcessId != 0)
-        bResult = (lpImage->dwProcessId == ulClientPid);
+    bResult = ScmIsServiceProcess(lpService, ulClientPid);
     ScmUnlockDatabase();
 
     return bResult;
+}
+
+
+/*
+ * Whether a state that the process reports for the service is taken over: the process is the one of the service, and the
+ * start command of the present run has been sent to it (a service gets its status handle with that). If not, *pdwError is
+ * what the call returns. Called with the database lock held, shared or exclusive.
+ */
+static BOOL
+ScmIsStatusReportAccepted(
+    _In_ PSERVICE lpService,
+    _In_ ULONG ulClientPid,
+    _In_ DWORD dwState,
+    _Out_ PDWORD pdwError)
+{
+    BOOL bServiceProcess = ScmIsServiceProcess(lpService, ulClientPid);
+
+    *pdwError = ERROR_SUCCESS;
+    if (bServiceProcess && lpService->lStartSent)
+        return TRUE;
+
+    /* A stopped service that reports STOPPED again changes nothing */
+    if (dwState != SERVICE_STOPPED || lpService->Status.dwCurrentState != SERVICE_STOPPED ||
+        (lpService->lpImage != NULL && !bServiceProcess))
+    {
+        DPRINT1("No state is taken for %S from process %lu\n", lpService->lpServiceName, ulClientPid);
+        *pdwError = ERROR_INVALID_HANDLE;
+    }
+    return FALSE;
 }
 
 
@@ -2401,25 +2448,18 @@ ScmSetServiceStatus(
     DWORD dwPreviousType;
     LPCWSTR lpLogStrings[2];
     WCHAR szLogBuffer[80];
+    ULONG ulClientPid;
+    BOOL bAccepted;
+    DWORD dwError;
     UINT uID;
 
     /* Only the service reports its status */
-    if (!ScmIsCallerServiceProcess(lpService))
-    {
-        BOOL bStoppedAgain;
-
-        /* A stopped service that reports STOPPED again changes nothing */
-        ScmLockDatabaseShared();
-        bStoppedAgain = (lpServiceStatus->dwCurrentState == SERVICE_STOPPED &&
-                         lpService->Status.dwCurrentState == SERVICE_STOPPED &&
-                         lpService->lpImage == NULL);
-        ScmUnlockDatabase();
-        if (bStoppedAgain)
-            return ERROR_SUCCESS;
-
-        DPRINT1("SetServiceStatus for %S from a process that is not the service's\n", lpService->lpServiceName);
-        return ERROR_INVALID_HANDLE;
-    }
+    ulClientPid = ScmGetCallerProcessId();
+    ScmLockDatabaseShared();
+    bAccepted = ScmIsStatusReportAccepted(lpService, ulClientPid, lpServiceStatus->dwCurrentState, &dwError);
+    ScmUnlockDatabase();
+    if (!bAccepted)
+        return dwError;
 
     /* Check current state */
     if (!ScmIsValidServiceState(lpServiceStatus->dwCurrentState))
@@ -2458,6 +2498,14 @@ ScmSetServiceStatus(
 
     /* Lock the service database exclusively */
     ScmLockDatabaseExclusive();
+
+    /* The service can have been stopped and started again since the check above: a report of the old process, or one that
+       is older than the new start command, is not one of the new run */
+    if (!ScmIsStatusReportAccepted(lpService, ulClientPid, lpServiceStatus->dwCurrentState, &dwError))
+    {
+        ScmUnlockDatabase();
+        return dwError;
+    }
 
     /* Save the current service state */
     dwPreviousState = lpService->Status.dwCurrentState;

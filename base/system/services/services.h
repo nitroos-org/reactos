@@ -88,6 +88,8 @@ typedef struct _SERVICE
     BOOL bDeleted;
     BOOL bStarting;         /* The process was made for this start, its start command is on its way and the service has
                                not reported a state yet (changed under the database lock) */
+    LONG lStartSent;        /* The start command of the present run was sent, or is just being sent: the service can report
+                               its state. Cleared under the database lock when a start begins, set without it. */
     DWORD dwResumeCount;
     LONG RefCount;
 
