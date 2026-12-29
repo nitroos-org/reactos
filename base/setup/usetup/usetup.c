@@ -4198,6 +4198,17 @@ PrepareCopyPage(PINPUT_RECORD Ir)
                     HiveNames[Error - ERROR_UPDATE_HIVE_DAMAGED]);
             PopupError(Text, "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
         }
+        else if (Error >= ERROR_UPDATE_HIVE_ACCESS && Error <= ERROR_UPDATE_HIVE_ACCESS_LAST)
+        {
+            static const PCSTR HiveNames[] = { "SYSTEM", "SOFTWARE", "DEFAULT" };
+            CHAR Text[300];
+
+            sprintf(Text, "The files of the registry hive %s cannot be opened for writing.\n"
+                          "No system file and nothing in the registry was changed.\n"
+                          "Check the permissions and attributes in System32\\config.",
+                    HiveNames[Error - ERROR_UPDATE_HIVE_ACCESS]);
+            PopupError(Text, "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
+        }
         else if (Error >= ERROR_UPDATE_HIVE_FOREIGN && Error <= ERROR_UPDATE_HIVE_FOREIGN_LAST)
         {
             static const PCSTR Names[] = { "upg", "upg.new", "upg.ready", "upg.old", "upg.del", "upg.begun" };

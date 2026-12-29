@@ -1571,6 +1571,96 @@ Undo:
     return Status;
 }
 
+/*
+ * Whether one file of an installed hive can be opened for writing. Nothing is
+ * written. A read-only attribute, which the update clears, is cleared and put
+ * back: one that cannot be cleared is found here.
+ */
+static NTSTATUS
+CheckFileWritable(
+    _In_ PCWSTR Path)
+{
+    FILE_BASIC_INFORMATION Basic, Change;
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE Handle, Write;
+    BOOLEAN Cleared = FALSE;
+    NTSTATUS Status;
+
+    Status = OpenPath(&Handle, Path, FILE_READ_ATTRIBUTES, FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = NtQueryInformationFile(Handle, &IoStatusBlock, &Basic, sizeof(Basic), FileBasicInformation);
+    NtClose(Handle);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    if (Basic.FileAttributes & FILE_ATTRIBUTE_READONLY)
+    {
+        Status = OpenPath(&Handle, Path, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                          FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        RtlZeroMemory(&Change, sizeof(Change));
+        Change.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+        Status = NtSetInformationFile(Handle, &IoStatusBlock, &Change, sizeof(Change), FileBasicInformation);
+        if (!NT_SUCCESS(Status))
+        {
+            NtClose(Handle);
+            return Status;
+        }
+        Cleared = TRUE;
+    }
+
+    /* As the kernel opens a hive: no access list stops it (restore privilege), another holder does */
+    RtlInitUnicodeString(&Name, Path);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(&Write, FILE_WRITE_DATA | SYNCHRONIZE, &ObjectAttributes, &IoStatusBlock, 0,
+                        FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT);
+    if (NT_SUCCESS(Status))
+        NtClose(Write);
+
+    if (Cleared)
+    {
+        RtlZeroMemory(&Change, sizeof(Change));
+        Change.FileAttributes = Basic.FileAttributes;
+        NtSetInformationFile(Handle, &IoStatusBlock, &Change, sizeof(Change), FileBasicInformation);
+        NtClose(Handle);
+    }
+    return Status;
+}
+
+/* The files an update writes: the hives it loads, their logs and alternate copies */
+static NTSTATUS
+CheckHivesWritable(
+    _In_ PUNICODE_STRING NtSystemRoot,
+    _Out_ PLONG BlockedHive)
+{
+    WCHAR Path[MAX_PATH];
+    NTSTATUS Status;
+    UINT i, j;
+
+    for (i = 0; i < ARRAYSIZE(RegistryHives); ++i)
+    {
+        for (j = 0; j < ARRAYSIZE(HiveExtensions); ++j)
+        {
+            Status = BuildConfigPath(Path, NtSystemRoot, L"", RegistryHives[i].HiveName, L"", HiveExtensions[j]);
+            if (NT_SUCCESS(Status))
+                Status = CheckFileWritable(Path);
+            if (j != 0 && Status == STATUS_OBJECT_NAME_NOT_FOUND)
+                continue;
+            if (!NT_SUCCESS(Status))
+            {
+                DPRINT1("'%S' cannot be opened for writing (Status 0x%08lx)\n", Path, Status);
+                *BlockedHive = i;
+                return Status;
+            }
+        }
+    }
+    return STATUS_SUCCESS;
+}
+
 VOID
 RegResetHiveStates(VOID)
 {
@@ -1740,7 +1830,9 @@ IsHiveAbsent(
  * does not load, or when SYSTEM is not to be written before the installed
  * system was started and shut down (STATUS_VOLUME_DIRTY). DamagedHive is the
  * index (SYSTEM, SOFTWARE, DEFAULT, SAM, SECURITY) of a hive that is missing,
- * empty or does not load, and -1 for any other failure. ForeignName is the index
+ * empty or does not load, and -1 for any other failure. BlockedHive is the index
+ * of a hive that loads but of which a file cannot be opened for writing, and -1
+ * for any other failure. ForeignName is the index
  * (upg, upg.new, upg.ready, upg.old, upg.del, upg.begun) of a name that holds something
  * Setup did not put there, and -1 for any other failure. The hive states change
  * only when all five passed. Nothing stays loaded, unless unloading a further
@@ -1750,7 +1842,8 @@ NTSTATUS
 VerifyRegistryHives(
     IN PUNICODE_STRING NtSystemRoot,
     OUT PLONG DamagedHive,
-    OUT PLONG ForeignName)
+    OUT PLONG ForeignName,
+    OUT PLONG BlockedHive)
 {
     const UINT Count = ARRAYSIZE(RegistryHives) + ARRAYSIZE(SecurityRegistryHives);
     WCHAR TrialName[MAX_PATH];
@@ -1761,6 +1854,7 @@ VerifyRegistryHives(
 
     *DamagedHive = -1;
     *ForeignName = -1;
+    *BlockedHive = -1;
     RegResetHiveStates();
 
     /* Acquire restore privilege */
@@ -1895,6 +1989,11 @@ VerifyRegistryHives(
         if (!NT_SUCCESS(Status))
             goto Cleanup;
     }
+
+    /* The trial loads read copies: whether the installed files can be written shows only here */
+    Status = CheckHivesWritable(NtSystemRoot, BlockedHive);
+    if (!NT_SUCCESS(Status))
+        goto Cleanup;
 
     if (NT_SUCCESS(QueryUpdateMark(NtSystemRoot)) && NT_SUCCESS(QueryCopyDirectory(Kept)))
     {
@@ -2137,7 +2236,7 @@ ClearReadOnlyHives(
             if (!NT_SUCCESS(BuildConfigPath(Path, NtSystemRoot, L"", RegistryHives[i].HiveName,
                                             L"", HiveExtensions[j])) ||
                 !NT_SUCCESS(OpenPath(&Handle, Path, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
-                                     FILE_OPEN_REPARSE_POINT)))
+                                     FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT)))
             {
                 continue;
             }

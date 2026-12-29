@@ -1940,16 +1940,18 @@ PrepareRegistryUpdate(
     IN OUT PUSETUP_DATA pSetupData)
 {
     NTSTATUS Status;
-    LONG DamagedHive, ForeignName;
+    LONG DamagedHive, ForeignName, BlockedHive;
 
     PreparedPath[0] = UNICODE_NULL;
 
-    Status = VerifyRegistryHives(&pSetupData->DestinationPath, &DamagedHive, &ForeignName);
+    Status = VerifyRegistryHives(&pSetupData->DestinationPath, &DamagedHive, &ForeignName, &BlockedHive);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("The installed registry cannot be updated (Status 0x%08lx)\n", Status);
         if (DamagedHive >= 0)
             return ERROR_UPDATE_HIVE_DAMAGED + DamagedHive;
+        if (BlockedHive >= 0)
+            return ERROR_UPDATE_HIVE_ACCESS + BlockedHive;
         if (ForeignName >= 0)
             return ERROR_UPDATE_HIVE_FOREIGN + ForeignName;
         if (Status == STATUS_DISK_FULL)

@@ -88,7 +88,8 @@ NTSTATUS
 VerifyRegistryHives(
     IN PUNICODE_STRING NtSystemRoot,
     OUT PLONG DamagedHive,
-    OUT PLONG ForeignName);
+    OUT PLONG ForeignName,
+    OUT PLONG BlockedHive);
 
 /* UpdateExisting: the hives of the installed system are loaded and only what is missing in them is added
  * (by ImportRegistryFile, ImportRegistrySection and SetRegistryValue, until RegCleanupRegistry) */
