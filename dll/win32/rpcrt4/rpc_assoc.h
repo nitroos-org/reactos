@@ -27,7 +27,7 @@
 typedef struct _RpcAssoc
 {
     struct list entry; /* entry in the global list of associations */
-    LONG refs;
+    LONG refs; /* protected by the lock of the global lists: see RpcAssoc_AddRef and RpcAssoc_Release */
 
     LPSTR Protseq;
     LPSTR NetworkAddr;
@@ -60,6 +60,7 @@ RPC_STATUS RpcAssoc_GetClientConnection(RpcAssoc *assoc, const RPC_SYNTAX_IDENTI
     const RPC_SYNTAX_IDENTIFIER *TransferSyntax, RpcAuthInfo *AuthInfo, RpcQualityOfService *QOS,
     LPCWSTR CookieAuth, RpcConnection **Connection, BOOL *from_cache);
 void RpcAssoc_ReleaseIdleConnection(RpcAssoc *assoc, RpcConnection *Connection);
+void RpcAssoc_AddRef(RpcAssoc *assoc);
 ULONG RpcAssoc_Release(RpcAssoc *assoc);
 void RpcAssoc_FlushIdle(void);
 RPC_STATUS RpcServerAssoc_GetAssociation(LPCSTR Protseq, LPCSTR NetworkAddr, LPCSTR Endpoint, LPCWSTR NetworkOptions, ULONG assoc_gid, RpcAssoc **assoc_out);
