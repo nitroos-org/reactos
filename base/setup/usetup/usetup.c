@@ -4566,9 +4566,24 @@ RegistryPage(PINPUT_RECORD Ir)
                       "the first:\n"
                       "%.70S\n"
                       "%.70S\n"
-                      "The system files were replaced. The copies of the registry\n"
-                      "from before are in System32\\config\\upg.",
+                      "The system files are new, the registry is partly updated.\n"
+                      "The copies of the registry from before are in\n"
+                      "System32\\config\\upg (and in upg.now, if that is there).",
                 USetupData.RegistryFailures, First, wcslen(First) > 70 ? First + 70 : L"");
+        PopupError(Text, "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
+        return QUIT_PAGE;
+    }
+    else if (Error != ERROR_SUCCESS && RepairUpdateFlag)
+    {
+        CHAR Text[400];
+
+        /* whatever failed, the file copy is behind us */
+        sprintf(Text, "The registry could not be updated (error %lu).\n"
+                      "The system files are new.\n"
+                      "The registry is old or partly updated.\n"
+                      "The copies of the registry from before are in\n"
+                      "System32\\config\\upg (and in upg.now, if that is there).",
+                Error);
         PopupError(Text, "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
         return QUIT_PAGE;
     }
