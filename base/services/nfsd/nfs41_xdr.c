@@ -44,6 +44,24 @@ static __inline int unexpected_op(uint32_t op, uint32_t expected)
     return 1;
 }
 
+/* each element of an array takes at least one unit of the reply. a count above
+ * this cannot be right, and the size of such an array may not fit in size_t */
+#define MAX_REPLY_ELEMENTS (NFS41_MAX_FILEIO_SIZE / BYTES_PER_XDR_UNIT)
+
+static bool_t decode_array_count(
+    XDR *xdr,
+    uint32_t *count)
+{
+    if (!xdr_u_int32_t(xdr, count))
+        return FALSE;
+
+    if (*count > MAX_REPLY_ELEMENTS) {
+        eprintf("reply with an array of %u elements!\n", *count);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 /* typedef uint32_t bitmap4<> */
 bool_t xdr_bitmap4(
     XDR *xdr,
@@ -383,7 +401,7 @@ static bool_t decode_fs_location4(
     u_int32_t i, count, len;
 
     /* decode the number of servers */
-    if (!xdr_u_int32_t(xdr, &count))
+    if (!decode_array_count(xdr, &count))
         return FALSE;
 
     /* allocate the fs_location_server array */
@@ -425,7 +443,7 @@ static bool_t decode_fs_locations4(
     if (!decode_pathname4(xdr, &locations->path))
         return FALSE;
 
-    if (!xdr_u_int32_t(xdr, &count))
+    if (!decode_array_count(xdr, &count))
         return FALSE;
 
     /* allocate the fs_location array */
@@ -3045,7 +3063,7 @@ static bool_t xdr_stripe_indices(
 {
     uint32_t i, count;
 
-    if (!xdr_u_int32_t(xdr, &count))
+    if (!decode_array_count(xdr, &count))
         return FALSE;
 
     if (count && count != indices->count) {
@@ -3105,12 +3123,15 @@ static bool_t xdr_multi_addr(
     multi_addr4 *list)
 {
     netaddr4 dummy, *dest;
-    uint32_t i;
+    uint32_t i, count;
 
-    if (!xdr_u_int32_t(xdr, &list->count))
+    if (!xdr_u_int32_t(xdr, &count))
         return FALSE;
 
-    for (i = 0; i < list->count; i++) {
+    /* the extras are not kept */
+    list->count = min(count, NFS41_ADDRS_PER_SERVER);
+
+    for (i = 0; i < count; i++) {
         /* if there are too many addrs, decode the extras into 'dummy' */
         dest = i < NFS41_ADDRS_PER_SERVER ? &list->arr[i] : &dummy;
 
@@ -3126,7 +3147,7 @@ static bool_t xdr_data_server_list(
 {
     uint32_t i, count;
 
-    if (!xdr_u_int32_t(xdr, &count))
+    if (!decode_array_count(xdr, &count))
         return FALSE;
 
     if (count && count != servers->count) {
@@ -3335,7 +3356,7 @@ static bool_t decode_file_layout_handles(
 {
     uint32_t i, count;
 
-    if (!xdr_u_int32_t(xdr, &count))
+    if (!decode_array_count(xdr, &count))
         return FALSE;
 
     if (count && count != handles->count) {
