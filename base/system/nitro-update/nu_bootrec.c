@@ -135,7 +135,7 @@ INT __cdecl _main(INT argc, PCHAR argv[], PCHAR envp[], ULONG debug)
     NtQuerySystemTime(&t1);
     ms = (unsigned)((t1.QuadPart - t0.QuadPart) / 10000);
     if (rc == NU_OK && res.set_aside)
-        DbgPrint("NITRO-BOOTREC: the unfinished update belongs to an earlier installation: set aside\n");
+        DbgPrint("NITRO-BOOTREC: the unfinished update belongs to an earlier installation, or the update program was damaged or removed: set aside\n");
     else if (rc == NU_OK)
         DbgPrint("NITRO-BOOTREC: finished the update in %u ms\n", ms);
     else if (rc == NU_E_PENDING)

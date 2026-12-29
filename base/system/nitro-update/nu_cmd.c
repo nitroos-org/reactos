@@ -345,6 +345,8 @@ static int refuse_unfinished(sess *s, int *exit_code)
     return NU_OK;
 }
 
+#define STALE_WHY "the record of the last update belongs to an earlier installation, or the update program was damaged or removed"
+
 /* A record of an earlier update that is older than the image means that the system was installed again from a newer image over it: the record and
  * the files kept for a roll-back describe the older installation, and using them would put older files into this one. Returns NU_E_RELEASE_OLDER and
  * sets exit FAILED in that case. An apply is not refused: it plans from the files on the disk and writes a new record. */
@@ -356,7 +358,7 @@ static int refuse_stale_record(sess *s, int *exit_code)
 
     if (!rc && stale)
     {
-        say(s->cfg, "refused: the record of the last update belongs to an earlier installation: the system was installed again since");
+        say(s->cfg, "refused: " STALE_WHY);
         *exit_code = NU_CMD_FAILED;
         return NU_E_STALE_RECORD;
     }
@@ -543,7 +545,8 @@ static int settle(sess *s, int *exit_code)
     memset(&r, 0, sizeof(r));
     rc = nu_txn_recover(&s->env, &r);
     if (!rc && r.set_aside)
-        say(s->cfg, "the unfinished update belongs to an earlier installation: set aside, nothing of it was written");
+        say(s->cfg, "the unfinished update belongs to an earlier installation, or the update program was damaged or removed: set aside, "
+            "nothing more of it is written (if the system was not installed again since, install it again)");
     if (rc || r.state == NU_TX_PENDING)
     {
         *exit_code = report_result(s, "the earlier update", rc, &r);
@@ -769,7 +772,11 @@ int nu_cmd_rollback(const nu_cmd_cfg *cfg)
         ec = NU_CMD_FAILED;
     }
     else
+    {
         ec = report_result(&s, "the roll-back", rc, &res);
+        if (rc == NU_E_STALE_RECORD)
+            say(cfg, STALE_WHY);
+    }
     if (!rc && ec == NU_CMD_OK)
         say(cfg, "rolled back: the files of the last update are back as they were");
     nu_txn_result_free(&res);

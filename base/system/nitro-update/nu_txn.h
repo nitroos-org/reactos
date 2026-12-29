@@ -111,7 +111,7 @@ typedef struct nu_txn_result
 {
     int      state;             /* nu_txn_state */
     int      noop;              /* nothing to do: the system already is the release */
-    int      set_aside;         /* an unfinished transaction of an earlier installation was closed without writing anything of it */
+    int      set_aside;         /* an unfinished transaction was closed and nothing more of it written: another update program since */
     size_t   nchanged;          /* files written, replaced or removed */
     size_t   nnew, nremoved;
     size_t   nkept;             /* config files left alone: kept, locally changed */
@@ -139,7 +139,8 @@ int nu_txn_boot_pending(const nu_txn_env *env, int *needed);
  * (boot-critical, directory, config class), and when free space is short. Nothing is changed before the plan is durable in the journal. */
 int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blobs *blobs, nu_txn_result *res);
 
-/* Puts the files of the last committed update back from the store (itself a journaled transaction; running it again redoes the update). */
+/* Puts the files of the last committed update back from the store (itself a journaled transaction; running it again redoes the update). Refused with
+ * NU_E_STALE_RECORD unless the update program on the disk is the one that update left. */
 int nu_txn_rollback(const nu_txn_env *env, nu_txn_result *res);
 
 /* verify: compares every file of the installed release record with the disk. */

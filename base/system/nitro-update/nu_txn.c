@@ -166,8 +166,9 @@ typedef struct mani
     int64_t     from, to;
     mf         *f;
     size_t      nf;
-    int         has_img;
-    uint8_t     img[32];        /* the update program on the disk when the transaction was planned: tells this installation from a later one */
+    int         has_img;        /* the mark of the installation: what the update program was when the transaction was planned */
+    int         no_img;         /* ... it was not there */
+    uint8_t     img[32];
 } mani;
 
 static void mani_free(mani *m)
@@ -183,7 +184,7 @@ static void mani_body(sb *b, const mani *m, const char *kind)
     if (kind) { sb_puts(b, "\"k\":\""); sb_puts(b, kind); sb_puts(b, "\","); }
     sb_puts(b, "\"t\":\""); sb_puts(b, m->type); sb_puts(b, "\",\"from\":"); sb_num(b, m->from);
     sb_puts(b, ",\"to\":"); sb_num(b, m->to);
-    if (m->has_img) { sb_puts(b, ",\"img\":\""); sb_hex(b, m->img); sb_puts(b, "\""); }
+    if (m->has_img) { sb_puts(b, ",\"img\":\""); if (!m->no_img) sb_hex(b, m->img); sb_puts(b, "\""); }
     sb_puts(b, ",\"files\":[");
     for (size_t i = 0; i < m->nf; i++)
     {
@@ -328,8 +329,9 @@ static int mani_parse(const uint8_t *buf, size_t len, mani *m, int *is_apply_typ
     if (nu_jget(j, "img"))
     {
         const char *h = nu_jstr(nu_jget(j, "img"));
-        if (!h || !nu_unhex(h, m->img, 32))
+        if (!h || (*h && !nu_unhex(h, m->img, 32)))
             goto out;
+        m->no_img = !*h;
         m->has_img = 1;
     }
     m->f = calloc(fl->count ? fl->count : 1, sizeof(mf));
@@ -729,6 +731,37 @@ static const irec *inst_find(const inst *i, const char *dest)
     return r;
 }
 
+/* Setup replaces the update program when it installs a system again, and an update replaces it only as a file of its manifest. So the program on the
+ * disk, or that there is none, marks the installation that a journal, a record or a roll-back manifest was written for. */
+static int is_program(const char *dest)
+{
+    size_t i;
+    for (i = 0; NU_P_PROGRAM[i] && lc1(dest[i]) == NU_P_PROGRAM[i]; i++)
+        ;
+    return !NU_P_PROGRAM[i] && !dest[i];
+}
+
+static size_t program_entry(const mani *m)
+{
+    size_t i;
+    for (i = 0; i < m->nf && !is_program(m->f[i].d); i++)
+        ;
+    return i;
+}
+
+static int mark_is(int none, const uint8_t img[32], int exists, const uint8_t disk[32])
+{
+    return none ? !exists : exists && !memcmp(img, disk, 32);
+}
+
+static int mark_take(const nu_txn_env *env, mani *m)
+{
+    int ex = 0, rc = fs_hash(env, NU_P_PROGRAM, m->img, &ex, NULL);
+    m->has_img = !rc;
+    m->no_img = !ex;
+    return rc;
+}
+
 static int inst_load(const nu_txn_env *env, inst *in)
 {
     uint8_t *buf = NULL;
@@ -770,10 +803,10 @@ static int inst_load(const nu_txn_env *env, inst *in)
         uint8_t img[32], disk[32];
         int ex = 0, hr;
 
-        if (!h || !nu_unhex(h, img, 32)) goto bad;
+        if (!h || (*h && !nu_unhex(h, img, 32))) goto bad;
         hr = fs_hash(env, NU_P_PROGRAM, disk, &ex, NULL);
         if (hr) { rc = hr; goto bad; }
-        if (ex && memcmp(img, disk, 32))                 /* see other_installation() */
+        if (!mark_is(!*h, img, ex, disk))
         {
             inst_free(in);
             in->stale = 1;
@@ -821,15 +854,8 @@ static int installed_json(const nu_txn_env *env, const nu_release *rel, sb *b)
         int ex = 0;
 
         for (size_t i = 0; i < rel->nfiles && !img; i++)
-        {
-            char *lc = dup_lower(rel->files[i].dest);
-
-            if (!lc)
-                return NU_E_NOMEM;
-            if (!strcmp(lc, NU_P_PROGRAM))
+            if (is_program(rel->files[i].dest))
                 img = rel->files[i].sha256;
-            free(lc);
-        }
         if (!img)
         {
             int rc = env->fs->hash(env->fs->ctx, NU_P_PROGRAM, disk, &ex, &sz);
@@ -839,7 +865,7 @@ static int installed_json(const nu_txn_env *env, const nu_release *rel, sb *b)
             if (ex)
                 img = disk;
         }
-        if (img) { sb_puts(b, ",\"img\":\""); sb_hex(b, img); sb_puts(b, "\""); }
+        sb_puts(b, ",\"img\":\""); if (img) sb_hex(b, img); sb_puts(b, "\"");
     }
     sb_puts(b, ",\"files\":{");
     for (size_t i = 0; i < rel->nfiles; i++)
@@ -1481,9 +1507,8 @@ int nu_store_gc(const nu_txn_env *env, size_t *removed) { return store_gc(env, r
 /* ---------------------------------------------------------------- recovery */
 static int check_dirs(const nu_txn_env *env, const mani *m, nu_txn_result *res);
 
-/* Setup replaces the update program when it installs a system again, and an update replaces it only as a file of its manifest. So a program that is
- * neither the one the transaction started with nor one the transaction puts there belongs to a later installation: what the transaction still
- * has to write is older than that system. */
+/* A program that is neither the one the transaction started with nor one the transaction puts there belongs to a later installation: what the
+ * transaction still has to write is older than that system. */
 static int other_installation(const nu_txn_env *env, const mani *m, int *other)
 {
     uint8_t h[32];
@@ -1496,12 +1521,32 @@ static int other_installation(const nu_txn_env *env, const mani *m, int *other)
     rc = fs_hash(env, NU_P_PROGRAM, h, &ex, NULL);
     if (rc)
         return rc;
-    for (i = 0; i < m->nf && strcmp(m->f[i].d, NU_P_PROGRAM); i++)
-        ;
+    i = program_entry(m);
     if (i == m->nf)
-        *other = !ex || memcmp(h, m->img, 32);
+        *other = !mark_is(m->no_img, m->img, ex, h);
     else if (ex)                                        /* absent: between the two renames of the file */
-        *other = memcmp(h, m->img, 32) && !(m->f[i].has_o && !memcmp(h, m->f[i].o, 32)) && !(m->f[i].has_n && !memcmp(h, m->f[i].n, 32));
+        *other = !mark_is(m->no_img, m->img, ex, h) && !(m->f[i].has_o && !memcmp(h, m->f[i].o, 32)) && !(m->f[i].has_n && !memcmp(h, m->f[i].n, 32));
+    return NU_OK;
+}
+
+/* The roll-back manifest undoes a transaction of this installation only while the update program is the one that transaction left. */
+static int left_here(const nu_txn_env *env, const mani *m, int *yes)
+{
+    uint8_t h[32];
+    int ex = 0, rc;
+    size_t i;
+
+    *yes = 0;
+    if (!m->has_img)
+        return NU_OK;
+    rc = fs_hash(env, NU_P_PROGRAM, h, &ex, NULL);
+    if (rc)
+        return rc;
+    i = program_entry(m);
+    if (i == m->nf)
+        *yes = mark_is(m->no_img, m->img, ex, h);
+    else
+        *yes = mark_is(!m->f[i].has_n, m->f[i].n, ex, h);
     return NU_OK;
 }
 
@@ -1720,12 +1765,6 @@ static int run_txn(const nu_txn_env *env, mani *m, const src *source, int backup
     }
     rc = check_dirs(env, m, res);
     if (rc) return rc;
-    {
-        int ex = 0;
-        rc = fs_hash(env, NU_P_PROGRAM, m->img, &ex, NULL);
-        if (rc) return rc;
-        m->has_img = ex;
-    }
     /* sizes: nothing above the cap, and a sum that cannot wrap */
     for (size_t i = 0; i < m->nf; i++)
     {
@@ -1992,6 +2031,7 @@ int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blob
         rc = meta_set(&meta, 3, ij.p, ij.n);                                                        /* installed.json */
         if (!rc) rc = r || in.stale ? meta_set(&meta, 1, none, sizeof(none) - 1) : meta_set(&meta, 1, cur, cl);   /* installed.prev.json */
         free(cur);
+        if (!rc) rc = mark_take(env, &m);                                                           /* the journal and last.json carry it */
         if (rc) goto out;
         mani_body(&mj, &m, NULL);
         if (mj.oom) rc = NU_E_NOMEM;
@@ -2052,6 +2092,13 @@ int nu_txn_rollback(const nu_txn_env *env, nu_txn_result *res)
     free(lb);
     if (rc) return NU_E_STORE;
     if (!env->fs->sd_valid || !rights_valid(env, &last)) { mani_free(&last); return NU_E_STORE; }
+    {
+        int here = 0;
+
+        rc = left_here(env, &last, &here);
+        if (!rc && !here) rc = NU_E_STALE_RECORD;       /* what it would put back are the files of an earlier installation */
+        if (rc) { mani_free(&last); return rc; }
+    }
     r = env->fs->read(env->fs->ctx, NU_P_PREV, &pv, &pl, NU_TXN_MAX_META);
     if (r) { mani_free(&last); return r == NU_FS_NOENT ? NU_E_STORE : fs2nu(r); }
 
@@ -2106,6 +2153,7 @@ int nu_txn_rollback(const nu_txn_env *env, nu_txn_result *res)
     if (r && r != NU_FS_NOENT) { rc = fs2nu(r); goto out; }
     rc = meta_set(&meta, 3, pv, pl);                            /* installed.json := the previous record */
     if (!rc) rc = r ? meta_set(&meta, 1, none, sizeof(none) - 1) : meta_set(&meta, 1, cur, cl);   /* the record being replaced becomes the new previous */
+    if (!rc) rc = mark_take(env, &rev);
     if (rc) goto out;
     mani_body(&mj, &rev, NULL);
     if (mj.oom) { rc = NU_E_NOMEM; goto out; }
@@ -2261,6 +2309,8 @@ int nu_txn_repair(const nu_txn_env *env, const nu_release *rel, const nu_txn_blo
     res->nrepaired = m.nf;
     res->nchanged = m.nf;
     if (!m.nf) { res->noop = 1; goto out; }
+    rc = mark_take(env, &m);
+    if (rc) goto out;
     mani_body(&mj, &m, NULL);
     if (mj.oom) { rc = NU_E_NOMEM; goto out; }
     rc = meta_set(&meta, 2, mj.p, mj.n);                        /* repaired.json: where the damaged bytes went */

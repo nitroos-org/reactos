@@ -2452,6 +2452,326 @@ static void t_other_installation(void)
     trel_free(&r1); trel_free(&r2); trel_free(&r3);
 }
 
+#define PROG "system32/nitro-update.exe"
+
+static void mark_put(world *w, const char *path, const char *text)
+{
+    nufs_put(&w->fs, path, text, strlen(text));
+}
+
+/* a system as installed from an image of release n: no record, no engine directory */
+static void mark_image(world *w, const char *n)
+{
+    char t[160];
+    snprintf(t, sizeof(t), "engine %s" PAD, n);
+    mark_put(w, PROG, t);
+    snprintf(t, sizeof(t), "A%s" PAD, n);
+    mark_put(w, "system32/a.dll", t);
+    snprintf(t, sizeof(t), "B%s" PAD, n);
+    mark_put(w, "system32/b.dll", t);
+}
+
+static int mark_image_is(world *w, const char *n)
+{
+    char e[160], a[160], b[160];
+    snprintf(e, sizeof(e), "engine %s" PAD, n);
+    snprintf(a, sizeof(a), "A%s" PAD, n);
+    snprintf(b, sizeof(b), "B%s" PAD, n);
+    return content_is(&w->fs, PROG, e) && content_is(&w->fs, "system32/a.dll", a) && content_is(&w->fs, "system32/b.dll", b);
+}
+
+static int mark_apply(world *w, trel *r, int *state)
+{
+    nu_txn_blobs b;
+    nu_txn_result res;
+    int rc;
+
+    b.get = blob_get; b.ctx = r;
+    rc = nu_txn_apply(&w->env, &r->rel, &b, &res);
+    if (state) *state = res.state;
+    nu_txn_result_free(&res);
+    return rc;
+}
+
+static int mark_rollback(world *w)
+{
+    nu_txn_result res;
+    int rc = nu_txn_rollback(&w->env, &res);
+    nu_txn_result_free(&res);
+    return rc;
+}
+
+/* an update of an image of release 1 that waits for b.dll */
+static void mark_pending(world *w, trel *r)
+{
+    int state = 0, rc;
+    w_init(w);
+    mark_image(w, "1");
+    nufs_set_busy(&w->fs, "system32/b.dll", 1);
+    rc = mark_apply(w, r, &state);
+    NUT_CHECK(rc == NU_OK && state == NU_TX_PENDING, "an update that waits for a file in use (%s)\n", nu_code_name(rc));
+    nufs_set_busy(&w->fs, "system32/b.dll", 0);
+}
+
+/* a journal of the first update of an image of release 1 that ends in `want` */
+static int mark_cut_at(world *out, trel *r, const char *want, int break_forward)
+{
+    for (unsigned k = 1; k < 2000; k++)
+    {
+        world w;
+        char kind[16], found[200];
+
+        w_init(&w);
+        mark_image(&w, "1");
+        w.fs.ops = 0;
+        w.fs.crash_at = k;
+        mark_apply(&w, r, NULL);
+        nufs_reboot(&w.fs, FF_KEPT);
+        journal_last_kind(&w, kind, sizeof(kind));
+        if (!break_forward && !strcmp(kind, want))
+        {
+            *out = w;
+            w_bind(out);
+            return 1;
+        }
+        if (break_forward && !strcmp(kind, "ARMED") && nufs_any_suffix(&w.fs, NU_STAGE_SUFFIX, found, sizeof(found)))
+        {
+            w.iface.remove(w.iface.ctx, found);             /* it cannot go forward: recovery takes it back */
+            for (unsigned k2 = 1; k2 < 200; k2++)
+            {
+                world q;
+                w_clone(&q, &w);
+                q.fs.ops = 0;
+                q.fs.crash_at = k2;
+                nu_txn_recover(&q.env, NULL);
+                nufs_reboot(&q.fs, FF_KEPT);
+                journal_last_kind(&q, kind, sizeof(kind));
+                if (!strcmp(kind, want))
+                {
+                    w_free(&w);
+                    *out = q;
+                    w_bind(out);
+                    return 1;
+                }
+                w_free(&q);
+            }
+        }
+        w_free(&w);
+    }
+    return 0;
+}
+
+static void t_installation_mark(void)
+{
+    world w;
+    trel r2, rn, ru;
+    nu_txn_result res;
+    nu_txn_report rep;
+    nu_txn_blobs b;
+    int rc, rc2, state, stale, open_now;
+
+    trel_init(&r2, 2);                                      /* release 2 */
+    trel_add(&r2, PROG, "engine 2" PAD, 0);
+    trel_add(&r2, "system32/a.dll", "A2" PAD, 0);
+    trel_add(&r2, "system32/b.dll", "B2" PAD, 0);
+    trel_init(&rn, 2);                                      /* ... without the update program */
+    trel_add(&rn, "system32/a.dll", "A2" PAD, 0);
+    trel_add(&rn, "system32/b.dll", "B2" PAD, 0);
+    trel_init(&ru, 2);                                      /* ... naming it in another case */
+    trel_add(&ru, "System32/Nitro-Update.exe", "engine 2" PAD, 0);
+    trel_add(&ru, "system32/a.dll", "A2" PAD, 0);
+    trel_add(&ru, "system32/b.dll", "B2" PAD, 0);
+
+    /* rollback, then installed again from a newer image: the roll-back manifest is of the earlier installation */
+    w_init(&w);
+    mark_image(&w, "1");
+    rc = mark_apply(&w, &r2, NULL);
+    rc2 = mark_rollback(&w);
+    NUT_CHECK(rc == NU_OK && rc2 == NU_OK && mark_image_is(&w, "1"), "update and roll-back of a fresh system (%s %s)\n", nu_code_name(rc), nu_code_name(rc2));
+    rc = mark_rollback(&w);
+    NUT_CHECK(rc == NU_OK && mark_image_is(&w, "2"), "the same installation: a second roll-back redoes the update (%s)\n", nu_code_name(rc));
+    rc = mark_rollback(&w);
+    mark_image(&w, "3");
+    w.fs.mutations = 0;
+    rc2 = mark_rollback(&w);
+    NUT_CHECK(rc == NU_OK && rc2 == NU_E_STALE_RECORD && w.fs.mutations == 0 && mark_image_is(&w, "3"),
+              "roll-back after a roll-back and a new installation is refused (%s)\n", nu_code_name(rc2));
+    w_free(&w);
+
+    /* the first update stopped between the last two records: the new manifest, no installed record */
+    w_init(&w);
+    mark_image(&w, "1");
+    rc = mark_apply(&w, &r2, NULL);
+    w.iface.remove(w.iface.ctx, NU_P_INSTALLED);
+    mark_image(&w, "3");
+    w.fs.mutations = 0;
+    rc2 = mark_rollback(&w);
+    NUT_CHECK(rc == NU_OK && rc2 == NU_E_STALE_RECORD && w.fs.mutations == 0 && mark_image_is(&w, "3"),
+              "a manifest without an installed record is judged by itself (%s)\n", nu_code_name(rc2));
+    w_free(&w);
+
+    /* a cut at every step of the first update, then a new installation: nothing of the old one is ever written */
+    {
+        unsigned n_ops, bad = 0;
+
+        w_init(&w);
+        mark_image(&w, "1");
+        w.fs.ops = 0;
+        mark_apply(&w, &r2, NULL);
+        n_ops = w.fs.ops;
+        w_free(&w);
+        for (unsigned k = 1; k <= n_ops; k++)
+            for (int v = 0; v < FF_NVARIANT; v++)
+            {
+                w_init(&w);
+                mark_image(&w, "1");
+                nufs_reboot(&w.fs, FF_KEPT);
+                w.fs.ops = 0;
+                w.fs.crash_at = k;
+                mark_apply(&w, &r2, NULL);
+                nufs_reboot(&w.fs, v);
+                mark_image(&w, "3");
+                nu_txn_recover(&w.env, NULL);
+                mark_rollback(&w);
+                if (!mark_image_is(&w, "3") && ++bad < 4)
+                    printf("  mark: cut %u variant %d changed the new installation\n", k, v);
+                w_free(&w);
+            }
+        NUT_CHECK(n_ops > 10 && !bad, "a cut update, a new installation, recovery and roll-back: %u of %u runs changed it\n", bad, n_ops * FF_NVARIANT);
+    }
+
+    /* the program named in another case by the release: the same installation */
+    mark_pending(&w, &ru);
+    rc = nu_txn_recover(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && !res.set_aside && mark_image_is(&w, "2"), "the program is found in the manifest without regard to case (%s)\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    stale = 1;
+    nu_txn_record_stale(&w.env, &stale);
+    rc = mark_rollback(&w);
+    NUT_CHECK(!stale && rc == NU_OK && mark_image_is(&w, "1"), "... and record and roll-back hold (%s)\n", nu_code_name(rc));
+    w_free(&w);
+
+    /* a release without the program */
+    w_init(&w);
+    mark_image(&w, "1");
+    rc = mark_apply(&w, &rn, NULL);
+    rc2 = mark_rollback(&w);
+    NUT_CHECK(rc == NU_OK && rc2 == NU_OK && mark_image_is(&w, "1"), "a release without the update program is rolled back (%s %s)\n", nu_code_name(rc), nu_code_name(rc2));
+    w_free(&w);
+    mark_pending(&w, &rn);
+    mark_image(&w, "3");
+    rc = nu_txn_recover(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && res.set_aside && mark_image_is(&w, "3") && !any_stage_file(&w), "... its unfinished update is set aside under another program (%s)\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+
+    /* the program cannot be read: nothing is decided and nothing written */
+    mark_pending(&w, &r2);
+    w.fs.hash_fail_path = PROG;
+    w.fs.mutations = 0;
+    rc = nu_txn_recover(&w.env, &res);
+    nu_txn_result_free(&res);
+    open_now = 0;
+    nu_txn_unfinished(&w.env, &open_now);
+    NUT_CHECK(rc != NU_OK && open_now && w.fs.mutations == 0, "journal: the program cannot be read, recovery stops with the update open (%s)\n", nu_code_name(rc));
+    w.fs.hash_fail_path = NULL;
+    rc = nu_txn_recover(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && !res.set_aside && mark_image_is(&w, "2"), "... and finishes when it can be read (%s)\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w.fs.hash_fail_path = PROG;
+    w.fs.mutations = 0;
+    rc = nu_txn_record_stale(&w.env, &stale);
+    rc2 = mark_rollback(&w);
+    NUT_CHECK(rc != NU_OK && rc2 != NU_OK && nu_txn_verify(&w.env, &rep) != NU_OK && w.fs.mutations == 0,
+              "record: the program cannot be read, roll-back and verify stop (%s %s)\n", nu_code_name(rc), nu_code_name(rc2));
+    nu_txn_report_free(&rep);
+    w.fs.hash_fail_path = NULL;
+
+    /* the program removed after an update */
+    w.iface.remove(w.iface.ctx, PROG);
+    w.fs.mutations = 0;
+    stale = 0;
+    rc = nu_txn_record_stale(&w.env, &stale);
+    b.get = blob_get; b.ctx = &r2;
+    rc2 = nu_txn_repair(&w.env, &r2.rel, &b, &res);
+    nu_txn_result_free(&res);
+    NUT_CHECK(rc == NU_OK && stale && rc2 == NU_E_STALE_RECORD && mark_rollback(&w) == NU_E_STALE_RECORD && w.fs.mutations == 0,
+              "no update program: the record and the roll-back manifest count as not this installation's (%s)\n", nu_code_name(rc2));
+    w_free(&w);
+
+    /* repair with a record of an earlier installation */
+    w_init(&w);
+    mark_image(&w, "1");
+    rc = mark_apply(&w, &r2, NULL);
+    mark_image(&w, "3");
+    w.fs.mutations = 0;
+    rc2 = nu_txn_repair(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && rc2 == NU_E_STALE_RECORD && w.fs.mutations == 0 && mark_image_is(&w, "3"), "repair does not write files of the earlier installation (%s)\n", nu_code_name(rc2));
+    nu_txn_result_free(&res);
+    w_free(&w);
+
+    /* the program removed while an update waits: between the two renames when the release has it, another installation when not */
+    mark_pending(&w, &r2);
+    w.iface.remove(w.iface.ctx, PROG);
+    rc = nu_txn_recover(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && !res.set_aside && mark_image_is(&w, "1") && !any_stage_file(&w), "removed after it was replaced, the release has it: the update is taken back whole (%s)\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+    mark_pending(&w, &rn);
+    w.iface.remove(w.iface.ctx, PROG);
+    rc = nu_txn_recover(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && res.set_aside && content_is(&w.fs, "system32/b.dll", "B1" PAD), "removed, the release does not have it: set aside (%s)\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+
+    /* no program when the update was planned: that is a mark too */
+    w_init(&w);
+    mark_image(&w, "1");
+    w.iface.remove(w.iface.ctx, PROG);
+    nufs_set_busy(&w.fs, "system32/b.dll", 1);
+    rc = mark_apply(&w, &rn, &state);
+    nufs_set_busy(&w.fs, "system32/b.dll", 0);
+    mark_image(&w, "3");
+    rc2 = nu_txn_recover(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && state == NU_TX_PENDING && rc2 == NU_OK && res.set_aside && mark_image_is(&w, "3"), "planned without a program, then one appears: set aside (%s)\n", nu_code_name(rc2));
+    nu_txn_result_free(&res);
+    w_free(&w);
+    w_init(&w);
+    mark_image(&w, "1");
+    w.iface.remove(w.iface.ctx, PROG);
+    rc = mark_apply(&w, &rn, NULL);
+    nu_txn_record_stale(&w.env, &stale);
+    rc2 = stale;
+    mark_put(&w, PROG, "engine 3" PAD);
+    nu_txn_record_stale(&w.env, &stale);
+    NUT_CHECK(rc == NU_OK && !rc2 && stale, "a record made without a program is stale once there is one (%s)\n", nu_code_name(rc));
+    w_free(&w);
+
+    /* another program over a journal that waits only for its records, and over one that was being taken back */
+    for (int rb = 0; rb < 2; rb++)
+    {
+        const char *kind = rb ? "RBSTART" : "FILESDONE";
+        int got = mark_cut_at(&w, &r2, kind, rb);
+        const ff_ino *f;
+        char a_before[160] = "", b_before[160] = "";
+
+        NUT_CHECK(got, "a journal that ends in %s\n", kind);
+        if (!got)
+            continue;
+        mark_put(&w, PROG, "engine 3" PAD);
+        if ((f = nufs_find(&w.fs, "system32/a.dll")) != NULL && f->len < sizeof(a_before)) memcpy(a_before, f->data, f->len);
+        if ((f = nufs_find(&w.fs, "system32/b.dll")) != NULL && f->len < sizeof(b_before)) memcpy(b_before, f->data, f->len);
+        rc = nu_txn_recover(&w.env, &res);
+        open_now = 1;
+        nu_txn_unfinished(&w.env, &open_now);
+        NUT_CHECK(rc == NU_OK && res.set_aside && !open_now && !any_stage_file(&w) && content_is(&w.fs, "system32/a.dll", a_before)
+                  && content_is(&w.fs, "system32/b.dll", b_before) && content_is(&w.fs, PROG, "engine 3" PAD), "%s is set aside (%s)\n", kind, nu_code_name(rc));
+        nu_txn_result_free(&res);
+        w_free(&w);
+    }
+    trel_free(&r2); trel_free(&rn); trel_free(&ru);
+}
+
 static void t_plan_is_apply(void)
 {
     world s1, w;
@@ -2695,6 +3015,7 @@ static void nut_run(int quick)
     t_rights();
     t_hostile_records();
     t_other_installation();
+    t_installation_mark();
     t_stuck_journal();
     t_refusals();
     t_busy();
