@@ -138,6 +138,7 @@ list(APPEND SOURCE
     MetafileFontName.c
     NaturalWidths.c
     NtGdiAddFontResource.c
+    OneBppEdges.c
     OffsetClipRgn.c
     OffsetRgn.c
     PaletteIndexBrush.c
