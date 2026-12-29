@@ -4274,6 +4274,9 @@ GpStatus WINGDIPAPI GdipGetMetafileHeaderFromEmf(HENHMETAFILE hemf,
     if(!hemf || !header)
         return InvalidParameter;
 
+    /* a header record shorter than the structure fills only its start */
+    memset(&emfheader, 0, sizeof(emfheader));
+
     if (GetEnhMetaFileHeader(hemf, sizeof(emfheader), (ENHMETAHEADER*)&emfheader) == 0)
         return GenericError;
 
