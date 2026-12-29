@@ -181,6 +181,7 @@ list(APPEND SOURCE
     WmMenuDragIme.c
     WmPointerMessages.c
     WmTimeChange.c
+    ImeCompositionFont.c
     InitializeLpkHooks.c
     InputDesktopDeleted.c
     InputDesktopRouting.c
