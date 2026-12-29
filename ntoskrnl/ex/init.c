@@ -1543,7 +1543,7 @@ Phase1InitializationDiscard(IN PVOID Context)
         Status = RtlStringCbPrintfA(EndBuffer,
                                     Remaining,
                                     (PCHAR)MsgEntry->Text,
-                                    BRAND_VERSION_STR,
+                                    NITRO_SERIES_STR,
                                     NtBuildLab,
                                     StringBuffer,
                                     NtBuildNumber & 0xFFFF,

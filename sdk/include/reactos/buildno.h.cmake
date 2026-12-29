@@ -18,6 +18,9 @@
 #define NITRO_UPSTREAM_SHA_STR      "@NITRO_UPSTREAM_SHA@"
 #define NITRO_NOTICE_STR            "@NITRO_NOTICE@"
 #define NITRO_VERSION_STR           "@NITRO_VERSION@"
+/* For the kernel and win32k only: the series of the release (see version.cmake) */
+#define NITRO_SERIES_STR            "@NITRO_SERIES@"
+#define NITRO_SERIES_TITLE_STR      "@NITRO_SERIES_TITLE@"
 #define NITRO_IS_RELEASE            @NITRO_IS_RELEASE@
 #define NITRO_RELEASE_URL_STR       "@NITRO_RELEASE_URL@"
 
