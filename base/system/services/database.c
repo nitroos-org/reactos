@@ -4693,7 +4693,6 @@ ScmLoadService(PSERVICE Service,
                DWORD argc,
                const PCWSTR* argv)
 {
-    PSERVICE_GROUP Group = Service->lpGroup;
     PSERVICE_IMAGE pImage = NULL;
     HANDLE hControlPipe;
     BOOL bNewImage;
@@ -4789,10 +4788,11 @@ ScmLoadService(PSERVICE Service,
 
     if (dwError == ERROR_SUCCESS)
     {
-        if (Group != NULL)
-        {
-            Group->ServicesRunning = TRUE;
-        }
+        /* The configuration can have changed during the start: the group the service has now. The lock keeps it alive */
+        ScmLockDatabaseExclusive();
+        if (Service->lpGroup != NULL)
+            Service->lpGroup->ServicesRunning = TRUE;
+        ScmUnlockDatabase();
 
         /* Log a successful service start */
         LoadStringW(GetModuleHandle(NULL), IDS_SERVICE_START, szLogBuffer, 80);

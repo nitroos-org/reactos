@@ -80,9 +80,11 @@ ScmSetServiceGroup(PSERVICE lpService,
                 ASSERT(lpService->lpGroup->TagArray == NULL);
                 RemoveEntryList(&lpService->lpGroup->GroupListEntry);
                 HeapFree(GetProcessHeap(), 0, lpService->lpGroup);
-                lpService->lpGroup = NULL;
             }
         }
+
+        /* The reference is given back: no pointer stays, also when there is no memory for the new group */
+        lpService->lpGroup = NULL;
     }
 
     if (lpGroupName == NULL)
