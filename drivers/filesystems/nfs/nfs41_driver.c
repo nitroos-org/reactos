@@ -2339,6 +2339,29 @@ out:
     return status;
 }
 
+/* TRUE when the request comes from a process of the LocalSystem account, as the
+ * NFS client service is. a thread of the service can impersonate the user of the
+ * request it works on, so the token of the process counts, not the thread's */
+static BOOLEAN is_from_service(
+    IN PRX_CONTEXT RxContext)
+{
+    PEPROCESS process = IoGetRequestorProcess(RxContext->CurrentIrp);
+    PACCESS_TOKEN token;
+    PTOKEN_USER user;
+    BOOLEAN is_system = FALSE;
+
+    if (process == NULL)
+        return FALSE;
+
+    token = PsReferencePrimaryToken(process);
+    if (NT_SUCCESS(SeQueryInformationToken(token, TokenUser, (PVOID *)&user))) {
+        is_system = RtlEqualSid(user->User.Sid, SeExports->SeLocalSystemSid);
+        ExFreePool(user);
+    }
+    PsDereferencePrimaryToken(token);
+    return is_system;
+}
+
 #ifdef __REACTOS__
 NTSTATUS NTAPI nfs41_DevFcbXXXControlFile(
 #else
@@ -2365,8 +2388,23 @@ NTSTATUS nfs41_DevFcbXXXControlFile(
     case IRP_MJ_DEVICE_CONTROL:
     case IRP_MJ_INTERNAL_DEVICE_CONTROL:
         print_fs_ioctl(0, fsop);
+        /* these are for the service only. a user connects with ADDCONN and
+         * DELCONN and may ask for the state */
+        switch (fsop) {
+        case IOCTL_NFS41_START:
+        case IOCTL_NFS41_STOP:
+        case IOCTL_NFS41_READ:
+        case IOCTL_NFS41_WRITE:
+        case IOCTL_NFS41_INVALCACHE:
+            if (!is_from_service(RxContext))
+                return STATUS_ACCESS_DENIED;
+        }
         switch (fsop) {
         case IOCTL_NFS41_INVALCACHE:
+            if (in_len < sizeof(HANDLE)) {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
             nfs41_invalidate_cache(RxContext);
             status = STATUS_SUCCESS;
             break;
