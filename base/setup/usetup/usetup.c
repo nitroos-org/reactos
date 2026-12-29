@@ -4171,6 +4171,29 @@ Choose:
 }
 
 
+/* An update that does not start because of one file: names it */
+static VOID
+PopupFileError(
+    _In_ PCSTR What,
+    _In_ NTSTATUS Status,
+    _In_ PCWSTR Path,
+    _In_ PINPUT_RECORD Ir)
+{
+    CHAR Message[MAX_PATH + 160];
+    PCSTR Cut = "";
+
+    /* The popup has the width of the screen: show the end of a long path */
+    if (wcslen(Path) > 70)
+    {
+        Path += wcslen(Path) - 67;
+        Cut = "...";
+    }
+    RtlStringCbPrintfA(Message, sizeof(Message),
+                       "%s (error 0x%08lx):\n%s%S\n\nThe installation was not updated.",
+                       What, Status, Cut, Path);
+    PopupError(Message, MUIGetString(STRING_REBOOTCOMPUTER), Ir, POPUP_WAIT_ENTER);
+}
+
 /*
  * Displays the PrepareCopyPage.
  *
@@ -4275,6 +4298,19 @@ PrepareCopyPage(PINPUT_RECORD Ir)
     {
         // MUIDisplayError(ErrorNumber, Ir, POPUP_WAIT_ENTER);
         return QUIT_PAGE;
+    }
+
+    /* An update stops at the first file it cannot replace: find such a file while the old system is whole */
+    if (RepairUpdateFlag)
+    {
+        WCHAR Path[MAX_PATH];
+        NTSTATUS Status;
+
+        if (SetupQueueFindBlocked((HSPFILEQ)USetupData.SetupFileQueue, Path, &Status))
+        {
+            PopupFileError("Setup cannot replace this file", Status, Path, Ir);
+            return QUIT_PAGE;
+        }
     }
 
     /* An update that would run out of room half way leaves neither system: check first */

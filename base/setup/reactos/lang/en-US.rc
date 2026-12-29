@@ -332,6 +332,7 @@ No system file and nothing in the registry was changed."
     IDS_ERROR_REGISTRY_UNCLEAN "The installed system was not shut down cleanly.\n\
 Start it once, shut it down, then run the update again.\n\
 No system file and nothing in the registry was changed."
+    IDS_ERROR_UPDATE_BLOCKED "Setup cannot replace this file (error 0x%08lx):\n%s\n\nThe installation was not updated."
     IDS_ERROR_REGISTRY_CHECK "Setup could not prepare the update of the registry (error %lu).\n\
 No system file and nothing in the registry was changed."
     IDS_ERROR_UPDATE_NO_SPACE "There is not enough free space to update this installation: %I64u MB are needed, %I64u MB are free.\n\n\

@@ -558,16 +558,18 @@ SetupCopyFile(
         if (Status == STATUS_ACCESS_DENIED)
         {
             FILE_BASIC_INFORMATION FileBasicInfo;
+            FILE_BASIC_INFORMATION OldBasicInfo = {0};
 
             /* Reattempt to open it with limited access */
             Status = NtCreateFile(&FileHandleDest,
-                                  FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+                                  FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
                                   &ObjectAttributes,
                                   &IoStatusBlock,
                                   NULL,
                                   FILE_ATTRIBUTE_NORMAL,
                                   0,
                                   FILE_OPEN,
+                                  FILE_NON_DIRECTORY_FILE |
                                   FILE_NO_INTERMEDIATE_BUFFERING |
                                   FILE_SEQUENTIAL_ONLY |
                                   FILE_SYNCHRONOUS_IO_NONALERT,
@@ -579,6 +581,9 @@ SetupCopyFile(
                 DPRINT1("NtCreateFile failed: %x, %wZ\n", Status, &FileName);
                 goto unmapsrcsec;
             }
+
+            NtQueryInformationFile(FileHandleDest, &IoStatusBlock, &OldBasicInfo,
+                                   sizeof(OldBasicInfo), FileBasicInformation);
 
             /* Zero our basic info, just to set attributes */
             RtlZeroMemory(&FileBasicInfo, sizeof(FileBasicInfo));
@@ -608,6 +613,23 @@ SetupCopyFile(
                                   FILE_SYNCHRONOUS_IO_NONALERT,
                                   NULL,
                                   0);
+
+            /* The file stays: give it its attributes back */
+            if (!NT_SUCCESS(Status) && OldBasicInfo.FileAttributes)
+            {
+                HANDLE OldFile;
+                IO_STATUS_BLOCK OldIosb;
+
+                if (NT_SUCCESS(NtOpenFile(&OldFile, FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+                                          &ObjectAttributes, &OldIosb,
+                                          FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                          FILE_SYNCHRONOUS_IO_NONALERT)))
+                {
+                    NtSetInformationFile(OldFile, &OldIosb, &OldBasicInfo, sizeof(OldBasicInfo),
+                                         FileBasicInformation);
+                    NtClose(OldFile);
+                }
+            }
         }
 
         /* We failed */

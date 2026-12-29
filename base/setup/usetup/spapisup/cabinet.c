@@ -1115,18 +1115,22 @@ CabinetExtractFile(
                 /* A read-only, hidden or system file refuses the overwrite: clear its attributes and retry */
                 if (NtStatus == STATUS_ACCESS_DENIED)
                 {
+                    FILE_BASIC_INFORMATION OldBasic = {0};
+
                     NtStatus = NtCreateFile(&DestFile,
-                                            FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+                                            FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
                                             &ObjectAttributes,
                                             &IoStatusBlock,
                                             NULL,
                                             FILE_ATTRIBUTE_NORMAL,
                                             0,
                                             FILE_OPEN,
-                                            FILE_SYNCHRONOUS_IO_ALERT,
+                                            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_ALERT,
                                             NULL, 0);
                     if (NT_SUCCESS(NtStatus))
                     {
+                        NtQueryInformationFile(DestFile, &IoStatusBlock, &OldBasic, sizeof(OldBasic),
+                                               FileBasicInformation);
                         RtlZeroMemory(&FileBasic, sizeof(FileBasic));
                         FileBasic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
                         NtSetInformationFile(DestFile,
@@ -1146,6 +1150,23 @@ CabinetExtractFile(
                                                 FILE_OVERWRITE,
                                                 FILE_SYNCHRONOUS_IO_ALERT,
                                                 NULL, 0);
+
+                        /* The file stays: give it its attributes back */
+                        if (!NT_SUCCESS(NtStatus) && OldBasic.FileAttributes)
+                        {
+                            HANDLE OldFile;
+                            IO_STATUS_BLOCK OldIosb;
+
+                            if (NT_SUCCESS(NtOpenFile(&OldFile, FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+                                                      &ObjectAttributes, &OldIosb,
+                                                      FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                                      FILE_SYNCHRONOUS_IO_NONALERT)))
+                            {
+                                NtSetInformationFile(OldFile, &OldIosb, &OldBasic, sizeof(OldBasic),
+                                                     FileBasicInformation);
+                                NtClose(OldFile);
+                            }
+                        }
                     }
                 }
 

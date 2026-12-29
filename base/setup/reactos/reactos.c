@@ -2235,6 +2235,22 @@ PrepareAndDoCopyThread(
         goto Quit;
     }
 
+    /* An update stops at the first file it cannot replace: find such a file while the old system is whole */
+    if (pSetupData->RepairUpdateFlag)
+    {
+        WCHAR Path[MAX_PATH];
+        NTSTATUS Status;
+
+        if (SetupQueueFindBlocked((HSPFILEQ)pSetupData->USetupData.SetupFileQueue, Path, &Status))
+        {
+            Success = FALSE;
+            DisplayMessage(hWndParent, MB_ICONERROR, NULL,
+                           MAKEINTRESOURCEW(IDS_ERROR_UPDATE_BLOCKED),
+                           Status, Path);
+            goto Quit;
+        }
+    }
+
     /* An update that would run out of room half way leaves neither system: check first */
     if (pSetupData->RepairUpdateFlag)
     {

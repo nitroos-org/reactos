@@ -232,6 +232,82 @@ SetupQueryFileSizes(
 }
 
 /*
+ * Whether the file that a copy would replace can be replaced. Nothing is changed:
+ * the file is opened for writing and closed. A name that is free passes.
+ */
+static NTSTATUS
+SetupCheckTarget(
+    IN PCWSTR FileName)
+{
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    FILE_NETWORK_OPEN_INFORMATION Info;
+    IO_STATUS_BLOCK IoStatusBlock;
+    ACCESS_MASK Access;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    RtlInitUnicodeString(&Name, FileName);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtQueryFullAttributesFile(&ObjectAttributes, &Info);
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND ||
+        Status == STATUS_NO_SUCH_FILE)
+    {
+        return STATUS_SUCCESS;
+    }
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (Info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        return STATUS_FILE_IS_A_DIRECTORY;
+
+    /* The copy clears the read-only attribute first: until then only the attributes can be opened */
+    Access = (Info.FileAttributes & FILE_ATTRIBUTE_READONLY) ? (FILE_READ_DATA | FILE_WRITE_ATTRIBUTES)
+                                                             : (GENERIC_READ | GENERIC_WRITE);
+    Status = NtOpenFile(&Handle,
+                        Access | SYNCHRONIZE,
+                        &ObjectAttributes,
+                        &IoStatusBlock,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+    if (NT_SUCCESS(Status))
+        NtClose(Handle);
+    return Status;
+}
+
+/*
+ * The first queued copy whose target is there and cannot be replaced: its name in
+ * Path (MAX_PATH long) and why in Status. Nothing is written.
+ */
+BOOLEAN
+NTAPI
+SetupQueueFindBlocked(
+    IN HSPFILEQ QueueHandle,
+    OUT PWSTR Path,
+    OUT PNTSTATUS Status)
+{
+    PFILEQUEUEHEADER QueueHeader = (PFILEQUEUEHEADER)QueueHandle;
+    PLIST_ENTRY ListEntry;
+    WCHAR FileSrcPath[MAX_PATH];
+
+    for (ListEntry = QueueHeader->CopyQueue.Flink;
+         ListEntry != &QueueHeader->CopyQueue;
+         ListEntry = ListEntry->Flink)
+    {
+        SetupQueueEntryPaths(CONTAINING_RECORD(ListEntry, QUEUEENTRY, ListEntry), FileSrcPath, Path);
+        *Status = SetupCheckTarget(Path);
+        if (!NT_SUCCESS(*Status))
+        {
+            DPRINT1("'%S' cannot be replaced: 0x%08lx\n", Path, *Status);
+            return TRUE;
+        }
+    }
+
+    *Path = UNICODE_NULL;
+    *Status = STATUS_SUCCESS;
+    return FALSE;
+}
+
+/*
  * Whether the volume of Directory has the room for the queued copies, over the files
  * that are there now. Needed is the largest amount that is taken at any point of the
  * copy (the files are replaced one by one, in the order of the queue) plus
