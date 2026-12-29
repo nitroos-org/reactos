@@ -32,19 +32,19 @@ $InstallerUrl    = "https://raw.githubusercontent.com/ScoopInstaller/Install/$In
 function Say($m) { Write-Output ("scoop-install: " + $m) }
 function Die($m) { Write-Output ("scoop-install: ERROR: " + $m); exit 1 }
 
-# Removes the directory links found at $item and up to $levels below it. A link is removed itself, never entered; no
-# outside program is used.
-function Remove-Links($item, $levels) {
-    if (-not $item.PSIsContainer) { return }   # a file link goes with the tree, which does not follow it
+# Removes every directory link at or below the folder $item, at any depth (Scoop keeps data links under
+# apps\<app>\<version>). A link is removed itself, never entered; no outside program is used. A file link goes with the
+# tree, which does not follow it.
+function Remove-Links($item) {
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         # Scoop marks its junctions read-only
         if ($item.Attributes -band [IO.FileAttributes]::ReadOnly) {
             $item.Attributes = $item.Attributes -bxor [IO.FileAttributes]::ReadOnly
         }
         [IO.Directory]::Delete($item.FullName)
-    } elseif ($levels -gt 0) {
-        Get-ChildItem -LiteralPath $item.FullName -Force -ErrorAction SilentlyContinue |
-            ForEach-Object { Remove-Links $_ ($levels - 1) }
+    } else {
+        Get-ChildItem -LiteralPath $item.FullName -Directory -Force -ErrorAction SilentlyContinue |
+            ForEach-Object { Remove-Links $_ }
     }
 }
 
@@ -70,9 +70,9 @@ try {
                      (-not ($top  | Where-Object { @('apps', 'buckets', 'shims', 'cache') -notcontains $_.Name }))
         if (-not $onlyScoop) { Die "Scoop in $Root is damaged ($shim is missing) and the folder holds other data; repair or remove it first" }
         Say "found a half-finished Scoop install in $Root ($shim is missing); removing it and starting over"
-        # junctions (apps\<app>\current) first, without following them
-        Get-Item -LiteralPath (Join-Path $Root 'apps') -Force -ErrorAction SilentlyContinue |
-            ForEach-Object { Remove-Links $_ 2 }
+        # junctions (Scoop's current and data links) first, without following them
+        Get-ChildItem -LiteralPath $Root -Directory -Force -ErrorAction SilentlyContinue |
+            ForEach-Object { Remove-Links $_ }
         # what is in the root, not the root: its owner and permissions stay
         Get-ChildItem -LiteralPath $Root -Force -ErrorAction SilentlyContinue |
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
