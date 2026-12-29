@@ -70,6 +70,9 @@ const nu_host *nu_sysview_host(nu_sysview *v);
 /* the boot-start (Start 0 or 1) driver images found in the registry, lower case, relative to the system directory; (size_t)-1 and
  * *list = NULL when the list could not be read completely (the host callbacks then answer "cannot decide", see nu_host) */
 size_t nu_sysview_boot_list(nu_sysview *v, const char *const **list);
+/* The host's is_boot_critical also answers 1 for the file of every loaded kernel image; the list is read at the first question. This forgets it,
+ * so that the next question reads it again. */
+void nu_sysview_refresh(nu_sysview *v);
 
 #ifdef NU_TEST_HOOKS
 /* TEST HOOK: read the service list from this HKLM subkey instead of the real Services key. Exists only in nitroupd_win32_test. */

@@ -7,9 +7,11 @@
  */
 #include <stdlib.h>
 #include <string.h>
+#define WIN32_NO_STATUS
 #include <windef.h>
 #include <winbase.h>
 #include <winreg.h>
+#include <ndk/ntndk.h>
 #include "nu_win.h"
 
 #define SVC_KEY_DEFAULT "SYSTEM\\CurrentControlSet\\Services"
@@ -31,6 +33,10 @@ struct nu_sysview
     int     failed;                     /* the boot driver list could not be read completely: every answer is "cannot decide" */
     char  **boot;
     size_t  nboot;
+    int     mods_loaded;
+    int     mods_failed;                /* the list of loaded kernel images could not be read: every answer is "cannot decide" */
+    char  **mods;                       /* the files of the loaded kernel images, lower case, relative to the system directory */
+    size_t  nmods;
 };
 
 #define NU_PATH_CAP 1024                /* "\\?\" + system directory (< MAX_PATH) + "\" + the longest destination (NU_MAX_DEST) */
@@ -108,17 +114,22 @@ static int sv_file_hash(void *ctx, const char *dest, uint8_t out[32], int *exist
     return 0;
 }
 
+static int add_name(char ***list, size_t *n, const char *rel)
+{
+    char **nl = realloc(*list, (*n + 1) * sizeof(char *));
+    if (!nl)
+        return 0;
+    *list = nl;
+    nl[*n] = _strdup(rel);
+    if (!nl[*n])
+        return 0;
+    (*n)++;
+    return 1;
+}
+
 static int add_boot(nu_sysview *v, const char *rel)
 {
-    char **nb = realloc(v->boot, (v->nboot + 1) * sizeof(char *));
-    if (!nb)
-        return 0;
-    v->boot = nb;
-    v->boot[v->nboot] = _strdup(rel);
-    if (!v->boot[v->nboot])
-        return 0;
-    v->nboot++;
-    return 1;
+    return add_name(&v->boot, &v->nboot, rel);
 }
 
 static char lc(char c)
@@ -255,6 +266,84 @@ static void load_boot_drivers(nu_sysview *v)
     RegCloseKey(svc);
 }
 
+/* One loaded kernel image: the file it was loaded from when its path leads into the system directory, otherwise both places a driver or a
+ * library of that name can be (more names only ever refuse more). */
+static int add_module(nu_sysview *v, const RTL_PROCESS_MODULE_INFORMATION *m)
+{
+    char path[sizeof(m->FullPathName) + 1], rel[sizeof(m->FullPathName) + 32];
+    char *p = path, *base;
+    size_t n;
+
+    for (n = 0; n < sizeof(m->FullPathName) && m->FullPathName[n]; n++)
+        path[n] = m->FullPathName[n] == '\\' ? '/' : lc(m->FullPathName[n]);
+    path[n] = 0;
+    base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    if (!*base)
+        return 0;
+    if (!strncmp(p, "/?\?/", 4))
+        p += 4;
+    if (!strncmp(p, "/systemroot/", 12))
+        return add_name(&v->mods, &v->nmods, p + 12);
+    if (v->sysdir_lc[0] && !strncmp(p, v->sysdir_lc, strlen(v->sysdir_lc)) && p[strlen(v->sysdir_lc)] == '/')
+        return add_name(&v->mods, &v->nmods, p + strlen(v->sysdir_lc) + 1);
+    strcpy(rel, "system32/drivers/");
+    strcat(rel, base);
+    if (!add_name(&v->mods, &v->nmods, rel))
+        return 0;
+    strcpy(rel, "system32/");
+    strcat(rel, base);
+    return add_name(&v->mods, &v->nmods, rel);
+}
+
+/* The kernel images that are loaded now (one query). It covers what no registry entry says: a library only another driver imports, the file
+ * system driver the boot loader chose, a driver this machine alone loads. It cannot see an image that is not loaded at this moment; those the
+ * next boot loads before the update step are the boot and system start services, read above. */
+static void load_modules(nu_sysview *v)
+{
+    RTL_PROCESS_MODULES *info = NULL;
+    ULONG size = 64 * 1024, need = 0, i;
+    NTSTATUS st = (NTSTATUS)0xC0000004L; /* STATUS_INFO_LENGTH_MISMATCH */
+    int tries;
+
+    v->mods_loaded = 1;
+    for (tries = 0; tries < 8 && st == (NTSTATUS)0xC0000004L; tries++)
+    {
+        free(info);
+        info = malloc(size);
+        if (!info)
+            break;
+        st = NtQuerySystemInformation(SystemModuleInformation, info, size, &need);
+        size = (need > size ? need : size) + 16 * 1024;
+    }
+    if (!info || st < 0 || !info->NumberOfModules)
+        v->mods_failed = 1;
+    else
+    {
+        for (i = 0; !v->mods_failed && i < info->NumberOfModules; i++)
+            if (!add_module(v, &info->Modules[i]))
+                v->mods_failed = 1;
+    }
+    free(info);
+}
+
+static void free_names(char ***list, size_t *n)
+{
+    for (size_t i = 0; i < *n; i++)
+        free((*list)[i]);
+    free(*list);
+    *list = NULL;
+    *n = 0;
+}
+
+void nu_sysview_refresh(nu_sysview *v)
+{
+    if (!v)
+        return;
+    free_names(&v->mods, &v->nmods);
+    v->mods_loaded = v->mods_failed = 0;
+}
+
 static int sv_is_boot(void *ctx, const char *dest)
 {
     nu_sysview *v = ctx;
@@ -265,12 +354,17 @@ static int sv_is_boot(void *ctx, const char *dest)
         return 1;
     if (!v->loaded)
         load_boot_drivers(v);
-    if (v->failed)
+    if (!v->mods_loaded)
+        load_modules(v);
+    if (v->failed || v->mods_failed)
         return 2;
     for (size_t i = 0; i <= n; i++)
         lcd[i] = lc(dest[i]);
     for (size_t i = 0; i < v->nboot; i++)
         if (!strcmp(v->boot[i], lcd))
+            return 1;
+    for (size_t i = 0; i < v->nmods; i++)
+        if (!strcmp(v->mods[i], lcd))
             return 1;
     return 0;
 }
@@ -315,9 +409,8 @@ void nu_sysview_close(nu_sysview *v)
 {
     if (!v)
         return;
-    for (size_t i = 0; i < v->nboot; i++)
-        free(v->boot[i]);
-    free(v->boot);
+    free_names(&v->boot, &v->nboot);
+    free_names(&v->mods, &v->nmods);
     free(v);
 }
 

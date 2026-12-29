@@ -601,6 +601,7 @@ int nu_cmd_apply(const nu_cmd_cfg *cfg, const char *channel)
         blobs.get = cache_get;
         blobs.ctx = &s;
         memset(&res, 0, sizeof(res));
+        nu_sysview_refresh(s.sv);           /* the download took time: a driver may have been loaded since the plan */
         rc = nu_txn_apply(&s.env, s.ver.release, &blobs, &res);
         ec = report_result(&s, "the update", rc, &res);
         if (!rc && res.state == NU_TX_COMMITTED)
