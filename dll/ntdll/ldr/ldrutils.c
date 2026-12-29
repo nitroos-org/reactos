@@ -2581,6 +2581,11 @@ lookinhash:
     {
         /* FIXME: if we get redirected dll it means that we also get a full path so we need to find its filename for the hash lookup */
 
+        /* An import may name its DLL by a full path: the module loaded from there is the one it means. The hash
+           table knows base names only */
+        if (LdrpFindLoadedDllByFullPath(DllName, LdrEntry))
+            return TRUE;
+
         /* Get hash index */
         HashIndex = LDR_GET_HASH_ENTRY(DllName->Buffer[0]);
 
