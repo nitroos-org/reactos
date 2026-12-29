@@ -309,12 +309,26 @@ static int handle_getacl(nfs41_upcall *upcall)
         info.acl = &acl;
         attr_request.arr[0] |= FATTR4_WORD0_ACL;
     }
+    owner[0] = group[0] = '\0';
     info.owner = owner;
     info.owner_group = group;
     status = nfs41_getattr(state->session, &state->file, &attr_request, &info);
     if (status) {
         eprintf("handle_getacl: nfs41_cached_getattr() failed with %d\n", 
                 status);
+        goto out;
+    }
+
+    /* the server leaves out what it does not support */
+    if (((args->query & OWNER_SECURITY_INFORMATION) &&
+            !bitmap_isset(&info.attrmask, 1, FATTR4_WORD1_OWNER)) ||
+        ((args->query & GROUP_SECURITY_INFORMATION) &&
+            !bitmap_isset(&info.attrmask, 1, FATTR4_WORD1_OWNER_GROUP)) ||
+        ((args->query & DACL_SECURITY_INFORMATION) &&
+            !bitmap_isset(&info.attrmask, 0, FATTR4_WORD0_ACL))) {
+        eprintf("handle_getacl: the server has not sent all of %x\n",
+                args->query);
+        status = ERROR_NOT_SUPPORTED;
         goto out;
     }
 
