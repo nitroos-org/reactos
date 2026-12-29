@@ -5164,6 +5164,11 @@ ITcpipProperties_fnUnknown2(
         {
             /* The caller names no gateway: a switch to DHCP dropped them above */
         }
+        else if (wcscmp(pszGateway, L"none") == 0)
+        {
+            /* The caller takes the gateways away */
+            DropGateways(pAdapter);
+        }
         else
         {
             Status = RtlIpv4StringToAddressW((PCWSTR)pszGateway,
