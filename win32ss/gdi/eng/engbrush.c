@@ -47,6 +47,81 @@ InitBrushImpl(VOID)
     return STATUS_SUCCESS;
 }
 
+/* The RGB colour of a COLORREF: PALETTEINDEX is an entry of the palette of the DC, whatever else is in the high byte, and
+   DIBINDEX is an entry of the palette of the surface, black when it has none */
+static
+COLORREF
+EBRUSHOBJ_crTranslateColor(EBRUSHOBJ *pebo, COLORREF crColor)
+{
+    PPALETTE ppal;
+    ULONG index;
+
+    /* 0xFF in the high byte (CLR_INVALID and CLR_NONE have it) is not used for an index */
+    if ((crColor & 0x01000000) && (crColor < 0xFF000000))
+    {
+        ppal = pebo->ppalDC;
+        index = crColor & 0xFFFF;
+    }
+    else if ((crColor & 0xFFFF0000) == 0x10FF0000)
+    {
+        ppal = pebo->ppalSurf;
+        index = crColor & 0xFF;
+        if (!(ppal->flFlags & PAL_INDEXED))
+            return RGB(0, 0, 0);
+    }
+    else
+    {
+        return crColor;
+    }
+
+    if (index >= ppal->NumColors)
+        index = 0;
+    return PALETTE_ulGetRGBColorFromIndex(ppal, index);
+}
+
+/* The colour a brush or pen was made with */
+static
+COLORREF
+EBRUSHOBJ_crGetBrushColor(EBRUSHOBJ *pebo, PBRUSH pbrush)
+{
+    return EBRUSHOBJ_crTranslateColor(pebo, pbrush->BrushAttr.lbColor);
+}
+
+/* The colour of the lines of a hatched brush or pen */
+static
+COLORREF
+EBRUSHOBJ_crGetHatchColor(EBRUSHOBJ *pebo, PBRUSH pbrush)
+{
+    /* On a surface of 1 bpp the lines of a hatch have the colour that the background has not. Only a hatch in the very colour
+       of the background is plain */
+    if (pebo->psurfTrg->SurfObj.iBitmapFormat == BMF_1BPP)
+    {
+        ULONG iIndex = PALETTE_ulGetNearestPaletteIndex(pebo->ppalSurf, pebo->crCurrentBack);
+
+        if (pbrush->BrushAttr.lbColor != pebo->crCurrentBack)
+            iIndex ^= 1;
+        return PALETTE_ulGetRGBColorFromIndex(pebo->ppalSurf, iIndex);
+    }
+
+    return EBRUSHOBJ_crGetBrushColor(pebo, pbrush);
+}
+
+/* Whether the pattern of a brush has a colour table. A pattern of more than 8 bpp has none */
+static
+BOOL
+EBRUSHOBJ_bHasColorIndices(PBRUSH pbrush)
+{
+    PSURFACE psurfPattern = SURFACE_ShareLockSurface(pbrush->hbmPattern);
+    BOOL bResult;
+
+    if (psurfPattern == NULL)
+        return FALSE;
+
+    bResult = (psurfPattern->ppal->NumColors != 0);
+    SURFACE_ShareUnlockSurface(psurfPattern);
+    return bResult;
+}
+
 VOID
 NTAPI
 EBRUSHOBJ_vInit(EBRUSHOBJ *pebo,
@@ -94,7 +169,7 @@ EBRUSHOBJ_vInit(EBRUSHOBJ *pebo,
     else if (pbrush->flAttrs & BR_IS_SOLID)
     {
         /* Set the RGB color */
-        EBRUSHOBJ_vSetSolidRGBColor(pebo, pbrush->BrushAttr.lbColor);
+        EBRUSHOBJ_vSetSolidRGBColor(pebo, EBRUSHOBJ_crGetBrushColor(pebo, pbrush));
     }
     else
     {
@@ -103,7 +178,18 @@ EBRUSHOBJ_vInit(EBRUSHOBJ *pebo,
 
         /* Use foreground color of hatch brushes */
         if (pbrush->flAttrs & BR_IS_HATCH)
-            pebo->crCurrentText = pbrush->BrushAttr.lbColor;
+            pebo->crCurrentText = EBRUSHOBJ_crGetHatchColor(pebo, pbrush);
+
+        /* On a surface of 1 bpp a pattern of palette indices is plain, in the darker of the two colours, unless text and
+           background of the DC are the same COLORREF: PALETTERGB(0, 0, 0) and RGB(0, 0, 0) are not. It is plain
+           for PALETTEINDEX and DIBINDEX colours */
+        if ((pbrush->flAttrs & BR_IS_DIBPALCOLORS) &&
+            ((crForegroundClr != crBackgroundClr) || (crForegroundClr & 0x11000000)) &&
+            (pebo->psurfTrg->SurfObj.iBitmapFormat == BMF_1BPP) &&
+            EBRUSHOBJ_bHasColorIndices(pbrush))
+        {
+            pebo->BrushObject.iSolidColor = PALETTE_ulGetNearestPaletteIndex(pebo->ppalSurf, RGB(0, 0, 0));
+        }
     }
 }
 
@@ -129,7 +215,7 @@ EBRUSHOBJ_vInitPenFromDC(EBRUSHOBJ *pebo,
     {
         pebo->flattrs = (pbrPen->flAttrs & ~BR_IS_SOLID) | BR_IS_HATCH;
         pebo->BrushObject.iSolidColor = 0xFFFFFFFF;
-        pebo->crCurrentText = pbrPen->BrushAttr.lbColor;
+        pebo->crCurrentText = EBRUSHOBJ_crGetHatchColor(pebo, pbrPen);
     }
     else if ((pbrPen->iBrushStyle == BS_PATTERN) && (pbrPen->hbmPattern != NULL))
     {
@@ -377,8 +463,9 @@ FixupDIBBrushPalette(
     if (ppalDC->NumColors == 0)
         return NULL;
 
-    /* Allocate a new palette */
-    ppalNew = PALETTE_AllocPalette(PAL_INDEXED,
+    /* Allocate a new palette. It is the colour table of a DIB: a pattern of 1 bpp has these two colours, not the text
+       and background colour of the DC */
+    ppalNew = PALETTE_AllocPalette(PAL_INDEXED | PAL_DIBSECTION,
                                    ppalDIB->NumColors,
                                    NULL,
                                    0,
@@ -421,7 +508,7 @@ EBRUSHOBJ_bRealizeBrush(EBRUSHOBJ *pebo, BOOL bCallDriver)
     PPALETTE ppalPattern;
     PBRUSH pbr = pebo->pbrush;
     HBITMAP hbmPattern;
-    ULONG iHatch;
+    ULONG iHatch, i;
 
     /* All EBRUSHOBJs have a surface, see EBRUSHOBJ_vInit */
     ASSERT(pebo->psurfTrg);
@@ -498,12 +585,23 @@ EBRUSHOBJ_bRealizeBrush(EBRUSHOBJ *pebo, BOOL bCallDriver)
     }
 
     /* Initialize XLATEOBJ for the brush */
-    EXLATEOBJ_vInitialize(&exlo,
-                          ppalPattern,
-                          pebo->psurfTrg->ppal,
-                          0,
-                          pebo->crCurrentBack,
-                          pebo->crCurrentText);
+    if ((pebo->ppalDIB != NULL) && (pebo->psurfTrg->SurfObj.iBitmapFormat == BMF_1BPP))
+    {
+        /* On a surface of 1 bpp each palette index has the nearest colour, in a DIB and in a monochrome bitmap. The
+           translation to a monochrome palette would compare with the background instead */
+        EXLATEOBJ_vInitialize(&exlo, ppalPattern, NULL, 0, 0, 0);
+        for (i = 0; i < exlo.xlo.cEntries; i++)
+            exlo.xlo.pulXlate[i] = PALETTE_ulGetNearestPaletteIndex(pebo->psurfTrg->ppal, exlo.xlo.pulXlate[i]);
+    }
+    else
+    {
+        EXLATEOBJ_vInitialize(&exlo,
+                              ppalPattern,
+                              pebo->psurfTrg->ppal,
+                              0,
+                              pebo->crCurrentBack,
+                              pebo->crCurrentText);
+    }
 
     /* Create the realization */
     bResult = pfnRealizeBrush(&pebo->BrushObject,
