@@ -1256,7 +1256,7 @@ send_discover(void *ipp)
 			if (interval >= 2 * ip->client->config->initial_interval)
 				ip->client->interval = ip->client->config->timeout - interval + 1;
 		} else {
-			ip->client->interval += (rand() >> 2) %
+			ip->client->interval += (DhcpRandomXid() >> 2) %
 			    (2 * ip->client->interval);
 		}
 
@@ -1265,7 +1265,7 @@ send_discover(void *ipp)
 		    ip->client->config->backoff_cutoff)
 			ip->client->interval =
 				((ip->client->config->backoff_cutoff / 2)
-				 + ((rand() >> 2) %
+				 + ((DhcpRandomXid() >> 2) %
 				    ip->client->config->backoff_cutoff));
 	} else if (!ip->client->interval)
 		ip->client->interval =
@@ -1883,7 +1883,7 @@ send_request(void *ipp)
 		if (interval >= 2 * ip->client->config->initial_interval)
 			ip->client->interval = 2 * ip->client->config->reboot_timeout + 1 - interval;
 	} else
-		ip->client->interval += ((rand() >> 2) %
+		ip->client->interval += ((DhcpRandomXid() >> 2) %
 		    (2 * ip->client->interval));
 
 	/* Don't backoff past cutoff. */
@@ -1891,7 +1891,7 @@ send_request(void *ipp)
 	    ip->client->config->backoff_cutoff)
 		ip->client->interval =
 		    ((ip->client->config->backoff_cutoff / 2) +
-		    ((rand() >> 2) % ip->client->interval));
+		    ((DhcpRandomXid() >> 2) % ip->client->interval));
 
 	/* If the backoff would take us to the expiry time, just set the
 	   timeout to the expiry time. */
