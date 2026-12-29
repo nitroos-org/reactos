@@ -74,6 +74,19 @@ START_TEST(EnumDisplayDevices)
     }
     wcscpy(AdapterName, Adapter.DeviceName);
 
+    /* The members of the answer */
+    ok(Adapter.cb == sizeof(Adapter), "cb %lu\n", Adapter.cb);
+    ok(!wcsncmp(Adapter.DeviceName, L"\\\\.\\DISPLAY", 11), "DeviceName %ls\n", Adapter.DeviceName);
+    ok(Adapter.DeviceString[0] != UNICODE_NULL, "No DeviceString\n");
+    ZeroMemory(&Device, sizeof(Device));
+    Device.cb = sizeof(Device);
+    for (i = 0; EnumDisplayDevicesW(NULL, i, &Device, 0); i++)
+    {
+        if (Device.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)
+            break;
+    }
+    ok((Device.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0, "No adapter is attached to the desktop\n");
+
     HaveMonitor0 = QueryMonitor(0, &Monitor0);
     HaveMonitor1 = QueryMonitor(1, &Device);
     trace("Adapter %ls, monitor 0 %ls (%d), monitor 1 (%d)\n",
