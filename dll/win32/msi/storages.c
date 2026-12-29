@@ -113,6 +113,8 @@ static HRESULT stream_to_storage(IStream *stm, IStorage **stg)
     DWORD size, read;
     ULARGE_INTEGER offset;
 
+    *stg = NULL;
+
     hr = IStream_Stat(stm, &stat, STATFLAG_NONAME);
     if (FAILED(hr))
         return hr;
@@ -129,7 +131,9 @@ static HRESULT stream_to_storage(IStream *stm, IStorage **stg)
         return E_OUTOFMEMORY;
 
     hr = IStream_Read(stm, data, size, &read);
-    if (FAILED(hr) || read != size)
+    if (SUCCEEDED(hr) && read != size)
+        hr = STG_E_READFAULT;
+    if (FAILED(hr))
         goto done;
 
     hr = CreateILockBytesOnHGlobal(NULL, TRUE, &lockbytes);
@@ -138,7 +142,9 @@ static HRESULT stream_to_storage(IStream *stm, IStorage **stg)
 
     ZeroMemory(&offset, sizeof(ULARGE_INTEGER));
     hr = ILockBytes_WriteAt(lockbytes, offset, data, size, &read);
-    if (FAILED(hr) || read != size)
+    if (SUCCEEDED(hr) && read != size)
+        hr = STG_E_WRITEFAULT;
+    if (FAILED(hr))
         goto done;
 
     hr = StgOpenStorageOnILockBytes(lockbytes, NULL,
