@@ -67,11 +67,12 @@ CreateColorSpaceA(
     lcpw.lcsGammaGreen = lplcpa->lcsGammaGreen;
     lcpw.lcsGammaBlue  = lplcpa->lcsGammaBlue;
 
+    /* The name may fill its field without a terminator */
     RtlMultiByteToUnicodeN( lcpw.lcsFilename,
                             MAX_PATH,
                             NULL,
                             lplcpa->lcsFilename,
-                            strlen(lplcpa->lcsFilename) + 1);
+                            min(strnlen(lplcpa->lcsFilename, MAX_PATH) + 1, MAX_PATH));
 
     return IntCreateColorSpaceW(&lcpw, FALSE);
 }
