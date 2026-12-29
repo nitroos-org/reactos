@@ -223,6 +223,7 @@ CsrSbCreateSession(IN PSB_API_MSG ApiMessage)
     PSB_CREATE_SESSION_MSG CreateSession = &ApiMessage->u.CreateSession;
     HANDLE hProcess, hThread;
     PCSR_PROCESS CsrProcess;
+    BOOLEAN Result;
     PCSR_THREAD CsrThread;
     PCSR_SERVER_DLL ServerDll;
     PVOID ProcessData;
@@ -243,8 +244,8 @@ CsrSbCreateSession(IN PSB_API_MSG ApiMessage)
     {
         /* Fail */
         ApiMessage->ReturnValue = STATUS_NO_MEMORY;
-        CsrReleaseProcessLock();
-        return TRUE;
+        Result = TRUE;
+        goto Failed;
     }
 
     /* Set the Exception Port for us */
@@ -257,11 +258,9 @@ CsrSbCreateSession(IN PSB_API_MSG ApiMessage)
     if (!NT_SUCCESS(Status))
     {
         /* Fail the request */
-        CsrDeallocateProcess(CsrProcess);
-        CsrReleaseProcessLock();
-
         /* Strange as it seems, NTSTATUSes are actually returned */
-        return (BOOLEAN)STATUS_NO_MEMORY;
+        Result = (BOOLEAN)STATUS_NO_MEMORY;
+        goto Failed;
     }
 
     /* Get the Create Time */
@@ -275,11 +274,9 @@ CsrSbCreateSession(IN PSB_API_MSG ApiMessage)
     if (!NT_SUCCESS(Status))
     {
         /* Fail the request */
-        CsrDeallocateProcess(CsrProcess);
-        CsrReleaseProcessLock();
-
         /* Strange as it seems, NTSTATUSes are actually returned */
-        return (BOOLEAN)Status;
+        Result = (BOOLEAN)Status;
+        goto Failed;
     }
 
     /* Allocate a new Thread */
@@ -287,18 +284,15 @@ CsrSbCreateSession(IN PSB_API_MSG ApiMessage)
     if (!CsrThread)
     {
         /* Fail the request */
-        CsrDeallocateProcess(CsrProcess);
-        CsrReleaseProcessLock();
-
         ApiMessage->ReturnValue = STATUS_NO_MEMORY;
-        return TRUE;
+        Result = TRUE;
+        goto Failed;
     }
 
     /* Setup the Thread Object */
     CsrThread->CreateTime = KernelTimes.CreateTime;
     CsrThread->ClientId = CreateSession->ProcessInfo.ClientId;
     CsrThread->ThreadHandle = hThread;
-    ProtectHandle(hThread);
     CsrThread->Flags = 0;
 
     /* Insert it into the Process List */
@@ -306,13 +300,15 @@ CsrSbCreateSession(IN PSB_API_MSG ApiMessage)
     if (!NT_SUCCESS(Status))
     {
         /* Bail out */
-        CsrDeallocateProcess(CsrProcess);
         CsrDeallocateThread(CsrThread);
-        CsrReleaseProcessLock();
 
         /* Strange as it seems, NTSTATUSes are actually returned */
-        return (BOOLEAN)Status;
+        Result = (BOOLEAN)Status;
+        goto Failed;
     }
+
+    /* The thread owns its handle now */
+    ProtectHandle(hThread);
 
     /* Setup Process Data */
     CsrProcess->ClientId = CreateSession->ProcessInfo.ClientId;
@@ -357,6 +353,15 @@ CsrSbCreateSession(IN PSB_API_MSG ApiMessage)
     /* Release lock and return */
     CsrReleaseProcessLock();
     return TRUE;
+
+Failed:
+    if (CsrProcess) CsrDeallocateProcess(CsrProcess);
+    CsrReleaseProcessLock();
+
+    /* The Session Manager gave us these handles, and nothing took them */
+    NtClose(hThread);
+    NtClose(hProcess);
+    return Result;
 }
 
 /*++
