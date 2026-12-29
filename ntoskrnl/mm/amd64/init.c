@@ -449,9 +449,14 @@ MiSetupPfnForPageTable(
     /* Get the pfn entry for this page */
     Pfn = MiGetPfnEntry(PageFrameIndex);
 
-    /* Check if it's valid memory */
+    /*
+     * Check if it's valid memory. The PFN database is mapped only where it describes memory, and an entry can cross a
+     * page boundary, so both ends of the entry must be mapped before it is read. A page without a PFN entry (firmware
+     * memory, for instance) may still be mapped by the loader, and part of where its entry would be may be mapped.
+     */
     if ((PageFrameIndex <= MmHighestPhysicalPage) &&
         (MmIsAddressValid(Pfn)) &&
+        (MmIsAddressValid((PUCHAR)(Pfn + 1) - 1)) &&
         (Pfn->u3.e1.PageLocation == ActiveAndValid))
     {
         /* Setup the PFN entry */
