@@ -1,0 +1,155 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Test for the font of a face name that no font has
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+
+#include "precomp.h"
+
+/* The answers do not depend on the order in which the fonts are installed */
+static const LONG s_Heights[] = { 0, -11, -13, 16, -40 };
+static const BYTE s_Families[] = { FF_SWISS, FF_MODERN, FF_SCRIPT, FF_DECORATIVE };
+static const BYTE s_Pitches[] = { DEFAULT_PITCH, FIXED_PITCH, VARIABLE_PITCH };
+
+static void
+GetFace(HDC hdc, const LOGFONTW *plf, WCHAR *Face, INT cchFace)
+{
+    HFONT hFont = CreateFontIndirectW(plf);
+    HGDIOBJ hOld;
+    INT ret;
+
+    Face[0] = UNICODE_NULL;
+    ok(hFont != NULL, "CreateFontIndirectW failed\n");
+    if (!hFont)
+        return;
+    hOld = SelectObject(hdc, hFont);
+    ret = GetTextFaceW(hdc, cchFace, Face);
+    ok(ret > 0, "'%S' charset %u pf %02x height %ld: no face\n",
+       plf->lfFaceName, plf->lfCharSet, plf->lfPitchAndFamily, plf->lfHeight);
+    SelectObject(hdc, hOld);
+    DeleteObject(hFont);
+}
+
+static void
+InitLogFont(LOGFONTW *plf, const WCHAR *Name, BYTE CharSet, BYTE PitchAndFamily, LONG Height)
+{
+    ZeroMemory(plf, sizeof(*plf));
+    plf->lfHeight = Height;
+    plf->lfCharSet = CharSet;
+    plf->lfPitchAndFamily = PitchAndFamily;
+    lstrcpynW(plf->lfFaceName, Name, _countof(plf->lfFaceName));
+}
+
+/* Equal: the face is Expected; otherwise: it is any other one */
+static void
+CheckFace(HDC hdc, BYTE CharSet, BYTE PitchAndFamily, LONG Height, const WCHAR *Expected, BOOL Equal)
+{
+    LOGFONTW lf;
+    WCHAR Face[LF_FACESIZE];
+
+    InitLogFont(&lf, L"invalid", CharSet, PitchAndFamily, Height);
+    GetFace(hdc, &lf, Face, _countof(Face));
+    ok((lstrcmpiW(Face, Expected) == 0) == Equal, "charset %u pf %02x height %ld: '%S', expected %s'%S'\n",
+       CharSet, PitchAndFamily, Height, Face, Equal ? "" : "not ", Expected);
+}
+
+static void
+Test_UnknownName(HDC hdc)
+{
+    static const BYTE CharSets[] = { TURKISH_CHARSET, BALTIC_CHARSET, EASTEUROPE_CHARSET };
+    UINT h, c, p, f;
+
+    for (h = 0; h < _countof(s_Heights); ++h)
+    {
+        LONG Height = s_Heights[h];
+
+        for (c = 0; c < _countof(CharSets); ++c)
+        {
+            /* The family decides, whatever pitch is asked for */
+            for (p = 0; p < _countof(s_Pitches); ++p)
+                CheckFace(hdc, CharSets[c], FF_MODERN | s_Pitches[p], Height, L"Courier New", TRUE);
+            CheckFace(hdc, CharSets[c], FF_ROMAN | DEFAULT_PITCH, Height, L"Times New Roman", TRUE);
+            CheckFace(hdc, CharSets[c], FF_ROMAN | VARIABLE_PITCH, Height, L"Times New Roman", TRUE);
+            /* ... but no font of the roman family has a fixed pitch */
+            CheckFace(hdc, CharSets[c], FF_ROMAN | FIXED_PITCH, Height, L"Times New Roman", FALSE);
+        }
+
+        /* Symbol fonts: Symbol has the roman family, Wingdings has none */
+        for (p = 0; p < _countof(s_Pitches); ++p)
+        {
+            for (f = 0; f < _countof(s_Families); ++f)
+                CheckFace(hdc, SYMBOL_CHARSET, s_Families[f] | s_Pitches[p], Height, L"Wingdings", TRUE);
+            CheckFace(hdc, SYMBOL_CHARSET, FF_ROMAN | s_Pitches[p], Height, L"Symbol", TRUE);
+        }
+    }
+
+    /* ANSI: Windows has a bitmap font with a fixed pitch for some heights, not for these */
+    for (h = 0; h < 2; ++h)
+    {
+        LONG Height = h ? -40 : -11;
+
+        for (c = 0; c < 2; ++c)
+        {
+            BYTE CharSet = c ? DEFAULT_CHARSET : ANSI_CHARSET;
+
+            CheckFace(hdc, CharSet, FF_DONTCARE | FIXED_PITCH, Height, L"Courier New", TRUE);
+            CheckFace(hdc, CharSet, FF_MODERN | DEFAULT_PITCH, Height, L"Courier New", TRUE);
+            for (f = 0; f < _countof(s_Families); ++f)
+                CheckFace(hdc, CharSet, s_Families[f] | FIXED_PITCH, Height, L"Courier New", TRUE);
+        }
+    }
+}
+
+/*
+ * The rules are for unknown names only. A request with the name of an installed font that does not fit, or without a
+ * name, gets the same face as with OUT_OUTLINE_PRECIS, which the rules are not applied to. Windows has bitmap fonts,
+ * for which the precision makes a difference.
+ */
+static void
+Test_OtherNames(HDC hdc)
+{
+    static const WCHAR *Names[] = { L"Arial", L"Tahoma", L"Wingdings", L"Marlett", L"Times New Roman", L"" };
+    static const BYTE CharSets[] = { ANSI_CHARSET, DEFAULT_CHARSET, SYMBOL_CHARSET, TURKISH_CHARSET, ARABIC_CHARSET,
+                                     EASTEUROPE_CHARSET, OEM_CHARSET };
+    static const BYTE Families[] = { FF_DONTCARE, FF_ROMAN, FF_SWISS, FF_MODERN };
+    UINT n, c, p, f;
+    LOGFONTW lf;
+    WCHAR Face[LF_FACESIZE], Reference[LF_FACESIZE];
+
+    for (n = 0; n < _countof(Names); ++n)
+    {
+        for (c = 0; c < _countof(CharSets); ++c)
+        {
+            for (p = 0; p < _countof(s_Pitches); ++p)
+            {
+                for (f = 0; f < _countof(Families); ++f)
+                {
+                    InitLogFont(&lf, Names[n], CharSets[c], Families[f] | s_Pitches[p], -13);
+                    GetFace(hdc, &lf, Face, _countof(Face));
+                    lf.lfOutPrecision = OUT_OUTLINE_PRECIS;
+                    GetFace(hdc, &lf, Reference, _countof(Reference));
+                    ok(lstrcmpiW(Face, Reference) == 0, "'%S' charset %u pf %02x: '%S', expected '%S'\n",
+                       lf.lfFaceName, lf.lfCharSet, lf.lfPitchAndFamily, Face, Reference);
+                }
+            }
+        }
+    }
+}
+
+START_TEST(UnknownFaceName)
+{
+    HDC hdc = CreateCompatibleDC(NULL);
+
+    ok(hdc != NULL, "CreateCompatibleDC failed\n");
+    if (!hdc)
+        return;
+
+    Test_UnknownName(hdc);
+    if (is_reactos())
+        Test_OtherNames(hdc);
+    else
+        skip("Known and empty names are compared on ReactOS only\n");
+
+    DeleteDC(hdc);
+}

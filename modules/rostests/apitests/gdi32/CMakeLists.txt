@@ -188,6 +188,7 @@ list(APPEND SOURCE
     TranslateCharsetInfo.c
     TransparentBltMono.c
     UniscribeForwarders.c
+    UnknownFaceName.c
     WidePen.c
     WidePenBrush.c
     WidePenShapes.c
