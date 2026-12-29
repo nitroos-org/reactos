@@ -1936,7 +1936,8 @@ InternalConnectEventHandler(void *arg, PTCP_PCB pcb, const err_t err)
  * data is still in the PCB or on its way to the owner. The core lock and the object lock are held.
  * Asked in the error callback for ERR_RST only. The PCB is alive there when the reset came from the peer: tcp_input
  * frees it after the callback, and tcp_input_pcb is this PCB then. The slow timer (data that stayed unacknowledged,
- * also ERR_RST) has freed it before the callback: it must not be read, and the answer is no */
+ * also ERR_RST) has freed it before the callback: it must not be read, and the answer is no.
+ * This rests on lwIP raising ERR_RST at two places only: tcp_input (core/tcp_in.c) and tcp_slowtmr (core/tcp.c) */
 static
 BOOLEAN
 LibTCPQuietAfterEnd(PCONNECTION_ENDPOINT Connection, PTCP_PCB pcb)
@@ -1958,6 +1959,8 @@ InternalErrorEventHandler(void *arg, const err_t err)
 {
     PCONNECTION_ENDPOINT Connection = arg;
     PTCP_PCB pcb;
+
+    ASSERT(sys_tcpip_core_locked());
 
     /* Make sure the socket didn't get closed */
     if (!arg || Connection->SocketContext == NULL) return;
