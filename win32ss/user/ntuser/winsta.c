@@ -1329,7 +1329,9 @@ FreeUserModeWindowStationName(
         _SEH2_TRY
         {
             ProbeForWrite(UserModeObjectAttributes, sizeof(OBJECT_ATTRIBUTES), sizeof(ULONG));
-            *UserModeObjectAttributes = *LocalObjectAttributes;
+            /* The two members BuildUserModeWindowStationName sets */
+            UserModeObjectAttributes->ObjectName = LocalObjectAttributes->ObjectName;
+            UserModeObjectAttributes->RootDirectory = LocalObjectAttributes->RootDirectory;
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
