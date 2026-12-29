@@ -428,6 +428,7 @@ DcQueryInformation(
             *BytesNeeded = 0;
 
             Capabilities = InformationBuffer;
+            NdisZeroMemory(Capabilities, sizeof(*Capabilities));
             Capabilities->WakeUpCapabilities.MinMagicPacketWakeUp = NdisDeviceStateD3;
             Capabilities->WakeUpCapabilities.MinPatternWakeUp = NdisDeviceStateD3;
             Capabilities->WakeUpCapabilities.MinLinkChangeWakeUp = NdisDeviceStateD3;
