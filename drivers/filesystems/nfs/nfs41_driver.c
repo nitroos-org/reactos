@@ -2391,23 +2391,25 @@ NTSTATUS nfs41_DeleteConnection (
         goto out;
     }
 
-    FileName.Buffer = ConnectName;
-    FileName.Length = (USHORT) ConnectNameLen - sizeof(WCHAR);
-    FileName.MaximumLength = (USHORT) ConnectNameLen;
+    if (!get_connection_name(ConnectName, ConnectNameLen, &FileName)) {
+        status = STATUS_BAD_NETWORK_NAME;
+        goto out;
+    }
 
     status = GetConnectionHandle(&FileName, NULL, 0, &Handle);
     if (status != STATUS_SUCCESS)
         goto out;
 
-    status = ObReferenceObjectByHandle(Handle, 0L, NULL, KernelMode,
-                (PVOID *)&pFileObject, NULL);
+    status = ObReferenceObjectByHandle(Handle, 0L, *IoFileObjectType,
+                KernelMode, (PVOID *)&pFileObject, NULL);
     if (NT_SUCCESS(status)) {
-        PV_NET_ROOT VNetRoot;
+        PV_NET_ROOT VNetRoot = NULL;
 
-        // VNetRoot exists as FOBx in the FsContext2
-        VNetRoot = (PV_NET_ROOT) pFileObject->FsContext2;
+        // VNetRoot exists as FOBx in the FsContext2 of a file of ours
+        if (pFileObject->DeviceObject == (PDEVICE_OBJECT)nfs41_dev)
+            VNetRoot = (PV_NET_ROOT) pFileObject->FsContext2;
         // make sure the node looks right
-        if (NodeType(VNetRoot) == RDBSS_NTC_V_NETROOT)
+        if (VNetRoot && NodeType(VNetRoot) == RDBSS_NTC_V_NETROOT)
         {
 #ifdef DEBUG_MOUNT
             DbgP("Calling RxFinalizeConnection for NetRoot %p from VNetRoot %p\n",
