@@ -3035,8 +3035,7 @@ ScmCreateNewServiceRecord(LPCWSTR lpServiceName,
         (dwStartType == SERVICE_DISABLED) ? ERROR_SERVICE_DISABLED : ERROR_SERVICE_NEVER_STARTED;
     lpService->Status.dwServiceSpecificExitCode = 0;
     lpService->Status.dwCheckPoint = 0;
-    lpService->Status.dwWaitHint =
-        (dwServiceType & SERVICE_DRIVER) ? 0 : 2000; /* 2 seconds */
+    lpService->Status.dwWaitHint = 0;
 
     return ERROR_SUCCESS;
 }
@@ -4384,11 +4383,11 @@ ScmSetStartPendingStatus(
 {
     pStatus->dwCurrentState = SERVICE_START_PENDING;
     pStatus->dwControlsAccepted = 0;
+    pStatus->dwWaitHint = SCM_START_WAIT_HINT;
     if (pStatus->dwServiceType & SERVICE_WIN32_OWN_PROCESS)
     {
         pStatus->dwWin32ExitCode = ERROR_SUCCESS;
         pStatus->dwCheckPoint = 0;
-        pStatus->dwWaitHint = SCM_START_WAIT_HINT;
     }
 }
 
