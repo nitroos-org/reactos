@@ -38,6 +38,7 @@
 ;;;;
 @ cdecl IsPartitionActive(ptr)          ## -private
 @ cdecl SelectPartition(ptr long long)
+@ cdecl SelectPartitionByTableNumber(ptr long long)
 @ cdecl IsMbrDiskUnusableForUefi(ptr)
 @ cdecl GetUefiInstallRefusal(ptr)
 @ cdecl WasEfiFallbackLoaderKept()

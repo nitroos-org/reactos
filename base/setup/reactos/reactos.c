@@ -1554,6 +1554,14 @@ FsVolCallback(
         PFORMAT_VOLUME_INFO FmtInfo = (PFORMAT_VOLUME_INFO)Param1;
 
         // FIXME: See also FSVOLNOTIFY_PARTITIONERROR
+        if (FmtInfo->ErrorStatus == STATUS_SETUP_PARTITION_MISMATCH)
+        {
+            DisplayError(NULL,
+                         0, // Default to "Error"
+                         IDS_ERROR_FORMAT_WRONG_DEVICE);
+            return FSVOL_ABORT;
+        }
+        else
         if (FmtInfo->ErrorStatus == STATUS_PARTITION_FAILURE)
         {
             // ERROR_WRITE_PTABLE
@@ -2363,7 +2371,7 @@ PrepareAndDoCopyThread(
                 PPARTENTRY Foreign = pSetupData->PartitionList->ForeignBootPartition;
                 NTSTATUS EntryStatus = AddPartitionBootEntry(&pSetupData->USetupData.SystemRootPath,
                                                              Foreign->DiskEntry->DiskNumber,
-                                                             Foreign->PartitionNumber,
+                                                             Foreign->OnDiskPartitionNumber,
                                                              L"Windows", L"\"Microsoft Windows\"");
                 if (!NT_SUCCESS(EntryStatus))
                     DPRINT1("AddPartitionBootEntry() failed: Status 0x%lx\n", EntryStatus);

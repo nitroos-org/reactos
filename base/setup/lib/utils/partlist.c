@@ -8,6 +8,7 @@
 
 #include "precomp.h"
 #include <ntddscsi.h>
+#include <ntddstor.h> // For IOCTL_STORAGE_GET_DEVICE_NUMBER
 #include <mountdev.h> // For IOCTL_MOUNTDEV_QUERY_DEVICE_NAME
 
 #include "partlist.h"
@@ -1100,6 +1101,103 @@ InitPartitionDeviceName(
     ASSERT(NT_SUCCESS(Status));
 }
 
+/*
+ * Whether the device is the one of the partition: on the same disk, with the same start and length.
+ * All of it is asked of the device itself (a volume device answers too); no answer means no.
+ * Start and length alone do not tell: two disks can be partitioned alike.
+ */
+BOOLEAN
+IsDeviceOfPartition(
+    _In_ PCWSTR DeviceName,
+    _In_ PPARTENTRY PartEntry)
+{
+    NTSTATUS Status;
+    HANDLE Handle;
+    IO_STATUS_BLOCK Iosb;
+    STORAGE_DEVICE_NUMBER Number;
+    PARTITION_INFORMATION_EX Info;
+
+    /* Attributes only: the open must not mount a file system */
+    Status = pOpenDeviceEx(DeviceName, &Handle, FILE_READ_ATTRIBUTES, FILE_SHARE_ALL);
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    Status = NtDeviceIoControlFile(Handle, NULL, NULL, NULL, &Iosb,
+                                   IOCTL_STORAGE_GET_DEVICE_NUMBER,
+                                   NULL, 0,
+                                   &Number, sizeof(Number));
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtDeviceIoControlFile(Handle, NULL, NULL, NULL, &Iosb,
+                                       IOCTL_DISK_GET_PARTITION_INFO_EX,
+                                       NULL, 0,
+                                       &Info, sizeof(Info));
+    }
+    NtClose(Handle);
+
+    return NT_SUCCESS(Status) &&
+           Number.DeviceNumber == PartEntry->DiskEntry->DiskNumber &&
+           Info.StartingOffset.QuadPart == GetPartEntryOffsetInBytes(PartEntry) &&
+           Info.PartitionLength.QuadPart == GetPartEntrySizeInBytes(PartEntry);
+}
+
+/* No device has this number: the partition manager counts them up from 1 */
+#define PARTITION_NO_DEVICE         MAXULONG
+#define PARTITION_DEVICE_NUMBERS    256
+
+/*
+ * Sets the number of the device of a partition that is on the disk, and its device name.
+ * The number in the partition table is not it: the partition manager keeps the device of a partition
+ * that was there until the next start, and gives a new partition a number that no other one has, so
+ * once a table has been written the two can differ, and the table's number can name another partition.
+ * The devices are therefore asked which of them, on this disk, starts and ends where this partition does.
+ * The device of a new partition appears a moment after the table has been written: wait for it.
+ */
+static
+VOID
+FindPartitionDevice(
+    _Inout_ PPARTENTRY PartEntry)
+{
+    LARGE_INTEGER Delay;
+    ULONG Expected = PartEntry->PartitionNumber;
+    ULONG Attempt, Number;
+
+    if (IsContainerPartition(PartEntry->PartitionType))
+        return;
+
+    for (Attempt = 0; Attempt < 50; Attempt++)
+    {
+        /* The number it has so far first, then all of them */
+        for (Number = 0; Number <= PARTITION_DEVICE_NUMBERS; Number++)
+        {
+            PartEntry->PartitionNumber = (Number ? Number : Expected);
+            if (PartEntry->PartitionNumber == 0)
+                continue;
+
+            InitPartitionDeviceName(PartEntry);
+            if (IsDeviceOfPartition(PartEntry->DeviceName, PartEntry))
+            {
+                if (PartEntry->PartitionNumber != Expected)
+                {
+                    DPRINT1("The device of the partition at %I64u is Partition%lu (the table says %lu)\n",
+                            (ULONGLONG)GetPartEntryOffsetInBytes(PartEntry),
+                            PartEntry->PartitionNumber, Expected);
+                }
+                return;
+            }
+        }
+
+        Delay.QuadPart = -2000000LL; /* 200 ms */
+        NtDelayExecution(FALSE, &Delay);
+    }
+
+    /* Never fall back to a number that can be another partition's */
+    DPRINT1("No device for the partition at %I64u of disk %lu\n",
+            (ULONGLONG)GetPartEntryOffsetInBytes(PartEntry), PartEntry->DiskEntry->DiskNumber);
+    PartEntry->PartitionNumber = PARTITION_NO_DEVICE;
+    InitPartitionDeviceName(PartEntry);
+}
+
 static
 NTSTATUS
 InitVolumeDeviceName(
@@ -1255,7 +1353,7 @@ AddPartitionToDisk(
     PartEntry->OnDiskPartitionNumber = PartitionInfo->PartitionNumber;
     PartEntry->PartitionNumber = PartitionInfo->PartitionNumber;
     PartEntry->PartitionIndex = PartitionIndex;
-    InitPartitionDeviceName(PartEntry);
+    FindPartitionDevice(PartEntry);
 
     /* No volume initially */
     PartEntry->Volume = NULL;
@@ -1746,7 +1844,7 @@ AddGptPartitionToDisk(
     PartEntry->OnDiskPartitionNumber = (PartitionInfo->PartitionNumber ? PartitionInfo->PartitionNumber : PartitionIndex + 1);
     PartEntry->PartitionNumber = PartEntry->OnDiskPartitionNumber;
     PartEntry->PartitionIndex = PartitionIndex;
-    InitPartitionDeviceName(PartEntry);
+    FindPartitionDevice(PartEntry);
     PartEntry->Volume = NULL;
 
     if (Role == GptRoleBasicData || Role == GptRoleEsp)
@@ -2823,6 +2921,40 @@ SelectPartition(
     ASSERT(PartEntry->PartitionNumber == PartitionNumber);
 
     return PartEntry;
+}
+
+/*
+ * The partition that has this number in the partition table of the disk: what a number in an answer
+ * file means. The number of its device can be another one, once the table has been written.
+ */
+PPARTENTRY
+SelectPartitionByTableNumber(
+    _In_ PPARTLIST List,
+    _In_ ULONG DiskNumber,
+    _In_ ULONG PartitionNumber)
+{
+    PDISKENTRY DiskEntry;
+    PPARTENTRY PartEntry;
+    PLIST_ENTRY ListHead, Entry;
+
+    DiskEntry = GetDiskByNumber(List, DiskNumber);
+    if (!DiskEntry || PartitionNumber == 0)
+        return NULL;
+
+    /* The primary partitions, then the logical ones */
+    for (ListHead = &DiskEntry->PrimaryPartListHead; ; ListHead = &DiskEntry->LogicalPartListHead)
+    {
+        for (Entry = ListHead->Flink; Entry != ListHead; Entry = Entry->Flink)
+        {
+            PartEntry = CONTAINING_RECORD(Entry, PARTENTRY, ListEntry);
+
+            if (PartEntry->IsPartitioned && PartEntry->OnDiskPartitionNumber == PartitionNumber)
+                return PartEntry;
+        }
+
+        if (ListHead == &DiskEntry->LogicalPartListHead || DiskEntry->DiskStyle == PARTITION_STYLE_GPT)
+            return NULL;
+    }
 }
 
 PPARTENTRY
@@ -4509,69 +4641,6 @@ SetActivePartition(
 }
 
 /*
- * The layout that comes back from the PARTMGR numbers the partitions in table order. A new partition that takes a
- * free slot of the entry array before the partitions of another system (a table such as 1, 14, 15, 16) moves their
- * numbers up in that layout, but the PARTMGR keeps the device of a partition that was there until the next start
- * (\Device\Harddisk0\Partition2 still is the BIOS boot partition) and gives a new partition the first device
- * number that none has. The volume looked up for the new partition through the number of the table was the one of
- * the 4 MiB boot partition of the other system, and the format of the new partition was started on it (it failed
- * only because that volume is too small).
- * The partitions that were there therefore keep their device numbers, and the new ones take the first free numbers.
- * (The number of the table stays in OnDiskPartitionNumber: the boot entries name the partition by it.)
- */
-static
-VOID
-AssignPartitionDeviceNumbers(
-    _In_ PPARTENTRY* Parts,
-    _In_ ULONG Count,
-    _In_ const ULONG* OldNumbers)
-{
-    ULONG i, k, Number;
-    BOOLEAN Used;
-
-    /* A partition that was there keeps its device */
-    for (i = 0; i < Count; i++)
-    {
-        if (OldNumbers[i])
-        {
-            if (Parts[i]->PartitionNumber != OldNumbers[i])
-            {
-                DPRINT1("The device of the partition at %I64u stays Partition%lu (the table says %lu)\n",
-                        (ULONGLONG)GetPartEntryOffsetInBytes(Parts[i]), OldNumbers[i], Parts[i]->PartitionNumber);
-            }
-            Parts[i]->PartitionNumber = OldNumbers[i];
-            InitPartitionDeviceName(Parts[i]);
-        }
-    }
-
-    /* A new one gets the first number no device of the disk has */
-    for (i = 0; i < Count; i++)
-    {
-        if (OldNumbers[i])
-            continue;
-
-        for (Number = 1; ; Number++)
-        {
-            Used = FALSE;
-            for (k = 0; k < Count && !Used; k++)
-            {
-                if (k != i && (OldNumbers[k] || k < i) && Parts[k]->PartitionNumber == Number)
-                    Used = TRUE;
-            }
-            if (!Used)
-                break;
-        }
-        if (Parts[i]->PartitionNumber != Number)
-        {
-            DPRINT1("The device of the new partition at %I64u is Partition%lu (the table says %lu)\n",
-                    (ULONGLONG)GetPartEntryOffsetInBytes(Parts[i]), Number, Parts[i]->PartitionNumber);
-        }
-        Parts[i]->PartitionNumber = Number;
-        InitPartitionDeviceName(Parts[i]);
-    }
-}
-
-/*
  * Writes the partition table of a GPT disk: the GPT is created first if the
  * disk had none, then the whole drive layout is set. The partition entries
  * are written in the order the PARTMGR numbers them: the partitions that are
@@ -4640,8 +4709,7 @@ WriteGptPartitions(
         if (CONTAINING_RECORD(ListEntry, PARTENTRY, ListEntry)->IsPartitioned)
             ++Count;
     }
-    /* One block: the partitions, then the device numbers they had (0: a new partition) */
-    Parts = RtlAllocateHeap(ProcessHeap, HEAP_ZERO_MEMORY, (Count + 1) * (sizeof(*Parts) + sizeof(ULONG)));
+    Parts = RtlAllocateHeap(ProcessHeap, HEAP_ZERO_MEMORY, (Count + 1) * sizeof(*Parts));
     LayoutSize = sizeof(DRIVE_LAYOUT_INFORMATION_EX) + Count * sizeof(PARTITION_INFORMATION_EX);
     LayoutEx = RtlAllocateHeap(ProcessHeap, HEAP_ZERO_MEMORY, LayoutSize);
     if (!Parts || !LayoutEx)
@@ -4691,7 +4759,6 @@ WriteGptPartitions(
         Info->StartingOffset.QuadPart = GetPartEntryOffsetInBytes(PartEntry);
         Info->PartitionLength.QuadPart = GetPartEntrySizeInBytes(PartEntry);
         Info->PartitionNumber = (PartEntry->New ? 0 : PartEntry->PartitionNumber);
-        ((PULONG)(Parts + Count + 1))[i] = Info->PartitionNumber;
         Info->RewritePartition = TRUE;
         Info->Gpt.PartitionType = PartEntry->GptType;
         Info->Gpt.PartitionId = PartEntry->GptId;
@@ -4731,11 +4798,10 @@ WriteGptPartitions(
         PartEntry->OnDiskPartitionNumber = j + 1;
         PartEntry->PartitionIndex = j;
         PartEntry->New = FALSE;
-        InitPartitionDeviceName(PartEntry);
-    }
 
-    /* The numbers of the layout are those of the table; the devices keep the ones they had */
-    AssignPartitionDeviceNumbers(Parts, Count, (PULONG)(Parts + Count + 1));
+        /* The number of the table stays in OnDiskPartitionNumber: the boot entries name the partition by it */
+        FindPartitionDevice(PartEntry);
+    }
 
     DiskEntry->NewDisk = FALSE;
     DiskEntry->Dirty = FALSE;
@@ -4756,7 +4822,6 @@ WritePartitions(
     HANDLE FileHandle;
     IO_STATUS_BLOCK Iosb;
     ULONG BufferSize;
-    PPARTITION_INFORMATION PartitionInfo;
     ULONG PartitionCount;
     PLIST_ENTRY ListEntry;
     PPARTENTRY PartEntry;
@@ -4862,19 +4927,10 @@ WritePartitions(
         ASSERT(PartEntry->PartitionType != PARTITION_ENTRY_UNUSED);
 
         /*
-         * Initialize the partition's number and its device name only
-         * if the partition was new. Note that the partition number
-         * should not change if this partition has not been deleted
-         * during repartitioning.
+         * The numbers of the returned layout are those of the table, not
+         * those of the devices: ask the devices, for every partition.
          */
-        // FIXME: Our PartMgr currently returns modified numbers
-        // in the layout, this needs to be investigated and fixed.
-        if (PartEntry->New)
-        {
-            PartitionInfo = &DiskEntry->LayoutBuffer->PartitionEntry[PartEntry->PartitionIndex];
-            PartEntry->PartitionNumber = PartitionInfo->PartitionNumber;
-            InitPartitionDeviceName(PartEntry);
-        }
+        FindPartitionDevice(PartEntry);
         PartEntry->New = FALSE;
     }
 
@@ -4889,12 +4945,7 @@ WritePartitions(
         ASSERT(PartEntry->PartitionType != PARTITION_ENTRY_UNUSED);
 
         /* See comment above */
-        if (PartEntry->New)
-        {
-            PartitionInfo = &DiskEntry->LayoutBuffer->PartitionEntry[PartEntry->PartitionIndex];
-            PartEntry->PartitionNumber = PartitionInfo->PartitionNumber;
-            InitPartitionDeviceName(PartEntry);
-        }
+        FindPartitionDevice(PartEntry);
         PartEntry->New = FALSE;
     }
 

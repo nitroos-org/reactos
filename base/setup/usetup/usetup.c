@@ -1880,9 +1880,9 @@ SelectPartitionPage(PINPUT_RECORD Ir)
         AutoDisk = USetupData.DestinationDiskNumber;
 
         /* Determine the selected installation disk & partition */
-        CurrentPartition = SelectPartition(PartitionList,
-                                           USetupData.DestinationDiskNumber,
-                                           USetupData.DestinationPartitionNumber);
+        CurrentPartition = SelectPartitionByTableNumber(PartitionList,
+                                                        USetupData.DestinationDiskNumber,
+                                                        USetupData.DestinationPartitionNumber);
 
         /* Now reset DestinationDiskNumber and DestinationPartitionNumber
          * to *invalid* values, so that if the corresponding partition is
@@ -3354,6 +3354,17 @@ FsVolCallback(
         CHAR Buffer[MAX_PATH];
 
         // FIXME: See also FSVOLNOTIFY_PARTITIONERROR
+        if (FmtInfo->ErrorStatus == STATUS_SETUP_PARTITION_MISMATCH)
+        {
+            PopupError("Setup did not format a partition: the drive it was about to format is not\n"
+                       "the partition that was selected. That partition was not formatted.\n"
+                       "Restart the computer and run Setup again.",
+                       "ENTER = Quit Setup",
+                       Ir, POPUP_WAIT_ENTER);
+            FsVolContext->NextPageOnAbort = QUIT_PAGE;
+            return FSVOL_ABORT;
+        }
+        else
         if (FmtInfo->ErrorStatus == STATUS_PARTITION_FAILURE)
         {
             MUIDisplayError(ERROR_WRITE_PTABLE, Ir, POPUP_WAIT_ENTER);
@@ -4918,7 +4929,7 @@ BootLoaderHardDiskPage(PINPUT_RECORD Ir)
         PPARTENTRY Foreign = PartitionList->ForeignBootPartition;
         NTSTATUS EntryStatus = AddPartitionBootEntry(&USetupData.SystemRootPath,
                                                      Foreign->DiskEntry->DiskNumber,
-                                                     Foreign->PartitionNumber,
+                                                     Foreign->OnDiskPartitionNumber,
                                                      L"Windows", L"\"Microsoft Windows\"");
         if (!NT_SUCCESS(EntryStatus))
             DPRINT1("AddPartitionBootEntry() failed: Status 0x%lx\n", EntryStatus);

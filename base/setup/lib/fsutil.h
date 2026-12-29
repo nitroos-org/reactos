@@ -123,6 +123,9 @@ ChkdskPartition(
     _In_ BOOLEAN ScanDrive,
     _In_opt_ PFMIFSCALLBACK Callback);
 
+/* FormatPartition: the device to format is not the selected partition; nothing was formatted */
+#define STATUS_SETUP_PARTITION_MISMATCH ((NTSTATUS)0xE0E90001L)
+
 NTSTATUS
 NTAPI
 FormatPartition(
