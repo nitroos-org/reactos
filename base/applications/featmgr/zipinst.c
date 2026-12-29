@@ -97,8 +97,9 @@ static BOOL WriteMachinePath(HKEY k, const WCHAR *buf, DWORD type)
 }
 
 /* Add entry (as the catalog gives it, e.g. %SystemRoot%\System32\OpenSSH) unless a PATH entry already names that folder.
- * *added = 1 when the PATH changed; the exact text appended is returned in text. */
-static BOOL PathAdd(LPCWSTR entry, DWORD *added, LPWSTR text, DWORD cchText)
+ * *added = 1 when the PATH changed; the exact text appended is returned in text. With probe nothing is written: the answer is
+ * what the call without it would do. */
+static BOOL PathAdd(LPCWSTR entry, BOOL probe, DWORD *added, LPWSTR text, DWORD cchText)
 {
     HKEY k;
     WCHAR *buf, *tok, *ctx = NULL, *copy;
@@ -128,7 +129,7 @@ static BOOL PathAdd(LPCWSTR entry, DWORD *added, LPWSTR text, DWORD cchText)
         StringCchCatW(buf, ZIP_PATH_CCH, add);
         StringCchCopyW(text, cchText, add);
     }
-    if (!WriteMachinePath(k, buf, type)) goto out2;
+    if (!probe && !WriteMachinePath(k, buf, type)) goto out2;
     *added = 1;
     ok = TRUE;
 out2:
@@ -177,9 +178,9 @@ out:
 
 /* The same two operations for the engine (a catalog [Path] section): add a folder to the machine PATH unless an entry
  * names it, and take out exactly the text that was appended. */
-BOOL FmMachinePathAdd(LPCWSTR entry, DWORD *added, LPWSTR text, DWORD cchText)
+BOOL FmMachinePathAdd(LPCWSTR entry, BOOL probe, DWORD *added, LPWSTR text, DWORD cchText)
 {
-    return PathAdd(entry, added, text, cchText);
+    return PathAdd(entry, probe, added, text, cchText);
 }
 
 BOOL FmMachinePathRemove(LPCWSTR text)
@@ -338,7 +339,7 @@ static int ZipInstall(LPCWSTR id, LPCWSTR archive)
 
     if (pathFlag[0] == L'1')
     {
-        if (!PathAdd(dirRaw, &g_pathAdded, g_pathText, ARRAYSIZE(g_pathText))) return Fail(L"cannot update the machine PATH", GetLastError());
+        if (!PathAdd(dirRaw, FALSE, &g_pathAdded, g_pathText, ARRAYSIZE(g_pathText))) return Fail(L"cannot update the machine PATH", GetLastError());
     }
 
     /* the record: what uninstall removes */
