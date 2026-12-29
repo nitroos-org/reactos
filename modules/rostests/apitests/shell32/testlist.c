@@ -34,6 +34,7 @@ extern void func_GetDisplayNameOf(void);
 extern void func_GUIDFromString(void);
 extern void func_ILCreateFromPath(void);
 extern void func_ILIsEqual(void);
+extern void func_ILLoadFromStream(void);
 extern void func_Int64ToString(void);
 extern void func_ApplicationActivationManager(void);
 extern void func_AssocQueryStringProgId(void);
@@ -153,6 +154,7 @@ const struct test winetest_testlist[] =
     { "GUIDFromString", func_GUIDFromString },
     { "ILCreateFromPath", func_ILCreateFromPath },
     { "ILIsEqual", func_ILIsEqual },
+    { "ILLoadFromStream", func_ILLoadFromStream },
     { "Int64ToString", func_Int64ToString },
     { "ApplicationActivationManager", func_ApplicationActivationManager },
     { "AssocQueryStringProgId", func_AssocQueryStringProgId },

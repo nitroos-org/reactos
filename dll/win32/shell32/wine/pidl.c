@@ -328,7 +328,7 @@ HRESULT WINAPI ILLoadFromStream (IStream * pStream, LPITEMIDLIST * ppPidl)
         {
             *ppPidl = SHAlloc (wLen);
             dwBytesRead = 0;
-            if (SUCCEEDED(IStream_Read(pStream, *ppPidl , wLen, &dwBytesRead)) &&
+            if (*ppPidl && SUCCEEDED(IStream_Read(pStream, *ppPidl , wLen, &dwBytesRead)) &&
                 dwBytesRead == wLen && ILIsWithinBytes(*ppPidl, wLen))
             {
                 TRACE("Stream read OK\n");
