@@ -118,12 +118,11 @@ static RPC_STATUS RPCRT4_AllocBinding(RpcBinding** Binding, BOOL server)
 {
   RpcBinding* NewBinding;
 
-  NewBinding = calloc(1, sizeof(RpcBinding));
+  *Binding = NewBinding = calloc(1, sizeof(RpcBinding));
+  if (!NewBinding) return RPC_S_OUT_OF_MEMORY;
   NewBinding->refs = 1;
   NewBinding->server = server;
   InitializeSRWLock(&NewBinding->resolve_lock);
-
-  *Binding = NewBinding;
 
   return RPC_S_OK;
 }

@@ -171,6 +171,7 @@ static RPC_STATUS ndr_update_context_handle(NDR_CCONTEXT *CContext,
                                       const ndr_context_handle *chi)
 {
     struct context_handle_entry *che = NULL;
+    RPC_STATUS status;
 
     /* a null UUID means we should free the context handle */
     if (IsEqualGUID(&chi->uuid, &GUID_NULL))
@@ -193,7 +194,12 @@ static RPC_STATUS ndr_update_context_handle(NDR_CCONTEXT *CContext,
         if (!che)
             return RPC_X_NO_MEMORY;
         che->magic = NDR_CONTEXT_HANDLE_MAGIC;
-        RpcBindingCopy(hBinding, &che->handle);
+        status = RpcBindingCopy(hBinding, &che->handle);
+        if (status != RPC_S_OK)
+        {
+            free(che);
+            return status;
+        }
         list_add_tail(&context_handle_list, &che->entry);
         che->wire_data = *chi;
     }
