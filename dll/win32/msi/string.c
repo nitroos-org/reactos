@@ -300,6 +300,12 @@ static int add_string( string_table *st, UINT n, const char *data, UINT len, USH
     return n;
 }
 
+/* The entry of a string whose counts are zero is free: a count that is full stays as it is and does not begin again. */
+static void add_reference( USHORT *refcount )
+{
+    if (*refcount < 0xffff) (*refcount)++;
+}
+
 int msi_add_string( string_table *st, const WCHAR *data, int len, BOOL persistent )
 {
     UINT n;
@@ -315,10 +321,7 @@ int msi_add_string( string_table *st, const WCHAR *data, int len, BOOL persisten
 
     if (msi_string2id( st, data, len, &n) == ERROR_SUCCESS )
     {
-        if (persistent)
-            st->strings[n].persistent_refcount++;
-        else
-            st->strings[n].nonpersistent_refcount++;
+        add_reference( persistent ? &st->strings[n].persistent_refcount : &st->strings[n].nonpersistent_refcount );
         return n;
     }
 
@@ -541,9 +544,13 @@ string_table *msi_load_string_table( IStorage *stg, UINT *bytes_per_strref )
         if (len > datasize - offset)
             goto corrupt;
 
-        r = add_string( st, n, data+offset, len, refs, TRUE );
-        if( r != n )
-            ERR( "Failed to add string %lu\n", n );
+        /* a string without a reference is left out, its entry is free */
+        if (refs)
+        {
+            r = add_string( st, n, data+offset, len, refs, TRUE );
+            if( r != n )
+                ERR( "Failed to add string %lu\n", n );
+        }
         n++;
         offset += len;
     }
