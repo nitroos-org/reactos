@@ -2320,7 +2320,7 @@ PrepareAndDoCopyThread(
                 PPARTENTRY Foreign = pSetupData->PartitionList->ForeignBootPartition;
                 NTSTATUS EntryStatus = AddPartitionBootEntry(&pSetupData->USetupData.SystemRootPath,
                                                              Foreign->DiskEntry->DiskNumber,
-                                                             Foreign->PartitionNumber,
+                                                             Foreign->OnDiskPartitionNumber,
                                                              L"Windows", L"\"Microsoft Windows\"");
                 if (!NT_SUCCESS(EntryStatus))
                     DPRINT1("AddPartitionBootEntry() failed: Status 0x%lx\n", EntryStatus);

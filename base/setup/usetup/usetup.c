@@ -4756,7 +4756,7 @@ BootLoaderHardDiskPage(PINPUT_RECORD Ir)
         PPARTENTRY Foreign = PartitionList->ForeignBootPartition;
         NTSTATUS EntryStatus = AddPartitionBootEntry(&USetupData.SystemRootPath,
                                                      Foreign->DiskEntry->DiskNumber,
-                                                     Foreign->PartitionNumber,
+                                                     Foreign->OnDiskPartitionNumber,
                                                      L"Windows", L"\"Microsoft Windows\"");
         if (!NT_SUCCESS(EntryStatus))
             DPRINT1("AddPartitionBootEntry() failed: Status 0x%lx\n", EntryStatus);
