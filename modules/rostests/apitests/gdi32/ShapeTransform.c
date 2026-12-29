@@ -623,7 +623,8 @@ static void Test_ScaledEndOfRange(void)
     DestroyWindow(hwnd);
 }
 
-/* A polygon with an outline under several scales */
+/* A polygon with an outline under several scales. The pictures are measured on Windows 10 (19045): the first with the
+   playback of an enhanced metafile, the others with the same calls as here. */
 static void Test_ScaledPolygon(void)
 {
     static const POINT Triangle[3] = { { 3, 2 }, { 15, 4 }, { 5, 11 } };
@@ -742,7 +743,7 @@ START_TEST(ShapeTransform)
     /* Few rows, about as many as edges, few edges, and a polygon with many of both */
     Test_ScaledTeeth(1000, 15, 1);
     Test_ScaledTeeth(240, 216, 1);
-    Test_ScaledTeeth(4, 57900, 10);
+    Test_ScaledTeeth(4, 57000, 10);
     Test_ScaledTeeth(1900, 1900, 1);
     Test_ScaledEndOfRange();
     Test_MemoryDC();
