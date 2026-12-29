@@ -4445,6 +4445,8 @@ GpStatus WINGDIPAPI GdipCreateMetafileFromWmf(HMETAFILE hwmf, BOOL delete,
     if(!read)
         return GenericError;
     copy = malloc(read);
+    if (!copy)
+        return OutOfMemory;
     GetMetaFileBitsEx(hwmf, read, copy);
 
     hemf = SetWinMetaFileBits(read, copy, NULL, NULL);
