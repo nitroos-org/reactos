@@ -3922,7 +3922,9 @@ static int CALLBACK enum_metafile_proc(HDC hDC, HANDLETABLE *lpHTable, const ENH
                 const EmfPlusRecordHeader *record = (const EmfPlusRecordHeader*)&comment->Data[offset];
 
                 /* A record has its header and lies with its data inside the comment. Nothing
-                   after one that does not is played. */
+                   after one that does not is played. A part of an object that is split over
+                   several records has the same header: the total size of the object is the
+                   first field of its data. */
                 if (record->Size < sizeof(*record) || record->Size > size - offset ||
                     record->DataSize > record->Size - sizeof(*record))
                 {
