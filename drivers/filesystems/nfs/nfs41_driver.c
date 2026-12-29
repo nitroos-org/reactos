@@ -330,6 +330,7 @@ typedef struct _nfs41_mount_list {
 /* In order to cooperate with other network providers,
  * we only claim paths of the format '\\server\nfs4\path' */
 DECLARE_CONST_UNICODE_STRING(NfsPrefix, L"\\nfs4");
+DECLARE_CONST_UNICODE_STRING(ConnectionPrefix, NFS41_DEVICE_NAME L"\\");
 DECLARE_CONST_UNICODE_STRING(AUTH_SYS_NAME, L"sys");
 DECLARE_CONST_UNICODE_STRING(AUTHGSS_KRB5_NAME, L"krb5");
 DECLARE_CONST_UNICODE_STRING(AUTHGSS_KRB5I_NAME, L"krb5i");
@@ -2195,6 +2196,24 @@ NTSTATUS GetConnectionHandle(
     return status;
 }
 
+/* take the name of a connection from the message of a user. length counts its
+ * terminator. FALSE when it is not a name below our device: it is opened with
+ * the rights of the kernel, and must not reach anything else */
+static BOOLEAN get_connection_name(
+    IN PWCH buffer,
+    IN ULONG length,
+    OUT PUNICODE_STRING name)
+{
+    if (length % sizeof(WCHAR) || length > UNICODE_STRING_MAX_BYTES ||
+            length <= ConnectionPrefix.Length + sizeof(UNICODE_NULL))
+        return FALSE;
+
+    name->Buffer = buffer;
+    name->Length = (USHORT)(length - sizeof(UNICODE_NULL));
+    name->MaximumLength = (USHORT)length;
+    return RtlPrefixUnicodeString(&ConnectionPrefix, name, TRUE);
+}
+
 NTSTATUS nfs41_GetConnectionInfoFromBuffer(
     IN PVOID Buffer,
     IN ULONG BufferLen,
@@ -2204,7 +2223,7 @@ NTSTATUS nfs41_GetConnectionInfoFromBuffer(
 {
     NTSTATUS status = STATUS_SUCCESS;
     USHORT NameLength, EaPadding;
-    ULONG EaLength, BufferLenExpected;
+    ULONG EaLength, Remaining;
     PBYTE ptr;
 
     /* make sure buffer is at least big enough for header */
@@ -2225,22 +2244,20 @@ NTSTATUS nfs41_GetConnectionInfoFromBuffer(
     EaLength = *(PULONG)ptr;
     ptr += sizeof(ULONG);
 
-    /* validate buffer length */
-    BufferLenExpected = sizeof(USHORT) + sizeof(USHORT) + sizeof(ULONG) +
-        NameLength + EaPadding + EaLength;
-    if (BufferLen != BufferLenExpected) {
+    /* name, padding and attributes are exactly the rest of the message. the
+     * two short lengths cannot overflow a ULONG, the long one is not added */
+    Remaining = BufferLen - (ULONG)(ptr - (PBYTE)Buffer);
+    if ((ULONG)NameLength + EaPadding > Remaining ||
+            EaLength != Remaining - NameLength - EaPadding ||
+            !get_connection_name((PWCH)ptr, NameLength, pConnectionName)) {
         status = STATUS_BAD_NETWORK_NAME;
-        print_error("Received buffer of length %lu, but expected %lu bytes.\n",
-            BufferLen, BufferLenExpected);
+        print_error("Refused a connection: message %lu name %u padding %u "
+            "attributes %lu\n", BufferLen, NameLength, EaPadding, EaLength);
         pConnectionName->Length = pConnectionName->MaximumLength = 0;
         *ppEaBuffer = NULL;
         *pEaLength = 0;
         goto out;
     }
-
-    pConnectionName->Buffer = (PWCH)ptr;
-    pConnectionName->Length = NameLength - sizeof(WCHAR);
-    pConnectionName->MaximumLength = NameLength;
 
     if (EaLength)
         *ppEaBuffer = ptr + NameLength + EaPadding;
