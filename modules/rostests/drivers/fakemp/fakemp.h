@@ -98,7 +98,15 @@ typedef struct _FAKEMP_STATS
     ULONG TransfersCompletedAtHalt;
     ULONG FilterFailures;       /* OID_GEN_CURRENT_PACKET_FILTER sets failed (FAKEMP_IOCTL_FAIL_FILTER) */
     ULONG TransfersNever;       /* Transfers pended in FAKEMP_XFER_NEVER mode (forgotten at the halt) */
+    ULONG InitializeFailures;   /* Starts that failed (FAKEMP_IOCTL_FAIL_INITIALIZE) */
+    ULONG ShutdownsKnown;       /* Bug check callbacks now registered that lead to the miniport's shutdown handler */
+    ULONG ShutdownsCurrent;     /* ... of those, with the context of the last start */
+    ULONG ShutdownsAtHalt;      /* ShutdownsKnown when the halt handler was entered last */
 } FAKEMP_STATS, *PFAKEMP_STATS;
+
+/* FAKEMP_IOCTL_STOP_START: PnP requests to the adapter's device stack, as for a rebalance of resources */
+#define FAKEMP_PNP_STOP     1
+#define FAKEMP_PNP_START    2
 
 #define FAKEMP_IOCTL_SET_CONFIG     CTL_CODE(FILE_DEVICE_NETWORK, 0x900, METHOD_BUFFERED, FILE_ANY_ACCESS) /* in: FAKEMP_CONFIG */
 #define FAKEMP_IOCTL_GET_STATS      CTL_CODE(FILE_DEVICE_NETWORK, 0x901, METHOD_BUFFERED, FILE_ANY_ACCESS) /* out: FAKEMP_STATS */
@@ -110,6 +118,8 @@ typedef struct _FAKEMP_STATS
 #define FAKEMP_IOCTL_INDICATE       CTL_CODE(FILE_DEVICE_NETWORK, 0x908, METHOD_BUFFERED, FILE_ANY_ACCESS) /* in: FAKEMP_INDICATE */
 #define FAKEMP_IOCTL_COMPLETE_TRANSFERS CTL_CODE(FILE_DEVICE_NETWORK, 0x909, METHOD_BUFFERED, FILE_ANY_ACCESS) /* completes the held transfers */
 #define FAKEMP_IOCTL_FAIL_FILTER    CTL_CODE(FILE_DEVICE_NETWORK, 0x90A, METHOD_BUFFERED, FILE_ANY_ACCESS) /* in: ULONG n: the next n sets of the packet filter fail (kept across a halt and re-add: makes a protocol's bind fail after its media indication) */
+#define FAKEMP_IOCTL_FAIL_INITIALIZE CTL_CODE(FILE_DEVICE_NETWORK, 0x90B, METHOD_BUFFERED, FILE_ANY_ACCESS) /* in: ULONG n: the next n starts fail after NdisMSetAttributesEx */
+#define FAKEMP_IOCTL_STOP_START     CTL_CODE(FILE_DEVICE_NETWORK, 0x90C, METHOD_BUFFERED, FILE_ANY_ACCESS) /* in: ULONG FAKEMP_PNP_*, both: stop, then start */
 #define FAKEMP_IOCTL_COMPLETE_SEND  CTL_CODE(FILE_DEVICE_NETWORK, 0x907, METHOD_BUFFERED, FILE_ANY_ACCESS) /* in: ULONG FAKEMP_COMPLETE_*; out (optional): ULONG sends completed */
 
 

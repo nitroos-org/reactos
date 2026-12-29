@@ -1901,6 +1901,9 @@ MiniShutdownAdapter(
         RtlFreeUnicodeString(&Adapter->NdisMiniportBlock.SymbolicLinkName);
     }
 
+    /* The halt frees the context that the shutdown handler gets */
+    MiniFreeShutdownRegistration(Adapter);
+
     /* Halt the miniport before unbinding: its in-flight sends complete here */
     MiniSetHalted(Adapter, TRUE);
     MiniCloseTransfers(Adapter);
@@ -1917,9 +1920,6 @@ MiniShutdownAdapter(
 
     /* The sends, requests, transfers and resets have been completed or failed: the protocols' unbind drains at once */
     ProUnbindAdapter(Adapter);
-
-    /* A shutdown handler the miniport registered and did not deregister */
-    MiniFreeShutdownRegistration(Adapter);
 
     /* The DMA adapter NdisMInitializeScatterGatherDma (or a map register or DMA channel
        call the miniport did not undo) got from the HAL; the miniport is halted */
@@ -3271,6 +3271,8 @@ NdisIPnPStartDevice(
     {
       NDIS_DbgPrint(MIN_TRACE, ("MiniportInitialize() failed for an adapter (%lx).\n", NdisStatus));
       ExInterlockedRemoveEntryList( &Adapter->ListEntry, &AdapterListLock );
+      /* The miniport has freed the context that its shutdown handler gets */
+      MiniFreeShutdownRegistration(Adapter);
       if (Adapter->NdisMiniportBlock.Interrupt)
       {
           KeBugCheckEx(BUGCODE_ID_DRIVER,
@@ -3405,6 +3407,9 @@ NdisIPnPStopDevice(
   /* Set this here so MiniportISR will be forced to run for interrupts generated in MiniportHalt */
   Adapter->NdisMiniportBlock.OldPnPDeviceState = Adapter->NdisMiniportBlock.PnPDeviceState;
   Adapter->NdisMiniportBlock.PnPDeviceState = NdisPnPDeviceStopped;
+
+  /* The halt frees the context that the shutdown handler gets; the next start registers it again */
+  MiniFreeShutdownRegistration(Adapter);
 
   (*Adapter->NdisMiniportBlock.DriverHandle->MiniportCharacteristics.HaltHandler)(Adapter->NdisMiniportBlock.MiniportAdapterContext);
 

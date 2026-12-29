@@ -15,7 +15,7 @@
  * out of order, or only in its halt; and received (reads), with data the miniport transfers at once or later.
  *
  * Optional argument after the test name: a scenario name
- * (serial, abort, abort1, late, deferred, deferred1, sends, receive, writelen, sendhalt, xfernever, bindfail, remove, readd).
+ * (serial, abort, abort1, late, deferred, deferred1, sends, receive, writelen, sendhalt, xfernever, bindfail, shutdown, remove, readd).
  */
 
 #include <apitest.h>
@@ -1551,6 +1551,69 @@ TestBindFail(PFAKE Fake)
     }
 }
 
+/* (n) NDIS calls the miniport's shutdown handler after a bug check, with the context the miniport named at its start.
+   The miniport frees the context in its halt and when its start fails: NDIS must have let go of it by then, or it
+   hands freed memory to the handler. After a stop and a start the registration has the context of the new start. */
+static
+void
+TestShutdownHandler(PFAKE Fake)
+{
+    ULONG What, Failures = 1, Before;
+    FAKEMP_STATS St;
+
+    trace("%ls: shutdown handler\n", Fake->Name);
+    DropBinding(Fake);
+
+    St = Stats(Fake);
+    ok(St.ShutdownsKnown == 1, "%ls: %lu registrations while the adapter runs\n", Fake->Name, St.ShutdownsKnown);
+    ok(St.ShutdownsCurrent == 1, "%ls: the registration has another start's context\n", Fake->Name);
+
+    /* Stopped */
+    Before = St.Halts;
+    What = FAKEMP_PNP_STOP;
+    ok(Control(Fake, FAKEMP_IOCTL_STOP_START, &What, sizeof(What), NULL, 0), "%ls: stop: %lu\n", Fake->Name, GetLastError());
+    St = Stats(Fake);
+    ok(St.Halts == Before + 1, "%ls: %lu halts, %lu before\n", Fake->Name, St.Halts, Before);
+    ok(St.ShutdownsAtHalt == 0, "%ls: %lu registrations in the halt of a stop\n", Fake->Name, St.ShutdownsAtHalt);
+    ok(St.ShutdownsKnown == 0, "%ls: %lu registrations of the stopped adapter\n", Fake->Name, St.ShutdownsKnown);
+
+    /* ... and started again */
+    What = FAKEMP_PNP_START;
+    ok(Control(Fake, FAKEMP_IOCTL_STOP_START, &What, sizeof(What), NULL, 0), "%ls: start: %lu\n", Fake->Name, GetLastError());
+    St = Stats(Fake);
+    ok(St.ShutdownsKnown == 1, "%ls: %lu registrations after a stop and a start\n", Fake->Name, St.ShutdownsKnown);
+    ok(St.ShutdownsCurrent == 1, "%ls: after a stop and a start the registration has the old context\n", Fake->Name);
+
+    /* A start that fails */
+    Before = St.InitializeFailures;
+    ok(Control(Fake, FAKEMP_IOCTL_FAIL_INITIALIZE, &Failures, sizeof(Failures), NULL, 0), "%ls: FAIL_INITIALIZE: %lu\n", Fake->Name, GetLastError());
+    What = FAKEMP_PNP_STOP | FAKEMP_PNP_START;
+    ok(!Control(Fake, FAKEMP_IOCTL_STOP_START, &What, sizeof(What), NULL, 0), "%ls: the failing start succeeded\n", Fake->Name);
+    St = Stats(Fake);
+    ok(St.InitializeFailures == Before + 1, "%ls: %lu failed starts, %lu before\n", Fake->Name, St.InitializeFailures, Before);
+    ok(St.ShutdownsKnown == 0, "%ls: %lu registrations after a failed start\n", Fake->Name, St.ShutdownsKnown);
+
+    What = FAKEMP_PNP_START;
+    ok(Control(Fake, FAKEMP_IOCTL_STOP_START, &What, sizeof(What), NULL, 0), "%ls: start after a failed one: %lu\n", Fake->Name, GetLastError());
+    St = Stats(Fake);
+    ok(St.ShutdownsKnown == 1, "%ls: %lu registrations after a failed start and a good one\n", Fake->Name, St.ShutdownsKnown);
+    ok(St.ShutdownsCurrent == 1, "%ls: after a failed start and a good one the registration has the old context\n", Fake->Name);
+    WaitAdapter(Fake, "a stop and a start");
+    CheckAlive(Fake, "after a stop and a start");
+    DropBinding(Fake);
+    if (Abandoned)
+        return;
+
+    /* Removed */
+    if (!RemoveDevice(Fake, FALSE))
+        return;
+    St = Stats(Fake);
+    ok(St.ShutdownsAtHalt == 0, "%ls: %lu registrations in the halt of a remove\n", Fake->Name, St.ShutdownsAtHalt);
+    ok(St.ShutdownsKnown == 0, "%ls: %lu registrations of the removed adapter\n", Fake->Name, St.ShutdownsKnown);
+    if (BringBack(Fake))
+        CheckAlive(Fake, "after the remove");
+}
+
 START_TEST(FakeMiniport)
 {
     char **Argv;
@@ -1622,6 +1685,8 @@ START_TEST(FakeMiniport)
             TestTransferNever(Fake);
         if (!Abandoned && Want("bindfail"))
             TestBindFail(Fake);
+        if (!Abandoned && Want("shutdown"))
+            TestShutdownHandler(Fake);
         if (!Abandoned && (Want("remove") || Want("readd")) && TestRemove(Fake) && !Abandoned && Want("readd"))
             TestReAdd(Fake);
         DropBinding(Fake);
