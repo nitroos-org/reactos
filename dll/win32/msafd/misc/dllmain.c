@@ -306,7 +306,12 @@ WSPSocket(int AddressFamily,
     Socket->SanData = NULL;
     RtlCopyMemory(&Socket->ProtocolInfo, lpProtocolInfo, sizeof(Socket->ProtocolInfo));
     if (SharedData)
+    {
+        /* The two handles were for this call: a socket made with the protocol information of this one, as accept does, is a new one */
+        Socket->ProtocolInfo.dwServiceFlags3 = 0;
+        Socket->ProtocolInfo.dwServiceFlags4 = 0;
         goto ok;
+    }
 
     /* Packet Size */
     SizeOfPacket = TransportName.Length + sizeof(AFD_CREATE_PACKET) + sizeof(WCHAR);
