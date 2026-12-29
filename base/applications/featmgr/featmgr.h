@@ -374,6 +374,7 @@ void   FmCompInstallLine(const FM_COMPONENT *c, LPCWSTR file, LPWSTR out, DWORD 
 #define FM_FK_ZIP  4
 BOOL   FmNativeIsProvider(LPCWSTR provider);
 BOOL   FmFeatmgrExePath(LPWSTR out, DWORD cch);
+BOOL   FmProgramOfLine(LPCWSTR line, LPWSTR prog, DWORD cch);   /* full path of the program that a command line gives by its bare name; empty: the line has the full path (engine.c) */
 void   FmNativeInvalidate(void);                       /* forget the installed-programs snapshot (after an install, uninstall, refresh) */
 BOOL   FmNativeIsInstalled(LPCWSTR regName, LPCWSTR name);
 BOOL   FmNativePlan(const FM_FEATURE *f, FM_COMPONENT *c);
