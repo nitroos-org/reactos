@@ -3595,6 +3595,17 @@ RCreateServiceW(
     ScmNotifyEvent(lpService, SERVICE_NOTIFY_CREATED);
 
 done:
+    if (dwError != ERROR_SUCCESS)
+    {
+        /* The handle was not given out and holds no reference */
+        if (hServiceHandle != NULL)
+            HeapFree(GetProcessHeap(), 0, hServiceHandle);
+
+        /* The record is in the list already: it goes before anybody else can see it */
+        if (lpService != NULL)
+            ScmFreeServiceRecord(lpService);
+    }
+
     /* Unlock the service database */
     ScmUnlockDatabase();
 
@@ -3616,26 +3627,6 @@ done:
 
         if (lpdwTagId != NULL)
             *lpdwTagId = lpService->dwTag;
-    }
-    else
-    {
-        if (lpService != NULL &&
-            lpService->lpServiceName != NULL)
-        {
-            /* Release the display name buffer */
-            HeapFree(GetProcessHeap(), 0, lpService->lpDisplayName);
-        }
-
-        if (hServiceHandle)
-        {
-            /* Remove the service handle */
-            HeapFree(GetProcessHeap(), 0, hServiceHandle);
-        }
-
-        if (lpService != NULL)
-        {
-            /* FIXME: remove the service entry */
-        }
     }
 
     if (lpImagePath != NULL)

@@ -287,6 +287,7 @@ DWORD ScmCreateNewServiceRecord(LPCWSTR lpServiceName,
                                 PSERVICE *lpServiceRecord,
                                 DWORD dwServiceType,
                                 DWORD dwStartType);
+VOID ScmFreeServiceRecord(PSERVICE lpService);
 VOID ScmDeleteServiceRecord(PSERVICE lpService);
 DWORD ScmMarkServiceForDelete(PSERVICE pService);
 
