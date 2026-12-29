@@ -171,6 +171,16 @@ Stats(PFAKE Fake)
     return St;
 }
 
+/* ... with the shutdown registrations counted now. Only while no adapter starts or stops, see the IOCTL */
+static
+FAKEMP_STATS
+ShutdownStats(PFAKE Fake)
+{
+    ok(Control(Fake, FAKEMP_IOCTL_COUNT_SHUTDOWNS, NULL, 0, NULL, 0),
+       "%ls: COUNT_SHUTDOWNS failed: %lu\n", Fake->Name, GetLastError());
+    return Stats(Fake);
+}
+
 static
 void
 Configure(PFAKE Fake, ULONG QueryMode, ULONG SetMode, ULONG DelayMs, ULONG ResetMode, ULONG AddressingReset)
@@ -1551,20 +1561,91 @@ TestBindFail(PFAKE Fake)
     }
 }
 
-/* (n) NDIS calls the miniport's shutdown handler after a bug check, with the context the miniport named at its start.
-   The miniport frees the context in its halt and when its start fails: NDIS must have let go of it by then, or it
-   hands freed memory to the handler. After a stop and a start the registration has the context of the new start. */
+typedef struct _SHUTDOWN_REQUEST
+{
+    PFAKE Fake;
+    FAKEMP_SHUTDOWN Shutdown;
+    BOOL Succeeded;
+} SHUTDOWN_REQUEST, *PSHUTDOWN_REQUEST;
+
+/* With a control handle of its own: the requests on one handle run one after the other */
+static
+DWORD
+WINAPI
+ShutdownThread(PVOID Context)
+{
+    PSHUTDOWN_REQUEST Req = Context;
+    HANDLE Handle = OpenControl(Req->Fake);
+    DWORD Returned;
+
+    if (Handle == INVALID_HANDLE_VALUE)
+        return 0;
+    Req->Succeeded = DeviceIoControl(Handle, FAKEMP_IOCTL_SHUTDOWN, &Req->Shutdown, sizeof(Req->Shutdown),
+                                     NULL, 0, &Returned, NULL);
+    CloseHandle(Handle);
+    return 0;
+}
+
+/* The adapter is stopped while its shutdown handler runs: the halt waits for the handler. The handler may end its
+   own registration, which must not wait for the handler. The adapter runs again afterwards. */
+static
+void
+TestStopInShutdown(PFAKE Fake, ULONG Deregister)
+{
+    static SHUTDOWN_REQUEST Req; /* (outlives a thread that hangs) */
+    PCSTR How = Deregister ? "a handler that deregistered itself" : "the handler";
+    FAKEMP_STATS St, Before = Stats(Fake);
+    HANDLE Thread;
+    ULONG What;
+
+    Req.Fake = Fake;
+    Req.Shutdown.DelayMs = 500;
+    Req.Shutdown.Deregister = Deregister;
+    Req.Succeeded = FALSE;
+    Thread = CreateThread(NULL, 0, ShutdownThread, &Req, 0, NULL);
+    ok(Thread != NULL, "CreateThread failed: %lu\n", GetLastError());
+    if (!Thread)
+        return;
+    ok(WAIT_STAT(Fake, ShutdownRunning, 1, 5000), "%ls: a shutdown request did not call the handler\n", Fake->Name);
+
+    What = FAKEMP_PNP_STOP;
+    ok(Control(Fake, FAKEMP_IOCTL_STOP_START, &What, sizeof(What), NULL, 0), "%ls: stop: %lu\n", Fake->Name, GetLastError());
+    if (WaitForSingleObject(Thread, SETTLE_MS) != WAIT_OBJECT_0)
+    {
+        ok(0, "%ls: the shutdown request with %s did not end\n", Fake->Name, How);
+        Abandoned = TRUE;
+        return;
+    }
+    CloseHandle(Thread);
+    ok(Req.Succeeded, "%ls: the shutdown request with %s failed\n", Fake->Name, How);
+
+    St = Stats(Fake);
+    ok(St.ShutdownCalls == Before.ShutdownCalls + 1, "%ls: %lu calls of the handler, %lu before\n", Fake->Name, St.ShutdownCalls, Before.ShutdownCalls);
+    ok(St.Halts == Before.Halts + 1, "%ls: %lu halts, %lu before\n", Fake->Name, St.Halts, Before.Halts);
+    ok(St.HaltsInShutdown == Before.HaltsInShutdown, "%ls: the halt did not wait for %s\n", Fake->Name, How);
+
+    What = FAKEMP_PNP_START;
+    ok(Control(Fake, FAKEMP_IOCTL_STOP_START, &What, sizeof(What), NULL, 0), "%ls: start: %lu\n", Fake->Name, GetLastError());
+    St = ShutdownStats(Fake);
+    ok(St.ShutdownsCurrent == 1, "%ls: %lu registrations of the new start after %s\n", Fake->Name, St.ShutdownsCurrent, How);
+}
+
+/* (n) NDIS calls the miniport's shutdown handler at a shutdown and after a bug check, with the context the miniport
+   named at its start. The miniport frees the context in its halt and when its start fails: NDIS must have let go of it
+   by then, or it hands freed memory to the handler. After a stop and a start the registration has the context of the
+   new start. A shutdown request that finds no registration succeeds and calls nothing. */
 static
 void
 TestShutdownHandler(PFAKE Fake)
 {
-    ULONG What, Failures = 1, Before;
+    FAKEMP_SHUTDOWN Shutdown = { 0, 0 };
+    ULONG What, Failures = 1, Before, Calls;
     FAKEMP_STATS St;
 
     trace("%ls: shutdown handler\n", Fake->Name);
     DropBinding(Fake);
 
-    St = Stats(Fake);
+    St = ShutdownStats(Fake);
     ok(St.ShutdownsKnown == 1, "%ls: %lu registrations while the adapter runs\n", Fake->Name, St.ShutdownsKnown);
     ok(St.ShutdownsCurrent == 1, "%ls: the registration has another start's context\n", Fake->Name);
 
@@ -1572,15 +1653,19 @@ TestShutdownHandler(PFAKE Fake)
     Before = St.Halts;
     What = FAKEMP_PNP_STOP;
     ok(Control(Fake, FAKEMP_IOCTL_STOP_START, &What, sizeof(What), NULL, 0), "%ls: stop: %lu\n", Fake->Name, GetLastError());
-    St = Stats(Fake);
+    St = ShutdownStats(Fake);
     ok(St.Halts == Before + 1, "%ls: %lu halts, %lu before\n", Fake->Name, St.Halts, Before);
     ok(St.ShutdownsAtHalt == 0, "%ls: %lu registrations in the halt of a stop\n", Fake->Name, St.ShutdownsAtHalt);
     ok(St.ShutdownsKnown == 0, "%ls: %lu registrations of the stopped adapter\n", Fake->Name, St.ShutdownsKnown);
+    Calls = St.ShutdownCalls;
+    ok(Control(Fake, FAKEMP_IOCTL_SHUTDOWN, &Shutdown, sizeof(Shutdown), NULL, 0), "%ls: shutdown of the stopped adapter: %lu\n", Fake->Name, GetLastError());
+    St = Stats(Fake);
+    ok(St.ShutdownCalls == Calls, "%ls: a shutdown request called the handler of the stopped adapter\n", Fake->Name);
 
     /* ... and started again */
     What = FAKEMP_PNP_START;
     ok(Control(Fake, FAKEMP_IOCTL_STOP_START, &What, sizeof(What), NULL, 0), "%ls: start: %lu\n", Fake->Name, GetLastError());
-    St = Stats(Fake);
+    St = ShutdownStats(Fake);
     ok(St.ShutdownsKnown == 1, "%ls: %lu registrations after a stop and a start\n", Fake->Name, St.ShutdownsKnown);
     ok(St.ShutdownsCurrent == 1, "%ls: after a stop and a start the registration has the old context\n", Fake->Name);
 
@@ -1589,15 +1674,21 @@ TestShutdownHandler(PFAKE Fake)
     ok(Control(Fake, FAKEMP_IOCTL_FAIL_INITIALIZE, &Failures, sizeof(Failures), NULL, 0), "%ls: FAIL_INITIALIZE: %lu\n", Fake->Name, GetLastError());
     What = FAKEMP_PNP_STOP | FAKEMP_PNP_START;
     ok(!Control(Fake, FAKEMP_IOCTL_STOP_START, &What, sizeof(What), NULL, 0), "%ls: the failing start succeeded\n", Fake->Name);
-    St = Stats(Fake);
+    St = ShutdownStats(Fake);
     ok(St.InitializeFailures == Before + 1, "%ls: %lu failed starts, %lu before\n", Fake->Name, St.InitializeFailures, Before);
     ok(St.ShutdownsKnown == 0, "%ls: %lu registrations after a failed start\n", Fake->Name, St.ShutdownsKnown);
 
     What = FAKEMP_PNP_START;
     ok(Control(Fake, FAKEMP_IOCTL_STOP_START, &What, sizeof(What), NULL, 0), "%ls: start after a failed one: %lu\n", Fake->Name, GetLastError());
-    St = Stats(Fake);
+    St = ShutdownStats(Fake);
     ok(St.ShutdownsKnown == 1, "%ls: %lu registrations after a failed start and a good one\n", Fake->Name, St.ShutdownsKnown);
     ok(St.ShutdownsCurrent == 1, "%ls: after a failed start and a good one the registration has the old context\n", Fake->Name);
+
+    TestStopInShutdown(Fake, FALSE);
+    if (!Abandoned)
+        TestStopInShutdown(Fake, TRUE);
+    if (Abandoned)
+        return;
     WaitAdapter(Fake, "a stop and a start");
     CheckAlive(Fake, "after a stop and a start");
     DropBinding(Fake);
@@ -1605,9 +1696,11 @@ TestShutdownHandler(PFAKE Fake)
         return;
 
     /* Removed */
+    Before = Stats(Fake).Halts;
     if (!RemoveDevice(Fake, FALSE))
         return;
-    St = Stats(Fake);
+    St = ShutdownStats(Fake);
+    ok(St.Halts == Before + 1, "%ls: %lu halts by the remove, %lu before\n", Fake->Name, St.Halts, Before);
     ok(St.ShutdownsAtHalt == 0, "%ls: %lu registrations in the halt of a remove\n", Fake->Name, St.ShutdownsAtHalt);
     ok(St.ShutdownsKnown == 0, "%ls: %lu registrations of the removed adapter\n", Fake->Name, St.ShutdownsKnown);
     if (BringBack(Fake))

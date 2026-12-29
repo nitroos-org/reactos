@@ -2661,18 +2661,30 @@ NdisMDeregisterAdapterShutdownHandler(
 }
 
 /* Takes the shutdown handler registration back and frees what NdisMRegisterAdapterShutdownHandler
-   allocated for it (the context and the bugcheck callback record); does nothing if there is none */
+   allocated for it (the context and the bugcheck callback record); does nothing if there is none.
+   A handler that runs for a shutdown request has returned when this returns: the miniport may free the
+   handler's context then. No lock is held while waiting for it. */
 static
 VOID
 MiniFreeShutdownRegistration(
   PLOGICAL_ADAPTER Adapter)
 {
-  PMINIPORT_BUGCHECK_CONTEXT Context = Adapter->BugcheckContext;
+  PMINIPORT_BUGCHECK_CONTEXT Context;
+  PKTHREAD ShutdownThread;
+  KIRQL OldIrql;
+
+  KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+  Context = Adapter->BugcheckContext;
+  Adapter->BugcheckContext = NULL;
+  ShutdownThread = Adapter->ShutdownThread;
+  KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+
+  /* A handler that ends its own registration must not wait for itself */
+  if (ShutdownThread && ShutdownThread != KeGetCurrentThread() && OldIrql < DISPATCH_LEVEL)
+    KeWaitForSingleObject(&Adapter->ShutdownDone, Executive, KernelMode, FALSE, NULL);
 
   if (!Context)
     return;
-
-  Adapter->BugcheckContext = NULL;
 
   if (Context->ShutdownHandler) {
     KeDeregisterBugCheckCallback(Context->CallbackRecord);
@@ -3265,14 +3277,16 @@ NdisIPnPStartDevice(
     &OpenErrorStatus, &SelectedMediumIndex, &MediaArray[0],
     MEDIA_ARRAY_SIZE, Adapter, (NDIS_HANDLE)&WrapperContext);
 
+  /* A miniport that fails to start has freed the context that its shutdown handler gets */
+  if (NdisStatus != NDIS_STATUS_SUCCESS)
+      MiniFreeShutdownRegistration(Adapter);
+
   ZwClose(WrapperContext.RegistryHandle);
 
   if (NdisStatus != NDIS_STATUS_SUCCESS)
     {
       NDIS_DbgPrint(MIN_TRACE, ("MiniportInitialize() failed for an adapter (%lx).\n", NdisStatus));
       ExInterlockedRemoveEntryList( &Adapter->ListEntry, &AdapterListLock );
-      /* The miniport has freed the context that its shutdown handler gets */
-      MiniFreeShutdownRegistration(Adapter);
       if (Adapter->NdisMiniportBlock.Interrupt)
       {
           KeBugCheckEx(BUGCODE_ID_DRIVER,
@@ -3464,12 +3478,34 @@ NdisIShutdown(
     PIRP Irp)
 {
   PLOGICAL_ADAPTER Adapter = DeviceObject->DeviceExtension;
-  PMINIPORT_BUGCHECK_CONTEXT Context = Adapter->BugcheckContext;
-  ADAPTER_SHUTDOWN_HANDLER ShutdownHandler = Context->ShutdownHandler;
+  ADAPTER_SHUTDOWN_HANDLER ShutdownHandler = NULL;
+  PVOID DriverContext = NULL;
+  KIRQL OldIrql;
 
-  ASSERT(ShutdownHandler);
+  /* The I/O manager sends the request after it took the device off its list: the registration can have
+     ended meanwhile. From here on its end waits for the handler (MiniFreeShutdownRegistration). */
+  KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+  if (Adapter->BugcheckContext && !Adapter->ShutdownThread)
+    {
+      ShutdownHandler = Adapter->BugcheckContext->ShutdownHandler;
+      DriverContext = Adapter->BugcheckContext->DriverContext;
+      if (ShutdownHandler)
+        {
+          Adapter->ShutdownThread = KeGetCurrentThread();
+          KeClearEvent(&Adapter->ShutdownDone);
+        }
+    }
+  KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
 
-  ShutdownHandler(Context->DriverContext);
+  if (ShutdownHandler)
+    {
+      ShutdownHandler(DriverContext);
+
+      KeAcquireSpinLock(&Adapter->NdisMiniportBlock.Lock, &OldIrql);
+      Adapter->ShutdownThread = NULL;
+      KeSetEvent(&Adapter->ShutdownDone, IO_NO_INCREMENT, FALSE);
+      KeReleaseSpinLock(&Adapter->NdisMiniportBlock.Lock, OldIrql);
+    }
 
   Irp->IoStatus.Status = STATUS_SUCCESS;
   Irp->IoStatus.Information = 0;
@@ -3838,6 +3874,7 @@ NdisIAddDevice(
 
   Adapter = (PLOGICAL_ADAPTER)DeviceObject->DeviceExtension;
   KeInitializeSpinLock(&Adapter->NdisMiniportBlock.Lock);
+  KeInitializeEvent(&Adapter->ShutdownDone, NotificationEvent, TRUE);
   InitializeListHead(&Adapter->ProtocolListHead);
   InitializeListHead(&Adapter->ResetWaiters);
   KeInitializeSpinLock(&Adapter->TransferLock);
