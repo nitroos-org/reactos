@@ -1277,20 +1277,30 @@ RPC_STATUS WINAPI RpcServerInqBindings( RPC_BINDING_VECTOR** BindingVector )
   if (count) {
     /* export bindings */
     *BindingVector = malloc(sizeof(RPC_BINDING_VECTOR) + sizeof(RPC_BINDING_HANDLE) * (count - 1));
-    (*BindingVector)->Count = count;
+    if (!*BindingVector) {
+      LeaveCriticalSection(&server_cs);
+      return RPC_S_OUT_OF_MEMORY;
+    }
+    status = RPC_S_OK;
     count = 0;
     LIST_FOR_EACH_ENTRY(ps, &protseqs, RpcServerProtseq, entry) {
       EnterCriticalSection(&ps->cs);
       LIST_FOR_EACH_ENTRY(conn, &ps->listeners, RpcConnection, protseq_entry) {
        if (is_secondary_listener(ps, conn))
          continue;
-       RPCRT4_MakeBinding((RpcBinding**)&(*BindingVector)->BindingH[count],
-                          conn);
+       status = RPCRT4_MakeBinding((RpcBinding**)&(*BindingVector)->BindingH[count],
+                                   conn);
+       if (status != RPC_S_OK)
+         break;
        count++;
       }
       LeaveCriticalSection(&ps->cs);
+      if (status != RPC_S_OK)
+        break;
     }
-    status = RPC_S_OK;
+    (*BindingVector)->Count = count;
+    if (status != RPC_S_OK)
+      RpcBindingVectorFree(BindingVector);
   } else {
     *BindingVector = NULL;
     status = RPC_S_NO_BINDINGS;
