@@ -6366,13 +6366,21 @@ IntGetPreferredFaceName(_In_ const LOGFONTW *LogFont)
     switch (LogFont->lfCharSet)
     {
         case ANSI_CHARSET: case DEFAULT_CHARSET:
-            /* A fixed pitch of any family but roman. Windows has bitmap fonts for the other requests */
+            /* Without a weight, Windows has a bitmap font for the roman family */
+            if (Family == FF_ROMAN && LogFont->lfWeight != FW_DONTCARE)
+                return L"Times New Roman";
+            /* A fixed pitch of any family but roman */
             if ((Pitch == FIXED_PITCH && Family != FF_ROMAN) || (Pitch == DEFAULT_PITCH && Family == FF_MODERN))
                 return L"Courier New";
             return NULL;
 
-        case GREEK_CHARSET: case TURKISH_CHARSET: case HEBREW_CHARSET: case ARABIC_CHARSET:
-        case BALTIC_CHARSET: case RUSSIAN_CHARSET: case EASTEUROPE_CHARSET: case OEM_CHARSET:
+        case ARABIC_CHARSET: case BALTIC_CHARSET: case RUSSIAN_CHARSET:
+            /* What Windows prefers for bold, italic or an output precision is not known for these */
+            if (LogFont->lfWeight == FW_BOLD || LogFont->lfItalic || LogFont->lfOutPrecision != OUT_DEFAULT_PRECIS)
+                return NULL;
+            /* fall through */
+        case GREEK_CHARSET: case TURKISH_CHARSET: case HEBREW_CHARSET: case EASTEUROPE_CHARSET:
+        case OEM_CHARSET: case VIETNAMESE_CHARSET:
             if (Family == FF_ROMAN)
                 return L"Times New Roman";
             if (Family == FF_MODERN)
@@ -6986,24 +6994,40 @@ IntIsFaceNameInList(_In_ LPCWSTR lfFaceName, _In_ const LIST_ENTRY *Head)
 
 /*
  * TRUE if the rules for an unknown face name decide about the request: it has a name, no font of the system and none of
- * PrivateHead (optional, locked by the caller) has that name, and the request has no weight, width, slant or output
- * precision. An empty name and the name of a font that does not fit are not unknown.
+ * PrivateHead (optional, locked by the caller) has that name, and it is one of the kinds of requests below. Windows 10
+ * answers other weights, a width and other output precisions in another way. An empty name and the name of a font that
+ * does not fit are not unknown.
  */
 static BOOL
 IntIsUnknownFaceRequest(_In_ const LOGFONTW *LogFont, _In_opt_ const LIST_ENTRY *PrivateHead)
 {
-    if (LogFont->lfFaceName[0] == UNICODE_NULL ||
-        LogFont->lfWeight != FW_DONTCARE ||
-        LogFont->lfWidth != 0 ||
-        LogFont->lfItalic ||
-        LogFont->lfOutPrecision != OUT_DEFAULT_PRECIS)
-    {
+    if (LogFont->lfFaceName[0] == UNICODE_NULL || LogFont->lfWidth != 0)
         return FALSE;
+
+    switch (LogFont->lfOutPrecision)
+    {
+        case OUT_DEFAULT_PRECIS:
+            if (LogFont->lfWeight != FW_DONTCARE && LogFont->lfWeight != FW_NORMAL &&
+                (LogFont->lfWeight != FW_BOLD || LogFont->lfItalic))
+            {
+                return FALSE;
+            }
+            break;
+        case OUT_TT_PRECIS:
+            if (LogFont->lfWeight != FW_DONTCARE || LogFont->lfItalic)
+                return FALSE;
+            break;
+        default:
+            return FALSE;
     }
 
-    /* Most requests are not concerned: the lists do not have to be read */
-    if (LogFont->lfCharSet == SYMBOL_CHARSET ? (LogFont->lfPitchAndFamily & 0xF0) == FF_DONTCARE
-                                             : !IntGetPreferredFaceName(LogFont))
+    /* Many requests are not concerned: the lists do not have to be read. The rule for symbol fonts is not for bold */
+    if (LogFont->lfCharSet == SYMBOL_CHARSET)
+    {
+        if ((LogFont->lfPitchAndFamily & 0xF0) == FF_DONTCARE || LogFont->lfWeight == FW_BOLD)
+            return FALSE;
+    }
+    else if (!IntGetPreferredFaceName(LogFont))
     {
         return FALSE;
     }
