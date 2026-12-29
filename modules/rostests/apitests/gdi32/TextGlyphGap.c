@@ -43,6 +43,7 @@ static void TestString(HDC hdc, PCWSTR pszStr, INT nHeight, UINT uQuality)
     WCHAR szFace[LF_FACESIZE];
     RECT rc = { 0, 0, BM_WIDTH, BM_HEIGHT };
     SIZE size;
+    ABC abc;
     INT cch = lstrlenW(pszStr), i, iDot = -1, xDot, nSum = 0, nWidth, nBefore, nAt;
 
     hfont = CreateFontW(nHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
@@ -74,7 +75,9 @@ static void TestString(HDC hdc, PCWSTR pszStr, INT nHeight, UINT uQuality)
     ok(GetTextExtentPoint32W(hdc, pszStr, cch, &size), "GetTextExtentPoint32W failed\n");
     ok(size.cx == nSum, "%ls h=%d q=%u: extent %ld, sum of the advances %d\n", pszStr, nHeight, uQuality, size.cx, nSum);
 
-    /* The dot has ink in its own cell and the column before the cell is (nearly) empty */
+    /* The dot has ink where its box begins and the column before that is (nearly) empty */
+    ok(GetCharABCWidthsW(hdc, L'.', L'.', &abc), "GetCharABCWidthsW failed\n");
+    xDot += abc.abcA;
     nAt = DarkestInColumn(hdc, xDot);
     nBefore = DarkestInColumn(hdc, xDot - 1);
     ok(nAt < 128, "%ls h=%d q=%u: no dot at x=%d (darkest %d)\n", pszStr, nHeight, uQuality, xDot, nAt);

@@ -117,6 +117,7 @@ extern void func_GetPathPolyline(void);
 extern void func_GetRandomRgn(void);
 extern void func_GetStockObject(void);
 extern void func_GetTextExtentExPoint(void);
+extern void func_TahomaWidths(void);
 extern void func_TextClipped(void);
 extern void func_TextGlyphGap(void);
 extern void func_GetCharPlacementReorder(void);
@@ -312,6 +313,7 @@ const struct test winetest_testlist[] =
     { "GetPathPolyline", func_GetPathPolyline },
     { "GetStockObject", func_GetStockObject },
     { "GetTextExtentExPoint", func_GetTextExtentExPoint },
+    { "TahomaWidths", func_TahomaWidths },
     { "TextClipped", func_TextClipped },
     { "TextGlyphGap", func_TextGlyphGap },
     { "GetCharPlacementReorder", func_GetCharPlacementReorder },
