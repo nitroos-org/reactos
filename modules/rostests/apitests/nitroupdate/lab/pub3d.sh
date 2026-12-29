@@ -11,7 +11,7 @@
 #                                            signature of release 2 is given a second signature (relR2), so that it holds under the old and the new root
 # Everything lands under $LAB/pub/updates/v1 (docroot of the lab mirror) and $LAB/pub/channels-<variant>/ . Nothing is uploaded anywhere.
 set -euo pipefail
-K=$LABROOT; LAB=$LABROOT/${LABDIR:-lab3d}; KD=$K/keys-throwaway; T=$K/tooling-update
+K=$LABROOT; LAB=$LABROOT/${LABDIR:-lab3g}; KD=$K/keys-throwaway; T=$K/tooling-update
 PUB=$T/publish/nitro-publish; DT=${DIRTABLE:?nu_plan.c of the engine the lab image has}; KC=$T/nitro-keyctl/nitro-keyctl
 V=$LAB/pub/updates/v1
 now=$(date -u +%FT%TZ); exp=$(date -u -d "+14 days" +%FT%TZ)
@@ -32,6 +32,30 @@ case ${1:?} in
     $KC sign $LAB/root-chain3/3.root.json --key $KD/rootA.key.pem >/dev/null
     cp $LAB/root-chain3/3.root.json* $LAB/root-skip/
     $KC sign $V/releases/2/release.json --key $KD/relR2.key.pem --append >/dev/null
+    # the files rootchain.json can be seeded with by a row: the chain of version 2 (good), the same with one digit of the signature changed (tampered), and the
+    # text that is not a chain at all (garbage)
+    mkdir -p $LAB/extra
+    python3 -I - $LAB/root-good $LAB/extra <<'PY'
+import sys, os, json
+src, dst = sys.argv[1], sys.argv[2]
+def files(*names):
+    out = []
+    for n in names:
+        out.append({"p": "root/" + n, "h": open(os.path.join(src, n), "rb").read().hex()})
+    return out
+good = files("2.root.json", "2.root.json.sig")
+def write(name, obj):
+    open(os.path.join(dst, name), "w").write(json.dumps(obj, separators=(",", ":")) + "\n")
+write("rootchain-good.json", {"v": 1, "files": good})
+bad = json.loads(json.dumps(good))
+t = bytes.fromhex(bad[1]["h"]).decode()
+m = __import__('re').search(r'"sig"\s*:\s*"', t)
+i = m.end() + 20                                  # inside the signature text, away from its ends
+t = t[:i] + ("A" if t[i] != "A" else "B") + t[i + 1:]           # another base64 character: a signature that parses and does not verify
+bad[1]["h"] = t.encode().hex()
+write("rootchain-tampered.json", {"v": 1, "files": bad})
+open(os.path.join(dst, "rootchain-garbage.json"), "w").write("this is not a root chain\n")
+PY
     now=$(date -u +%FT%TZ); exp=$(date -u -d "+14 days" +%FT%TZ)
     for c in "R2 30"; do set -- $c; d=$LAB/pub/channels-$1; mkdir -p $d; rm -f $d/test.json $d/test.json.sig
       $KC channel-new $d/test.json --channel test --seq $2 --release $V/releases/2/release.json --url releases/2/release.json --signed-at $now --expires $exp >/dev/null

@@ -16,6 +16,7 @@
 #include "nu_lock.h"
 
 #define STATE_MAX   4096
+#define ROOTCACHE_FILE_MAX (4u << 20)
 #define LOG_CAP     3072
 #define NET_TIMEOUT 20000
 #define SPACE_RESERVE ((uint64_t)256 << 20)
@@ -33,6 +34,7 @@ typedef struct sess
     nu_state    st;
     nu_net     *net;
     nu_verified ver;
+    nu_rootcache rcache;                    /* the persisted root chain, as read (see nu_core.h) */
     int         have_ver;
     nu_plan     plan;
     nu_txn_outlook ol;                      /* ... and the rest of what an apply does: removals, whether it writes a record */
@@ -53,6 +55,20 @@ static void say(const nu_cmd_cfg *cfg, const char *fmt, ...)
     va_end(ap);
     if (cfg->say)
         cfg->say(cfg->say_ctx, buf);
+}
+
+/* the lines of a log, one answer each (a log has one line per mirror and ends in a newline) */
+static void say_log(const nu_cmd_cfg *cfg, const char *log)
+{
+    while (*log)
+    {
+        const char *nl = strchr(log, '\n');
+        size_t n = nl ? (size_t)(nl - log) : strlen(log);
+
+        if (n)
+            say(cfg, "%.*s", (int)n, log);
+        log += n + (nl ? 1 : 0);
+    }
 }
 
 static int64_t clock_now(void)
@@ -77,6 +93,7 @@ static void close_session(sess *s)
         nu_verified_free(&s->ver);
     if (s->net)
         nu_net_free(s->net);
+    nu_rootcache_free(&s->rcache);
     for (size_t i = 0; i < s->nmir; i++)
         free(s->mir[i]);
     free(s->mir);
@@ -146,8 +163,12 @@ static int open_session(const nu_cmd_cfg *cfg, int create, sess *s)
 /* a failure of the engine, said with its offender */
 static int failed(const nu_cmd_cfg *cfg, const char *what, int rc, const char *offender)
 {
-    say(cfg, "%s: %s%s%s (status 0x%08lx)", what, nu_code_name(rc), offender && offender[0] ? " " : "", offender ? offender : "",
-        (unsigned long)nu_fs_win32_last_status());
+    unsigned long status = (unsigned long)nu_fs_win32_last_status();
+
+    if (status)
+        say(cfg, "%s: %s%s%s (status 0x%08lx)", what, nu_code_name(rc), offender && offender[0] ? " " : "", offender ? offender : "", status);
+    else
+        say(cfg, "%s: %s%s%s", what, nu_code_name(rc), offender && offender[0] ? " " : "", offender ? offender : "");
     return NU_CMD_FAILED;
 }
 
@@ -175,6 +196,44 @@ static int save_state(sess *s)
     if (rc)
         return rc;
     return nu_txn_save_file(&s->env, NU_P_STATE, (const uint8_t *)text, strlen(text));
+}
+
+/* the persisted root chain: a cache of what the walk read below root/ (never a root of its own: the walk starts from the pinned root every run, and a file that
+ * does not walk is ignored). A file that cannot be read as a cache is ignored and said. */
+static void load_rootcache(sess *s)
+{
+    uint8_t *d = NULL;
+    size_t n = 0;
+    int r = s->fs->read(s->fs->ctx, NU_P_ROOTCACHE, &d, &n, ROOTCACHE_FILE_MAX);
+
+    nu_rootcache_free(&s->rcache);
+    if (r == NU_FS_NOENT)
+        return;
+    if (r || nu_rootcache_parse(d, n, &s->rcache))
+        say(s->cfg, "the persisted root file (rootchain.json) cannot be read as one and is ignored");
+    free(d);
+}
+
+/* after a verified check: what the walk read below root/ is kept, when it differs from what the file holds. A failure to keep it is said and does not fail
+ * the check: the file is a cache. */
+static void save_rootcache(sess *s)
+{
+    int used = 0;
+    const nu_rootcache *chain = nu_net_rootchain(s->net, &used);
+    uint8_t *d = NULL;
+    size_t n = 0;
+    int rc;
+
+    if (used)
+        say(s->cfg, "the mirror does not serve the whole root chain: the persisted one was used (it was walked from the pinned root like a served one)");
+    if (!chain->n || nu_rootcache_equal(chain, &s->rcache))
+        return;
+    rc = nu_rootcache_format(chain, &d, &n);
+    if (!rc)
+        rc = nu_txn_save_file(&s->env, NU_P_ROOTCACHE, d, n);
+    free(d);
+    if (rc)
+        say(s->cfg, "the root chain cannot be kept: %s", nu_code_name(rc));
 }
 
 /* the metadata of the mirrors named by the pinned root, verified; the state moves forward (never back) */
@@ -211,19 +270,22 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
         return rc ? rc : NU_E_MISSING;
     }
     http = nu_root_allows_http(cfg->root, cfg->root_len, cfg->test_ids, cfg->ntest_ids);
+    load_rootcache(s);
     s->net = nu_net_new((const char *const *)s->mir, s->nmir, http, NET_TIMEOUT);
     if (!s->net)
     {
         *exit_code = failed(cfg, "no memory", NU_E_NOMEM, "");
         return NU_E_NOMEM;
     }
+    if (s->rcache.n)
+        nu_net_set_rootcache(s->net, &s->rcache);
     rc = nu_net_check(s->net, cfg->root, cfg->root_len, &s->st, channel ? channel : "test", cfg->now ? cfg->now : clock_now(), &s->ver, &used, s->log,
                       sizeof(s->log));
     if (rc)
     {
         say(cfg, "the mirrors' metadata did not verify: %s", nu_code_name(rc));
         if (s->log[0])
-            say(cfg, "%s", s->log);
+            say_log(cfg, s->log);
         *exit_code = NU_CMD_FAILED;
         return rc;
     }
@@ -242,6 +304,9 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
         *exit_code = failed(cfg, "the state cannot be saved", rc, "");
         return rc;
     }
+    if (s->log[0] && strstr(s->log, "made again without it"))
+        say_log(cfg, s->log);
+    save_rootcache(s);
     say(cfg, "release %lld (channel %lld, root %lld) verified by mirror %u", (long long)s->ver.release->seq, (long long)s->ver.channel_seq,
         (long long)s->ver.root_version, (unsigned)used);
     return NU_OK;
@@ -312,7 +377,7 @@ static int fetch_blobs(sess *s, int *exit_code)
         {
             *exit_code = failed(s->cfg, "a file cannot be downloaded", rc, s->plan.change[i]->dest);
             if (s->log[0])
-                say(s->cfg, "%s", s->log);
+                say_log(s->cfg, s->log);
             return rc;
         }
     }
@@ -337,11 +402,30 @@ static int report_result(sess *s, const char *what, int rc, const nu_txn_result 
     return NU_CMD_OK;
 }
 
-/* the commands that talk to a mirror refuse before anything is opened or made when the build has no root */
+/* the commands that talk to a mirror refuse before anything is made (no lock, no engine directory) when the build has no root */
 static int need_root(const nu_cmd_cfg *cfg)
 {
+    WCHAR sysdir[MAX_PATH];
+    nu_w32fs *w = NULL;
+    nu_fs *fs = NULL;
+
     if (cfg->root && cfg->root_len)
         return NU_CMD_OK;
+    /* a look at the disk that changes nothing (no lock, nothing made): a persisted root file is said to be ignored, it is never a root */
+    if (cfg->sysdir)
+        wcsncpy(sysdir, cfg->sysdir, MAX_PATH - 1), sysdir[MAX_PATH - 1] = 0;
+    else if (!GetSystemWindowsDirectoryW(sysdir, MAX_PATH))
+        sysdir[0] = 0;
+    if (sysdir[0] && !nu_fs_win32_open(sysdir, &w, &fs))
+    {
+        uint8_t h[32];
+        int ex = 0;
+        uint64_t sz = 0;
+
+        if (fs->hash(fs->ctx, NU_P_ROOTCACHE, h, &ex, &sz) == NU_FS_OK && ex)
+            say(cfg, "a persisted root file is present (rootchain.json) and is ignored: this build has no pinned root, and a file on the disk is never a root");
+        nu_fs_win32_close(w);
+    }
     say(cfg, "refused: this build has no pinned root, so there is nothing to trust a mirror with");
     return NU_CMD_FAILED;
 }

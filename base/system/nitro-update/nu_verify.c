@@ -1108,3 +1108,204 @@ int nu_verify_blob(const nu_file *f, const uint8_t *blob, size_t bloblen, nu_sin
         return NU_E_FILE_HASH;
     return NU_OK;
 }
+
+/* ---- the persisted root chain ---- */
+#define ROOTCACHE_MAX_FILES (2 * NU_MAX_ROOT_STEPS)
+
+void nu_rootcache_free(nu_rootcache *c)
+{
+    for (size_t i = 0; i < c->n; i++)
+    {
+        free(c->path[i]);
+        free(c->data[i]);
+    }
+    free(c->path);
+    free(c->data);
+    free(c->len);
+    memset(c, 0, sizeof(*c));
+}
+
+/* "root/<digits>.root.json" with an optional ".sig" */
+static int rootcache_path_ok(const char *p)
+{
+    size_t i = 5;
+
+    if (strncmp(p, "root/", 5))
+        return 0;
+    if (p[i] < '1' || p[i] > '9')
+        return 0;
+    while (p[i] >= '0' && p[i] <= '9')
+        i++;
+    if (i - 5 > 18 || strncmp(p + i, ".root.json", 10))
+        return 0;
+    i += 10;
+    return !p[i] || !strcmp(p + i, ".sig");
+}
+
+static int rootcache_add(nu_rootcache *c, const char *path, const uint8_t *data, size_t len)
+{
+    char **np;
+    uint8_t **nd;
+    size_t *nl;
+
+    for (size_t i = 0; i < c->n; i++)
+        if (!strcmp(c->path[i], path))
+            return NU_OK;                                   /* the first answer of a walk stays */
+    if (c->n >= ROOTCACHE_MAX_FILES)
+        return NU_E_TOO_BIG;
+    np = realloc(c->path, (c->n + 1) * sizeof(*np));
+    if (np) c->path = np;
+    nd = realloc(c->data, (c->n + 1) * sizeof(*nd));
+    if (nd) c->data = nd;
+    nl = realloc(c->len, (c->n + 1) * sizeof(*nl));
+    if (nl) c->len = nl;
+    if (!np || !nd || !nl)
+        return NU_E_NOMEM;
+    c->path[c->n] = malloc(strlen(path) + 1);
+    c->data[c->n] = malloc(len ? len : 1);
+    if (!c->path[c->n] || !c->data[c->n])
+    {
+        free(c->path[c->n]);
+        free(c->data[c->n]);
+        return NU_E_NOMEM;
+    }
+    strcpy(c->path[c->n], path);
+    if (len) memcpy(c->data[c->n], data, len);
+    c->len[c->n] = len;
+    c->n++;
+    return NU_OK;
+}
+
+int nu_rootcache_parse(const uint8_t *buf, size_t len, nu_rootcache *c)
+{
+    nu_json_doc *d = NULL;
+    const nu_jv *r, *v, *files;
+    int rc;
+
+    memset(c, 0, sizeof(*c));
+    rc = nu_json_parse(buf, len, &d);
+    if (rc)
+        return rc;
+    r = nu_json_root(d);
+    if (r->type != NU_J_OBJ || !(v = nu_jget(r, "v")) || v->type != NU_J_INT || v->num != 1 ||
+        !(files = nu_jget(r, "files")) || files->type != NU_J_ARR || files->count > ROOTCACHE_MAX_FILES)
+    {
+        nu_json_free(d);
+        return NU_E_BAD_JSON;
+    }
+    for (size_t i = 0; i < files->count && !rc; i++)
+    {
+        const nu_jv *e = &files->items[i];
+        const char *p = e->type == NU_J_OBJ ? nu_jstr(nu_jget(e, "p")) : NULL;
+        const char *hx = e->type == NU_J_OBJ ? nu_jstr(nu_jget(e, "h")) : NULL;
+        size_t hl = hx ? strlen(hx) : 1;
+        uint8_t *b;
+
+        if (!p || !hx || (hl & 1) || !rootcache_path_ok(p) || hl / 2 > NU_MAX_META_SMALL)
+        {
+            rc = NU_E_BAD_JSON;
+            break;
+        }
+        b = malloc(hl / 2 + 1);
+        if (!b) { rc = NU_E_NOMEM; break; }
+        if (hl && !nu_unhex(hx, b, hl / 2))
+            rc = NU_E_BAD_JSON;
+        else
+            rc = rootcache_add(c, p, b, hl / 2);
+        free(b);
+    }
+    nu_json_free(d);
+    if (rc)
+        nu_rootcache_free(c);
+    return rc;
+}
+
+static size_t rc_put(char *p, size_t n, const char *t)
+{
+    size_t l = strlen(t);
+
+    memcpy(p + n, t, l);
+    return n + l;
+}
+
+int nu_rootcache_format(const nu_rootcache *c, uint8_t **out, size_t *outlen)
+{
+    size_t cap = 64, n = 0;
+    char *p;
+
+    for (size_t i = 0; i < c->n; i++)
+        cap += strlen(c->path[i]) + 2 * c->len[i] + 24;
+    p = malloc(cap);
+    if (!p)
+        return NU_E_NOMEM;
+    n = rc_put(p, n, "{\"v\":1,\"files\":[");
+    for (size_t i = 0; i < c->n; i++)
+    {
+        n = rc_put(p, n, i ? ",{\"p\":\"" : "{\"p\":\"");
+        n = rc_put(p, n, c->path[i]);
+        n = rc_put(p, n, "\",\"h\":\"");
+        nu_hex(c->data[i], c->len[i], p + n);
+        n += 2 * c->len[i];
+        n = rc_put(p, n, "\"}");
+    }
+    n = rc_put(p, n, "]}\n");
+    *out = (uint8_t *)p;
+    *outlen = n;
+    return NU_OK;
+}
+
+int nu_rootcache_equal(const nu_rootcache *a, const nu_rootcache *b)
+{
+    if (a->n != b->n)
+        return 0;
+    for (size_t i = 0; i < a->n; i++)
+    {
+        size_t k;
+
+        for (k = 0; k < b->n; k++)
+            if (!strcmp(a->path[i], b->path[k]))
+                break;
+        if (k == b->n || a->len[i] != b->len[k] || (a->len[i] && memcmp(a->data[i], b->data[k], a->len[i])))
+            return 0;
+    }
+    return 1;
+}
+
+static int chainsrc_fetch(void *ctx, const char *rel, size_t maxlen, uint8_t **data, size_t *len)
+{
+    nu_chainsrc *s = ctx;
+    int rc = s->base.fetch(s->base.ctx, rel, maxlen, data, len);
+
+    if (rc == NU_E_MISSING && s->cache && rootcache_path_ok(rel))
+        for (size_t i = 0; i < s->cache->n; i++)
+            if (!strcmp(s->cache->path[i], rel))
+            {
+                if (s->cache->len[i] > maxlen)
+                    return NU_E_TOO_BIG;
+                *data = malloc(s->cache->len[i] ? s->cache->len[i] : 1);
+                if (!*data)
+                    return NU_E_NOMEM;
+                if (s->cache->len[i]) memcpy(*data, s->cache->data[i], s->cache->len[i]);
+                *len = s->cache->len[i];
+                s->used = 1;
+                rc = NU_OK;
+                break;
+            }
+    if (rc == NU_OK && rootcache_path_ok(rel))
+        rootcache_add(&s->rec, rel, *data, *len);
+    return rc;
+}
+
+void nu_chainsrc_init(nu_chainsrc *s, const nu_source *base, const nu_rootcache *cache)
+{
+    memset(s, 0, sizeof(*s));
+    s->base = *base;
+    s->cache = cache;
+    s->pub.fetch = chainsrc_fetch;
+    s->pub.ctx = s;
+}
+
+void nu_chainsrc_free(nu_chainsrc *s)
+{
+    nu_rootcache_free(&s->rec);
+}
