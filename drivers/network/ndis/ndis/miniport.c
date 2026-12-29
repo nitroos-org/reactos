@@ -4253,16 +4253,13 @@ NdisMSleep(
  *     - Because this is a blocking call, current IRQL must be < DISPATCH_LEVEL
  */
 {
-  KTIMER Timer;
-  LARGE_INTEGER DueTime;
+  LARGE_INTEGER Interval;
 
   PAGED_CODE();
 
-  DueTime.QuadPart = (-1) * 10 * MicrosecondsToSleep;
-
-  KeInitializeTimer(&Timer);
-  KeSetTimer(&Timer, DueTime, 0);
-  KeWaitForSingleObject(&Timer, Executive, KernelMode, FALSE, 0);
+  /* Relative time in units of 100 ns; the product needs more than 32 bits */
+  Interval.QuadPart = -10LL * MicrosecondsToSleep;
+  KeDelayExecutionThread(KernelMode, FALSE, &Interval);
 }
 
 /*

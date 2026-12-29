@@ -9,6 +9,7 @@ add_subdirectory(fltmgr)
 add_subdirectory(hidparse)
 add_subdirectory(kernel32)
 add_subdirectory(mup)
+add_subdirectory(ndis)
 add_subdirectory(ntos_cc)
 add_subdirectory(ntos_cm)
 add_subdirectory(ntos_io)
@@ -306,6 +307,7 @@ list(APPEND KMTEST_SOURCE
     ntos_mm/MmSpecialPool_user.c
     ntos_mm/NtCreateSection_user.c
     mup/MupProvider_user.c
+    ndis/NdisMSleep_user.c
     ntos_po/PoIrp_user.c
     ntos_ps/PsExitCallback_user.c
     ntos_ps/PsExitStatus_user.c
@@ -359,6 +361,7 @@ add_dependencies(kmtest_drivers
     kernel32_drv
     rdbssloop_drv
     mmmaplockedpagesspecifycache_drv
+    ndismsleep_drv
     ntcreatesection_drv
     poirp_drv
     psexitcallback_drv
