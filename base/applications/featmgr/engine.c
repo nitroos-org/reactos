@@ -1144,7 +1144,7 @@ static HKEY HiveFromName(LPCWSTR s)
  * can name a change that was not made, and RevertState tells the two apart (a backup that does not exist was never made, so the
  * file under the real name is the original). "Enabled" is written when all the changes are on the disk. A record with one of the
  * lists and without "Enabled" is an unfinished one: RevertUnfinished runs before anything else is done with it. */
-static const LPCWSTR g_undoLists[] = { L"Files", L"RegUndo", L"Backups", L"Services", L"PathUndo" };
+static const LPCWSTR g_undoLists[] = { L"Files", L"RegUndo", L"Backups", L"NewFiles", L"Services", L"PathUndo" };
 
 /* The state record is on the disk when this returns: the registry writes its files lazily. */
 static void FlushRecord(HKEY state, FILE *log)
@@ -1199,7 +1199,7 @@ static BOOL PayloadDest(LPCWSTR destRaw, LPWSTR dest)
 /* Write the files of [Payload] into the record before the first one is touched: "Files" gets the absolute destination, and for a
  * file that exists there (e.g. the in-box softpipe libgallium_wgl.dll that the lavapipe pack replaces) "Backups" gets "dest|bak".
  * The backup name is a free one, <dest>.fmbak or <dest>.fmbak1 and so on: a .fmbak that exists is somebody's original file and is
- * never replaced or deleted here. */
+ * never replaced or deleted here. "NewFiles" gets "dest|new", the free name (<dest>.fmnew...) that the pack's file is written under. */
 static HRESULT RecordPayload(const FM_FEATURE *f, HKEY state, FILE *log)
 {
     WCHAR *sect, *p, dest[MAX_PATH], bak[MAX_PATH + 16], rec[2 * MAX_PATH + 32];
@@ -1248,6 +1248,10 @@ static HRESULT RecordPayload(const FM_FEATURE *f, HKEY state, FILE *log)
             StringCchPrintfW(rec, ARRAYSIZE(rec), L"%s|%s", dest, bak);
             if (FileExists(bak) || !MultiSzAppend(state, L"Backups", rec)) hr = HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
         }
+        StringCchPrintfW(bak, ARRAYSIZE(bak), L"%s.fmnew", dest);
+        for (n = 1; n < 100 && FileExists(bak); n++) StringCchPrintfW(bak, ARRAYSIZE(bak), L"%s.fmnew%d", dest, n);
+        StringCchPrintfW(rec, ARRAYSIZE(rec), L"%s|%s", dest, bak);
+        if (FileExists(bak) || (SUCCEEDED(hr) && !MultiSzAppend(state, L"NewFiles", rec))) hr = HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
         if (SUCCEEDED(hr) && !MultiSzAppend(state, L"Files", dest)) hr = HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
         if (FAILED(hr)) LOGF(log, L"  ERROR: cannot record the change of %s; it is not made\n", dest);
     }
@@ -1256,13 +1260,15 @@ static HRESULT RecordPayload(const FM_FEATURE *f, HKEY state, FILE *log)
     return hr;
 }
 
-/* Copy one payload file that RecordPayload has recorded. A file that is there is moved to its recorded backup name first, so
- * disable can put the original back instead of just deleting it. */
+/* Copy one payload file that RecordPayload has recorded. It is written under its recorded new name, flushed and checked there; only
+ * then a file that is there is moved to its recorded backup name, so that disable can put the original back instead of just
+ * deleting it, and the complete new file takes the name. */
 static HRESULT ApplyPayloadFile(LPCWSTR payloadDir, LPCWSTR srcRel, LPCWSTR destRaw,
                                 LPCWSTR wantSha, HKEY state, FILE *log)
 {
-    WCHAR src[MAX_PATH], dest[MAX_PATH], destDir[MAX_PATH], bak[MAX_PATH + 16], *baks;
-    BOOL backedUp;
+    WCHAR src[MAX_PATH], dest[MAX_PATH], destDir[MAX_PATH], bak[MAX_PATH + 16], fresh[MAX_PATH + 16], *list;
+    BOOL backedUp, named;
+    DWORD e;
 
     StringCchPrintfW(src, MAX_PATH, L"%s\\%s", payloadDir, srcRel);
     if (!PayloadDest(destRaw, dest)) return E_INVALIDARG;
@@ -1271,38 +1277,48 @@ static HRESULT ApplyPayloadFile(LPCWSTR payloadDir, LPCWSTR srcRel, LPCWSTR dest
     PathRemoveFileSpecW(destDir);
     SHCreateDirectoryExW(NULL, destDir, NULL);
 
-    baks = MultiSzRead(state, L"Backups");
-    backedUp = BackupOf(baks, dest, bak, ARRAYSIZE(bak));
-    if (baks) HeapFree(GetProcessHeap(), 0, baks);
-    if (backedUp && !FileExists(bak))
-    {
-        LOGF(log, L"  backup: %s -> %s\n", dest, bak);
-        if (!MoveFileExW(dest, bak, MOVEFILE_WRITE_THROUGH))
-        {
-            DWORD e = GetLastError();
-
-            LOGF(log, L"  ERROR: cannot back up existing file (%lu)\n", e);
-            return HRESULT_FROM_WIN32(e);
-        }
-    }
+    list = MultiSzRead(state, L"Backups");
+    backedUp = BackupOf(list, dest, bak, ARRAYSIZE(bak));
+    if (list) HeapFree(GetProcessHeap(), 0, list);
+    list = MultiSzRead(state, L"NewFiles");
+    named = BackupOf(list, dest, fresh, ARRAYSIZE(fresh));
+    if (list) HeapFree(GetProcessHeap(), 0, list);
+    if (!named) return HRESULT_FROM_WIN32(ERROR_CANNOT_MAKE);
 
     LOGF(log, L"  file: %s -> %s\n", src, dest);
-    if (!CopyFileW(src, dest, FALSE))
+    if (!CopyFileW(src, fresh, FALSE))
     {
-        LOGF(log, L"  ERROR: CopyFile failed (%lu)\n", GetLastError());
-        return HRESULT_FROM_WIN32(GetLastError());
+        e = GetLastError();
+        LOGF(log, L"  ERROR: CopyFile failed (%lu)\n", e);
+        return HRESULT_FROM_WIN32(e);
     }
-    FlushFileData(dest);
+    FlushFileData(fresh);
     if (wantSha)
     {
-        /* hosted pack: check what actually landed at the destination against the pinned hash */
+        /* hosted pack: check what actually landed beside the destination against the pinned hash */
         WCHAR got[72];
-        if (!FmFileSha256(dest, got) || _wcsicmp(got, wantSha))
+        if (!FmFileSha256(fresh, got) || _wcsicmp(got, wantSha))
         {
             LOGF(log, L"  ERROR: %s does not match its pinned SHA-256 after the copy (expected %s)\n", dest, wantSha);
             SetLastMsg(L"An installed file of this pack does not match its pinned SHA-256 checksum; the change was undone.");
             return HRESULT_FROM_WIN32(ERROR_CRC);
         }
+    }
+    if (backedUp && !FileExists(bak))
+    {
+        LOGF(log, L"  backup: %s -> %s\n", dest, bak);
+        if (!MoveFileExW(dest, bak, MOVEFILE_WRITE_THROUGH))
+        {
+            e = GetLastError();
+            LOGF(log, L"  ERROR: cannot back up existing file (%lu)\n", e);
+            return HRESULT_FROM_WIN32(e);
+        }
+    }
+    if (!MoveFileExW(fresh, dest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        e = GetLastError();
+        LOGF(log, L"  ERROR: cannot give the new file its name (%lu)\n", e);
+        return HRESULT_FROM_WIN32(e);
     }
     return S_OK;
 }
@@ -4406,8 +4422,9 @@ static HRESULT EnableLocked(LPCWSTR id, FILE *log)
     /* everything that was changed is on the disk before the record says so (services and the PATH are in another registry file) */
     RegFlushKey(HKEY_LOCAL_MACHINE);
     UtcNow(now, 32);
-    RegDeleteValueW(state, L"HookStarted");
     SetStateSz(state, L"State", L"Enabled");
+    RegDeleteValueW(state, L"HookStarted");
+    RegDeleteValueW(state, L"NewFiles");
     SetStateSz(state, L"Name", f.Name);
     SetStateSz(state, L"Version", f.Version);
     SetStateSz(state, L"Tier", FmTierStr(f.Tier));
@@ -4479,6 +4496,18 @@ static void RevertState(HKEY state, FILE *log)
         }
         HeapFree(GetProcessHeap(), 0, undo);
     }
+
+    /* new files that did not get their name */
+    files = MultiSzRead(state, L"NewFiles");
+    for (p = files; p && *p; p += wcslen(p) + 1)
+    {
+        LPCWSTR fresh = wcschr(p, L'|');
+
+        if (!fresh || !FileExists(fresh + 1)) continue;
+        LOGF(log, L"  remove file: %s\n", fresh + 1);
+        if (!DeleteFileW(fresh + 1)) LOGF(log, L"  warn: delete failed (%lu)\n", GetLastError());
+    }
+    if (files) HeapFree(GetProcessHeap(), 0, files);
 
     /* delete installed files */
     baks = MultiSzRead(state, L"Backups");
