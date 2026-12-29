@@ -2048,7 +2048,8 @@ static GpStatus metafile_deserialize_path(const BYTE *record_data, UINT data_siz
         if (data->PathPointFlags & 0x4000) /* C */
         {
             EmfPlusPoint *points = (EmfPlusPoint *)data->data;
-            GpPointF *temp = malloc(sizeof(GpPointF) * data->PathPointCount);
+            GpPointF *temp = calloc(data->PathPointCount, sizeof(GpPointF));
+            GpStatus status;
 
             if (!temp)
                 return OutOfMemory;
@@ -2060,8 +2061,9 @@ static GpStatus metafile_deserialize_path(const BYTE *record_data, UINT data_siz
             }
 
             types = (BYTE *)(points + i);
-            GdipCreatePath2(temp, types, data->PathPointCount, mode, path);
+            status = GdipCreatePath2(temp, types, data->PathPointCount, mode, path);
             free(temp);
+            return status;
         }
         else
         {
@@ -2078,7 +2080,11 @@ static GpStatus metafile_deserialize_path(const BYTE *record_data, UINT data_siz
     return Ok;
 }
 
-static GpStatus metafile_read_region_node(struct memory_buffer *mbuf, GpRegion *region, region_element *node, UINT *count)
+/* Reading a region, and everything that later walks its tree, recurses once for each level. */
+#define MAX_REGION_DEPTH 2048
+
+static GpStatus metafile_read_region_node(struct memory_buffer *mbuf, GpRegion *region, region_element *node,
+    UINT *count, UINT depth)
 {
     const DWORD *type;
     GpStatus status;
@@ -2097,6 +2103,12 @@ static GpStatus metafile_read_region_node(struct memory_buffer *mbuf, GpRegion *
     {
         region_element *left, *right;
 
+        if (depth >= MAX_REGION_DEPTH)
+        {
+            WARN("region tree deeper than %u levels\n", MAX_REGION_DEPTH);
+            return InvalidParameter;
+        }
+
         left = calloc(1, sizeof(*left));
         if (!left)
             return OutOfMemory;
@@ -2110,10 +2122,10 @@ static GpStatus metafile_read_region_node(struct memory_buffer *mbuf, GpRegion *
 
         left->type = right->type = RegionDataEmptyRect;
 
-        status = metafile_read_region_node(mbuf, region, left, count);
+        status = metafile_read_region_node(mbuf, region, left, count, depth + 1);
         if (status == Ok)
         {
-            status = metafile_read_region_node(mbuf, region, right, count);
+            status = metafile_read_region_node(mbuf, region, right, count, depth + 1);
             if (status == Ok)
             {
                 node->type = *type;
@@ -2197,7 +2209,7 @@ static GpStatus metafile_deserialize_region(const BYTE *record_data, UINT data_s
         return status;
 
     count = 0;
-    status = metafile_read_region_node(&mbuf, *region, &(*region)->node, &count);
+    status = metafile_read_region_node(&mbuf, *region, &(*region)->node, &count, 0);
     if (status == Ok && !count)
         status = InvalidParameter;
 
@@ -2804,6 +2816,11 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
     if (recordType >= 1 && recordType <= 0x7a)
     {
         /* regular EMF record */
+
+        /* the record built below, header included, must have a size that fits in a DWORD */
+        if (dataSize > MAXDWORD - FIELD_OFFSET(ENHMETARECORD, dParm))
+            return InvalidParameter;
+
         if (metafile->playback_dc)
         {
             ENHMETARECORD *record = calloc(1, dataSize + 8);
@@ -3428,7 +3445,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
 
             if (flags & (0x800 | 0x4000))
             {
-                GpPointF *points = malloc(fill->Count * sizeof(*points));
+                GpPointF *points = calloc(fill->Count, sizeof(*points));
                 if (points)
                 {
                     if (flags & 0x800) /* P */
@@ -3645,7 +3662,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
             {
                 DWORD i;
 
-                rects = malloc(draw->Count * sizeof(*rects));
+                rects = calloc(draw->Count, sizeof(*rects));
                 if (!rects)
                     return OutOfMemory;
 
@@ -3835,6 +3852,15 @@ static int CALLBACK enum_metafile_proc(HDC hDC, HANDLETABLE *lpHTable, const ENH
     data->metafile->handle_table = lpHTable;
     data->metafile->handle_count = nObj;
 
+    /* A GDI record holds at least its type and size. Where one that does not ends and the next
+       one starts is unknown, so the enumeration stops there. */
+    if (lpEMFR->nSize < FIELD_OFFSET(ENHMETARECORD, dParm))
+    {
+        WARN("invalid GDI record: size %lu\n", lpEMFR->nSize);
+        data->status = InvalidParameter;
+        return 0;
+    }
+
     /* First check for an EMF+ record. */
     if (lpEMFR->iType == EMR_GDICOMMENT)
     {
@@ -3850,9 +3876,9 @@ static int CALLBACK enum_metafile_proc(HDC hDC, HANDLETABLE *lpHTable, const ENH
             {
                 const EmfPlusRecordHeader *record = (const EmfPlusRecordHeader*)&comment->Data[offset];
 
-                /* A record has its header, is a multiple of four bytes long and lies with its
-                   data inside the comment. Nothing after one that does not is played. */
-                if (record->Size < sizeof(*record) || record->Size % 4 || record->Size > size - offset ||
+                /* A record has its header and lies with its data inside the comment. Nothing
+                   after one that does not is played. */
+                if (record->Size < sizeof(*record) || record->Size > size - offset ||
                     record->DataSize > record->Size - sizeof(*record))
                 {
                     WARN("invalid record: size %lu, data size %lu, %lu bytes left\n",

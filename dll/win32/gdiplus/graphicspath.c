@@ -1352,6 +1352,7 @@ GpStatus WINGDIPAPI GdipCreatePath2(GDIPCONST GpPointF* points,
         free((*path)->pathdata.Points);
         free((*path)->pathdata.Types);
         free(*path);
+        *path = NULL;
         return OutOfMemory;
     }
 

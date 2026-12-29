@@ -107,6 +107,23 @@ Draw(GpGraphics *Graphics)
     CHECK(GdipCombineRegionPath(Region, Clip, CombineModeUnion));
     CHECK(GdipFillRegion(Graphics, (GpBrush *)Red, Region));
 
+    /* a region whose tree is a thousand levels deep */
+    {
+        GpRegion *Deep = NULL;
+        GpRectF Stripe = { 0, 0, 2, 2 };
+
+        NEXT();
+        Stripe.X = X + 5; Stripe.Y = Y + 5;
+        CHECK(GdipCreateRegionRect(&Stripe, &Deep));
+        for (i = 1; i <= 1000; i++)
+        {
+            Stripe.X = X + 5 + (i % 20) * 2; Stripe.Y = Y + 5 + (i / 20 % 20) * 2;
+            CHECK(GdipCombineRegionRect(Deep, &Stripe, CombineModeUnion));
+        }
+        CHECK(GdipFillRegion(Graphics, (GpBrush *)Red, Deep));
+        GdipDeleteRegion(Deep);
+    }
+
     /* clips and the three kinds of saved state */
     NEXT();
     CHECK(GdipSaveGraphics(Graphics, &State));
@@ -175,6 +192,43 @@ Draw(GpGraphics *Graphics)
 #undef NEXT
 }
 
+/* gdiplus records closed curves as paths, so records of this type are made here: a color, a
+   tension, a count of three and the points as floats, as integers or as relative integers */
+static void
+PlayClosedCurves(const GpMetafile *Metafile)
+{
+    struct
+    {
+        DWORD Color;
+        float Tension;
+        DWORD Count;
+        union
+        {
+            float F[6];
+            INT16 C[6];
+            signed char P[8];
+        } Points;
+    } Data = { 0xff0000ff, 0.5f, 3 };
+    static const float Float[6] = { 5, 5, 40, 10, 20, 40 };
+    static const INT16 Compact[6] = { 5, 5, 40, 10, 20, 40 };
+    static const signed char Relative[8] = { 5, 5, 35, 5, -20, 30 };
+    const UINT Fixed = 3 * sizeof(DWORD);
+    GpStatus Status;
+
+    memcpy(Data.Points.F, Float, sizeof(Float));
+    Status = GdipPlayMetafileRecord(Metafile, 0x4016 /* FillClosedCurve */, 0x8000,
+                                    Fixed + sizeof(Float), (const BYTE *)&Data);
+    ok(Status == Ok, "float points: status %d\n", Status);
+    memcpy(Data.Points.C, Compact, sizeof(Compact));
+    Status = GdipPlayMetafileRecord(Metafile, 0x4016, 0x8000 | 0x4000, Fixed + sizeof(Compact),
+                                    (const BYTE *)&Data);
+    ok(Status == Ok, "integer points: status %d\n", Status);
+    memcpy(Data.Points.P, Relative, sizeof(Relative));
+    Status = GdipPlayMetafileRecord(Metafile, 0x4016, 0x8000 | 0x0800, Fixed + sizeof(Relative),
+                                    (const BYTE *)&Data);
+    ok(Status == Ok, "relative points: status %d\n", Status);
+}
+
 struct PlayContext
 {
     const GpMetafile *Metafile;
@@ -187,7 +241,8 @@ PlayRecord(EmfPlusRecordType Type, UINT Flags, UINT Size, const BYTE *Data, VOID
     struct PlayContext *Context = Parameter;
     GpStatus Status = GdipPlayMetafileRecord(Context->Metafile, Type, Flags, Size, Data);
 
-    Context->Records++;
+    if (!Context->Records++)
+        PlayClosedCurves(Context->Metafile);
     if (Status != Ok && Status != NotImplemented)
     {
         trace("record type 0x%x flags 0x%x size %u: status %d\n", Type, Flags, Size, Status);
@@ -199,7 +254,6 @@ PlayRecord(EmfPlusRecordType Type, UINT Flags, UINT Size, const BYTE *Data, VOID
 static void
 CheckCells(GpBitmap *Bitmap, INT Cells, const char *How)
 {
-    DWORD Sum = 0;
     INT Cell, x, y, Painted;
     ARGB Color;
 
@@ -214,12 +268,10 @@ CheckCells(GpBitmap *Bitmap, INT Cells, const char *How)
                 GdipBitmapGetPixel(Bitmap, Cell % COLUMNS * CELL + x, Cell / COLUMNS * CELL + y, &Color);
                 if (Color != 0xffffffff)
                     Painted++;
-                Sum = Sum * 31 + Color;
             }
         }
         ok(Painted > 20, "%s: cell %d has %d painted pixels\n", How, Cell, Painted);
     }
-    trace("%s: checksum %08lx\n", How, Sum);
 }
 
 START_TEST(EmfPlusRecords)
