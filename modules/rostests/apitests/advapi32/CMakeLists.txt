@@ -250,6 +250,7 @@ list(APPEND SOURCE
     SetNamedSecurityInfoPropagate.c
     SddlRights.c
     SddlSids.c
+    ServiceHandlerNoDispatcher.c
     ServiceProcess.c
     ServiceInheritOnlyGeneric.c
     ServiceSharedToken.c

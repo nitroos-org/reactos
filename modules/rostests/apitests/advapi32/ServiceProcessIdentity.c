@@ -199,7 +199,12 @@ static VOID WINAPI service_main(DWORD service_argc, WCHAR **service_argv)
             StringCbPrintfW(cmd + wcslen(cmd), sizeof(cmd) - wcslen(cmd) * sizeof(WCHAR), L" ServiceProcessIdentity %ls C", g_id);
             if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
             {
+                DWORD code = STILL_ACTIVE;
+
                 service_ok(WaitForSingleObject(pi.hProcess, 30000) == WAIT_OBJECT_0, "the child did not end");
+                /* a child that ended in the middle of its calls has checked only a part of them */
+                GetExitCodeProcess(pi.hProcess, &code);
+                service_ok(code == 0, "the child ended with code 0x%lx", code);
                 CloseHandle(pi.hProcess);
                 CloseHandle(pi.hThread);
             }
