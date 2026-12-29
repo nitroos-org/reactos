@@ -9,9 +9,13 @@
 #include "svchlp.h"
 
 /*
- * Measured on Windows 10 (19045), 64-bit and 32-bit services with a process of their own: the start fails with
- * ERROR_SERVICE_REQUEST_TIMEOUT some milliseconds after the process has ended. The service is stopped then, with exit code 0
- * and a wait hint of two seconds.
+ * Measured on Windows 10 (19045), 64-bit and 32-bit services with a process of their own:
+ * - AtOnce: the process ends as soon as it runs. The start fails with ERROR_SERVICE_REQUEST_TIMEOUT within 16 ms.
+ * - Later: the process lives for half a second and ends without a connect. The start does not return while it lives, and
+ *   fails with the same error as soon as it has ended.
+ * After both the service is stopped, without a process id, with exit code 0 and a wait hint of two seconds.
+ * That a process can take its time before it connects (Slow) is documented: "within 30 seconds".
+ * https://learn.microsoft.com/windows/win32/api/winsvc/nf-winsvc-startservicectrldispatcherw
  */
 
 #define SLOW_START 1500     /* ms, a process that takes its time before it connects */
@@ -83,7 +87,7 @@ wait_state(SC_HANDLE service, DWORD state)
     return FALSE;
 }
 
-/* A service that connects after a while, twice */
+/* A service that connects at once or after a while, twice. The start does not return before the connect: see Later above. */
 static void
 test_living_process(PCWSTR mode, DWORD least)
 {
