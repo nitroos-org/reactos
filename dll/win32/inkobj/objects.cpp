@@ -120,7 +120,8 @@ HRESULT ReadTransform(IInkTransform *transform, XFORM *xf)
  * One extended property
  */
 
-/* Numbers, dates, booleans and strings, and arrays of numbers, dates and booleans; never an object of the caller */
+/* Numbers, dates, booleans and strings, and arrays of numbers, dates and booleans with at least one element; never an
+ * object of the caller. Variants in an array are not all empty, all strings or all of the type VT_R4 */
 static BOOL IsPropertyData(const VARIANT *v)
 {
     VARTYPE type = V_VT(v) & VT_TYPEMASK;
@@ -141,12 +142,18 @@ static BOOL IsPropertyData(const VARIANT *v)
                 count *= V_ARRAY(v)->rgsabound[i].cElements;
                 valid = count <= MAX_STROKE_VALUES;
             }
+            valid = valid && count;
+            BOOL same = TRUE;
             for (ULONG i = 0; i < count && valid; i++)
+            {
                 valid = V_VT(&items[i]) == VT_EMPTY || (!(V_VT(&items[i]) & VT_ARRAY) && IsPropertyData(&items[i]));
+                if (V_VT(&items[i]) != V_VT(&items[0])) same = FALSE;
+            }
+            if (valid && same) valid = V_VT(&items[0]) != VT_EMPTY && V_VT(&items[0]) != VT_BSTR && V_VT(&items[0]) != VT_R4;
             SafeArrayUnaccessData(V_ARRAY(v));
             return valid;
         }
-        if (type == VT_UI1 && SafeArrayGetDim(V_ARRAY(v)) == 1 && !V_ARRAY(v)->rgsabound[0].cElements) return FALSE;
+        if (SafeArrayGetDim(V_ARRAY(v)) == 1 && !V_ARRAY(v)->rgsabound[0].cElements) return FALSE;
     }
     else if (type == VT_BSTR)
     {
@@ -161,30 +168,53 @@ static BOOL IsPropertyData(const VARIANT *v)
     return FALSE;
 }
 
-/* An array of values that are all of the type VT_I4 becomes an array of numbers */
-static HRESULT ToNumbers(VARIANT *v)
+/* The types that Windows 10 was seen to take out of the variants */
+static BOOL IsPlainType(VARTYPE type)
+{
+    switch (type)
+    {
+        case VT_UI1: case VT_I2: case VT_I4: case VT_UI4: case VT_I8: case VT_R8: case VT_BOOL: case VT_DATE: case VT_DECIMAL:
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* An array of variants that all have the same one of these types becomes an array of this type */
+static HRESULT ToPlainArray(VARIANT *v)
 {
     VARIANT *items;
-    LONG *numbers;
+    BYTE *values;
 
     if (V_VT(v) != (VT_ARRAY | VT_VARIANT) || SafeArrayGetDim(V_ARRAY(v)) != 1) return S_OK;
     ULONG count = V_ARRAY(v)->rgsabound[0].cElements;
     HRESULT hr = SafeArrayAccessData(V_ARRAY(v), (void **)&items);
     if (FAILED(hr)) return hr;
-    BOOL all = count != 0;
-    for (ULONG i = 0; i < count && all; i++) all = V_VT(&items[i]) == VT_I4;
-    SAFEARRAY *array = all ? SafeArrayCreateVector(VT_I4, V_ARRAY(v)->rgsabound[0].lLbound, count) : NULL;
-    if (array)
+    VARTYPE type = count ? V_VT(&items[0]) : (VARTYPE)VT_EMPTY;
+    BOOL all = IsPlainType(type);
+    for (ULONG i = 1; i < count && all; i++) all = V_VT(&items[i]) == type;
+    SAFEARRAY *array = all ? SafeArrayCreateVector(type, V_ARRAY(v)->rgsabound[0].lLbound, count) : NULL;
+    if (array && SUCCEEDED(hr = SafeArrayAccessData(array, (void **)&values)))
     {
-        SafeArrayAccessData(array, (void **)&numbers);
-        for (ULONG i = 0; i < count; i++) numbers[i] = V_I4(&items[i]);
+        UINT size = SafeArrayGetElemsize(array);
+        for (ULONG i = 0; i < count; i++)
+        {
+            /* A decimal lies over the whole variant, all other values at one place in it */
+            if (type == VT_DECIMAL) V_VT(&items[i]) = VT_EMPTY;
+            memcpy(values + (SIZE_T)i * size, type == VT_DECIMAL ? (void *)&V_DECIMAL(&items[i]) : (void *)&V_I8(&items[i]), size);
+            V_VT(&items[i]) = type;
+        }
         SafeArrayUnaccessData(array);
     }
     SafeArrayUnaccessData(V_ARRAY(v));
     if (!all) return S_OK;
     if (!array) return E_OUTOFMEMORY;
+    if (FAILED(hr))
+    {
+        SafeArrayDestroy(array);
+        return hr;
+    }
     VariantClear(v);
-    V_VT(v) = VT_ARRAY | VT_I4;
+    V_VT(v) = VT_ARRAY | type;
     V_ARRAY(v) = array;
     return S_OK;
 }
@@ -199,7 +229,7 @@ static HRESULT CopyPropertyData(VARIANT *copy, const VARIANT *data)
         VariantClear(copy);
         hr = E_INVALIDARG;
     }
-    if (SUCCEEDED(hr)) hr = ToNumbers(copy);
+    if (SUCCEEDED(hr)) hr = ToPlainArray(copy);
     if (FAILED(hr)) VariantClear(copy);
     return hr;
 }

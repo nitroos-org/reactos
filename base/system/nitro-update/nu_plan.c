@@ -212,6 +212,44 @@ static int every_installation_has(const char *dest)
     return 0;
 }
 
+/* The Files lines of boot/bootdata/components.inf (the host check compares the two). The table of the INSTALLED engine decides. */
+static const struct { const char *id, *files; } components[] =
+{
+    { "wow64", "syswow64/* microsoft.net/framework/v4.0.30319/wminet_utils.dll winsxs/x86_* winsxs/manifests/x86_*" },
+    { "powershell7", "featmgr/payload/powershell-7/*" },
+    { "gl", "system32/libgallium_wgl.dll system32/mesa3d-licenses.txt system32/llvm-licenses.txt" },
+    { "vulkan", "system32/vulkan_lvp.dll system32/lvp_icd.json system32/vulkan-1.dll system32/vulkan-loader-licenses.txt" },
+    { "gl-wow64", "syswow64/libgallium_wgl.dll syswow64/mesa3d-licenses.txt" },
+    { "fonts-cjk", "fonts/notosanssc-regular.otf fonts/notosanskr-regular.otf 3rdparty/notosanscjk-license.txt" },
+    { "fonts-emoji", "fonts/notoemoji-regular.ttf fonts/notosanssymbols2-regular.ttf 3rdparty/notoemoji-license.txt 3rdparty/notosanssymbols2-license.txt" },
+    { "games", "system32/sol.exe system32/spider.exe system32/winmine.exe system32/cards.dll" },
+    { "accessories", "system32/calc.exe system32/charmap.exe system32/clipbrd.exe system32/fontview.exe system32/mplay32.exe system32/mspaint.exe "
+                     "system32/sndrec32.exe system32/wordpad.exe system32/write.exe syswow64/calc.exe syswow64/charmap.exe syswow64/mspaint.exe syswow64/write.exe" },
+    { "net-legacy", "system32/finger.exe system32/ftp.exe system32/telnet.exe system32/telnet.ini system32/telnet.cfg system32/whois.exe "
+                    "system32/telnetd.exe system32/tftpd.exe system32/tcpsvcs.exe system32/drivers/etc/quotes syswow64/ftp.exe" },
+    { "tests", "bin/* system32/rosautotest.exe" },
+};
+
+const char *nu_component_id(size_t i) { return i < sizeof(components) / sizeof(components[0]) ? components[i].id : NULL; }
+const char *nu_component_files(size_t i) { return nu_component_id(i) ? components[i].files : NULL; }
+
+int nu_component_has(size_t i, const char *dest)
+{
+    const char *p = nu_component_files(i);
+
+    while (p && *p)
+    {
+        const char *d = dest;
+
+        while (*p && *p != ' ' && *p != '*' && lower(*d) == *p) { p++; d++; }
+        if (*p == '*' || ((!*p || *p == ' ') && !*d))           /* a '*' only ends a pattern: the rest of dest is free */
+            return 1;
+        while (*p && *p != ' ') p++;
+        while (*p == ' ') p++;
+    }
+    return 0;
+}
+
 int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, const char **offender)
 {
     size_t n = 0, nk = 0;
@@ -262,6 +300,17 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
         {
             plan->nsame++;
             continue;
+        }
+        if (!exists && hb == 0 && !f->boot_critical && !nu_dest_is_boot_critical_builtin(f->dest) && host->is_left_out)
+        {
+            int c = host->is_left_out(host->ctx, f->dest);
+
+            if (c)
+            {
+                plan->nleft++;                              /* its component is not installed: it stays out */
+                plan->left_mask |= 1u << ((c - 1) & 31);
+                continue;
+            }
         }
 
         if (hb == 2)

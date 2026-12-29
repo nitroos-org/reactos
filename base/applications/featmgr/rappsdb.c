@@ -27,39 +27,78 @@ BOOL FmGetRappsDbDir(LPWSTR buf, DWORD cch)
     return SUCCEEDED(StringCchPrintfW(buf, cch, L"%s\\RappsDb\\appdb", root));
 }
 
-/* Delete a directory tree; a reparse point is removed, never entered. */
-BOOL FmDeleteTree(LPCWSTR dir)
-{
-    WCHAR pat[MAX_PATH], p[MAX_PATH];
-    WIN32_FIND_DATAW fd;
-    HANDLE h;
-    DWORD a = GetFileAttributesW(dir);
+#define TREE_CCH   32768            /* the longest path there is */
+#define TREE_DEPTH 1000             /* one level of recursion per folder level */
 
-    if (a == INVALID_FILE_ATTRIBUTES) return TRUE;
-    if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return DeleteFileW(dir);
-    if (!(a & FILE_ATTRIBUTE_REPARSE_POINT))
+/* Empty the folder that p (len characters of a TREE_CCH buffer) names and remove it. p is the same again on return. */
+static BOOL DeleteTreeAt(WCHAR *p, size_t len, int depth, WIN32_FIND_DATAW *fd)
+{
+    HANDLE h;
+
+    if (depth < TREE_DEPTH && SUCCEEDED(StringCchCopyW(p + len, TREE_CCH - len, L"\\*")))
     {
-        StringCchPrintfW(pat, MAX_PATH, L"%s\\*", dir);
-        h = FindFirstFileW(pat, &fd);
+        h = FindFirstFileW(p, fd);
         if (h != INVALID_HANDLE_VALUE)
         {
             do
             {
-                if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
-                StringCchPrintfW(p, MAX_PATH, L"%s\\%s", dir, fd.cFileName);
-                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
-                    FmDeleteTree(p);
+                if (!wcscmp(fd->cFileName, L".") || !wcscmp(fd->cFileName, L"..")) continue;
+                if (FAILED(StringCchCopyW(p + len + 1, TREE_CCH - len - 1, fd->cFileName))) continue;
+                if ((fd->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(fd->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                    DeleteTreeAt(p, len + 1 + wcslen(fd->cFileName), depth + 1, fd);
                 else
                 {
                     SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL);
                     if (!DeleteFileW(p)) RemoveDirectoryW(p);
                 }
-            } while (FindNextFileW(h, &fd));
+            } while (FindNextFileW(h, fd));
             FindClose(h);
         }
     }
-    SetFileAttributesW(dir, FILE_ATTRIBUTE_NORMAL);
-    return RemoveDirectoryW(dir);
+    p[len] = L'\0';
+    SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL);
+    return RemoveDirectoryW(p);
+}
+
+/* Delete a directory tree; a reparse point is removed, never entered. A path below dir can be longer than MAX_PATH. */
+BOOL FmDeleteTree(LPCWSTR dir)
+{
+    DWORD a = GetFileAttributesW(dir), n;
+    WIN32_FIND_DATAW *fd;
+    WCHAR *p;
+    BOOL ok = FALSE;
+
+    if (a == INVALID_FILE_ATTRIBUTES) return TRUE;
+    if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return DeleteFileW(dir);
+    if (a & FILE_ATTRIBUTE_REPARSE_POINT)
+    {
+        SetFileAttributesW(dir, FILE_ATTRIBUTE_NORMAL);
+        return RemoveDirectoryW(dir);
+    }
+    p = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, TREE_CCH * sizeof(WCHAR));
+    fd = (WIN32_FIND_DATAW *)HeapAlloc(GetProcessHeap(), 0, sizeof(*fd));
+    if (p && fd)
+    {
+        /* the full name behind the prefix that takes long paths (nothing is resolved in such a name) */
+        n = GetFullPathNameW(dir, TREE_CCH - 4, p + 4, NULL);
+        if (n && n < TREE_CCH - 4)
+        {
+            while (n > 3 && p[4 + n - 1] == L'\\') p[4 + --n] = L'\0';
+            if (p[5] == L':')
+            {
+                CopyMemory(p, L"\\\\?\\", 4 * sizeof(WCHAR));
+                ok = DeleteTreeAt(p, n + 4, 0, fd);
+            }
+            else
+            {
+                MoveMemory(p, p + 4, (n + 1) * sizeof(WCHAR));
+                ok = DeleteTreeAt(p, n, 0, fd);
+            }
+        }
+    }
+    if (fd) HeapFree(GetProcessHeap(), 0, fd);
+    if (p) HeapFree(GetProcessHeap(), 0, p);
+    return ok;
 }
 
 /* ---- FDI (cabinet.dll is loaded at run time, as rapps did: it takes narrow paths, we hand it UTF-8) ---------- */
@@ -163,7 +202,7 @@ BOOL FmSafeTreeName(LPWSTR name)
     WCHAR *p, *comp;
     size_t n = wcslen(name);
 
-    if (!n || n > 220) return FALSE;
+    if (!n || n > FM_MAX_TREE_NAME) return FALSE;
     for (p = name; *p; p++)
     {
         if (*p == L'/') *p = L'\\';
@@ -184,13 +223,17 @@ BOOL FmSafeTreeName(LPWSTR name)
     return TRUE;
 }
 
-/* create the directories above file (below base, which exists) */
+/* create the directories above file (below base, which exists); FALSE and the last error: one cannot be made, or the path is too long */
 BOOL FmMakeParents(LPCWSTR base, LPCWSTR rel)
 {
     WCHAR p[MAX_PATH];
     size_t bl = wcslen(base), i;
 
-    if (FAILED(StringCchPrintfW(p, MAX_PATH, L"%s\\%s", base, rel))) return FALSE;
+    if (FAILED(StringCchPrintfW(p, MAX_PATH, L"%s\\%s", base, rel)))
+    {
+        SetLastError(ERROR_FILENAME_EXCED_RANGE);
+        return FALSE;
+    }
     for (i = bl + 1; p[i]; i++)
     {
         if (p[i] == L'\\')
@@ -201,6 +244,14 @@ BOOL FmMakeParents(LPCWSTR base, LPCWSTR rel)
         }
     }
     return TRUE;
+}
+
+/* A file of the archive cannot be written: the whole extraction fails (an install would lack the file without a word) */
+static INT_PTR FailEntry(EXTRACTCTX *x, LPCSTR name, DWORD err)
+{
+    wprintf(L"error: cannot unpack %S (%lu)\n", name, err);
+    x->failed = TRUE;
+    return -1;
 }
 
 FNFDINOTIFY(fnNotify)
@@ -215,14 +266,25 @@ FNFDINOTIFY(fnNotify)
             char u8[MAX_PATH * 3];
             UINT cp = (pfdin->attribs & _A_NAME_IS_UTF) ? CP_UTF8 : CP_ACP;
             Utf8ToWide(pfdin->psz1, cp, name, MAX_PATH);
-            if (x->tree ? !FmSafeTreeName(name) : !SafeEntryName(name)) return 0;   /* the catalog: icons, screenshots, anything else is skipped */
-            if (x->tree && !FmMakeParents(x->outDir, name)) return 0;
+            if (x->tree && (!name[0] || wcslen(name) > FM_MAX_TREE_NAME)) return FailEntry(x, pfdin->psz1, ERROR_FILENAME_EXCED_RANGE);
+            if (x->tree ? !FmSafeTreeName(name) : !SafeEntryName(name))
+            {
+                if (x->tree) wprintf(L"skipped an archive entry with an unsafe name\n");
+                return 0;                                        /* the catalog: icons, screenshots, anything else is skipped */
+            }
+            if (x->tree && !FmMakeParents(x->outDir, name)) return FailEntry(x, pfdin->psz1, GetLastError());
             if (x->files >= DB_MAX_FILES || x->bytes + pfdin->cb > DB_MAX_BYTES) { x->failed = TRUE; return -1; }
-            StringCchPrintfW(full, MAX_PATH, L"%s\\%s", x->outDir, name);
-            if (WideCharToMultiByte(CP_UTF8, 0, full, -1, u8, sizeof(u8), NULL, NULL) <= 0) return 0;
+            if (FAILED(StringCchPrintfW(full, MAX_PATH, L"%s\\%s", x->outDir, name)) ||
+                WideCharToMultiByte(CP_UTF8, 0, full, -1, u8, sizeof(u8), NULL, NULL) <= 0)
+                return FailEntry(x, pfdin->psz1, ERROR_FILENAME_EXCED_RANGE);
             {
                 INT_PTR h = fnOpen(u8, _O_WRONLY | _O_CREAT, 0);
-                if (h == -1) return 0;                           /* a duplicate name: the first one stays */
+                if (h == -1)
+                {
+                    DWORD e = GetLastError();
+                    if (e == ERROR_FILE_EXISTS) return 0;        /* a duplicate name: the first one stays */
+                    return FailEntry(x, pfdin->psz1, e);
+                }
                 x->files++;
                 x->bytes += pfdin->cb;
                 return h;

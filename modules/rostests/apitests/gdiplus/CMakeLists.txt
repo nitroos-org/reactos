@@ -1,6 +1,8 @@
 
 list(APPEND SOURCE
     ConvertToEmfPlus.c
+    EmfPlusPens.c
+    EmfPlusRecords.c
     FillSmoothing.c
     NestedMetafile.c
     PixelOffset.c

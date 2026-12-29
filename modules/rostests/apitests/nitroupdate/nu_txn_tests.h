@@ -3038,8 +3038,74 @@ static void t_rootcache(void)
     nu_rootcache_free(&c);
 }
 
+/* ---- components left out at installation ---- */
+static int w_left(void *ctx, const char *dest)
+{
+    return !strcmp(ctx, dest);                      /* the one file this machine has left out */
+}
+
+static void t_left_out(void)
+{
+    static char a_dll[] = "system32/a.dll", new_dll[] = "bin/new.dll";
+    world w, s1;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    nu_txn_report rep;
+    int rc;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+
+    w_clone(&w, &s1);
+    w.env.is_left_out = w_left; w.env.left_ctx = new_dll;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && !nufs_find(&w.fs, new_dll), "apply does not add a left-out file: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 0 && rep.nmissing == 0, "a left-out file is not missing: bad %u\n", (unsigned)rep.nbad);
+    nu_txn_report_free(&rep);
+    rc = nu_txn_repair(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && res.noop && !nufs_find(&w.fs, new_dll), "repair does not add it: %s, %u\n", nu_code_name(rc), (unsigned)res.nrepaired);
+    nu_txn_result_free(&res);
+    w.env.is_left_out = NULL;                       /* the component is installed again */
+    rc = nu_txn_repair(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && res.nrepaired == 1 && nufs_find(&w.fs, new_dll), "repair adds it once the component is installed: %s, %u\n", nu_code_name(rc), (unsigned)res.nrepaired);
+    nu_txn_result_free(&res);
+    w.env.is_left_out = w_left;                     /* taken out again, as featmgr does it */
+    w.iface.remove(w.iface.ctx, new_dll);
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 0, "a component removed later is not missing\n");
+    nu_txn_report_free(&rep);
+    w_free(&w);
+
+    w_clone(&w, &s1);
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    nu_txn_result_free(&res);
+    w.env.is_left_out = w_left; w.env.left_ctx = a_dll;
+    w.iface.remove(w.iface.ctx, a_dll);             /* its component is removed after the update */
+    rc = rc ? rc : nu_txn_rollback(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && installed_seq(&w) == 1 && !nufs_find(&w.fs, a_dll), "a roll-back does not bring a removed component's file back: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    NUT_CHECK(nufs_find(&w.fs, "system32/b.dll") && !memcmp(nufs_find(&w.fs, "system32/b.dll")->data, "B1", 2), "...the other files are rolled back\n");
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 0, "...and nothing is missing: bad %u\n", (unsigned)rep.nbad);
+    nu_txn_report_free(&rep);
+    w_free(&w);
+
+    w_clone(&w, &s1);
+    w.env.is_left_out = w_left; w.env.left_ctx = a_dll;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && nufs_find(&w.fs, a_dll) && !memcmp(nufs_find(&w.fs, a_dll)->data, "A2", 2), "a file that is there is updated whatever the record says\n");
+    nu_txn_result_free(&res);
+    w_free(&w);
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
 static void nut_run(int quick)
 {
+    t_left_out();
     t_basic();
     t_rootcache();
     t_setup_layout();

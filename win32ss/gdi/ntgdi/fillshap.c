@@ -185,6 +185,55 @@ IntPolygonPointsToFix(
     return TRUE;
 }
 
+/* What IntFillPolygon may cost for a polygon under a scale, in steps through its lists. An edge that is drawn in a
+   scanline costs as much as SCANLINE_EDGE_WORK steps on top of them, and one more for each rectangle of the clip. */
+#define MAX_SCANLINE_WORK   16000000
+#define SCANLINE_EDGE_WORK  64
+
+/* Whether IntFillPolygon is soon done with the polygon, in device coordinates. It goes through all edges in every
+   scanline, and for each edge that crosses the scanline through the ones that it has found before, at most all.
+   Its edges are between the wrapped points. */
+static
+BOOL
+IntIsScanlineFillCheap(
+    const POINT *Points,
+    ULONG Count,
+    ULONG ClipRects)
+{
+    LONG yPrev = IntWrapShapeCoord(Points[Count - 1].y);
+    LONG yMin = yPrev, yMax = yPrev;
+    ULONGLONG Rows, Crossings = 0;
+    ULONG i;
+
+    for (i = 0; i < Count; i++)
+    {
+        /* At most 2^27 on both sides of 0: the difference fits */
+        LONG y = IntWrapShapeCoord(Points[i].y);
+
+        Crossings += abs(y - yPrev);
+        if (Crossings > MAX_SCANLINE_WORK)
+            return FALSE;
+        yMin = min(yMin, y);
+        yMax = max(yMax, y);
+        yPrev = y;
+    }
+    Rows = yMax - yMin;
+    return Rows * Count + Crossings * ((ULONGLONG)Count + SCANLINE_EDGE_WORK + ClipRects) <= MAX_SCANLINE_WORK;
+}
+
+/* Scales of 1 and other whole numbers, which leave the points on whole pixels, and of a half; the sign does not matter */
+static
+BOOL
+IntIsWholeOrHalf(
+    FLOATOBJ Scale)
+{
+    if (FLOATOBJ_IsLong(&Scale))
+        return TRUE;
+
+    FLOATOBJ_MulLong(&Scale, 2);
+    return FLOATOBJ_EqualLong(&Scale, 1) || FLOATOBJ_EqualLong(&Scale, -1);
+}
+
 /* Fills the polygons as one shape and draws the edges of each */
 static
 BOOL
@@ -198,6 +247,7 @@ IntDrawPolygons(
     POINT FixBuffer[8], *Fix = NULL;
     RECTL FixBounds;
     BOOL bFix = FALSE, bRotated, bScanlines;
+    PMATRIX pmxWorldToDevice;
     ROP4 rop4;
     SURFACE *psurf;
     PBRUSH pbrLine, pbrFill;
@@ -235,8 +285,9 @@ IntDrawPolygons(
 
     /* A rotated or sheared polygon without an outline is filled between the points in 1/16 pixel. An outline goes through
        whole pixels, and the fill with it; one polygon is then filled from edge to edge in each scanline (ALTERNATE). */
-    bRotated = !(DC_pmxWorldToDevice(dc)->flAccel & XFORM_SCALE);
-    bScanlines = bRotated && Count == 1 && !(pbrLine->flAttrs & BR_IS_NULL) && IntGetFillMode(dc) != WINDING;
+    pmxWorldToDevice = DC_pmxWorldToDevice(dc);
+    bRotated = !(pmxWorldToDevice->flAccel & XFORM_SCALE);
+    bScanlines = Count == 1 && !(pbrLine->flAttrs & BR_IS_NULL) && IntGetFillMode(dc) != WINDING;
     if (bRotated && (pbrLine->flAttrs & BR_IS_NULL))
     {
         Fix = FixBuffer;
@@ -259,6 +310,13 @@ IntDrawPolygons(
         Points[i].y = IntWrapShapeCoord(Points[i].y) + dc->ptlDCOrig.y;
     }
     IntGetPointBounds(Points, Total, &Bounds);
+
+    /* That is also the way under other scales than by whole numbers and by a half, unless it takes long */
+    if (bScanlines && !bRotated)
+    {
+        bScanlines = !(IntIsWholeOrHalf(pmxWorldToDevice->efM11) && IntIsWholeOrHalf(pmxWorldToDevice->efM22)) &&
+                     IntIsScanlineFillCheap(Points, Total, dc->co.RectCount);
+    }
 
     psurf = dc->dclevel.pSurface;
     if (psurf == NULL)
@@ -953,7 +1011,7 @@ IntRectangle(PDC dc,
     POINTL BrushOrigin;
     PPATH pPath;
     POINT ptCorner[4];
-    BOOL bPathOk;
+    BOOL bPathOk, bTurned;
     INT i;
     RECTL rclOuter;
 
@@ -975,6 +1033,8 @@ IntRectangle(PDC dc,
     DestRect.bottom = BottomRect;
 
     IntLPtoDP(dc, (LPPOINT)&DestRect, 2);
+    /* A box whose sides are exchanged, and not because the mapping turns them round */
+    bTurned = (LeftRect > RightRect && DestRect.left > DestRect.right) || (TopRect > BottomRect && DestRect.top > DestRect.bottom);
     RECTL_vMakeWellOrdered(&DestRect);
 
     DestRect.left   += dc->ptlDCOrig.x;
@@ -1094,8 +1154,20 @@ IntRectangle(PDC dc,
                 ptCorner[2].x = ptCorner[1].x;                    ptCorner[2].y = DestRect.bottom - dc->ptlDCOrig.y;
                 ptCorner[3].x = ptCorner[0].x;                    ptCorner[3].y = ptCorner[2].y;
             }
+            else if (!bTurned && DestRect.left < DestRect.right && DestRect.top < DestRect.bottom &&
+                     (pbrLine->flAttrs & BR_IS_SOLID) &&
+                     !(pbrLine->ulPenStyle & (PS_STYLE_MASK | PS_ENDCAP_MASK | PS_JOIN_MASK)))
+            {
+                /* The middle of a solid round pen goes over the pixels that a pen of one pixel draws (measured) */
+                ptCorner[0].x = DestRect.left - dc->ptlDCOrig.x;  ptCorner[0].y = DestRect.top - dc->ptlDCOrig.y;
+                ptCorner[1].x = DestRect.right - dc->ptlDCOrig.x; ptCorner[1].y = ptCorner[0].y;
+                ptCorner[2].x = ptCorner[1].x;                    ptCorner[2].y = DestRect.bottom - dc->ptlDCOrig.y;
+                ptCorner[3].x = ptCorner[0].x;                    ptCorner[3].y = ptCorner[2].y;
+            }
             else
             {
+                /* The corners as they are given, with the right and the bottom edge. Not known on Windows: other pens, and boxes
+                   whose sides are exchanged or that have no area on the device */
                 ptCorner[0].x = LeftRect;  ptCorner[0].y = TopRect;
                 ptCorner[1].x = RightRect; ptCorner[1].y = TopRect;
                 ptCorner[2].x = RightRect; ptCorner[2].y = BottomRect;

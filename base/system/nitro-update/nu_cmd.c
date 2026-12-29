@@ -146,18 +146,18 @@ static int open_session(const nu_cmd_cfg *cfg, int create, sess *s)
     memset(&s->env, 0, sizeof(s->env));
     s->env.fs = s->fs;
     s->env.reserve = SPACE_RESERVE;
-    if (create)
+    /* for the commands that only read as well: what is missing depends on which components are installed (this makes nothing on disk) */
+    s->sv = nu_sysview_open(cfg->sysdir ? s->sysdir : NULL);
+    if (!s->sv)
     {
-        s->sv = nu_sysview_open(cfg->sysdir ? s->sysdir : NULL);
-        if (!s->sv)
-        {
-            say(cfg, "refused: the installed system cannot be read");
-            close_session(s);
-            return NU_CMD_FAILED;
-        }
-        s->env.is_boot_critical = nu_sysview_host(s->sv)->is_boot_critical;
-        s->env.boot_ctx = nu_sysview_host(s->sv)->ctx;
+        say(cfg, "refused: the installed system cannot be read");
+        close_session(s);
+        return NU_CMD_FAILED;
     }
+    s->env.is_boot_critical = nu_sysview_host(s->sv)->is_boot_critical;
+    s->env.boot_ctx = nu_sysview_host(s->sv)->ctx;
+    s->env.is_left_out = nu_sysview_host(s->sv)->is_left_out;
+    s->env.left_ctx = nu_sysview_host(s->sv)->ctx;
     return NU_CMD_OK;
 }
 
@@ -413,6 +413,19 @@ static int make_plan(sess *s, int *exit_code)
         say(s->cfg, "%u boot file(s) of the release are not installed on this system and are left out", (unsigned)s->plan.nabsent);
     for (size_t i = 0; i < s->plan.nabsent && i < 20; i++)
         say(s->cfg, "  left out: %s", s->plan.absent[i]->dest);
+    if (s->plan.nleft)
+    {
+        char names[256] = "";
+
+        for (size_t i = 0; nu_component_id(i) && i < 32; i++)
+            if ((s->plan.left_mask & (1u << i)) && strlen(names) + strlen(nu_component_id(i)) + 3 < sizeof(names))
+            {
+                if (names[0])
+                    strcat(names, ", ");
+                strcat(names, nu_component_id(i));
+            }
+        say(s->cfg, "%u file(s) of components that are not installed (%s) are not added", (unsigned)s->plan.nleft, names);
+    }
     for (size_t i = 0; i < s->ol.nremove && i < 20; i++)
         say(s->cfg, "  removes: %s", s->ol.remove[i]);
     return NU_OK;

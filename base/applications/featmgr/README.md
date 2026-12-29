@@ -93,7 +93,8 @@ What an enable changes is in the record of the feature (HKLM\SOFTWARE\ReactOS\Ni
 the Enable hook may have done something. The order:
 
 1. the whole list of files with the backup names and the new names, flushed; 2. each file: the pack's file is copied beside the
-   original (`.fmnew`), flushed and checked, then the original is moved to its backup name and the new file gets the name; 3. each registry value, PATH folder and service: recorded, flushed when it is in another registry file than the
+   original (`.fmnew`; a file that has got this name since step 1 is not touched and the enable fails), flushed and checked, then the
+   original is moved to its backup name and the new file gets the name; 3. each registry value, PATH folder and service: recorded, flushed when it is in another registry file than the
    record, then made; 4. `HookStarted`, flushed, then the hook; 5. all registry files flushed, then `State=Enabled`, flushed.
 
 - A disable writes `State=Disabled` and `HookStarted`, flushed, then runs the Disable hook and undoes the lists; they are deleted when
@@ -104,6 +105,8 @@ the Enable hook may have done something. The order:
 - The record can name a change that was not made. A file whose recorded backup does not exist is the original: it stays.
 - A backup gets a free name (`.fmbak`, `.fmbak1`, ...). An enable never deletes or replaces an existing `.fmbak`. When only the
   `.fmbak` of a file exists and not the file, it is moved back first.
+- An original that cannot be put back, now or at the next restart, keeps its `Backups` line. The disable ends with an error that names
+  it; the next `/disable`, `/uninstall` or `/enable` tries again first. Until it is back the feature is not turned on again.
 - One lock for the machine: enables, disables and uninstalls of features, programs and operating system components wait for each
   other. The lock is in a private namespace of the Administrators group. When it cannot be opened, nothing is changed.
 - Installers, uninstallers and hooks run with System32 as their current folder, whatever folder featmgr was started from. A command line
@@ -237,8 +240,9 @@ NitroOS no longer builds or ships `rapps.exe` / `rapps.com` (the upstream source
 Everything it did for us is done here:
 
 - **Provider=native** (`native.c`, `natgen.c`; the old spelling `rapps` is read as `native`): featmgr downloads the file itself
-  (wininet; https, or http when the entry has a checksum), verifies SHA-256, else SHA-1 (both when both are given; an entry with
-  neither is refused and not imported), then installs silently: `msiexec /i ... /qn /norestart <MsiProperties>`, Inno / NSIS
+  (wininet; https, or http when the entry has a checksum, for the address of the entry and for those the server sends the
+  download on to; components, hosted packs and the catalog itself: https at every address), verifies SHA-256, else SHA-1 (both
+  when both are given; an entry with neither is refused and not imported), then installs silently: `msiexec /i ... /qn /norestart <MsiProperties>`, Inno / NSIS
   switches (from `Installer=` or detected from the file), the entry's `SilentParameters`, or `Installer=Generate` (unpack a zip or
   cab, move the `[Generate] Files`, write the Add/Remove Programs record and the Start menu shortcut) / `Installer=ExeInZip`.
   ExeInZip unpacks below `%SystemRoot%\Featmgr\Temp`, which only SYSTEM and Administrators can open (an existing folder of another

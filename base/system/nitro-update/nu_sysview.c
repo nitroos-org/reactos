@@ -5,6 +5,7 @@
  *              point) and the boot-start drivers from the registry
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windef.h>
@@ -275,6 +276,32 @@ static int sv_is_boot(void *ctx, const char *dest)
     return 0;
 }
 
+/* HKLM\SOFTWARE\ReactOS\Nitro\Components\<id>, Installed = 0: Setup or featmgr left the component out. No record, or one that
+ * cannot be read: installed. Only administrators write there, and the answer only keeps an ABSENT file absent. */
+static int sv_is_left_out(void *ctx, const char *dest)
+{
+    (void)ctx;
+    for (size_t i = 0; nu_component_id(i); i++)
+    {
+        char key[128];
+        DWORD v = 1, cb = sizeof(v), type = 0;
+        HKEY k;
+
+        if (!nu_component_has(i, dest))
+            continue;
+        _snprintf(key, sizeof(key) - 1, "SOFTWARE\\ReactOS\\Nitro\\Components\\%s", nu_component_id(i));
+        key[sizeof(key) - 1] = 0;
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS)
+            continue;
+        if (RegQueryValueExA(k, "Installed", NULL, &type, (BYTE *)&v, &cb) != ERROR_SUCCESS || type != REG_DWORD)
+            v = 1;
+        RegCloseKey(k);
+        if (!v)
+            return (int)i + 1;                              /* one component that holds the file and is left out is enough */
+    }
+    return 0;
+}
+
 nu_sysview *nu_sysview_open(const WCHAR *system_dir)
 {
     nu_sysview *v = calloc(1, sizeof(*v));
@@ -307,6 +334,7 @@ nu_sysview *nu_sysview_open(const WCHAR *system_dir)
 #endif
     v->host.file_hash = sv_file_hash;
     v->host.is_boot_critical = sv_is_boot;
+    v->host.is_left_out = sv_is_left_out;
     v->host.ctx = v;
     return v;
 }

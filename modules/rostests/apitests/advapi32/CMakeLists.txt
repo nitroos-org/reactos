@@ -229,6 +229,7 @@ list(APPEND SOURCE
     ServiceControllerQuery.c
     ServiceHostProcessAccess.c
     ServiceDependency.c
+    ServiceDependents.c
     ServiceEnv.c
     ServiceFailureActions.c
     ServiceRecovery.c

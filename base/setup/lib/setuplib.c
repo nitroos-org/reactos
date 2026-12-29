@@ -1924,8 +1924,8 @@ FinishSetup(
     SpInfCloseInfFile(pSetupData->SetupInf);
 }
 
-/* Set between the check of an installed registry and the update that relies on it */
-static BOOLEAN RegistryUpdatePrepared = FALSE;
+/* The installation whose registry was checked, for the update that relies on it; empty if none */
+static WCHAR PreparedPath[MAX_PATH];
 
 /*
  * An update keeps the installed hives. This checks that it can: a copy of each
@@ -1940,26 +1940,33 @@ PrepareRegistryUpdate(
     IN OUT PUSETUP_DATA pSetupData)
 {
     NTSTATUS Status;
-    LONG DamagedHive;
+    LONG DamagedHive, ForeignName, BlockedHive;
 
-    RegistryUpdatePrepared = FALSE;
+    PreparedPath[0] = UNICODE_NULL;
 
-    Status = VerifyRegistryHives(&pSetupData->DestinationPath, &DamagedHive);
+    Status = VerifyRegistryHives(&pSetupData->DestinationPath, &DamagedHive, &ForeignName, &BlockedHive);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("The installed registry cannot be updated (Status 0x%08lx)\n", Status);
         if (DamagedHive >= 0)
             return ERROR_UPDATE_HIVE_DAMAGED + DamagedHive;
+        if (BlockedHive >= 0)
+            return ERROR_UPDATE_HIVE_ACCESS + BlockedHive;
+        if (ForeignName >= 0)
+            return ERROR_UPDATE_HIVE_FOREIGN + ForeignName;
         if (Status == STATUS_DISK_FULL)
             return ERROR_UPDATE_HIVE_ROOM;
         if (Status == STATUS_NAME_TOO_LONG)
             return ERROR_UPDATE_HIVE_PATH;
-        if (Status == STATUS_NOT_FOUND)
+        if (Status == STATUS_HIVES_NO_SECURITY)
             return ERROR_UPDATE_HIVE_UNFINISHED;
+        if (Status == STATUS_VOLUME_DIRTY)
+            return ERROR_UPDATE_HIVE_UNCLEAN;
         return ERROR_INITIALIZE_REGISTRY;
     }
 
-    RegistryUpdatePrepared = TRUE;
+    /* A path too long to be remembered has not passed the check above */
+    RtlStringCchCopyW(PreparedPath, ARRAYSIZE(PreparedPath), pSetupData->DestinationPath.Buffer);
     return ERROR_SUCCESS;
 }
 
@@ -1992,14 +1999,22 @@ UpdateRegistry(
 
     if (RepairUpdateFlag)
     {
-        /* Not done yet if the caller has not asked for it before it copied the files */
-        if (!RegistryUpdatePrepared)
+        /*
+         * A caller that did not ask for the check before it replaced files gets
+         * no write at all: it may not look at the result either.
+         */
+        if (!PreparedPath[0] || _wcsicmp(PreparedPath, pSetupData->DestinationPath.Buffer))
         {
-            ErrorNumber = PrepareRegistryUpdate(pSetupData);
-            if (ErrorNumber != ERROR_SUCCESS)
-                return ErrorNumber;
+            DPRINT1("PrepareRegistryUpdate() was not called for '%wZ': the registry is not updated\n",
+                    &pSetupData->DestinationPath);
+            return ERROR_UPDATE_HIVE_NOT_PREPARED;
         }
-        RegistryUpdatePrepared = FALSE;
+        PreparedPath[0] = UNICODE_NULL;
+    }
+    else
+    {
+        PreparedPath[0] = UNICODE_NULL;
+        RegResetHiveStates();
     }
 
     ErrorNumber = ERROR_SUCCESS;
@@ -2008,7 +2023,8 @@ UpdateRegistry(
     if (StatusRoutine) StatusRoutine(RegHiveUpdate);
 
     /* Initialize the registry and setup the registry hives */
-    Status = RegInitializeRegistry(&pSetupData->DestinationPath);
+    /* An update adds what the new release has and the installed system lacks */
+    Status = RegInitializeRegistry(&pSetupData->DestinationPath, RepairUpdateFlag);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("RegInitializeRegistry() failed\n");
@@ -2022,7 +2038,11 @@ UpdateRegistry(
         /*************************************/
         {
             /* Something else failed */
-            return ERROR_CREATE_HIVE;
+            if (!RepairUpdateFlag)
+                return ERROR_CREATE_HIVE;
+            /* Installed hives may be loaded already: they are written out and unloaded */
+            ErrorNumber = ERROR_CREATE_HIVE;
+            goto Cleanup;
         }
     }
 
@@ -2052,6 +2072,9 @@ UpdateRegistry(
             DPRINT1("No update needed for the registry!\n");
             goto Cleanup;
         }
+
+        /* The settings of the components that are left out come first: what is there first stays */
+        (void)ComponentsApplyRegistry((PCOMPONENTS_STATE)pSetupData->Components);
     }
 
     do
@@ -2061,6 +2084,23 @@ UpdateRegistry(
         INF_GetDataField(&InfContext, 2, &Section);
 
         DPRINT("Action: %S  File: %S  Section %S\n", Action, File, Section);
+
+        /* list entries an update adds; the whole lists of a fresh installation come from AddReg */
+        if (Action && File && !_wcsicmp(Action, L"AppendReg"))
+        {
+            Success = AppendRegistryFile(pSetupData->SourcePath.Buffer, File, pSetupData->LanguageId);
+            INF_FreeData(Action);
+            INF_FreeData(Section);
+            if (!Success)
+            {
+                DPRINT1("Importing %S failed\n", File);
+                INF_FreeData(File);
+                ErrorNumber = ERROR_IMPORT_HIVE;
+                goto Cleanup;
+            }
+            INF_FreeData(File);
+            continue;
+        }
 
         if (Action == NULL)
         {
@@ -2182,7 +2222,8 @@ UpdateRegistry(
     }
 
 #ifdef __REACTOS__
-    if (SubstSettings)
+    /* the font substitutions overwrite: not on an installed registry */
+    if (SubstSettings && !RepairUpdateFlag)
     {
         /* HACK */
         DoRegistryFontFixup(SubstSettings, wcstoul(SelectedLanguageId, NULL, 16));
@@ -2194,7 +2235,29 @@ Cleanup:
     // TODO: Unload all the registry stuff, perform cleanup,
     // and copy the created hive files into .sav files.
     //
-    RegCleanupRegistry(&pSetupData->DestinationPath);
+    Status = RegCleanupRegistry(&pSetupData->DestinationPath);
+    if (!NT_SUCCESS(Status) && ErrorNumber == ERROR_SUCCESS)
+        ErrorNumber = ERROR_IMPORT_HIVE;
+
+    if (RepairUpdateFlag && ErrorNumber == ERROR_SUCCESS)
+    {
+        pSetupData->RegistryFailures = RegQueryUpdateFailures(pSetupData->RegistryFirstFailure,
+                                                              ARRAYSIZE(pSetupData->RegistryFirstFailure));
+        if (pSetupData->RegistryFailures)
+        {
+            DPRINT1("%lu keys or values were not written, the first: %S\n",
+                    pSetupData->RegistryFailures, pSetupData->RegistryFirstFailure);
+            ErrorNumber = ERROR_UPDATE_HIVE_ENTRIES;
+        }
+    }
+
+    /* A mark that stays only makes the next update keep the set it has */
+    if (RepairUpdateFlag && ErrorNumber == ERROR_SUCCESS)
+    {
+        Status = RegEndRegistryUpdate(&pSetupData->DestinationPath);
+        if (!NT_SUCCESS(Status))
+            DPRINT1("Cannot remove the mark of the registry update (Status 0x%08lx)\n", Status);
+    }
 
     return ErrorNumber;
 }

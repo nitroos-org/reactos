@@ -482,7 +482,8 @@ BYTE FASTCALL IntCharSetFromCodePage(UINT uCodePage)
 static __inline VOID
 FindBestFontFromList(FONTOBJ **FontObj, ULONG *MatchPenalty,
                      const LOGFONTW *LogFont,
-                     const PLIST_ENTRY Head);
+                     const PLIST_ENTRY Head,
+                     BOOL IsUnknownFace);
 
 static BOOL
 MatchFontName(PSHARED_FACE SharedFace, PUNICODE_STRING Name1, FT_UShort NameID, FT_UShort LangID);
@@ -514,11 +515,11 @@ FontLink_PrepareFontInfo(
     // Search private fonts
     Win32Process = PsGetCurrentProcessWin32Process();
     FindBestFontFromList(&pFontObj, &MatchPenalty, &pFontLink->LogFont,
-                         &Win32Process->PrivateFontListHead);
+                         &Win32Process->PrivateFontListHead, FALSE);
 
     // Search system fonts
     FindBestFontFromList(&pFontObj, &MatchPenalty, &pFontLink->LogFont,
-                         &g_FontListHead);
+                         &g_FontListHead, FALSE);
 
     if (!pFontObj) // Not found?
     {
@@ -6352,13 +6353,54 @@ ftGdiGetFontData(
     return Result;
 }
 
+/*
+ * The face that is preferred when no font has the requested name and several fonts fit the request equally well
+ * (Windows 10), or NULL for the first font that fits. IntIsUnknownFaceRequest decides which weights, slants and output
+ * precisions get here; the answers below are known for those only.
+ */
+static PCWSTR
+IntGetPreferredFaceName(_In_ const LOGFONTW *LogFont)
+{
+    const BYTE Pitch = LogFont->lfPitchAndFamily & 0x0F;
+    const BYTE Family = LogFont->lfPitchAndFamily & 0xF0;
+
+    switch (LogFont->lfCharSet)
+    {
+        case ANSI_CHARSET: case DEFAULT_CHARSET:
+            /* Without a weight, Windows has a bitmap font for the roman family */
+            if (Family == FF_ROMAN && LogFont->lfWeight != FW_DONTCARE)
+                return L"Times New Roman";
+            /* A fixed pitch of any family but roman */
+            if ((Pitch == FIXED_PITCH && Family != FF_ROMAN) || (Pitch == DEFAULT_PITCH && Family == FF_MODERN))
+                return L"Courier New";
+            return NULL;
+
+        case ARABIC_CHARSET: case BALTIC_CHARSET: case RUSSIAN_CHARSET:
+            /* What Windows prefers for bold, italic or an output precision is not known for these */
+            if (LogFont->lfWeight == FW_BOLD || LogFont->lfItalic || LogFont->lfOutPrecision != OUT_DEFAULT_PRECIS)
+                return NULL;
+            /* fall through */
+        case GREEK_CHARSET: case TURKISH_CHARSET: case HEBREW_CHARSET: case EASTEUROPE_CHARSET:
+        case OEM_CHARSET: case VIETNAMESE_CHARSET:
+            if (Family == FF_ROMAN)
+                return L"Times New Roman";
+            if (Family == FF_MODERN)
+                return L"Courier New";
+            return NULL;
+
+        default:
+            return NULL;
+    }
+}
+
 #define GOT_PENALTY(name, value) Penalty += (value)
 
 // NOTE: See Table 1. of https://learn.microsoft.com/en-us/previous-versions/ms969909(v=msdn.10)
 static UINT
 GetFontPenalty(const LOGFONTW *               LogFont,
                const OUTLINETEXTMETRICW *     Otm,
-               const char *             style_name)
+               const char *             style_name,
+               BOOL                     IsUnknownFace)
 {
     ULONG   Penalty = 0;
     BYTE    Byte;
@@ -6367,6 +6409,7 @@ GetFontPenalty(const LOGFONTW *               LogFont,
     const BYTE UserCharSet = IntCharSetFromLangID(gusLanguageID);
     const TEXTMETRICW * TM = &Otm->otmTextMetrics;
     WCHAR* ActualNameW;
+    PCWSTR PreferredName;
 
     ASSERT(Otm);
     ASSERT(LogFont);
@@ -6491,9 +6534,23 @@ GetFontPenalty(const LOGFONTW *               LogFont,
         }
     }
 
-    Byte = (LogFont->lfPitchAndFamily & 0xF0);
-    if (Byte != FF_DONTCARE)
+    if (IsUnknownFace)
     {
+        PreferredName = IntGetPreferredFaceName(LogFont);
+        if (PreferredName &&
+            _wcsicmp(PreferredName, (WCHAR*)((ULONG_PTR)Otm + (ULONG_PTR)Otm->otmpFamilyName)) != 0)
+        {
+            /* UNDOCUMENTED: Decides between candidates that are equal otherwise */
+            GOT_PENALTY("UNDOCUMENTED:NotPreferredFace", 1);
+        }
+    }
+
+    Byte = (LogFont->lfPitchAndFamily & 0xF0);
+    if (Byte != FF_DONTCARE &&
+        !(IsUnknownFace && LogFont->lfCharSet == SYMBOL_CHARSET && (TM->tmPitchAndFamily & 0xF0) == FF_DONTCARE))
+    {
+        /* For an unknown face name, a symbol font without a family gets the lower FamilyUnknown penalty only
+           (Windows 10) */
         if (Byte != (TM->tmPitchAndFamily & 0xF0))
         {
             /* Family Penalty 9000 */
@@ -6706,7 +6763,8 @@ GetFontPenalty(const LOGFONTW *               LogFont,
 static __inline VOID
 FindBestFontFromList(FONTOBJ **FontObj, ULONG *MatchPenalty,
                      const LOGFONTW *LogFont,
-                     const PLIST_ENTRY Head)
+                     const PLIST_ENTRY Head,
+                     BOOL IsUnknownFace)
 {
     ULONG Penalty;
     PLIST_ENTRY Entry;
@@ -6757,7 +6815,7 @@ FindBestFontFromList(FONTOBJ **FontObj, ULONG *MatchPenalty,
 
             OldOtmSize = OtmSize;
 
-            Penalty = GetFontPenalty(LogFont, Otm, Face->style_name);
+            Penalty = GetFontPenalty(LogFont, Otm, Face->style_name, IsUnknownFace);
             if (*MatchPenalty == MAXULONG || Penalty < *MatchPenalty)
             {
                 *FontObj = GDIToObj(FontGDI, FONT);
@@ -6878,6 +6936,107 @@ IsLongerFontName(PSHARED_FACE SharedFace, LPCWSTR lfFaceName, FT_UShort NameID)
     return Found;
 }
 
+/*
+ * Is FaceName, of which at most LF_FACESIZE - 1 characters count, the family name or the full name of the font?
+ * The names are compared where they are kept, without a copy: this is asked for every font of a list.
+ */
+static BOOL
+IntIsNameOfFace(_In_ PSHARED_FACE SharedFace, _In_ PCUNICODE_STRING FaceName)
+{
+    const BOOL IsEnglish = (PRIMARYLANGID(gusLanguageID) == LANG_ENGLISH);
+    PSHARED_FACE_CACHE Cache;
+    PUNICODE_STRING Kept;
+    UNICODE_STRING Copy;
+    ULONG i;
+
+    ASSERT_FREETYPE_LOCK_HELD();
+
+    /* The family name and the full name in English, then in the language of the user */
+    for (i = 0; i < (IsEnglish ? 2 : 4); ++i)
+    {
+        Cache = (i < 2) ? &SharedFace->EnglishUS : &SharedFace->UserLanguage;
+        Kept = (i & 1) ? &Cache->FullName : &Cache->FontFamily;
+        if (!Kept->Buffer)
+        {
+            /* Not asked for yet: this keeps it */
+            RtlInitUnicodeString(&Copy, NULL);
+            IntGetFontLocalizedName(&Copy, SharedFace, (i & 1) ? TT_NAME_ID_FULL_NAME : TT_NAME_ID_FONT_FAMILY,
+                                    (i < 2) ? LANG_ENGLISH : gusLanguageID);
+            RtlFreeUnicodeString(&Copy);
+            if (!Kept->Buffer)
+                continue;
+        }
+
+        if (RtlEqualUnicodeString(FaceName, Kept, TRUE) ||
+            (FaceName->Length == (LF_FACESIZE - 1) * sizeof(WCHAR) && RtlPrefixUnicodeString(FaceName, Kept, TRUE)))
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+static BOOL
+IntIsFaceNameInList(_In_ LPCWSTR lfFaceName, _In_ const LIST_ENTRY *Head)
+{
+    const LIST_ENTRY *Entry;
+    UNICODE_STRING FaceName;
+
+    ASSERT_FREETYPE_LOCK_HELD();
+
+    RtlInitUnicodeString(&FaceName, lfFaceName);
+    for (Entry = Head->Flink; Entry != Head; Entry = Entry->Flink)
+    {
+        if (IntIsNameOfFace(CONTAINING_RECORD(Entry, FONT_ENTRY, ListEntry)->Font->SharedFace, &FaceName))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/*
+ * TRUE if the rules for an unknown face name decide about the request: it has a name, no font of the system and none of
+ * PrivateHead (optional, locked by the caller) has that name, and it is one of the kinds of requests below. Windows 10
+ * answers other weights, a width and other output precisions in another way. An empty name and the name of a font that
+ * does not fit are not unknown.
+ */
+static BOOL
+IntIsUnknownFaceRequest(_In_ const LOGFONTW *LogFont, _In_opt_ const LIST_ENTRY *PrivateHead)
+{
+    if (LogFont->lfFaceName[0] == UNICODE_NULL || LogFont->lfWidth != 0)
+        return FALSE;
+
+    switch (LogFont->lfOutPrecision)
+    {
+        case OUT_DEFAULT_PRECIS:
+            if (LogFont->lfWeight != FW_DONTCARE && LogFont->lfWeight != FW_NORMAL &&
+                (LogFont->lfWeight != FW_BOLD || LogFont->lfItalic))
+            {
+                return FALSE;
+            }
+            break;
+        case OUT_TT_PRECIS:
+            if (LogFont->lfWeight != FW_DONTCARE || LogFont->lfItalic)
+                return FALSE;
+            break;
+        default:
+            return FALSE;
+    }
+
+    /* Many requests are not concerned: the lists do not have to be read. The rule for symbol fonts is not for bold */
+    if (LogFont->lfCharSet == SYMBOL_CHARSET)
+    {
+        if ((LogFont->lfPitchAndFamily & 0xF0) == FF_DONTCARE || LogFont->lfWeight == FW_BOLD)
+            return FALSE;
+    }
+    else if (!IntGetPreferredFaceName(LogFont))
+    {
+        return FALSE;
+    }
+
+    return !(PrivateHead && IntIsFaceNameInList(LogFont->lfFaceName, PrivateHead)) &&
+           !IntIsFaceNameInList(LogFont->lfFaceName, &g_FontListHead);
+}
+
 static
 BOOL
 FASTCALL
@@ -6989,6 +7148,7 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
     LOGFONTW Key;
     PREALIZE_CACHE_ENTRY CacheEntry = NULL;
     BOOLEAN Cacheable, Hit = FALSE;
+    BOOL IsUnknownFace = FALSE;
 
     ASSERT_FREETYPE_LOCK_NOT_HELD();
 
@@ -7036,8 +7196,12 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
     }
     IntLockProcessPrivateFonts(Win32Process);
     Cacheable = IsListEmpty(&Win32Process->PrivateFontListHead);
-    FindBestFontFromList(&TextObj->Font, &MatchPenalty, pSubstitutedLogFont,
-                         &Win32Process->PrivateFontListHead);
+    if (!Cacheable)
+    {
+        IsUnknownFace = IntIsUnknownFaceRequest(pSubstitutedLogFont, &Win32Process->PrivateFontListHead);
+        FindBestFontFromList(&TextObj->Font, &MatchPenalty, pSubstitutedLogFont,
+                             &Win32Process->PrivateFontListHead, IsUnknownFace);
+    }
     IntUnLockProcessPrivateFonts(Win32Process);
 
     /* Search system fonts, unless the same request was answered from the same list before */
@@ -7066,8 +7230,10 @@ TextIntRealizeFont(HFONT FontHandle, PTEXTOBJ pTextObj)
     }
     if (!Hit)
     {
+        if (Cacheable)
+            IsUnknownFace = IntIsUnknownFaceRequest(pSubstitutedLogFont, NULL);
         FindBestFontFromList(&TextObj->Font, &MatchPenalty, pSubstitutedLogFont,
-                             &g_FontListHead);
+                             &g_FontListHead, IsUnknownFace);
         if (Cacheable && TextObj->Font)
         {
             CacheEntry->Generation = g_FontListGeneration;

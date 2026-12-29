@@ -494,7 +494,7 @@ static DWORD RunWait(LPWSTR cmd, DWORD timeoutMs)
 
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
-    if (!GetSystemDirectoryW(sysdir, ARRAYSIZE(sysdir)) || !FmProgramOfLine(cmd, prog, ARRAYSIZE(prog)) ||
+    if (!GetSystemDirectoryW(sysdir, ARRAYSIZE(sysdir)) || !FmProgramOfLine(&cmd, prog, ARRAYSIZE(prog)) ||
         !CreateProcessW(prog[0] ? prog : NULL, cmd, NULL, NULL, FALSE, 0, NULL, sysdir, &si, &pi))
     {
         wprintf(L"error: cannot start %s (%lu)\n", cmd, GetLastError());

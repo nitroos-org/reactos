@@ -301,8 +301,9 @@ struct CStroke : public CObj<IInkStrokeDisp, &IID_IInkStrokeDisp, &IID_CStroke>
     HRESULT Init(LONG count, LONG values, const PACKETPROP *desc, const LONG *data);
     CStroke *Copy(CInk *ink, LONG id) const;
     void AddBounds(InkBoundingBoxMode mode, BOOL *any, double *box) const;
+    BOOL CanScalePen(double by) const;
     HRESULT CheckTransform(const XFORM *xf, BOOL pen) const;
-    HRESULT SetAttributes(CAttributes *attrs);
+    HRESULT SetAttributes(CAttributes *attrs, BOOL given);
     void ApplyTransform(const XFORM *xf, BOOL pen);
     void ApplyFit(const FIT *fit);
     HRESULT DoTransform(const XFORM *xf, BOOL pen);
@@ -446,7 +447,7 @@ struct CRenderer : public CObj<IInkRenderer, &IID_IInkRenderer, &IID_CRenderer>
     BOOL GetTransforms(XFORM *all, double *pen_scale);
     HRESULT GetMatrix(const XFORM *from, IInkTransform *transform);
     HRESULT DrawList(HDC hdc, const CStrokeList *list, const INKPEN *pen);
-    HRESULT MeasureList(const CStrokeList *list, const INKPEN *pen, BOOL with_deleted, IInkRectangle **rect);
+    HRESULT MeasureList(const CStrokeList *list, const INKPEN *pen, BOOL single, IInkRectangle **rect);
     HRESULT ConvertPoint(HDC hdc, BOOL to_ink, LONG *x, LONG *y);
     HRESULT ConvertPoints(HDC hdc, BOOL to_ink, VARIANT *points);
 

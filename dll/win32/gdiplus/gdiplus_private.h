@@ -37,6 +37,7 @@
 #define GP_DEFAULT_PENSTYLE (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_FLAT | PS_JOIN_MITER)
 #define MAX_ARC_PTS (13)
 #define MAX_DASHLEN (16) /* this is a limitation of gdi */
+#define MAX_DASH_PIXELS (0x10000)
 #define INCH_HIMETRIC (2540)
 
 #define VERSION_MAGIC  0xdbc01001
@@ -627,7 +628,7 @@ static inline void init_memory_buffer(struct memory_buffer *mbuf, const BYTE *bu
 
 static inline const void *buffer_read(struct memory_buffer *mbuf, INT size)
 {
-    if (mbuf->size - mbuf->pos >= size)
+    if (size >= 0 && mbuf->size - mbuf->pos >= size)
     {
         const void *data = mbuf->buffer + mbuf->pos;
         mbuf->pos += size;

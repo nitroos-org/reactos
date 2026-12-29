@@ -275,6 +275,31 @@ static int fake_boot_unknown(void *ctx, const char *dest)
     return 2;
 }
 
+static int fake_left_newfile(void *ctx, const char *dest)
+{
+    (void)ctx;
+    return !strcmp(dest, "system32/newfile.dll");
+}
+
+static int in_component(const char *id, const char *dest)
+{
+    for (size_t i = 0; nu_component_id(i); i++)
+        if (!strcmp(nu_component_id(i), id))
+            return nu_component_has(i, dest);
+    return 0;
+}
+
+static void test_components(void)
+{
+    ok(in_component("wow64", "SysWOW64/ntdll.dll") && in_component("wow64", "winsxs/x86_microsoft.windows.common-controls/comctl32.dll"), "wow64\n");
+    ok(!in_component("wow64", "system32/wow64.dll") && !in_component("wow64", "winsxs/amd64_x/comctl32.dll"), "not wow64\n");
+    ok(in_component("accessories", "System32/calc.exe") && in_component("accessories", "SysWOW64/write.exe"), "accessories\n");
+    ok(!in_component("accessories", "system32/calc.exe.mui") && !in_component("accessories", "system32/notepad.exe") && !in_component("accessories", "system32/calc.ex"),
+       "a pattern without '*' is one whole path\n");
+    ok(in_component("powershell7", "Featmgr/Payload/powershell-7/pwsh.msi") && !in_component("powershell7", "Featmgr/Payload/other/x.msi"), "powershell\n");
+    ok(in_component("games", "system32/cards.dll") && !in_component("games", "system32/card.dll"), "games\n");
+}
+
 static void test_plan(void)
 {
     nu_file files[3];
@@ -343,6 +368,14 @@ static void test_plan(void)
         ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_OK && plan.nabsent == 1 && plan.nchange == 0 && !strcmp(plan.absent[0]->dest, "system32/newfile.dll"),
            "an absent boot-critical file is left out, and named\n");
         nu_plan_free(&plan);
+        host.is_left_out = fake_left_newfile;
+        four[2].boot_critical = 0;
+        ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_OK && plan.nleft == 1 && plan.nchange == 0 && plan.nabsent == 0, "an absent file of a left-out component is not added\n");
+        nu_plan_free(&plan);
+        host.is_left_out = NULL;
+        ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_OK && plan.nleft == 0 && plan.nchange == 1, "without the record it is added\n");
+        nu_plan_free(&plan);
+        four[2].boot_critical = 1;
         host.is_boot_critical = fake_boot_newfile;
         ok(nu_plan_delta(&r4, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/newfile.dll"),
            "a driver the machine starts at boot is not left out when its file is missing\n");
@@ -944,7 +977,9 @@ static void test_vectors(void)
     {
         enum { MAXID = 64 };
         char listed[MAXID][17], found[MAXID][17];
-        size_t ilen = 0, nl = 0, nf = 0, k, q, j;
+        size_t ilen = 0, nl = 0, nf = 0, k, q, j, s;
+        nu_vecset extra = { 0 };
+        const nu_vecset *packs[2] = { &set, &extra };
         uint8_t *ids = read_file("nitro-update-test-key-ids.txt", &ilen);
 
         ok(ids != NULL, "cannot read testdata\\nitro-update-test-key-ids.txt\n");
@@ -969,16 +1004,23 @@ static void test_vectors(void)
             }
             free(ids);
         }
-        for (i = 0; i < set.n; i++)
-            for (k = 0; k < set.v[i].nfiles; k++)
+        {
+            size_t xlen = 0;
+            uint8_t *x = read_file("nitro-update-leftout.nuv", &xlen);
+
+            ok(x && nu_vec_unpack(x, xlen, &extra), "cannot read testdata\\nitro-update-leftout.nuv\n");
+        }
+        for (s = 0; s < 2; s++)                        /* both packs: the vectors, and the one of the left-out component row */
+        for (i = 0; i < packs[s]->n; i++)
+            for (k = 0; k < packs[s]->v[i].nfiles; k++)
             {
-                const char *p = set.v[i].files[k].path;
+                const char *p = packs[s]->v[i].files[k].path;
                 nu_json_doc *d = NULL;
                 const nu_jv *keys;
 
                 if (strcmp(p, "pinned-root.json") && !(!strncmp(p, "origin/root/", 12) && strstr(p, ".root.json") && !strstr(p, ".sig")))
                     continue;
-                if (nu_json_parse(set.v[i].files[k].data, set.v[i].files[k].len, &d))
+                if (nu_json_parse(packs[s]->v[i].files[k].data, packs[s]->v[i].files[k].len, &d))
                     continue;
                 keys = nu_jget(nu_json_root(d), "keys");
                 for (q = 0; keys && q < keys->count; q++)
@@ -1006,6 +1048,7 @@ static void test_vectors(void)
             ok(in, "key id %s is listed but in no packed root\n", listed[q]);
         }
         ok(nl >= 1 && nf == nl, "key id list: %u listed, %u keys in the packed roots\n", (unsigned)nl, (unsigned)nf);
+        nu_vecset_free(&extra);
     }
     nu_vecset_free(&set);
 }
@@ -1071,6 +1114,7 @@ START_TEST(nitroupdate)
     test_json();
     test_dest_and_url();
     test_boot_critical_names();
+    test_components();
     test_plan();
     test_plan_config();
     test_dir_allow_list();

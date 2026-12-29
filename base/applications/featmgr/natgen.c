@@ -70,26 +70,44 @@ static int ExtractZip(LPCWSTR archive, LPCWSTR outDir)
         UINT cp;
 
         if (unzGetCurrentFileInfo64(hz, &fi, narrow, sizeof(narrow), NULL, 0, NULL, 0) != UNZ_OK) { zerr = UNZ_ERRNO; break; }
-        if (fi.size_filename >= sizeof(narrow)) continue;
         cp = (fi.flag & (1 << 11)) ? CP_UTF8 : 1252;
-        if (MultiByteToWideChar(cp, 0, narrow, -1, name, MAX_PATH) <= 0) continue;
+        name[0] = L'\0';
+        if (fi.size_filename < sizeof(narrow) && MultiByteToWideChar(cp, 0, narrow, -1, name, MAX_PATH) <= 0) name[0] = L'\0';
         n = (int)wcslen(name);
         if (n && (name[n - 1] == L'/' || name[n - 1] == L'\\')) continue;          /* a directory entry */
+        if (!n || n > FM_MAX_TREE_NAME)
+        {
+            /* a file that cannot be written fails the install: the program would lack it without a word */
+            wprintf(L"error: a file name in the archive is empty or too long\n");
+            zerr = UNZ_ERRNO;
+            SetLastError(ERROR_FILENAME_EXCED_RANGE);
+            break;
+        }
         if (!FmSafeTreeName(name))
         {
             wprintf(L"skipped an archive entry with an unsafe name\n");
             continue;
         }
         if (++files > ZIP_MAX_FILES || (bytes += fi.uncompressed_size) > ZIP_MAX_BYTES) { zerr = UNZ_ERRNO; SetLastError(ERROR_FILE_TOO_LARGE); break; }
-        if (!FmMakeParents(outDir, name)) { zerr = UNZ_ERRNO; break; }
+        if (!FmMakeParents(outDir, name))
+        {
+            DWORD e = GetLastError();
+            wprintf(L"error: cannot make the folder of %s (%lu)\n", name, e);
+            zerr = UNZ_ERRNO;
+            SetLastError(e);
+            break;
+        }
         StringCchPrintfW(full, MAX_PATH, L"%s\\%s", outDir, name);
         if (unzOpenCurrentFile(hz) != UNZ_OK) { zerr = UNZ_BADZIPFILE; break; }
         hf = CreateFileW(full, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
         if (hf == INVALID_HANDLE_VALUE)
         {
+            DWORD e = GetLastError();
             unzCloseCurrentFile(hz);
-            if (GetLastError() == ERROR_FILE_EXISTS) continue;      /* a duplicate name: the first one stays */
+            if (e == ERROR_FILE_EXISTS) continue;                   /* a duplicate name: the first one stays */
+            wprintf(L"error: cannot create %s (%lu)\n", name, e);
             zerr = UNZ_ERRNO;
+            SetLastError(e);
             break;
         }
         for (;;)

@@ -46,6 +46,12 @@ ImportRegistryFile(
     IN BOOLEAN Delete);
 
 BOOLEAN
+AppendRegistryFile(
+    IN PCWSTR SourcePath,
+    IN PCWSTR FileName,
+    IN LCID LocaleId);
+
+BOOLEAN
 ImportRegistrySection(
     IN PVOID hInf, // HINF
     IN PCWSTR Section);
@@ -71,16 +77,40 @@ SetRegistryValue(
     IN PVOID Data,
     IN ULONG Size);
 
+/* VerifyRegistryHives(): neither SAM nor SECURITY is there */
+#define STATUS_HIVES_NO_SECURITY ((NTSTATUS)0xE0000001L)
+
+/* Forgets what a check of an installed system left: the hives are to be made */
+VOID
+RegResetHiveStates(VOID);
+
 NTSTATUS
 VerifyRegistryHives(
     IN PUNICODE_STRING NtSystemRoot,
-    OUT PLONG DamagedHive);
+    OUT PLONG DamagedHive,
+    OUT PLONG ForeignName,
+    OUT PLONG BlockedHive);
 
+/* UpdateExisting: the hives of the installed system are loaded and only what is missing in them is added
+ * (by ImportRegistryFile, ImportRegistrySection and SetRegistryValue, until RegCleanupRegistry) */
 NTSTATUS
 RegInitializeRegistry(
+    IN PUNICODE_STRING NtSystemRoot,
+    IN BOOLEAN UpdateExisting);
+
+/* How many keys and values the last update could not write; First names one, empty if none */
+ULONG
+RegQueryUpdateFailures(
+    _Out_writes_(Length) PWSTR First,
+    _In_ ULONG Length);
+
+/* After an update whose every step succeeded and whose hives are unloaded: removes its mark */
+NTSTATUS
+RegEndRegistryUpdate(
     IN PUNICODE_STRING NtSystemRoot);
 
-VOID
+/* Unloads the hives. Fails when what an update added could not be written. */
+NTSTATUS
 RegCleanupRegistry(
     IN PUNICODE_STRING NtSystemRoot);
 

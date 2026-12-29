@@ -49,6 +49,7 @@
 #include "winreg.h"
 #include "wine/wingdi16.h"
 #include "compobj_private.h"
+#include "streamread.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(storage);
 
@@ -220,7 +221,7 @@ static inline ULONG BlockChainStream_GetCount(BlockChainStream* This)
 
 static BlockChainStream* BlockChainStream_Construct(StorageImpl*,ULONG*,DirRef);
 static void BlockChainStream_Destroy(BlockChainStream*);
-static HRESULT BlockChainStream_ReadAt(BlockChainStream*,ULARGE_INTEGER,ULONG,void*,ULONG*);
+static HRESULT BlockChainStream_ReadAt(BlockChainStream*,ULARGE_INTEGER,ULONG,void*,ULONG*,BOOL);
 static HRESULT BlockChainStream_WriteAt(BlockChainStream*,ULARGE_INTEGER,ULONG,const void*,ULONG*);
 static HRESULT BlockChainStream_Flush(BlockChainStream*);
 static ULARGE_INTEGER BlockChainStream_GetSize(BlockChainStream*);
@@ -243,10 +244,11 @@ struct SmallBlockChainStream
 
 static SmallBlockChainStream* SmallBlockChainStream_Construct(StorageImpl*,ULONG*,DirRef);
 static void SmallBlockChainStream_Destroy(SmallBlockChainStream*);
-static HRESULT SmallBlockChainStream_ReadAt(SmallBlockChainStream*,ULARGE_INTEGER,ULONG,void*,ULONG*);
+static HRESULT SmallBlockChainStream_ReadAt(SmallBlockChainStream*,ULARGE_INTEGER,ULONG,void*,ULONG*,BOOL);
 static HRESULT SmallBlockChainStream_WriteAt(SmallBlockChainStream*,ULARGE_INTEGER,ULONG,const void*,ULONG*);
 static ULARGE_INTEGER SmallBlockChainStream_GetSize(SmallBlockChainStream*);
 static BOOL SmallBlockChainStream_SetSize(SmallBlockChainStream*,ULARGE_INTEGER);
+static ULONG SmallBlockChainStream_GetCount(SmallBlockChainStream*);
 
 
 /************************************************************************
@@ -2889,7 +2891,7 @@ static HRESULT StorageBaseImpl_CopyStream(
       bytestocopy = min(4096, srcdata.size.QuadPart - bytes_copied.QuadPart);
 
       hr = StorageBaseImpl_StreamReadAt(src, src_entry, bytes_copied, bytestocopy,
-        data, &bytesread);
+        data, &bytesread, FALSE);
       if (SUCCEEDED(hr) && bytesread != bytestocopy) hr = STG_E_READFAULT;
 
       if (SUCCEEDED(hr))
@@ -3444,7 +3446,8 @@ static HRESULT StorageImpl_ReadRawDirEntry(StorageImpl *This, ULONG index, BYTE 
                     offset,
                     RAW_DIRENTRY_SIZE,
                     buffer,
-                    &bytesRead);
+                    &bytesRead,
+                    FALSE);
 
   if (bytesRead != RAW_DIRENTRY_SIZE)
     return STG_E_READFAULT;
@@ -3813,6 +3816,16 @@ static ULONGLONG StorageImpl_GetBigBlockOffset(StorageImpl* This, ULONG index)
     return (ULONGLONG)(index+1) * This->bigBlockSize;
 }
 
+/* Whether the file ends after the first count bytes of a sector, or before the sector. */
+static BOOL StorageImpl_IsEndOfFileInBigBlock(StorageImpl* This, ULONG blockIndex, ULONG count)
+{
+  STATSTG stat;
+
+  return blockIndex < BLOCK_FIRST_SPECIAL &&
+         SUCCEEDED(ILockBytes_Stat(This->lockBytes, &stat, STATFLAG_NONAME)) &&
+         StorageImpl_GetBigBlockOffset(This, blockIndex) + count >= stat.cbSize.QuadPart;
+}
+
 static HRESULT StorageImpl_ReadBigBlock(
   StorageImpl* This,
   ULONG          blockIndex,
@@ -3836,9 +3849,10 @@ static HRESULT StorageImpl_ReadBigBlock(
 
   hr = StorageImpl_ReadAt(This, ulOffset, buffer, This->bigBlockSize, &read);
 
-  if (SUCCEEDED(hr) &&  read < This->bigBlockSize)
+  if (read < This->bigBlockSize)
   {
-    /* File ends during this block; fill the rest with 0's. */
+    /* File ends during this block; fill the rest with 0's.
+       The lock bytes of a file report a failure here, together with the bytes they read. */
     memset((LPBYTE)buffer+read, 0, This->bigBlockSize-read);
   }
 
@@ -3953,7 +3967,8 @@ static BlockChainStream* Storage32Impl_SmallBlocksToBigBlocks(
                                            offset,
                                            min(This->smallBlockSize, size.LowPart - offset.LowPart),
                                            buffer,
-                                           &cbRead);
+                                           &cbRead,
+                                           FALSE);
     if (FAILED(resRead))
         break;
 
@@ -4060,7 +4075,7 @@ static SmallBlockChainStream* Storage32Impl_BigBlocksToSmallBlocks(
     {
         resRead = BlockChainStream_ReadAt(*ppbbChain, offset,
                 min(This->bigBlockSize, size.LowPart - offset.LowPart),
-                buffer, &cbRead);
+                buffer, &cbRead, FALSE);
 
         if(FAILED(resRead))
             break;
@@ -4724,7 +4739,8 @@ static void StorageImpl_DeleteCachedBlockChainStream(StorageImpl *This, DirRef i
 }
 
 static HRESULT StorageImpl_StreamReadAt(StorageBaseImpl *base, DirRef index,
-  ULARGE_INTEGER offset, ULONG size, void *buffer, ULONG *bytesRead)
+  ULARGE_INTEGER offset, ULONG size, void *buffer, ULONG *bytesRead,
+  BOOL stop_at_end_of_file)
 {
   StorageImpl *This = (StorageImpl*)base;
   DirEntry data;
@@ -4758,7 +4774,8 @@ static HRESULT StorageImpl_StreamReadAt(StorageBaseImpl *base, DirRef index,
     stream = SmallBlockChainStream_Construct(This, NULL, index);
     if (!stream) return E_OUTOFMEMORY;
 
-    hr = SmallBlockChainStream_ReadAt(stream, offset, bytesToRead, buffer, bytesRead);
+    hr = SmallBlockChainStream_ReadAt(stream, offset, bytesToRead, buffer, bytesRead,
+                                      stop_at_end_of_file);
 
     SmallBlockChainStream_Destroy(stream);
 
@@ -4771,14 +4788,16 @@ static HRESULT StorageImpl_StreamReadAt(StorageBaseImpl *base, DirRef index,
     stream = *StorageImpl_GetCachedBlockChainStream(This, index);
     if (!stream) return E_OUTOFMEMORY;
 
-    hr = BlockChainStream_ReadAt(stream, offset, bytesToRead, buffer, bytesRead);
+    hr = BlockChainStream_ReadAt(stream, offset, bytesToRead, buffer, bytesRead,
+                                 stop_at_end_of_file);
 
     return hr;
   }
 }
 
-static HRESULT StorageImpl_StreamSetSize(StorageBaseImpl *base, DirRef index,
-  ULARGE_INTEGER newsize)
+/* refuse_cut: a stream that the file has only a part of is not moved to big blocks. */
+static HRESULT StorageImpl_ResizeStream(StorageBaseImpl *base, DirRef index,
+  ULARGE_INTEGER newsize, BOOL refuse_cut)
 {
   StorageImpl *This = (StorageImpl*)base;
   DirEntry data;
@@ -4826,6 +4845,27 @@ static HRESULT StorageImpl_StreamSetSize(StorageBaseImpl *base, DirRef index,
   /* Change the block chain type if necessary. */
   if (smallblock && newsize.QuadPart >= LIMIT_TO_USE_SMALL_BLOCK)
   {
+    /* Refused when only the rest of a sector is missing: the whole content can
+       still be read, and less of it from a stream read. */
+    if (refuse_cut &&
+        (ULONGLONG)SmallBlockChainStream_GetCount(smallblock) * This->smallBlockSize >= data.size.QuadPart)
+    {
+      BYTE content[LIMIT_TO_USE_SMALL_BLOCK];
+      ULARGE_INTEGER start;
+      ULONG count;
+
+      start.QuadPart = 0;
+      if (SUCCEEDED(SmallBlockChainStream_ReadAt(smallblock, start, data.size.LowPart,
+                                                 content, &count, FALSE)) &&
+          SUCCEEDED(SmallBlockChainStream_ReadAt(smallblock, start, data.size.LowPart,
+                                                 content, &count, TRUE)) &&
+          count < data.size.LowPart)
+      {
+        SmallBlockChainStream_Destroy(smallblock);
+        return STG_E_UNKNOWN;
+      }
+    }
+
     bigblock = Storage32Impl_SmallBlocksToBigBlocks(This, &smallblock);
     if (!bigblock)
     {
@@ -4872,6 +4912,12 @@ static HRESULT StorageImpl_StreamSetSize(StorageBaseImpl *base, DirRef index,
   return hr;
 }
 
+static HRESULT StorageImpl_StreamSetSize(StorageBaseImpl *base, DirRef index,
+  ULARGE_INTEGER newsize)
+{
+  return StorageImpl_ResizeStream(base, index, newsize, TRUE);
+}
+
 static HRESULT StorageImpl_StreamWriteAt(StorageBaseImpl *base, DirRef index,
   ULARGE_INTEGER offset, ULONG size, const void *buffer, ULONG *bytesWritten)
 {
@@ -4888,7 +4934,7 @@ static HRESULT StorageImpl_StreamWriteAt(StorageBaseImpl *base, DirRef index,
 
   if (newSize.QuadPart > data.size.QuadPart)
   {
-    hr = StorageImpl_StreamSetSize(base, index, newSize);
+    hr = StorageImpl_ResizeStream(base, index, newSize, FALSE);
     if (FAILED(hr))
       return hr;
 
@@ -5792,12 +5838,13 @@ static HRESULT StorageInternalImpl_DestroyDirEntry(StorageBaseImpl *base,
 }
 
 static HRESULT StorageInternalImpl_StreamReadAt(StorageBaseImpl *base,
-  DirRef index, ULARGE_INTEGER offset, ULONG size, void *buffer, ULONG *bytesRead)
+  DirRef index, ULARGE_INTEGER offset, ULONG size, void *buffer, ULONG *bytesRead,
+  BOOL stop_at_end_of_file)
 {
   StorageInternalImpl* This = (StorageInternalImpl*) base;
 
   return StorageBaseImpl_StreamReadAt(This->parentStorage,
-    index, offset, size, buffer, bytesRead);
+    index, offset, size, buffer, bytesRead, stop_at_end_of_file);
 }
 
 static HRESULT StorageInternalImpl_StreamWriteAt(StorageBaseImpl *base,
@@ -6630,14 +6677,16 @@ static HRESULT TransactedSnapshotImpl_DestroyDirEntry(StorageBaseImpl *base,
 }
 
 static HRESULT TransactedSnapshotImpl_StreamReadAt(StorageBaseImpl *base,
-  DirRef index, ULARGE_INTEGER offset, ULONG size, void *buffer, ULONG *bytesRead)
+  DirRef index, ULARGE_INTEGER offset, ULONG size, void *buffer, ULONG *bytesRead,
+  BOOL stop_at_end_of_file)
 {
   TransactedSnapshotImpl* This = (TransactedSnapshotImpl*) base;
 
   if (This->entries[index].stream_dirty)
   {
     return StorageBaseImpl_StreamReadAt(This->scratch,
-        This->entries[index].stream_entry, offset, size, buffer, bytesRead);
+        This->entries[index].stream_entry, offset, size, buffer, bytesRead,
+        stop_at_end_of_file);
   }
   else if (This->entries[index].transactedParentEntry == DIRENTRY_NULL)
   {
@@ -6649,7 +6698,8 @@ static HRESULT TransactedSnapshotImpl_StreamReadAt(StorageBaseImpl *base,
   else
   {
     return StorageBaseImpl_StreamReadAt(This->transactedParent,
-        This->entries[index].transactedParentEntry, offset, size, buffer, bytesRead);
+        This->entries[index].transactedParentEntry, offset, size, buffer, bytesRead,
+        stop_at_end_of_file);
   }
 }
 
@@ -6996,12 +7046,13 @@ static HRESULT TransactedSharedImpl_DestroyDirEntry(StorageBaseImpl *base,
 }
 
 static HRESULT TransactedSharedImpl_StreamReadAt(StorageBaseImpl *base,
-  DirRef index, ULARGE_INTEGER offset, ULONG size, void *buffer, ULONG *bytesRead)
+  DirRef index, ULARGE_INTEGER offset, ULONG size, void *buffer, ULONG *bytesRead,
+  BOOL stop_at_end_of_file)
 {
   TransactedSharedImpl* This = (TransactedSharedImpl*) base;
 
   return StorageBaseImpl_StreamReadAt(&This->scratch->base,
-    index, offset, size, buffer, bytesRead);
+    index, offset, size, buffer, bytesRead, stop_at_end_of_file);
 }
 
 static HRESULT TransactedSharedImpl_StreamWriteAt(StorageBaseImpl *base,
@@ -8009,12 +8060,14 @@ BOOL BlockChainStream_SetSize(
  * Reads a specified number of bytes from this chain at the specified offset.
  * bytesRead may be NULL.
  * Failure will be returned if the specified number of bytes has not been read.
+ * With stop_at_end_of_file, bytesRead counts only what the file has.
  */
 HRESULT BlockChainStream_ReadAt(BlockChainStream* This,
   ULARGE_INTEGER offset,
   ULONG          size,
   void*          buffer,
-  ULONG*         bytesRead)
+  ULONG*         bytesRead,
+  BOOL           stop_at_end_of_file)
 {
   ULONG blockNoInSequence = offset.QuadPart / This->parentStorage->bigBlockSize;
   ULONG offsetInBlock     = offset.QuadPart % This->parentStorage->bigBlockSize;
@@ -8067,6 +8120,8 @@ HRESULT BlockChainStream_ReadAt(BlockChainStream* This,
       ulOffset.QuadPart = StorageImpl_GetBigBlockOffset(This->parentStorage, blockIndex) +
                                offsetInBlock;
 
+      /* Lock bytes may fail without setting the count. */
+      bytesReadAt = 0;
       StorageImpl_ReadAt(This->parentStorage,
            ulOffset,
            bufferWalker,
@@ -8075,17 +8130,30 @@ HRESULT BlockChainStream_ReadAt(BlockChainStream* This,
     }
     else
     {
+      ULONG present = This->parentStorage->bigBlockSize;
+
       if (!cachedBlock->read)
       {
         ULONG read;
-        if (FAILED(StorageImpl_ReadBigBlock(This->parentStorage, cachedBlock->sector, cachedBlock->data, &read)) && !read)
-          return STG_E_READFAULT;
+        hr = StorageImpl_ReadBigBlock(This->parentStorage, cachedBlock->sector, cachedBlock->data, &read);
+        if (FAILED(hr))
+        {
+          /* A stream read ends where the file does. */
+          if (stop_at_end_of_file &&
+              StorageImpl_IsEndOfFileInBigBlock(This->parentStorage, cachedBlock->sector, read))
+            present = read;
+          else if (!read)
+            return STG_E_READFAULT;
+        }
 
-        cachedBlock->read = TRUE;
+        /* A sector that was not read whole is read again each time. */
+        cachedBlock->read = SUCCEEDED(hr);
       }
 
-      memcpy(bufferWalker, cachedBlock->data+offsetInBlock, bytesToReadInBuffer);
       bytesReadAt = bytesToReadInBuffer;
+      if (stop_at_end_of_file)
+        bytesReadAt = present > offsetInBlock ? min(bytesReadAt, present - offsetInBlock) : 0;
+      memcpy(bufferWalker, cachedBlock->data+offsetInBlock, bytesReadAt);
     }
 
     blockNoInSequence++;
@@ -8159,17 +8227,45 @@ HRESULT BlockChainStream_WriteAt(BlockChainStream* This,
     }
     else
     {
+      ULONG present = This->parentStorage->bigBlockSize;
+
       if (!cachedBlock->read && bytesToWrite != This->parentStorage->bigBlockSize)
       {
         ULONG read;
-        if (FAILED(StorageImpl_ReadBigBlock(This->parentStorage, cachedBlock->sector, cachedBlock->data, &read)) && !read)
-          return STG_E_READFAULT;
+        if (FAILED(StorageImpl_ReadBigBlock(This->parentStorage, cachedBlock->sector, cachedBlock->data, &read)))
+        {
+          if (!read)
+            return STG_E_READFAULT;
+          present = read;
+        }
       }
 
       memcpy(cachedBlock->data+offsetInBlock, bufferWalker, bytesToWrite);
       bytesWrittenAt = bytesToWrite;
-      cachedBlock->read = TRUE;
-      cachedBlock->dirty = TRUE;
+
+      if (present < This->parentStorage->bigBlockSize &&
+          This != This->parentStorage->rootBlockChain &&
+          This != This->parentStorage->smallBlockDepotChain &&
+          (This != This->parentStorage->smallBlockRootChain || offsetInBlock + bytesToWrite <= present))
+      {
+        /*
+         * The file ends in this sector: it grows only up to the last byte written. The chain of the
+         * small streams is different: a write there that goes past the end makes the sector whole.
+         */
+        ULONG end = max(present, offsetInBlock + bytesToWrite), written = 0;
+
+        ulOffset.QuadPart = StorageImpl_GetBigBlockOffset(This->parentStorage, cachedBlock->sector);
+        StorageImpl_WriteAt(This->parentStorage, ulOffset, cachedBlock->data, end, &written);
+        if (written != end)
+          bytesWrittenAt = 0;
+        cachedBlock->read = FALSE;
+        cachedBlock->dirty = FALSE;
+      }
+      else
+      {
+        cachedBlock->read = TRUE;
+        cachedBlock->dirty = TRUE;
+      }
     }
 
     blockNoInSequence++;
@@ -8280,7 +8376,8 @@ static HRESULT SmallBlockChainStream_GetNextBlockInChain(
               offsetOfBlockInDepot,
               sizeof(DWORD),
               &buffer,
-              &bytesRead);
+              &bytesRead,
+              FALSE);
 
   if (SUCCEEDED(res) && bytesRead != sizeof(DWORD))
     res = STG_E_READFAULT;
@@ -8373,7 +8470,8 @@ static ULONG SmallBlockChainStream_GetNextFreeBlock(
                 offsetOfBlockInDepot,
                 sizeof(DWORD),
                 &buffer,
-                &bytesRead);
+                &bytesRead,
+                FALSE);
 
     /*
      * If we run out of space for the small block depot, enlarge it
@@ -8457,7 +8555,8 @@ HRESULT SmallBlockChainStream_ReadAt(
   ULARGE_INTEGER         offset,
   ULONG                  size,
   void*                  buffer,
-  ULONG*                 bytesRead)
+  ULONG*                 bytesRead,
+  BOOL                   stop_at_end_of_file)
 {
   HRESULT rc = S_OK;
   ULARGE_INTEGER offsetInBigBlockFile;
@@ -8527,10 +8626,20 @@ HRESULT SmallBlockChainStream_ReadAt(
       offsetInBigBlockFile,
       bytesToReadInBuffer,
       bufferWalker,
-      &bytesReadFromBigBlockFile);
+      &bytesReadFromBigBlockFile,
+      stop_at_end_of_file);
 
     if (FAILED(rc))
       return rc;
+
+    if (stop_at_end_of_file && bytesReadFromBigBlockFile < bytesToReadInBuffer &&
+        offsetInBigBlockFile.QuadPart + bytesReadFromBigBlockFile <
+            BlockChainStream_GetSize(This->parentStorage->smallBlockRootChain).QuadPart)
+    {
+      /* The compound file ends here. */
+      *bytesRead += bytesReadFromBigBlockFile;
+      break;
+    }
 
     if (!bytesReadFromBigBlockFile)
       return STG_E_DOCFILECORRUPT;

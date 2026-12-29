@@ -270,20 +270,20 @@ UINT MSI_OpenDatabaseW(LPCWSTR szDBPath, LPCWSTR szPersist, MSIDATABASE **pdb)
         enum_stream_names( stg );
 
     db->storage = stg;
+    stg = NULL; /* the database object releases it */
     db->mode = mode;
     if (created)
         db->deletefile = wcsdup( szDBPath );
     list_init( &db->tables );
     list_init( &db->transforms );
 
-    db->strings = msi_load_string_table( stg, &db->bytes_per_strref );
+    db->strings = msi_load_string_table( db->storage, &db->bytes_per_strref );
     if( !db->strings )
         goto end;
 
     ret = ERROR_SUCCESS;
 
     msiobj_addref( &db->hdr );
-    IStorage_AddRef( stg );
     *pdb = db;
 
 end:

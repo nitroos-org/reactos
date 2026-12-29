@@ -3129,20 +3129,10 @@ ScmDeleteServiceRecord(PSERVICE lpService)
     DPRINT("Done\n");
 }
 
-DWORD
-Int_EnumDependentServicesW(HKEY hServicesKey,
-                           PSERVICE lpService,
-                           DWORD dwServiceState,
-                           BOOL bStartingIsActive,
-                           PSERVICE *lpServices,
-                           LPDWORD pcbBytesNeeded,
-                           LPDWORD lpServicesReturned);
-
 DWORD ScmDeleteService(PSERVICE lpService)
 {
     DWORD dwError;
-    DWORD pcbBytesNeeded = 0;
-    DWORD dwServicesReturned = 0;
+    SCM_DEPENDENTS Dependents = { FALSE };
     HKEY hServicesKey;
 
     ASSERT(lpService->RefCount == 0);
@@ -3159,17 +3149,11 @@ DWORD ScmDeleteService(PSERVICE lpService)
         return dwError;
     }
 
-    /* Call the function with NULL, just to get bytes we need */
-    Int_EnumDependentServicesW(hServicesKey,
-                               lpService,
-                               SERVICE_ACTIVE,
-                               FALSE,
-                               NULL,
-                               &pcbBytesNeeded,
-                               &dwServicesReturned);
+    /* The database is locked by the caller */
+    Int_EnumDependentServices(hServicesKey, lpService, SERVICE_ACTIVE, FALSE, &Dependents);
 
-    /* If pcbBytesNeeded returned a value then there are services running that are dependent on this service */
-    if (pcbBytesNeeded)
+    /* Services that depend on this service are running */
+    if (Dependents.dwCount != 0)
     {
         DPRINT1("Deletion failed due to running dependencies\n");
         RegCloseKey(hServicesKey);

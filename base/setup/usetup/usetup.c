@@ -4258,8 +4258,32 @@ PrepareCopyPage(PINPUT_RECORD Ir)
             CHAR Text[200];
 
             sprintf(Text, "The registry hive %s is missing or damaged.\n"
-                          "No system file and nothing in the registry was changed.",
+                          "No system file and nothing in the registry was changed.\n"
+                          "If the system starts: start it, shut it down and try again.",
                     HiveNames[Error - ERROR_UPDATE_HIVE_DAMAGED]);
+            PopupError(Text, "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
+        }
+        else if (Error >= ERROR_UPDATE_HIVE_ACCESS && Error <= ERROR_UPDATE_HIVE_ACCESS_LAST)
+        {
+            static const PCSTR HiveNames[] = { "SYSTEM", "SOFTWARE", "DEFAULT" };
+            CHAR Text[300];
+
+            sprintf(Text, "The files of the registry hive %s cannot be opened for writing.\n"
+                          "No system file and nothing in the registry was changed.\n"
+                          "Check the permissions and attributes in System32\\config.",
+                    HiveNames[Error - ERROR_UPDATE_HIVE_ACCESS]);
+            PopupError(Text, "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
+        }
+        else if (Error >= ERROR_UPDATE_HIVE_FOREIGN && Error <= ERROR_UPDATE_HIVE_FOREIGN_LAST)
+        {
+            static const PCSTR Names[] = { "upg", "upg.new", "upg.ready", "upg.old", "upg.del", "upg.now", "upg.begun" };
+            CHAR Text[300];
+
+            sprintf(Text, "System32\\config\\%s of this installation holds something that\n"
+                          "Setup did not put there.\n"
+                          "No system file and nothing in the registry was changed.\n"
+                          "Move or remove it, then run the update again.",
+                    Names[Error - ERROR_UPDATE_HIVE_FOREIGN]);
             PopupError(Text, "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
         }
         else if (Error == ERROR_UPDATE_HIVE_PATH)
@@ -4271,7 +4295,16 @@ PrepareCopyPage(PINPUT_RECORD Ir)
         }
         else if (Error == ERROR_UPDATE_HIVE_UNFINISHED)
         {
-            PopupError("This installation was never finished; install anew.\n"
+            PopupError("The registry hives SAM and SECURITY are missing: the installation\n"
+                       "was never finished, or they were lost.\n"
+                       "Save your personal files before you install anew.\n"
+                       "No system file and nothing in the registry was changed.",
+                       "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
+        }
+        else if (Error == ERROR_UPDATE_HIVE_UNCLEAN)
+        {
+            PopupError("The installed system was not shut down cleanly.\n"
+                       "Start it once, shut it down, then run the update again.\n"
                        "No system file and nothing in the registry was changed.",
                        "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
         }
@@ -4587,7 +4620,23 @@ RegistryPage(PINPUT_RECORD Ir)
                            SelectedLanguageId,
                            RegistryStatus,
                            &s_SubstSettings);
-    if (Error != ERROR_SUCCESS)
+    if (Error == ERROR_UPDATE_HIVE_ENTRIES)
+    {
+        CHAR Text[400];
+        PCWSTR First = USetupData.RegistryFirstFailure;
+
+        /* A line wider than the screen makes the whole box invisible */
+        sprintf(Text, "%lu registry entries of this release could not be written,\n"
+                      "the first:\n"
+                      "%.70S\n"
+                      "%.70S\n"
+                      "The system files were replaced. The copies of the registry\n"
+                      "from before are in System32\\config\\upg.",
+                USetupData.RegistryFailures, First, wcslen(First) > 70 ? First + 70 : L"");
+        PopupError(Text, "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
+        return QUIT_PAGE;
+    }
+    else if (Error != ERROR_SUCCESS)
     {
         MUIDisplayError(Error, Ir, POPUP_WAIT_ENTER);
         return QUIT_PAGE;

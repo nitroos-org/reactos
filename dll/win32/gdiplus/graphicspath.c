@@ -1352,6 +1352,7 @@ GpStatus WINGDIPAPI GdipCreatePath2(GDIPCONST GpPointF* points,
         free((*path)->pathdata.Points);
         free((*path)->pathdata.Types);
         free(*path);
+        *path = NULL;
         return OutOfMemory;
     }
 
@@ -1984,6 +1985,29 @@ static void widen_joint(const GpPointF *p1, const GpPointF *p2, const GpPointF *
     }
 }
 
+/* The length to divide a segment by for its direction. A segment without length has
+ * none: its differences are zero and stay zero. */
+static REAL direction_length(REAL dx, REAL dy)
+{
+    REAL length = hypotf(dy, dx);
+
+    return length == 0.0f ? 1.0f : length;
+}
+
+/* The first point from 'from' towards 'to' that lies elsewhere, or 'to': a cap or
+ * anchor at 'from' takes its direction from it */
+static const GpPointF *cap_neighbor(const GpPointF *points, int from, int to)
+{
+    int i, step = from < to ? 1 : -1;
+
+    for (i = from + step; i != to; i += step)
+    {
+        if (points[i].X != points[from].X || points[i].Y != points[from].Y)
+            break;
+    }
+    return &points[i];
+}
+
 static void widen_cap(const GpPointF *endpoint, const GpPointF *nextpoint,
     REAL pen_width, GpLineCap cap, GpCustomLineCap* custom_cap, int add_first_points,
     int add_last_point, path_list_node_t **last_point)
@@ -2003,7 +2027,7 @@ static void widen_cap(const GpPointF *endpoint, const GpPointF *nextpoint,
     {
         REAL segment_dy = nextpoint->Y-endpoint->Y;
         REAL segment_dx = nextpoint->X-endpoint->X;
-        REAL segment_length = hypotf(segment_dy, segment_dx);
+        REAL segment_length = direction_length(segment_dx, segment_dy);
         REAL distance = pen_width / 2.0;
         REAL bevel_dx, bevel_dy;
         REAL extend_dx, extend_dy;
@@ -2038,7 +2062,7 @@ static void widen_cap(const GpPointF *endpoint, const GpPointF *nextpoint,
     {
         REAL segment_dy = nextpoint->Y-endpoint->Y;
         REAL segment_dx = nextpoint->X-endpoint->X;
-        REAL segment_length = hypotf(segment_dy, segment_dx);
+        REAL segment_length = direction_length(segment_dx, segment_dy);
         REAL distance = pen_width / 2.0;
         REAL dx, dy, dx2, dy2;
         const REAL control_point_distance = 0.5522847498307935; /* 4/3 * (sqrt(2) - 1) */
@@ -2083,7 +2107,7 @@ static void widen_cap(const GpPointF *endpoint, const GpPointF *nextpoint,
     {
         REAL segment_dy = nextpoint->Y-endpoint->Y;
         REAL segment_dx = nextpoint->X-endpoint->X;
-        REAL segment_length = hypotf(segment_dy, segment_dx);
+        REAL segment_length = direction_length(segment_dx, segment_dy);
         REAL distance = pen_width / 2.0;
         REAL dx, dy;
 
@@ -2122,7 +2146,7 @@ static void add_anchor(const GpPointF *endpoint, const GpPointF *nextpoint,
     {
         REAL segment_dy = nextpoint->Y-endpoint->Y;
         REAL segment_dx = nextpoint->X-endpoint->X;
-        REAL segment_length = hypotf(segment_dy, segment_dx);
+        REAL segment_length = direction_length(segment_dx, segment_dy);
         REAL distance = pen_width / sqrtf(2.0);
         REAL par_dx, par_dy;
         REAL perp_dx, perp_dy;
@@ -2147,7 +2171,7 @@ static void add_anchor(const GpPointF *endpoint, const GpPointF *nextpoint,
     {
         REAL segment_dy = nextpoint->Y-endpoint->Y;
         REAL segment_dx = nextpoint->X-endpoint->X;
-        REAL segment_length = hypotf(segment_dy, segment_dx);
+        REAL segment_length = direction_length(segment_dx, segment_dy);
         REAL dx, dy, dx2, dy2;
         const REAL control_point_distance = 0.55228475; /* 4/3 * (sqrt(2) - 1) */
 
@@ -2199,7 +2223,7 @@ static void add_anchor(const GpPointF *endpoint, const GpPointF *nextpoint,
     {
         REAL segment_dy = nextpoint->Y-endpoint->Y;
         REAL segment_dx = nextpoint->X-endpoint->X;
-        REAL segment_length = hypotf(segment_dy, segment_dx);
+        REAL segment_length = direction_length(segment_dx, segment_dy);
         REAL par_dx, par_dy;
         REAL perp_dx, perp_dy;
 
@@ -2223,7 +2247,7 @@ static void add_anchor(const GpPointF *endpoint, const GpPointF *nextpoint,
     {
         REAL segment_dy = nextpoint->Y - endpoint->Y;
         REAL segment_dx = nextpoint->X - endpoint->X;
-        REAL segment_length = hypotf(segment_dy, segment_dx);
+        REAL segment_length = direction_length(segment_dx, segment_dy);
         REAL par_dx = pen_width * segment_dx / segment_length;
         REAL par_dy = pen_width * segment_dy / segment_length;
         REAL perp_dx = -par_dy;
@@ -2241,7 +2265,7 @@ static void add_anchor(const GpPointF *endpoint, const GpPointF *nextpoint,
     {
         REAL segment_dy = nextpoint->Y - endpoint->Y;
         REAL segment_dx = nextpoint->X - endpoint->X;
-        REAL segment_length = sqrtf(segment_dy * segment_dy + segment_dx * segment_dx);
+        REAL segment_length = direction_length(segment_dx, segment_dy);
         REAL posx, posy;
         REAL perp_dx, perp_dy;
         REAL sina, cosa;
@@ -2305,15 +2329,64 @@ static void add_anchor(const GpPointF *endpoint, const GpPointF *nextpoint,
     (*last_point)->type |= PathPointTypeCloseSubpath;
 }
 
+/* A segment without length has no direction, and a join or cap made from it spoils the
+ * outline. Where a figure has such segments, this returns a copy of its points without
+ * them and the number of points; 0 where the figure is to be used as it is. */
+static int drop_repeated_points(const GpPointF *points, int start, int end, BOOL closed,
+    GpPointF **copy)
+{
+    int i, count = 1;
+    GpPointF *out;
+
+    for (i = start + 1; i <= end; i++)
+    {
+        if (points[i].X == points[i-1].X && points[i].Y == points[i-1].Y)
+            break;
+    }
+    if (i > end && !(closed && points[end].X == points[start].X && points[end].Y == points[start].Y))
+        return 0;
+
+    out = malloc((end - start + 1) * sizeof(*out));
+    if (!out)
+        return 0;
+
+    out[0] = points[start];
+    for (i = start + 1; i <= end; i++)
+    {
+        if (points[i].X != out[count-1].X || points[i].Y != out[count-1].Y)
+            out[count++] = points[i];
+    }
+    if (closed && count > 1 && out[count-1].X == out[0].X && out[count-1].Y == out[0].Y)
+        count--;
+
+    /* a figure that is a single point is left alone */
+    if (count < 2)
+    {
+        free(out);
+        return 0;
+    }
+    *copy = out;
+    return count;
+}
+
 static void widen_open_figure(const GpPointF *points, int start, int end,
     GpPen *pen, REAL pen_width, GpLineCap start_cap, GpCustomLineCap* custom_start,
     GpLineCap end_cap, GpCustomLineCap* custom_end, path_list_node_t **last_point)
 {
-    int i;
+    int i, count;
     path_list_node_t *prev_point;
+    GpPointF *copy;
 
     if (end <= start || pen_width == 0.0)
         return;
+
+    if ((count = drop_repeated_points(points, start, end, FALSE, &copy)))
+    {
+        widen_open_figure(copy, 0, count - 1, pen, pen_width, start_cap, custom_start,
+            end_cap, custom_end, last_point);
+        free(copy);
+        return;
+    }
 
     prev_point = *last_point;
 
@@ -2341,11 +2414,19 @@ static void widen_open_figure(const GpPointF *points, int start, int end,
 static void widen_closed_figure(const GpPointF *points, int start, int end,
     GpPen *pen, REAL pen_width, path_list_node_t **last_point)
 {
-    int i;
+    int i, count;
     path_list_node_t *prev_point;
+    GpPointF *copy;
 
     if (end <= start || pen_width == 0.0)
         return;
+
+    if ((count = drop_repeated_points(points, start, end, TRUE, &copy)))
+    {
+        widen_closed_figure(copy, 0, count - 1, pen, pen_width, last_point);
+        free(copy);
+        return;
+    }
 
     /* left outline */
     prev_point = *last_point;
@@ -2397,6 +2478,7 @@ static void widen_dashed_figure(GpPath *path, int start, int end, int closed,
     REAL segment_pos;
     int num_tmp_points=0;
     int draw_start_cap=0;
+    BOOL carried = FALSE;   /* the open dash goes on from before the pattern repeated */
     static const REAL dash_dot_dot[6] = { 3.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
 
     if (end <= start || pen_width == 0.0)
@@ -2430,8 +2512,12 @@ static void widen_dashed_figure(GpPath *path, int start, int end, int closed,
     dash_pattern_scaled = malloc(dash_count * sizeof(REAL));
     if (!dash_pattern_scaled) return;
 
+    /* A step that is too short, or not a number, would not move along the line */
     for (i = 0; i < dash_count; i++)
-        dash_pattern_scaled[i] = dash_pattern_scaling * dash_pattern[i];
+    {
+        REAL length = dash_pattern_scaling * dash_pattern[i];
+        dash_pattern_scaled[i] = length > 0.1f ? length : 0.1f;
+    }
 
     tmp_points = calloc(end - start + 2, sizeof(*tmp_points));
     if (!tmp_points) {
@@ -2465,22 +2551,30 @@ static void widen_dashed_figure(GpPath *path, int start, int end, int closed,
             {
                 if ((dash_index % 2) == 0)
                 {
-                    /* start dash */
-                    num_tmp_points = 1;
-                    tmp_points[0].X = path->pathdata.Points[i].X + segment_dx * segment_pos / segment_length;
-                    tmp_points[0].Y = path->pathdata.Points[i].Y + segment_dy * segment_pos / segment_length;
+                    /* start dash, unless the last one of the pattern goes on into it */
+                    if (!carried)
+                    {
+                        REAL part = segment_length ? segment_pos / segment_length : 0.0f;
+
+                        num_tmp_points = 1;
+                        tmp_points[0].X = path->pathdata.Points[i].X + segment_dx * part;
+                        tmp_points[0].Y = path->pathdata.Points[i].Y + segment_dy * part;
+                    }
                 }
                 else
                 {
                     /* end dash */
-                    tmp_points[num_tmp_points].X = path->pathdata.Points[i].X + segment_dx * segment_pos / segment_length;
-                    tmp_points[num_tmp_points].Y = path->pathdata.Points[i].Y + segment_dy * segment_pos / segment_length;
+                    REAL part = segment_length ? segment_pos / segment_length : 0.0f;
+
+                    tmp_points[num_tmp_points].X = path->pathdata.Points[i].X + segment_dx * part;
+                    tmp_points[num_tmp_points].Y = path->pathdata.Points[i].Y + segment_dy * part;
 
                     widen_open_figure(tmp_points, 0, num_tmp_points, pen, pen_width,
                         draw_start_cap ? pen->startcap : LineCapFlat, pen->customstart,
                         LineCapFlat, NULL, last_point);
                     draw_start_cap = 0;
                     num_tmp_points = 0;
+                    carried = FALSE;
                 }
             }
 
@@ -2501,7 +2595,12 @@ static void widen_dashed_figure(GpPath *path, int start, int end, int closed,
                 segment_pos += dash_pattern_scaled[dash_index] - dash_pos;
                 dash_pos = 0.0;
                 if (++dash_index == dash_count)
+                {
                     dash_index = 0;
+                    /* an odd number of lengths ends with a dash and starts with one */
+                    if (dash_count & 1)
+                        carried = TRUE;
+                }
                 continue;
             }
         }
@@ -2537,12 +2636,14 @@ void widen_anchors(GpPath *flat_path, GpPen *pen, REAL pen_width, path_list_node
         {
             if (pen->startcap & LineCapAnchorMask)
                 add_anchor(&flat_path->pathdata.Points[subpath_start],
-                    &flat_path->pathdata.Points[subpath_start+1],
+                    subpath_start < i ? cap_neighbor(flat_path->pathdata.Points, subpath_start, i)
+                                      : &flat_path->pathdata.Points[subpath_start+1],
                     pen, pen_width, pen->startcap, pen->customstart, last_point);
 
             if (pen->endcap & LineCapAnchorMask)
                 add_anchor(&flat_path->pathdata.Points[i],
-                    &flat_path->pathdata.Points[i-1],
+                    subpath_start < i ? cap_neighbor(flat_path->pathdata.Points, i, subpath_start)
+                                      : &flat_path->pathdata.Points[i-1],
                     pen, pen_width, pen->endcap, pen->customend, last_point);
         }
     }
@@ -2582,6 +2683,12 @@ GpStatus widen_flat_path_anchors(GpPath *flat_path, GpPen *pen, REAL pen_width, 
     /* FIXME: Apply insets to flat_path */
 
     return stat;
+}
+
+/* A custom style that was given no pattern draws a solid line */
+static BOOL is_dashed(const GpPen *pen)
+{
+    return pen->dash != DashStyleSolid && (pen->dash != DashStyleCustom || pen->numdashes);
 }
 
 GpStatus WINGDIPAPI GdipWidenPath(GpPath *path, GpPen *pen, GpMatrix *matrix,
@@ -2634,7 +2741,7 @@ GpStatus WINGDIPAPI GdipWidenPath(GpPath *path, GpPen *pen, GpMatrix *matrix,
 
             if ((types[i]&PathPointTypeCloseSubpath) == PathPointTypeCloseSubpath)
             {
-                if (pen->dash != DashStyleSolid)
+                if (is_dashed(pen))
                     widen_dashed_figure(flat_path, subpath_start, i, 1, pen, pen_width, &last_point);
                 else
                     widen_closed_figure(flat_path->pathdata.Points, subpath_start, i, pen, pen_width, &last_point);
@@ -2642,7 +2749,7 @@ GpStatus WINGDIPAPI GdipWidenPath(GpPath *path, GpPen *pen, GpMatrix *matrix,
             else if (i == flat_path->pathdata.Count-1 ||
                 (types[i+1]&PathPointTypePathTypeMask) == PathPointTypeStart)
             {
-                if (pen->dash != DashStyleSolid)
+                if (is_dashed(pen))
                     widen_dashed_figure(flat_path, subpath_start, i, 0, pen, pen_width, &last_point);
                 else
                     widen_open_figure(flat_path->pathdata.Points, subpath_start, i, pen, pen_width,

@@ -204,6 +204,7 @@ extern void func_WidePenShapes(void);
 extern void func_WindowMemoryDC(void);
 extern void func_StretchBlt(void);
 extern void func_UniscribeForwarders(void);
+extern void func_UnknownFaceName(void);
 extern void func_TextTransform(void);
 extern void func_ThreadContextGdi(void);
 extern void func_TransformPointsBadPointer(void);
@@ -417,6 +418,7 @@ const struct test winetest_testlist[] =
     { "WindowMemoryDC", func_WindowMemoryDC },
     { "StretchBlt", func_StretchBlt },
     { "UniscribeForwarders", func_UniscribeForwarders },
+    { "UnknownFaceName", func_UnknownFaceName },
     { "TextTransform", func_TextTransform },
     { "ThreadContextGdi", func_ThreadContextGdi },
     { "TransformPointsBadPointer", func_TransformPointsBadPointer },

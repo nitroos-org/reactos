@@ -769,22 +769,30 @@ done:
 
 /* Opens URL and follows its redirects by hand, because wininet follows an https address on to an http one without a word:
  * here every address the server sends the download on to must be https, and a chain longer than FM_MAX_HOPS is refused.
- * Nothing of a body is read. The address the last request went to is returned in FINAL. */
+ * HTTPHOP: http is taken too, for a download that may start at an http address because its checksum is compared before the
+ * file is used. Nothing of a body is read. The address the last request went to is returned in FINAL (FM_URL_CCH characters).
+ * The signed addresses of release files are more than 1000 characters long. */
 #define FM_MAX_HOPS 6
-static HINTERNET OpenHttpsOnly(HINTERNET hNet, LPCWSTR url, DWORD flags, DWORD *status, LPWSTR final, DWORD cchFinal, FILE *log)
+#define FM_URL_CCH 4096
+static HINTERNET OpenDownload(HINTERNET hNet, LPCWSTR url, BOOL httpHop, DWORD flags, DWORD *status, LPWSTR final, FILE *log)
 {
-    WCHAR cur[1024], loc[1024], next[1024];
+    WCHAR cur[FM_URL_CCH], loc[FM_URL_CCH], next[FM_URL_CCH];
     URL_COMPONENTSW uc;
     HINTERNET h;
     DWORD hop, cb, n;
 
-    StringCchCopyW(cur, ARRAYSIZE(cur), url);
+    *status = 0;
+    if (FAILED(StringCchCopyW(cur, ARRAYSIZE(cur), url)))
+    {
+        SetLastError(ERROR_INTERNET_INVALID_URL);
+        return NULL;
+    }
     for (hop = 0; ; hop++)
     {
         *status = 0;
         h = InternetOpenUrlW(hNet, cur, NULL, 0, flags | INTERNET_FLAG_NO_AUTO_REDIRECT, 0);
         if (!h) return NULL;
-        StringCchCopyW(final, cchFinal, cur);
+        StringCchCopyW(final, FM_URL_CCH, cur);
         cb = sizeof(*status);
         if (!HttpQueryInfoW(h, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, status, &cb, NULL))
             return h;                                    /* the caller reports it */
@@ -810,9 +818,11 @@ static HINTERNET OpenHttpsOnly(HINTERNET hNet, LPCWSTR url, DWORD flags, DWORD *
         ZeroMemory(&uc, sizeof(uc));
         uc.dwStructSize = sizeof(uc);
         uc.dwSchemeLength = (DWORD)-1;
-        if (!InternetCrackUrlW(next, 0, 0, &uc) || uc.nScheme != INTERNET_SCHEME_HTTPS)
+        if (!InternetCrackUrlW(next, 0, 0, &uc) ||
+            (uc.nScheme != INTERNET_SCHEME_HTTPS && !(httpHop && uc.nScheme == INTERNET_SCHEME_HTTP)))
         {
-            LOGF(log, L"  %s sent the download on to %s: not an https address, stopped\n", cur, next);
+            LOGF(log, L"  %s sent the download on to %s: not an https address%s, stopped\n", cur, next,
+                 httpHop ? L" and not an http one" : L"");
             SetLastError(ERROR_INTERNET_REDIRECT_SCHEME_CHANGE);
             return NULL;
         }
@@ -824,6 +834,18 @@ static HINTERNET OpenHttpsOnly(HINTERNET hNet, LPCWSTR url, DWORD flags, DWORD *
         }
         StringCchCopyW(cur, ARRAYSIZE(cur), next);
     }
+}
+
+/* TRUE: OpenDownload stopped for good (another try would end the same way) and the message says why */
+static BOOL RedirectRefused(DWORD err, LPCWSTR name)
+{
+    if (err == ERROR_INTERNET_REDIRECT_SCHEME_CHANGE)
+        FmSetLastMessage(L"The download of %s was sent on to an address that is not allowed (it must be https), or through too many addresses, so it was stopped and nothing was installed.", name);
+    else if (err == ERROR_INTERNET_INVALID_URL)
+        FmSetLastMessage(L"The server sent the download of %s on to an address that cannot be used, so it was stopped and nothing was installed.", name);
+    else
+        return FALSE;
+    return TRUE;
 }
 
 /* The address a download ended at, after redirects: https, a host of c->Hosts (exact, ';' separated), the documented file name. */
@@ -858,7 +880,7 @@ static BOOL FinalAddressOk(LPCWSTR url, const FM_COMPONENT *c, FILE *log)
 
 HRESULT FmCompDownload(const FM_COMPONENT *c, LPWSTR path, DWORD cch, FILE *log)
 {
-    WCHAR root[MAX_PATH], dir[MAX_PATH], part[MAX_PATH + 8], want[72], got[72], want1[48], got1[48], finalUrl[1024];
+    WCHAR root[MAX_PATH], dir[MAX_PATH], part[MAX_PATH + 8], want[72], got[72], want1[48], got1[48], finalUrl[FM_URL_CCH];
     HINTERNET hNet = NULL, hUrl = NULL;
     HANDLE out = INVALID_HANDLE_VALUE;
     SHA256_CTX_ sha;
@@ -964,8 +986,8 @@ HRESULT FmCompDownload(const FM_COMPONENT *c, LPWSTR path, DWORD cch, FILE *log)
     {
         DWORD w;
         err = 0; status = 0;
-        hUrl = signedOnly ? OpenHttpsOnly(hNet, c->Url, DL_FLAGS, &status, finalUrl, ARRAYSIZE(finalUrl), log)
-                          : InternetOpenUrlW(hNet, c->Url, NULL, 0, DL_FLAGS, 0);
+        /* http on the way where http is taken at the start: the checksum of the file decides, not the transport */
+        hUrl = OpenDownload(hNet, c->Url, c->AllowHttp && (has256 || has1), DL_FLAGS, &status, finalUrl, log);
         if (hUrl)
         {
             cb = sizeof(status);
@@ -986,10 +1008,8 @@ HRESULT FmCompDownload(const FM_COMPONENT *c, LPWSTR path, DWORD cch, FILE *log)
         if (attempt >= DL_ATTEMPTS || (status && !TransientStatus(status)) || err == ERROR_INTERNET_REDIRECT_SCHEME_CHANGE ||
             err == ERROR_INTERNET_INVALID_URL)
         {
-            if (err == ERROR_INTERNET_REDIRECT_SCHEME_CHANGE)
-                FmSetLastMessage(L"The download of %s was sent on to an address that is not https, or through too many addresses, so it was stopped and nothing was installed.", c->Name);
-            else if (err == ERROR_INTERNET_INVALID_URL)
-                FmSetLastMessage(L"The server sent the download of %s on to an address that cannot be used, so it was stopped and nothing was installed.", c->Name);
+            if (RedirectRefused(err, c->Name))
+                ;
             else if (status)
                 FmSetLastMessage(L"The server answered HTTP %lu for %s. Check the network connection and try again.", status, c->Url);
             else
@@ -1189,7 +1209,7 @@ static BOOL ChainPinned(HINTERNET hFile)
 
 HRESULT FmDownloadFile(LPCWSTR url, LPCWSTR dest, BOOL pinned, ULONGLONG maxBytes, FILE *log)
 {
-    WCHAR part[MAX_PATH + 8];
+    WCHAR part[MAX_PATH + 8], finalUrl[FM_URL_CCH];
     HINTERNET hNet = NULL, hUrl = NULL;
     HANDLE out = INVALID_HANDLE_VALUE;
     static BYTE buf[64 * 1024];
@@ -1220,7 +1240,7 @@ HRESULT FmDownloadFile(LPCWSTR url, LPCWSTR dest, BOOL pinned, ULONGLONG maxByte
     {
         DWORD w;
         err = 0; status = 0;
-        hUrl = InternetOpenUrlW(hNet, url, NULL, 0, DL_FLAGS, 0);
+        hUrl = OpenDownload(hNet, url, FALSE, DL_FLAGS, &status, finalUrl, log);
         if (hUrl)
         {
             cb = sizeof(status);
@@ -1233,9 +1253,12 @@ HRESULT FmDownloadFile(LPCWSTR url, LPCWSTR dest, BOOL pinned, ULONGLONG maxByte
             err = GetLastError();
         if (FmOpCancelled()) { FmSetLastMessage(L"The operation was cancelled."); hr = HRESULT_FROM_WIN32(ERROR_CANCELLED); goto fail; }
         if (hUrl) { InternetCloseHandle(hUrl); hUrl = NULL; }
-        if (attempt >= DL_ATTEMPTS || (status && !TransientStatus(status)))
+        if (attempt >= DL_ATTEMPTS || (status && !TransientStatus(status)) || err == ERROR_INTERNET_REDIRECT_SCHEME_CHANGE ||
+            err == ERROR_INTERNET_INVALID_URL)
         {
-            if (status)
+            if (RedirectRefused(err, L"the program catalog"))
+                ;
+            else if (status)
                 FmSetLastMessage(L"The server answered HTTP %lu for %s. Check the network connection and try again.", status, url);
             else
                 FmSetLastMessage(L"Cannot reach %s (error %lu). Check the network connection and try again.", url, err);

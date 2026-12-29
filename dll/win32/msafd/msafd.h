@@ -65,6 +65,9 @@ typedef struct _SOCKET_INFORMATION {
 	BOOL TrySAN;
 	BOOLEAN ConnectExPending;
 	BOOLEAN ConnectFailed; /* the last connect() on the socket failed: there is no connection to update */
+	/* Made from a duplicate whose source had a connect under way, now or when it was closed. getpeername fails on this
+	 * socket also when that connect succeeds, as on Windows (measured on Windows 10 22H2), until it makes a connect itself */
+	BOOLEAN PeerNotKnown;
 	WSAPROTOCOL_INFOW ProtocolInfo;
 	struct _SOCKET_INFORMATION *NextSocket;
 	/* References to the structure: one of the socket list while the socket is in it, one of each call that looked
