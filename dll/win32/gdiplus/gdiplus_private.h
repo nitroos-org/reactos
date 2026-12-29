@@ -627,7 +627,7 @@ static inline void init_memory_buffer(struct memory_buffer *mbuf, const BYTE *bu
 
 static inline const void *buffer_read(struct memory_buffer *mbuf, INT size)
 {
-    if (mbuf->size - mbuf->pos >= size)
+    if (size >= 0 && mbuf->size - mbuf->pos >= size)
     {
         const void *data = mbuf->buffer + mbuf->pos;
         mbuf->pos += size;

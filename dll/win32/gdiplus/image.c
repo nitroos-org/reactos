@@ -4272,6 +4272,10 @@ static GpStatus load_wmf(IStream *stream, GpMetafile **metafile)
     hr = IStream_Seek(stream, seek, STREAM_SEEK_SET, NULL);
     if (FAILED(hr)) return hresult_to_status(hr);
 
+    /* mtSize counts words: it covers at least the header, and the size in bytes fits in a UINT */
+    if (mh.mtSize < sizeof(mh) / 2 || mh.mtSize > ~0u / 2)
+        return GenericError;
+
     buf = malloc(mh.mtSize * 2);
     if (!buf) return OutOfMemory;
 
