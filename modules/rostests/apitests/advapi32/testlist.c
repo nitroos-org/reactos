@@ -234,6 +234,7 @@ extern void func_ServiceControlLock(void);
 extern void func_ServiceControllerQuery(void);
 extern void func_ServiceHostProcessAccess(void);
 extern void func_ServiceDependency(void);
+extern void func_ServiceDependents(void);
 extern void func_ServiceEnv(void);
 extern void func_ServiceFailureActions(void);
 extern void func_ServiceRecovery(void);
@@ -533,6 +534,7 @@ const struct test winetest_testlist[] =
     { "ServiceControllerQuery", func_ServiceControllerQuery },
     { "ServiceHostProcessAccess", func_ServiceHostProcessAccess },
     { "ServiceDependency", func_ServiceDependency },
+    { "ServiceDependents", func_ServiceDependents },
     { "ServiceEnv", func_ServiceEnv },
     { "ServiceFailureActions", func_ServiceFailureActions },
     { "ServiceRecovery", func_ServiceRecovery },
