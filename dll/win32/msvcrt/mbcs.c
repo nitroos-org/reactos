@@ -988,26 +988,26 @@ unsigned char* CDECL _mbsncpy(unsigned char* dst, const unsigned char* src, size
     return _mbsncpy_l(dst, src, n, NULL);
 }
 
-/*********************************************************************
- *              _mbsnbcpy_s_l(MSVCRT.@)
- * REMARKS
- * Unlike _mbsnbcpy this function does not pad the rest of the dest
- * string with 0
- */
-int CDECL _mbsnbcpy_s_l(unsigned char* dst, size_t size,
-        const unsigned char* src, size_t n, _locale_t locale)
+/* truncate: a string which does not fit is cut off at the end of the destination */
+static int mbsnbcpy_s(unsigned char* dst, size_t size,
+        const unsigned char* src, size_t n, _locale_t locale, BOOL truncate)
 {
     size_t pos = 0;
 
-    if(!dst || size == 0)
-        return EINVAL;
-    if(!src)
+    if(!dst && !size && !n)
+        return 0;
+    if(!MSVCRT_CHECK_PMT(dst != NULL)) return EINVAL;
+    if(!MSVCRT_CHECK_PMT(size != 0)) return EINVAL;
+    if(!n)
+    {
+        dst[0] = '\0';
+        return 0;
+    }
+    if(!MSVCRT_CHECK_PMT(src != NULL))
     {
         dst[0] = '\0';
         return EINVAL;
     }
-    if(!n)
-        return 0;
 
     if((locale ? locale->mbcinfo : get_mbcinfo())->ismbcodepage)
     {
@@ -1017,6 +1017,7 @@ int CDECL _mbsnbcpy_s_l(unsigned char* dst, size_t size,
             if(pos == size)
             {
                 dst[0] = '\0';
+                MSVCRT_CHECK_PMT_ERR(FALSE, ERANGE);
                 return ERANGE;
             }
             is_lead = (!is_lead && _ismbblead(*src));
@@ -1034,7 +1035,13 @@ int CDECL _mbsnbcpy_s_l(unsigned char* dst, size_t size,
             n--;
             if(pos == size)
             {
+                if (truncate)
+                {
+                    dst[size - 1] = '\0';
+                    return STRUNCATE;
+                }
                 dst[0] = '\0';
+                MSVCRT_CHECK_PMT_ERR(FALSE, ERANGE);
                 return ERANGE;
             }
 
@@ -1048,10 +1055,23 @@ int CDECL _mbsnbcpy_s_l(unsigned char* dst, size_t size,
     else
     {
         dst[0] = '\0';
+        MSVCRT_CHECK_PMT_ERR(FALSE, ERANGE);
         return ERANGE;
     }
 
     return 0;
+}
+
+/*********************************************************************
+ *              _mbsnbcpy_s_l(MSVCRT.@)
+ * REMARKS
+ * Unlike _mbsnbcpy this function does not pad the rest of the dest
+ * string with 0
+ */
+int CDECL _mbsnbcpy_s_l(unsigned char* dst, size_t size,
+        const unsigned char* src, size_t n, _locale_t locale)
+{
+    return mbsnbcpy_s(dst, size, src, n, locale, n == _TRUNCATE);
 }
 
 /*********************************************************************
@@ -1068,7 +1088,7 @@ int CDECL _mbsnbcpy_s(unsigned char* dst, size_t size, const unsigned char* src,
 int CDECL _mbscpy_s_l(unsigned char *dst, size_t size,
         const unsigned char *src, _locale_t locale)
 {
-    return _mbsnbcpy_s_l(dst, size, src, -1, locale);
+    return mbsnbcpy_s(dst, size, src, -1, locale, FALSE);
 }
 
 /*********************************************************************
