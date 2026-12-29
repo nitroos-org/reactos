@@ -5297,6 +5297,7 @@ MmUnmapViewOfSegment(PMMSUPPORT AddressSpace,
     PLIST_ENTRY CurrentEntry;
     PMM_REGION CurrentRegion;
     PLIST_ENTRY RegionListHead;
+    BOOLEAN CountedInSystemMap;
 
     MemoryArea = MmLocateMemoryAreaByAddress(AddressSpace,
                  BaseAddress);
@@ -5306,6 +5307,7 @@ MmUnmapViewOfSegment(PMMSUPPORT AddressSpace,
     }
 
     Segment = MemoryArea->SectionData.Segment;
+    CountedInSystemMap = MemoryArea->SectionData.CountedInSystemMap;
 
 #ifdef NEWCC
     if (Segment->Flags & MM_DATAFILE_SEGMENT)
@@ -5357,6 +5359,8 @@ MmUnmapViewOfSegment(PMMSUPPORT AddressSpace,
     }
     if (((*Segment->Flags) & MM_DATAFILE_SEGMENT) && (AddressSpace != MmGetKernelAddressSpace()))
         InterlockedDecrement(&Segment->UserMapCount);
+    if (CountedInSystemMap)
+        InterlockedDecrement(&Segment->SystemMapCount);
     MmUnlockSectionSegment(Segment);
     MmDereferenceSegment(Segment);
 
@@ -6758,6 +6762,16 @@ MmMapViewInSystemSpaceEx (
                                 0,
                                 NULL);
 
+    /*
+     * A view that is not the cache manager's stays for as long as its owner likes, also after the section is closed
+     * (the file of a loaded font): MmPurgeSegment must not wait for it.
+     */
+    if (NT_SUCCESS(Status) && !Section->u.Flags.filler0)
+    {
+        MmLocateMemoryAreaByAddress(AddressSpace, *MappedBase)->SectionData.CountedInSystemMap = TRUE;
+        InterlockedIncrement(&Segment->SystemMapCount);
+    }
+
     MmUnlockSectionSegment(Segment);
     MmUnlockAddressSpace(AddressSpace);
 
@@ -7122,6 +7136,11 @@ MmUnmapViewInSystemSpaceLazy(
 
     /* From now on a fault in the range is an access violation, and the view is not unmapped again */
     MemoryArea->DeleteInProgress = TRUE;
+    if (MemoryArea->SectionData.CountedInSystemMap)
+    {
+        MemoryArea->SectionData.CountedInSystemMap = FALSE;
+        InterlockedDecrement(&Segment->SystemMapCount);
+    }
 
     View->MemoryArea = MemoryArea;
     View->Segment = Segment;
@@ -7908,9 +7927,10 @@ MmPurgeWaitedForWrite(VOID)
 #define MI_PURGE_SHARE_WAIT_100NS (1LL * 10000000LL)
 
 /*
- * No process maps the file and every section of it is the cache manager's: each mapping of its pages is a view of the
- * cache in system space.  Unlocked reads (UserMapCount is raised before a process view can map a page): a hint for how
- * long to wait, never for what is purged.
+ * No process maps the file, no one but the cache manager maps it in system space, and every section of it is the cache
+ * manager's: each mapping of its pages is a view of the cache in system space.  The sections alone do not tell: a view
+ * outlives its section (the file of a loaded font).  Unlocked reads (the counts of views are raised before a view can
+ * map a page): a hint for how long to wait, never for what is purged.
  */
 static
 BOOLEAN
@@ -7918,6 +7938,7 @@ MiIsSegmentMappedByCacheOnly(
     _In_ PMM_SECTION_SEGMENT Segment)
 {
     return (*(volatile LONG *)&Segment->UserMapCount == 0) &&
+           (*(volatile LONG *)&Segment->SystemMapCount == 0) &&
            (*(volatile ULONG *)&Segment->SectionCount == *(volatile ULONG *)&Segment->CacheSectionCount);
 }
 
