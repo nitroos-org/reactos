@@ -152,6 +152,7 @@ static void Test_Child(void)
     if (!CreateProcessW(NULL, Command, NULL, NULL, TRUE, 0, NULL, NULL, &Si, &Pi))
     {
         ok(FALSE, "CreateProcess failed: %lu\n", GetLastError());
+        CLOSE(s);
     }
     else
     {
@@ -182,6 +183,7 @@ static void Test_Listener(int Kind)
     char Buffer[16];
     fd_set Set;
     struct timeval Time = {5, 0};
+    DWORD Timeout = 5000;
 
     LoopbackAddress(&Addr);
     Source = socket(AF_INET, SOCK_STREAM, 0);
@@ -211,6 +213,7 @@ static void Test_Listener(int Kind)
         ok(Accepted != INVALID_SOCKET && Accepted != s, "%d: accept failed: %d\n", Kind, WSAGetLastError());
         if (Accepted != INVALID_SOCKET && Accepted != s)
         {
+            setsockopt(Accepted, SOL_SOCKET, SO_RCVTIMEO, (const char *)&Timeout, sizeof(Timeout));
             ok(send(Client, "abc", 3, 0) == 3, "%d: send failed: %d\n", Kind, WSAGetLastError());
             Received = recv(Accepted, Buffer, sizeof(Buffer), 0);
             ok(Received == 3, "%d: received %d: %d\n", Kind, Received, WSAGetLastError());

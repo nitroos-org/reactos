@@ -5791,6 +5791,22 @@ MsafdAfdQuery(
     return Status;
 }
 
+/* AFD's device is of the named pipe type here (Windows uses the network type): this keeps the ioctls away
+ * from files, disks and the other devices. A pipe answers the ioctl with an error. */
+static
+BOOL
+MsafdMayBeEndpoint(
+    _In_ HANDLE Handle)
+{
+    FILE_FS_DEVICE_INFORMATION DeviceInfo;
+    IO_STATUS_BLOCK IOSB;
+    NTSTATUS Status;
+
+    Status = NtQueryVolumeInformationFile(Handle, &IOSB, &DeviceInfo, sizeof(DeviceInfo), FileFsDeviceInformation);
+    return NT_SUCCESS(Status) &&
+           (DeviceInfo.DeviceType == FILE_DEVICE_NETWORK || DeviceInfo.DeviceType == FILE_DEVICE_NAMED_PIPE);
+}
+
 /* Sets the state in SharedData (whose socket type is known) to the one the endpoint has now */
 static
 NTSTATUS
@@ -5801,6 +5817,9 @@ MsafdTakeEndpointState(
     SOCK_SHARED_INFO KernelShared;
     TA_IP6_ADDRESS Peer;
     NTSTATUS Status;
+
+    if (!MsafdMayBeEndpoint(Handle))
+        return STATUS_INVALID_HANDLE;
 
     /* AFD answers a request of the size of the shared data with its own copy */
     Status = MsafdAfdQuery(Handle, IOCTL_AFD_GET_CONTEXT, NULL, 0, &KernelShared, sizeof(KernelShared));
@@ -5845,8 +5864,6 @@ static
 PSOCKET_INFORMATION
 MsafdAdoptInheritedSocket(SOCKET Handle)
 {
-    FILE_FS_DEVICE_INFORMATION DeviceInfo;
-    IO_STATUS_BLOCK IOSB;
     PMSAFD_CONTEXT_BLOB Blob = NULL;
     PSOCKET_INFORMATION Socket = NULL, Existing, Found = NULL;
     UNICODE_STRING TransportName;
@@ -5854,11 +5871,7 @@ MsafdAdoptInheritedSocket(SOCKET Handle)
     INT AddressFamily, SocketType, Protocol;
     NTSTATUS Status;
 
-    /* AFD's device is of the named pipe type here (Windows uses the network type): this keeps the ioctls
-     * away from files, disks and the other devices. A pipe answers the ioctl with an error. */
-    Status = NtQueryVolumeInformationFile((HANDLE)Handle, &IOSB, &DeviceInfo, sizeof(DeviceInfo), FileFsDeviceInformation);
-    if (!NT_SUCCESS(Status) ||
-        (DeviceInfo.DeviceType != FILE_DEVICE_NETWORK && DeviceInfo.DeviceType != FILE_DEVICE_NAMED_PIPE))
+    if (!MsafdMayBeEndpoint((HANDLE)Handle))
         return NULL;
 
     Status = MsafdAfdQuery((HANDLE)Handle, IOCTL_AFD_GET_CONTEXT_SIZE, NULL, 0, &ContextSize, sizeof(ContextSize));
