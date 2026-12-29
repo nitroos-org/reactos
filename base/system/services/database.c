@@ -4598,9 +4598,10 @@ SdQuit:
     pImage->hProcess = ProcessInformation.hProcess;
     pImage->dwProcessId = ProcessInformation.dwProcessId;
 
-    /* Measured on Windows 10 for a service with a process of its own: when the process ends before it connects, the start
-     * fails at once. Without the handle the start waits for the whole pipe timeout. */
-    if ((Service->Status.dwServiceType & SERVICE_WIN32_OWN_PROCESS) && ProcessInformation.hProcess != NULL &&
+    /* Measured on Windows 10, for a service with a process of its own and for one that shares its process: when the
+     * process ends before it connects, the start fails at once. Without the handle the start waits for the whole pipe
+     * timeout. */
+    if (ProcessInformation.hProcess != NULL &&
         !DuplicateHandle(GetCurrentProcess(), ProcessInformation.hProcess, GetCurrentProcess(), &hProcess,
                          SYNCHRONIZE, FALSE, 0))
     {
