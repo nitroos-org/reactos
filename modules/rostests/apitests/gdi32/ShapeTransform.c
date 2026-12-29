@@ -492,8 +492,259 @@ static void Test_WindowDC(void)
     DibDestroy(&rb);
 }
 
+/* A polygon of 100001 points under a scale, much higher than the surface: the call comes back soon */
+static void Test_ScaledManyEdges(void)
+{
+    enum { POINTS = 100001 };
+    static const XFORM Scale = { 1.4f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
+    DIBDC tst;
+    POINT *Points;
+    DWORD Time;
+    int i;
+
+    Points = HeapAlloc(GetProcessHeap(), 0, POINTS * sizeof(*Points));
+    if (!Points || !DibCreate(&tst))
+    {
+        skip("No memory\n");
+        HeapFree(GetProcessHeap(), 0, Points);
+        return;
+    }
+    /* Teeth above the surface, and one side that goes down through it */
+    for (i = 0; i < POINTS - 1; i++)
+    {
+        Points[i].x = i % 100;
+        Points[i].y = (i & 1) ? -5 : -10000;
+    }
+    Points[POINTS - 1].x = 50;
+    Points[POINTS - 1].y = 300;
+    SelectObject(tst.hdc, GetStockObject(BLACK_BRUSH));
+    SelectObject(tst.hdc, GetStockObject(BLACK_PEN));
+    SetGraphicsMode(tst.hdc, GM_ADVANCED);
+    ok(SetWorldTransform(tst.hdc, &Scale), "No transform\n");
+    Time = GetTickCount();
+    ok(Polygon(tst.hdc, Points, POINTS), "Polygon failed\n");
+    Time = GetTickCount() - Time;
+    trace("100001 points: %lu ms\n", Time);
+    ok(Time < 10000, "%lu ms\n", Time);
+    ok((tst.bits[100 * W + 5] & 0xFFFFFF) == DIB_WHITE, "Outside: 0x%lx\n", tst.bits[100 * W + 5]);
+    DibDestroy(&tst);
+    HeapFree(GetProcessHeap(), 0, Points);
+}
+
+/* Teeth from the top to the bottom of the surface under a scale: every edge crosses every row, from left to right. This
+ * finds a fill that is slow. It does not tell which of its two ways the system took: both draw the same teeth. */
+static void Test_ScaledTeeth(int Count, int Rows, int Step)
+{
+    static const XFORM Scale = { 1.4f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
+    int Width = Count * Step * 3 / 2, i;
+    BITMAPINFO bmi;
+    HDC hdc = CreateCompatibleDC(NULL);
+    HBITMAP hbm, hbmOld;
+    DWORD *bits = NULL, Time;
+    POINT *Points = HeapAlloc(GetProcessHeap(), 0, Count * sizeof(*Points));
+
+    ZeroMemory(&bmi, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = Width;
+    bmi.bmiHeader.biHeight = -Rows;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    if (!hdc || !hbm || !Points)
+    {
+        skip("No memory\n");
+        HeapFree(GetProcessHeap(), 0, Points);
+        DeleteObject(hbm);
+        DeleteDC(hdc);
+        return;
+    }
+    hbmOld = SelectObject(hdc, hbm);
+    PatBlt(hdc, 0, 0, Width, Rows, WHITENESS);
+    for (i = 0; i < Count; i++)
+    {
+        Points[i].x = i * Step;
+        Points[i].y = (i & 1) ? 0 : Rows;
+    }
+    SelectObject(hdc, GetStockObject(BLACK_BRUSH));
+    SelectObject(hdc, GetStockObject(BLACK_PEN));
+    SetGraphicsMode(hdc, GM_ADVANCED);
+    ok(SetWorldTransform(hdc, &Scale), "No transform\n");
+    GdiFlush();
+    Time = GetTickCount();
+    ok(Polygon(hdc, Points, Count), "%d points, %d rows: Polygon failed\n", Count, Rows);
+    Time = GetTickCount() - Time;
+    trace("%d points, %d rows: %lu ms\n", Count, Rows, Time);
+    ok(Time < 10000, "%d points, %d rows: %lu ms\n", Count, Rows, Time);
+    ok((bits[Rows / 2 * Width + 10] & 0xFFFFFF) == 0, "%d points, %d rows: not filled\n", Count, Rows);
+    SelectObject(hdc, hbmOld);
+    DeleteObject(hbm);
+    DeleteDC(hdc);
+    HeapFree(GetProcessHeap(), 0, Points);
+}
+
+/* The end of the range of device coordinates is 2^27, and what is beyond comes back at the other end. In a child
+ * window at 8 the teeth lie on both sides of the end: they are one row high, or go through all the rows. The call comes back soon. */
+static void Test_ScaledEndOfRange(void)
+{
+    enum { POINTS = 3900 };
+    static const XFORM Scale = { 1.4f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
+    static POINT Points[POINTS];
+    HWND hwnd, child;
+    HDC hdc;
+    DWORD Time;
+    int i;
+
+    hwnd = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"end of range", WS_POPUP | WS_VISIBLE, 0, 0, 200,
+                           GetSystemMetrics(SM_CYSCREEN), NULL, NULL, GetModuleHandleW(NULL), NULL);
+    child = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE, 0, 8, 200, GetSystemMetrics(SM_CYSCREEN), hwnd,
+                            NULL, GetModuleHandleW(NULL), NULL);
+    if (!child)
+    {
+        skip("no window\n");
+        DestroyWindow(hwnd);
+        return;
+    }
+    for (i = 0; i < POINTS; i++)
+    {
+        Points[i].x = i;
+        Points[i].y = (i & 1) ? 0x08000000 - 7 : 0x08000000 - 8;
+    }
+    hdc = GetDC(child);
+    SetGraphicsMode(hdc, GM_ADVANCED);
+    ok(SetWorldTransform(hdc, &Scale), "No transform\n");
+    GdiFlush();
+    Time = GetTickCount();
+    ok(Polygon(hdc, Points, POINTS), "Polygon failed\n");
+    Time = GetTickCount() - Time;
+    trace("End of the range: %lu ms\n", Time);
+    ok(Time < 10000, "End of the range: %lu ms\n", Time);
+    ReleaseDC(child, hdc);
+    DestroyWindow(hwnd);
+}
+
+/* A polygon with an outline under several scales */
+static void Test_ScaledPolygon(void)
+{
+    static const POINT Triangle[3] = { { 3, 2 }, { 15, 4 }, { 5, 11 } };
+    static const struct
+    {
+        const char *Name;
+        XFORM World;
+        int WindowExtent; /* Instead of the world transform, if not 0 */
+        const char *Rows[10];
+    } Cases[] =
+    {
+        /* The scale that the playback of an enhanced metafile sets */
+        {
+            "0.918", { 0.918113f, 0.0f, 0.0f, 1.0f, 0.258675f, 0.033613f }, 0,
+            {
+                "...###..................................",
+                "...#########............................",
+                "...############.........................",
+                "....##########..........................",
+                "....#########...........................",
+                "....#######.............................",
+                "....######..............................",
+                "....#####...............................",
+                ".....##.................................",
+                ".....#.................................."
+            }
+        },
+        {
+            "twice as wide", { 2.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f }, 0,
+            {
+                ".......#######..........................",
+                ".......###################..............",
+                "........########################........",
+                "........######################..........",
+                ".........##################.............",
+                ".........###############................",
+                "..........###########...................",
+                "..........#########.....................",
+                "...........#####........................",
+                "...........##..........................."
+            }
+        },
+        {
+            "turned round", { -1.0f, 0.0f, 0.0f, 1.0f, 30.0f, 0.0f }, 0,
+            {
+                "........................####............",
+                "..................##########............",
+                "...............#############............",
+                "................###########.............",
+                "..................#########.............",
+                "...................########.............",
+                ".....................######.............",
+                "......................####..............",
+                ".......................###..............",
+                ".........................#.............."
+            }
+        },
+        {
+            "half as wide", { 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f }, 2,
+            {
+                "..##....................................",
+                "..#####.................................",
+                "..#######...............................",
+                "..######................................",
+                "..######................................",
+                "...####.................................",
+                "...###..................................",
+                "...##...................................",
+                "...##...................................",
+                "...#...................................."
+            }
+        },
+    };
+    DIBDC tst;
+    int i, x, y;
+
+    for (i = 0; i < (int)_countof(Cases); i++)
+    {
+        if (!DibCreate(&tst))
+        {
+            skip("No DIB section\n");
+            DibDestroy(&tst);
+            return;
+        }
+        SelectObject(tst.hdc, GetStockObject(BLACK_BRUSH));
+        SelectObject(tst.hdc, GetStockObject(BLACK_PEN));
+        if (Cases[i].WindowExtent)
+        {
+            SetMapMode(tst.hdc, MM_ANISOTROPIC);
+            ok(SetWindowExtEx(tst.hdc, Cases[i].WindowExtent, 1, NULL), "No extent\n");
+        }
+        else
+        {
+            SetGraphicsMode(tst.hdc, GM_ADVANCED);
+            ok(SetWorldTransform(tst.hdc, &Cases[i].World), "No transform\n");
+        }
+        ok(Polygon(tst.hdc, Triangle, 3), "Polygon failed\n");
+        GdiFlush();
+        for (y = 0; y < 10; y++)
+        {
+            char Line[41];
+
+            for (x = 0; x < 40; x++)
+                Line[x] = ((tst.bits[(y + 2) * W + x] & 0xFFFFFF) == DIB_WHITE) ? '.' : '#';
+            Line[40] = 0;
+            ok(!strcmp(Line, Cases[i].Rows[y]), "%s, row %d: %s, expected %s\n", Cases[i].Name, y + 2, Line, Cases[i].Rows[y]);
+        }
+        DibDestroy(&tst);
+    }
+}
+
 START_TEST(ShapeTransform)
 {
+    Test_ScaledPolygon();
+    Test_ScaledManyEdges();
+    /* Few rows, about as many as edges, few edges, and a polygon with many of both */
+    Test_ScaledTeeth(1000, 15, 1);
+    Test_ScaledTeeth(240, 216, 1);
+    Test_ScaledTeeth(4, 57900, 10);
+    Test_ScaledTeeth(1900, 1900, 1);
+    Test_ScaledEndOfRange();
     Test_MemoryDC();
     Test_WindowDC();
 }
