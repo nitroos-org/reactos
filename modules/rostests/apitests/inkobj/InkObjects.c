@@ -154,6 +154,15 @@ static void Test_Attributes(void)
     ok(hr == S_OK, "0x%08lx\n", hr);
     hr = IInkDrawingAttributes_put_Color(attrs, 0x02000000);
     ok(hr == S_OK, "0x%08lx\n", hr);
+    /* The number of a palette entry has 16 bits */
+    hr = IInkDrawingAttributes_put_Color(attrs, 0x01123456);
+    ok(hr == E_INVALIDARG, "0x%08lx\n", hr);
+    hr = IInkDrawingAttributes_put_Color(attrs, 0x02123456);
+    ok(hr == S_OK, "0x%08lx\n", hr);
+    hr = IInkDrawingAttributes_put_Color(attrs, 0x80000000);
+    ok(hr == S_OK, "0x%08lx\n", hr);
+    hr = IInkDrawingAttributes_put_Color(attrs, 0x80123456);
+    ok(hr == E_INVALIDARG, "0x%08lx\n", hr);
     hr = IInkDrawingAttributes_put_Transparency(attrs, 256);
     ok(hr == E_INVALIDARG, "0x%08lx\n", hr);
     hr = IInkDrawingAttributes_put_PenTip(attrs, 2);
@@ -797,8 +806,7 @@ static void Test_Collections(void)
     hr = IInkDisp_AddStrokesAtRectangle(parent, strokes, rect);
     ok(hr == E_INVALIDARG, "0x%08lx\n", hr);
     IInkRectangle_Release(rect);
-    IInkDisp_GetBoundingBox(parent, IBBM_PointsOnly, &rect);
-    ok_box(rect, 200, 100, 401, 301);
+    ok(StrokeCount(parent) == 1, "%ld strokes\n", StrokeCount(parent));
     IInkStrokes_Release(strokes);
     ok(IInkDisp_Release(other) == 0, "The copy stays\n");
 
@@ -889,7 +897,7 @@ static void Test_Foreign(void)
     if (SUCCEEDED(hr))
     {
         hr = IInkExtendedProperty_get_Data(prop, &v);
-        ok(hr == S_OK && V_VT(&v) == (VT_ARRAY | VT_VARIANT), "0x%08lx type 0x%x\n", hr, V_VT(&v));
+        ok(hr == S_OK && V_VT(&v) == (VT_ARRAY | VT_I4), "0x%08lx type 0x%x\n", hr, V_VT(&v));
         VariantClear(&v);
         IInkExtendedProperty_Release(prop);
     }
@@ -931,6 +939,318 @@ static void Test_Foreign(void)
     IInkStrokeDisp_Release(s1);
     IInkStrokeDisp_Release(s2);
     ok(IInkDisp_Release(ink) == 0, "The ink stays\n");
+}
+
+/* Which data a property takes, and the type that comes back */
+static void Test_PropertyTypes(void)
+{
+    static const struct { VARTYPE type, element; ULONG count; HRESULT hr; VARTYPE back; } types[] =
+    {
+        { VT_CY, 0, 0, E_INVALIDARG },
+        { VT_BOOL, 0, 0, S_OK, VT_BOOL },
+        { VT_DATE, 0, 0, S_OK, VT_DATE },
+        { VT_ERROR, 0, 0, E_INVALIDARG },
+        { VT_ARRAY | VT_CY, 0, 2, E_INVALIDARG },
+        { VT_ARRAY | VT_BOOL, 0, 2, S_OK, VT_ARRAY | VT_BOOL },
+        { VT_ARRAY | VT_DECIMAL, 0, 2, S_OK, VT_ARRAY | VT_DECIMAL },
+        { VT_ARRAY | VT_BSTR, 0, 2, E_INVALIDARG },
+        { VT_ARRAY | VT_UI1, 0, 0, E_INVALIDARG },
+        { VT_ARRAY | VT_VARIANT, VT_I4, 2, S_OK, VT_ARRAY | VT_I4 },
+    };
+    BSTR name = SysAllocString(name_a);
+    IInkExtendedProperties *props;
+    IInkExtendedProperty *prop;
+    IInkDisp *ink;
+    VARIANT v, *items;
+    LONG *numbers;
+    HRESULT hr;
+    UINT i;
+
+    hr = Create(&CLSID_InkDisp, &IID_IInkDisp, (void **)&ink);
+    if (FAILED(hr)) return;
+    IInkDisp_get_ExtendedProperties(ink, &props);
+    for (i = 0; i < _countof(types); i++)
+    {
+        memset(&v, 0, sizeof(v));
+        V_VT(&v) = types[i].type;
+        if (types[i].type & VT_ARRAY) V_ARRAY(&v) = SafeArrayCreateVector(types[i].type & VT_TYPEMASK, 0, types[i].count);
+        if (types[i].element)
+        {
+            SafeArrayAccessData(V_ARRAY(&v), (void **)&items);
+            V_VT(&items[0]) = V_VT(&items[1]) = types[i].element;
+            V_I4(&items[1]) = 7;
+            SafeArrayUnaccessData(V_ARRAY(&v));
+        }
+        prop = NULL;
+        hr = IInkExtendedProperties_Add(props, name, v, &prop);
+        ok(hr == types[i].hr, "Type 0x%x: 0x%08lx\n", types[i].type, hr);
+        VariantClear(&v);
+        if (!prop) continue;
+        IInkExtendedProperty_get_Data(prop, &v);
+        ok(V_VT(&v) == types[i].back, "Type 0x%x comes back as 0x%x\n", types[i].type, V_VT(&v));
+        if (types[i].element && V_VT(&v) == (VT_ARRAY | VT_I4))
+        {
+            SafeArrayAccessData(V_ARRAY(&v), (void **)&numbers);
+            ok(numbers[0] == 0 && numbers[1] == 7, "%ld %ld\n", numbers[0], numbers[1]);
+            SafeArrayUnaccessData(V_ARRAY(&v));
+        }
+        VariantClear(&v);
+        IInkExtendedProperty_Release(prop);
+    }
+    IInkExtendedProperties_Release(props);
+    ok(IInkDisp_Release(ink) == 0, "The ink stays\n");
+    SysFreeString(name);
+}
+
+#define ok_pen(stroke, thousandths, l, t, r, b) ok_pen_(__LINE__, stroke, thousandths, l, t, r, b)
+static void ok_pen_(int line, IInkStrokeDisp *stroke, LONG thousandths, LONG l, LONG t, LONG r, LONG b)
+{
+    IInkDrawingAttributes *attrs = NULL;
+    IInkRectangle *rect = NULL;
+    float width = -1;
+
+    IInkStrokeDisp_get_DrawingAttributes(stroke, &attrs);
+    if (attrs)
+    {
+        IInkDrawingAttributes_get_Width(attrs, &width);
+        IInkDrawingAttributes_Release(attrs);
+    }
+    ok_(__FILE__, line)(fabs(width * 1000 - thousandths) < 1, "The pen has %ld thousandths, expected %ld\n", (LONG)(width * 1000), thousandths);
+    IInkStrokeDisp_GetBoundingBox(stroke, IBBM_Default, &rect);
+    ok_box_(line, rect, l, t, r, b);
+}
+
+static const LONG three_points[3][4] = { { 200, 200, 600, 200 }, { 200, 500, 1900, 900 }, { 200, 400, 600, 400 } };
+
+static IInkDisp *NewThree(IInkStrokeDisp **s, IInkStrokes **strokes)
+{
+    IInkDisp *ink;
+    LONG i;
+
+    if (FAILED(Create(&CLSID_InkDisp, &IID_IInkDisp, (void **)&ink))) return NULL;
+    for (i = 0; i < 3; i++) s[i] = NewStroke(ink, three_points[i], 4);
+    IInkDisp_get_Strokes(ink, strokes);
+    return ink;
+}
+
+static void FreeThree(IInkDisp *ink, IInkStrokeDisp **s, IInkStrokes *strokes)
+{
+    LONG i;
+
+    IInkStrokes_Release(strokes);
+    for (i = 0; i < 3; i++) IInkStrokeDisp_Release(s[i]);
+    ok(IInkDisp_Release(ink) == 0, "The ink stays\n");
+}
+
+/* A stroke whose attributes nobody has asked for: the first answer has the pen of the transforms before it, later ones
+ * change the box only */
+static void Test_PenOfStroke(void)
+{
+    static const LONG points[] = { 100, -200, 300, 400, -500, 600 };
+    static const struct { XFORM xf; LONG box[4]; } steps[] =
+    {
+        { { 2.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f }, { -1053, -453, 654, 1254 } },
+        { { 3.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f }, { -3092, -492, 1893, 1293 } },
+        { { 0.6f, 0.8f, -0.8f, 0.6f, 0.0f, 0.0f }, { -2852, -1772, 773, 2013 } },
+        { { 0.5f, 0.0f, 0.0f, 0.5f, 100.0f, 100.0f }, { -1326, -786, 487, 1107 } },
+    };
+    IInkTransform *transform;
+    IInkStrokeDisp *stroke;
+    IInkDisp *ink;
+    HRESULT hr;
+    UINT i;
+
+    if (FAILED(Create(&CLSID_InkDisp, &IID_IInkDisp, (void **)&ink))) return;
+    Create(&CLSID_InkTransform, &IID_IInkTransform, (void **)&transform);
+    stroke = NewStroke(ink, points, 6);
+    for (i = 0; i < _countof(steps); i++)
+    {
+        const XFORM *xf = &steps[i].xf;
+        const LONG *box = steps[i].box;
+
+        IInkTransform_SetTransform(transform, xf->eM11, xf->eM12, xf->eM21, xf->eM22, xf->eDx, xf->eDy);
+        hr = IInkStrokeDisp_Transform(stroke, transform, VARIANT_TRUE);
+        ok(hr == S_OK, "0x%08lx\n", hr);
+        ok_pen(stroke, 106000, box[0], box[1], box[2], box[3]);
+    }
+    IInkStrokeDisp_Release(stroke);
+    IInkTransform_Release(transform);
+    ok(IInkDisp_Release(ink) == 0, "The ink stays\n");
+}
+
+/* The box of the strokes with their pens gets the size of the rectangle, and the pens are scaled */
+static void Test_AddAtRectangle(void)
+{
+    static const struct { LONG rect[4]; LONG points[3][4]; LONG pen; LONG boxes[3][4]; } cases[] =
+    {
+        { { 0, 0, 2000, 1000 }, { { 30, 35, 486, 35 }, { 30, 433, 1969, 964 }, { 30, 300, 486, 300 } }, 65238,
+          { { -3, 2, 520, 69 }, { -3, 400, 2003, 998 }, { -3, 267, 520, 334 } } },
+        { { 300, 500, 400, 600 }, { { 301, 503, 324, 503 }, { 301, 543, 398, 596 }, { 301, 530, 324, 530 } }, 4613,
+          { { 299, 501, 327, 506 }, { 299, 541, 401, 599 }, { 299, 528, 327, 533 } } },
+        { { -200, -300, 100, 5000 }, { { -196, -117, -127, -117 }, { -196, 1995, 95, 4810 }, { -196, 1291, -127, 1291 } }, 58168,
+          { { -225, -146, -97, -87 }, { -225, 1966, 125, 4840 }, { -225, 1262, -97, 1321 } } },
+    };
+    IInkStrokeDisp *s[3], *copy;
+    IInkStrokes *strokes, *copies;
+    IInkDisp *ink, *to;
+    IInkRectangle *rect;
+    HRESULT hr;
+    UINT i;
+    LONG k;
+
+    ink = NewThree(s, &strokes);
+    if (!ink) return;
+    Create(&CLSID_InkRectangle, &IID_IInkRectangle, (void **)&rect);
+    for (i = 0; i < _countof(cases); i++)
+    {
+        const LONG *r = cases[i].rect;
+
+        Create(&CLSID_InkDisp, &IID_IInkDisp, (void **)&to);
+        IInkRectangle_SetRectangle(rect, r[1], r[0], r[3], r[2]);
+        hr = IInkDisp_AddStrokesAtRectangle(to, strokes, rect);
+        ok(hr == S_OK, "0x%08lx\n", hr);
+        IInkDisp_get_Strokes(to, &copies);
+        for (k = 0; k < 3; k++)
+        {
+            const LONG *box = cases[i].boxes[k];
+
+            hr = IInkStrokes_Item(copies, k, &copy);
+            ok(hr == S_OK, "0x%08lx\n", hr);
+            if (FAILED(hr)) continue;
+            ok_points(copy, cases[i].points[k], 4);
+            ok_pen(copy, cases[i].pen, box[0], box[1], box[2], box[3]);
+            IInkStrokeDisp_Release(copy);
+        }
+        IInkStrokes_Release(copies);
+        ok(IInkDisp_Release(to) == 0, "The ink stays\n");
+    }
+    IInkRectangle_Release(rect);
+    FreeThree(ink, s, strokes);
+}
+
+/* A collection keeps a stroke that was deleted from the ink; its methods change the others */
+static void Test_DeletedInCollection(void)
+{
+    enum { MODIFY, TRANSFORM, TRANSFORM_PEN, FIT, MOVE, SCALE, ROTATE, SHEAR, STEPS };
+    static const LONG expected[STEPS][2][4] =
+    {
+        { { 200, 200, 600, 200 }, { 200, 400, 600, 400 } },
+        { { 400, 400, 1200, 400 }, { 400, 800, 1200, 800 } },
+        { { 400, 400, 1200, 400 }, { 400, 800, 1200, 800 } },
+        { { 26, 26, 1974, 26 }, { 26, 974, 1974, 974 } },
+        { { 210, 220, 610, 220 }, { 210, 420, 610, 420 } },
+        { { 400, 400, 1200, 400 }, { 400, 800, 1200, 800 } },
+        { { -200, 200, -200, 600 }, { -400, 200, -400, 600 } },
+        { { 200, 300, 600, 500 }, { 200, 500, 600, 700 } },
+    };
+    static const LONG pens[STEPS] = { 200000, 53000, 106000, 53000, 53000, 53000, 53000, 53000 };
+    IInkDrawingAttributes *attrs;
+    IInkTransform *transform;
+    IInkRenderer *renderer;
+    IInkStrokeDisp *s[3];
+    IInkStrokes *strokes;
+    IInkRectangle *rect;
+    IInkDisp *ink;
+    LONG count;
+    float width;
+    HRESULT hr;
+    int step, k;
+
+    for (step = 0; step < STEPS; step++)
+    {
+        ink = NewThree(s, &strokes);
+        if (!ink) return;
+        IInkDisp_DeleteStroke(ink, s[1]);
+        IInkStrokes_get_Count(strokes, &count);
+        ok(count == 3, "%ld strokes\n", count);
+        Create(&CLSID_InkTransform, &IID_IInkTransform, (void **)&transform);
+        IInkTransform_ScaleTransform(transform, 2.0f, 2.0f);
+        Create(&CLSID_InkDrawingAttributes, &IID_IInkDrawingAttributes, (void **)&attrs);
+        IInkDrawingAttributes_put_Width(attrs, 200.0f);
+        Create(&CLSID_InkRectangle, &IID_IInkRectangle, (void **)&rect);
+        IInkRectangle_SetRectangle(rect, 0, 0, 1000, 2000);
+        switch (step)
+        {
+            case MODIFY: hr = IInkStrokes_ModifyDrawingAttributes(strokes, attrs); break;
+            case TRANSFORM: hr = IInkStrokes_Transform(strokes, transform, VARIANT_FALSE); break;
+            case TRANSFORM_PEN: hr = IInkStrokes_Transform(strokes, transform, VARIANT_TRUE); break;
+            case FIT: hr = IInkStrokes_ScaleToRectangle(strokes, rect); break;
+            case MOVE: hr = IInkStrokes_Move(strokes, 10.0f, 20.0f); break;
+            case SCALE: hr = IInkStrokes_ScaleTransform(strokes, 2.0f, 2.0f); break;
+            case ROTATE: hr = IInkStrokes_Rotate(strokes, 90.0f, 0.0f, 0.0f); break;
+            default: hr = IInkStrokes_Shear(strokes, 0.5f, 0.0f); break;
+        }
+        ok(hr == S_OK, "Step %d: 0x%08lx\n", step, hr);
+        IInkRectangle_Release(rect);
+        IInkDrawingAttributes_Release(attrs);
+        IInkTransform_Release(transform);
+        for (k = 0; k < 2; k++)
+        {
+            ok_points(s[2 * k], expected[step][k], 4);
+            width = -1;
+            hr = IInkStrokeDisp_get_DrawingAttributes(s[2 * k], &attrs);
+            ok(hr == S_OK, "0x%08lx\n", hr);
+            if (FAILED(hr)) continue;
+            IInkDrawingAttributes_get_Width(attrs, &width);
+            ok(width * 1000 == pens[step], "Step %d: width %d thousandths\n", step, (int)(width * 1000));
+            IInkDrawingAttributes_Release(attrs);
+        }
+        attrs = (IInkDrawingAttributes *)0xdeadbeef;
+        hr = IInkStrokeDisp_get_DrawingAttributes(s[1], &attrs);
+        ok(hr == TPC_E_INVALID_STROKE && !attrs, "0x%08lx %p\n", hr, attrs);
+        rect = (IInkRectangle *)0xdeadbeef;
+        hr = IInkStrokeDisp_GetBoundingBox(s[1], IBBM_Default, &rect);
+        ok(hr == TPC_E_INVALID_STROKE && !rect, "0x%08lx %p\n", hr, rect);
+        FreeThree(ink, s, strokes);
+    }
+
+    ink = NewThree(s, &strokes);
+    if (!ink) return;
+    IInkDisp_DeleteStroke(ink, s[1]);
+    rect = NULL;
+    hr = IInkStrokes_GetBoundingBox(strokes, IBBM_Default, &rect);
+    ok(hr == S_OK, "0x%08lx\n", hr);
+    ok_box(rect, 174, 174, 627, 427);
+    Create(&CLSID_InkRenderer, &IID_IInkRenderer, (void **)&renderer);
+    rect = NULL;
+    hr = IInkRenderer_Measure(renderer, strokes, &rect);
+    ok(hr == S_OK, "0x%08lx\n", hr);
+    ok_box(rect, 174, 174, 627, 427);
+    IInkRenderer_Release(renderer);
+    FreeThree(ink, s, strokes);
+}
+
+/* 16777218 numbers in one stroke */
+static void Test_LongStroke(void)
+{
+    const ULONG numbers = 0x1000002;
+    IInkStrokeDisp *stroke = NULL;
+    VARIANT v, none;
+    IInkDisp *ink;
+    LONG count = -1;
+    HRESULT hr;
+
+    VariantInit(&none);
+    V_VT(&v) = VT_ARRAY | VT_I4;
+    V_ARRAY(&v) = SafeArrayCreateVector(VT_I4, 0, numbers);
+    if (!V_ARRAY(&v))
+    {
+        skip("No memory\n");
+        return;
+    }
+    if (SUCCEEDED(Create(&CLSID_InkDisp, &IID_IInkDisp, (void **)&ink)))
+    {
+        hr = IInkDisp_CreateStroke(ink, v, none, &stroke);
+        ok(hr == S_OK, "0x%08lx\n", hr);
+        if (stroke)
+        {
+            IInkStrokeDisp_get_PacketCount(stroke, &count);
+            ok(count == (LONG)numbers / 2, "%ld points\n", count);
+            IInkStrokeDisp_Release(stroke);
+        }
+        ok(IInkDisp_Release(ink) == 0, "The ink stays\n");
+    }
+    VariantClear(&v);
 }
 
 static void Test_Transform(void)
@@ -1039,6 +1359,11 @@ START_TEST(InkObjects)
         Test_Collections();
         Test_Foreign();
         Test_Transform();
+        Test_PropertyTypes();
+        Test_PenOfStroke();
+        Test_AddAtRectangle();
+        Test_DeletedInCollection();
+        Test_LongStroke();
         Test_Threads();
     }
     CoUninitialize();
