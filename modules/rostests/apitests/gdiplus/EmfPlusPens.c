@@ -104,6 +104,20 @@ TestPen(HDC Reference, const struct PenCase *Case, GpCustomLineCap *Cap, ARGB *D
     Draw(Graphics, Pen);
     Read(Bitmap, Direct);
 
+    /* Windows draws nothing directly with a 1 pixel pen that has the custom style and no
+     * lengths (and a solid line on playback); ReactOS draws a solid line both times */
+    if (Case->Count < 0 && Case->Width == 1.0f)
+    {
+        for (i = 0; i < SIDE * SIDE; i++)
+            if (Direct[i] != 0xffffffff)
+                Painted++;
+        todo_ros ok(!Painted, "%s: %d pixels painted directly\n", Case->Name, Painted);
+        GdipDisposeImage((GpImage *)Bitmap);
+        GdipDeleteGraphics(Graphics);
+        GdipDeletePen(Pen);
+        return;
+    }
+
     CHECK(GdipRecordMetafile(Reference, EmfTypeEmfPlusOnly, &Frame, MetafileFrameUnitPixel, L"pen", &Metafile));
     CHECK(GdipGetImageGraphicsContext((GpImage *)Metafile, &Recording));
     Draw(Recording, Pen);
@@ -200,6 +214,188 @@ TestExtremeLengths(HDC Reference, ARGB *Direct, ARGB *Played)
         TestPen(Reference, &Extreme[i], NULL, Direct, Played);
 }
 
+struct Shape
+{
+    const char *Name;
+    INT Count;
+    GpPointF Points[4];
+    BOOL Closed;
+};
+
+/* Each shape with a segment of length zero is followed by the same without it */
+static const struct Shape Shapes[] =
+{
+    { "first point twice", 3, { { 20, 20 }, { 20, 20 }, { 80, 20 } } },
+    { "line", 2, { { 20, 20 }, { 80, 20 } } },
+    { "last point twice", 3, { { 20, 20 }, { 80, 20 }, { 80, 20 } } },
+    { "line", 2, { { 20, 20 }, { 80, 20 } } },
+    { "corner twice", 4, { { 20, 20 }, { 80, 20 }, { 80, 20 }, { 80, 80 } } },
+    { "corner", 3, { { 20, 20 }, { 80, 20 }, { 80, 80 } } },
+    { "polygon back to its start", 4, { { 20, 20 }, { 80, 20 }, { 80, 80 }, { 20, 20 } }, TRUE },
+    { "polygon", 3, { { 20, 20 }, { 80, 20 }, { 80, 80 } }, TRUE },
+    { "one point twice", 2, { { 50, 50 }, { 50, 50 } } },
+};
+
+static GpPath *
+MakeShape(const struct Shape *Shape)
+{
+    GpPath *Path = NULL;
+
+    CHECK(GdipCreatePath(FillModeAlternate, &Path));
+    CHECK(GdipAddPathLine2(Path, Shape->Points, Shape->Count));
+    if (Shape->Closed)
+        CHECK(GdipClosePathFigure(Path));
+    return Path;
+}
+
+/* An ellipse whose flattened outline ends where it starts */
+static GpPath *
+MakeEllipse(void)
+{
+    GpPath *Path = NULL, *Flat = NULL;
+    INT Width, Height, Count;
+    GpPointF Points[512];
+
+    CHECK(GdipCreatePath(FillModeAlternate, &Path));
+    for (Width = 30; Width < 60; Width++)
+    {
+        for (Height = 30; Height < 60; Height++)
+        {
+            GdipResetPath(Path);
+            GdipAddPathEllipse(Path, 20.0f, 20.0f, (REAL)Width, (REAL)Height);
+            GdipClonePath(Path, &Flat);
+            GdipFlattenPath(Flat, NULL, 0.25f);
+            GdipGetPointCount(Flat, &Count);
+            if (Count > 1 && Count <= (INT)ARRAYSIZE(Points))
+            {
+                GdipGetPathPoints(Flat, Points, Count);
+                if (Points[0].X == Points[Count - 1].X && Points[0].Y == Points[Count - 1].Y)
+                {
+                    GdipDeletePath(Flat);
+                    return Path;
+                }
+            }
+            GdipDeletePath(Flat);
+        }
+    }
+    trace("no ellipse ends exactly where it starts\n");
+    return Path;
+}
+
+/* Widens and draws one path: every point of the outline is a number near the shape, and
+ * nothing is painted away from it. Returns a checksum of the picture. */
+static DWORD
+CheckWidened(GpGraphics *Graphics, GpBitmap *Bitmap, GpPen *Pen, GpPath *Path, const char *Name,
+             const char *PenName, ARGB *Pixels)
+{
+    GpPath *Widened = NULL;
+    INT i, Count = 0, Bad = 0, Stray = 0;
+    DWORD Sum = 0;
+
+    CHECK(GdipClonePath(Path, &Widened));
+    CHECK(GdipWidenPath(Widened, Pen, NULL, 0.25f));
+    CHECK(GdipGetPointCount(Widened, &Count));
+    if (Count > 0)
+    {
+        GpPointF *Points = HeapAlloc(GetProcessHeap(), 0, Count * sizeof(*Points));
+
+        CHECK(GdipGetPathPoints(Widened, Points, Count));
+        for (i = 0; i < Count; i++)
+        {
+            /* also fails for a value that is not a number */
+            if (!(Points[i].X > 0.0f && Points[i].X < SIDE && Points[i].Y > 0.0f && Points[i].Y < SIDE))
+                Bad++;
+        }
+        HeapFree(GetProcessHeap(), 0, Points);
+    }
+    ok(!Bad, "%s, %s: %d of %d points are not by the shape\n", Name, PenName, Bad, Count);
+    GdipDeletePath(Widened);
+
+    CHECK(GdipGraphicsClear(Graphics, 0xffffffff));
+    CHECK(GdipDrawPath(Graphics, Pen, Path));
+    Read(Bitmap, Pixels);
+    for (i = 0; i < SIDE * SIDE; i++)
+    {
+        if (Pixels[i] != 0xffffffff && (i % SIDE < 5 || i / SIDE < 5))
+            Stray++;
+        Sum = Sum * 31 + Pixels[i];
+    }
+    ok(!Stray, "%s, %s: %d pixels painted away from the shape\n", Name, PenName, Stray);
+    return Sum;
+}
+
+static void
+TestZeroLength(ARGB *Pixels)
+{
+    static const struct
+    {
+        const char *Name;
+        INT Dash;           /* a predefined style, or 0 */
+        INT Count;          /* lengths of a custom style */
+        REAL Dashes[3];
+        GpLineCap Cap;
+    } Pens[] =
+    {
+        { "solid" },
+        { "dash", DashStyleDash },
+        { "dot", DashStyleDot },
+        { "dash dot dot", DashStyleDashDotDot },
+        { "two lengths", 0, 2, { 3.0f, 2.0f } },
+        { "three lengths", 0, 3, { 3.0f, 1.0f, 2.0f } },
+        { "one length", 0, 1, { 2.0f } },
+        { "square caps", 0, 0, { 0 }, LineCapSquare },
+        { "round caps", 0, 0, { 0 }, LineCapRound },
+        { "triangle caps", 0, 0, { 0 }, LineCapTriangle },
+        { "square anchors", 0, 0, { 0 }, LineCapSquareAnchor },
+        { "arrow anchors, dashed", DashStyleDash, 0, { 0 }, LineCapArrowAnchor },
+    };
+    GpPath *Ellipse = MakeEllipse();
+    GpBitmap *Bitmap = NULL;
+    GpGraphics *Graphics = NULL;
+    UINT i, j;
+
+    CHECK(GdipCreateBitmapFromScan0(SIDE, SIDE, 0, PixelFormat32bppARGB, NULL, &Bitmap));
+    CHECK(GdipGetImageGraphicsContext((GpImage *)Bitmap, &Graphics));
+
+    for (i = 0; i < ARRAYSIZE(Pens); i++)
+    {
+        GpPen *Pen = NULL;
+        DWORD Sum, Previous = 0;
+
+        CHECK(GdipCreatePen1(0xff000000, 6.0f, UnitPixel, &Pen));
+        if (Pens[i].Dash)
+            CHECK(GdipSetPenDashStyle(Pen, (GpDashStyle)Pens[i].Dash));
+        if (Pens[i].Count)
+            CHECK(GdipSetPenDashArray(Pen, Pens[i].Dashes, Pens[i].Count));
+        if (Pens[i].Cap)
+        {
+            CHECK(GdipSetPenStartCap(Pen, Pens[i].Cap));
+            CHECK(GdipSetPenEndCap(Pen, Pens[i].Cap));
+        }
+
+        for (j = 0; j < ARRAYSIZE(Shapes); j++)
+        {
+            GpPath *Path = MakeShape(&Shapes[j]);
+
+            Sum = CheckWidened(Graphics, Bitmap, Pen, Path, Shapes[j].Name, Pens[i].Name, Pixels);
+            trace("%s, %s: picture %08lx\n", Shapes[j].Name, Pens[i].Name, Sum);
+            /* the pattern of a closed figure starts elsewhere when the start is repeated */
+            if ((j & 1) && !(Shapes[j].Closed && (Pens[i].Dash || Pens[i].Count)))
+                ok(Sum == Previous, "%s, %s: not drawn as without the segment of length zero\n",
+                   Shapes[j - 1].Name, Pens[i].Name);
+            Previous = Sum;
+            GdipDeletePath(Path);
+        }
+        Sum = CheckWidened(Graphics, Bitmap, Pen, Ellipse, "ellipse", Pens[i].Name, Pixels);
+        trace("ellipse, %s: picture %08lx\n", Pens[i].Name, Sum);
+        GdipDeletePen(Pen);
+    }
+
+    GdipDeleteGraphics(Graphics);
+    GdipDisposeImage((GpImage *)Bitmap);
+    GdipDeletePath(Ellipse);
+}
+
 START_TEST(EmfPlusPens)
 {
     struct GdiplusStartupInput Input = { 1 };
@@ -220,6 +416,8 @@ START_TEST(EmfPlusPens)
     CHECK(GdipAddPathLine(CapPath, 0.0f, 1.0f, 1.0f, -1.0f));
     CHECK(GdipCreateCustomLineCap(NULL, CapPath, LineCapFlat, 0.0f, &Cap));
 
+    /* first: the playback below does not get far without its fix */
+    TestZeroLength(Direct);
     for (i = 0; i < ARRAYSIZE(Cases); i++)
         TestPen(Reference, &Cases[i], Cap, Direct, Played);
     TestNoLengthsOnDC();
