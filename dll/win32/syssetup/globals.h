@@ -182,6 +182,15 @@ ProcessUnattendedExtras(VOID);
 BOOL
 UnattendWantsShutdown(VOID);
 
+/* themepage.c */
+VOID
+ThemeListInit(
+    _In_ HWND hListView);
+
+LRESULT
+ThemeListCustomDraw(
+    _Inout_ LPNMLVCUSTOMDRAW CustomDraw);
+
 /* wizard.c */
 VOID
 InstallWizard(VOID);
