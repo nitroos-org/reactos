@@ -30,12 +30,16 @@ BOOL FmGetRappsDbDir(LPWSTR buf, DWORD cch)
 #define TREE_CCH   32768            /* the longest path there is */
 #define TREE_DEPTH 1000             /* one level of recursion per folder level */
 
-/* Empty the folder that p (len characters of a TREE_CCH buffer) names and remove it. p is the same again on return. */
+/* Empty the folder that p (len characters of a TREE_CCH buffer) names and remove it. p is the same again on return.
+ * What the listing of the folder above said can be old by now: the attributes are read here, right before the folder is listed,
+ * and a link is removed, never entered. */
 static BOOL DeleteTreeAt(WCHAR *p, size_t len, int depth, WIN32_FIND_DATAW *fd)
 {
     HANDLE h;
+    DWORD a = GetFileAttributesW(p);
 
-    if (depth < TREE_DEPTH && SUCCEEDED(StringCchCopyW(p + len, TREE_CCH - len, L"\\*")))
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) && !(a & FILE_ATTRIBUTE_REPARSE_POINT) &&
+        depth < TREE_DEPTH && SUCCEEDED(StringCchCopyW(p + len, TREE_CCH - len, L"\\*")))
     {
         h = FindFirstFileW(p, fd);
         if (h != INVALID_HANDLE_VALUE)
