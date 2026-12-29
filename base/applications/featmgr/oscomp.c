@@ -53,7 +53,7 @@ void FmOsCompSetForce(BOOL force)
  * check and every file operation here uses: '\' between the elements, no '.' or ' ' at the end of an element (the system drops
  * them when it opens the file). FALSE when it is not the path of a file inside the system folder: rooted, an empty element (so
  * also a "." or ".." one), a separator at the end, a character that no file name holds (a drive or stream colon, a wildcard, a
- * control character), or too long for out. */
+ * control character), an element that names a device (NUL, COM1.txt), or too long for out. */
 static BOOL RelPathForm(LPCWSTR in, LPWSTR out, size_t cch)
 {
     LPCWSTR p = in;
@@ -74,7 +74,7 @@ static BOOL RelPathForm(LPCWSTR in, LPWSTR out, size_t cch)
         p = e + 1;
     }
     out[o] = L'\0';
-    return TRUE;
+    return !FmHasDeviceName(out);
 }
 
 /* The same path with the names that the disk has for the elements that exist: an 8.3 name becomes the long name of its file. Only
