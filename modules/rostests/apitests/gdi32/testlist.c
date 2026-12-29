@@ -140,6 +140,7 @@ extern void func_NtGdiAddFontResource(void);
 extern void func_OffsetClipRgn(void);
 extern void func_OffsetRgn(void);
 extern void func_PaletteIndexBrush(void);
+extern void func_PaletteIndexDcColors(void);
 extern void func_PaintRgn(void);
 extern void func_PatBlt(void);
 extern void func_DbgEscapePrivilege(void);
@@ -336,6 +337,7 @@ const struct test winetest_testlist[] =
     { "OffsetClipRgn", func_OffsetClipRgn },
     { "OffsetRgn", func_OffsetRgn },
     { "PaletteIndexBrush", func_PaletteIndexBrush },
+    { "PaletteIndexDcColors", func_PaletteIndexDcColors },
     { "PaintRgn", func_PaintRgn },
     { "PatBlt", func_PatBlt },
     { "DbgEscapePrivilege", func_DbgEscapePrivilege },
