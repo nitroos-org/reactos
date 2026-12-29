@@ -95,7 +95,9 @@ REGION_SetPolyPolygonRgnEx(
     _In_ const ULONG *pcPoints,
     _In_ ULONG cPolygons,
     _In_ INT iMode,
-    _In_ BOOL bFix);
+    _In_ BOOL bFix,
+    _In_ INT iTop,
+    _In_ INT iBottom);
 
 HRGN
 NTAPI
