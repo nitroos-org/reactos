@@ -501,8 +501,9 @@ AfdQueryRouteSourceOn(PFILE_OBJECT Object, ULONG Destination, PULONG Source)
     return Status;
 }
 
-/* Whether the transport says the peer reset the connection: STATUS_CONNECTION_RESET, else STATUS_SUCCESS (or the
- * failure of the query itself, which the caller takes for no reset) */
+/* Whether the transport says the peer reset the connection: STATUS_CONNECTION_RESET, or STATUS_GRACEFUL_DISCONNECT
+ * when the reset came after the peer's end and left the received data; else STATUS_SUCCESS (or the failure of the
+ * query itself, which the caller takes for no reset) */
 NTSTATUS
 AfdQueryConnectionStatus(PFILE_OBJECT Object)
 {

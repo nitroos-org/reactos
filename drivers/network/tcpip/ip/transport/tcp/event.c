@@ -562,6 +562,9 @@ TCPAcceptEventHandler(void *arg, PTCP_PCB newpcb)
             /* free previously created socket context (we don't use it, we use newpcb) */
             Bucket->AssociatedEndpoint->SocketContext = newpcb;
 
+            /* What a reset left of an earlier connection of this endpoint does not count for the new one */
+            Bucket->AssociatedEndpoint->ResetAfterEnd = FALSE;
+
             /* The accepted connection has the TCP options of the listening socket (TCP_NODELAY, SO_KEEPALIVE:
                set before listen, they live in its address file), as on Windows. We run in the lwIP thread:
                the PCB is ours to change. */
