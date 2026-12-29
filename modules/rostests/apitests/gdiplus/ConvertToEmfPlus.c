@@ -27,7 +27,7 @@ typedef enum
     PolygonFill, PolygonPen, PolygonHollow, StarAlternate, StarWinding, TwoPolygons, Lines, LinesTo, SeveralLines, Curves, LineSegments,
     RectanglePen, RectangleFill, EllipsePen, RoundRectangle, ArcOnly, PieShape, ChordShape, AngleArcLine, WidePen, InsideFrame,
     PathFill, PathStroke, PathBoth, Anisotropic, Isotropic, WorldTransform, SaveAndRestore, ClippedRectangle, StockObjects,
-    RasterXor, RasterNop, RasterWhite, Text,
+    RasterXor, RasterNop, RasterWhite, Text, ExtPenRound, ExtPenFlat, ExtPenSquare, ExtPenDot,
     /* What Windows does with these is not known, they are refused */
     PenDot, PenDashDot, PenDashDotDot, ExtPenDashDot, ExtPenDashDotDot, WhitePen, RightMultiply, IdentityTransform, NestedSave,
     RasterBlack, RasterNot, RasterMask, RasterMerge, TwoPoints, AbortedPath, NoClip,
@@ -65,6 +65,10 @@ static const struct
     { "AngleArc", AngleArcLine, Ok, 0, 7189 },
     { "Wide pen", WidePen, Ok, 0, 8007 },
     { "PS_INSIDEFRAME", InsideFrame, Ok, 0, 48343 },
+    { "ExtCreatePen, round", ExtPenRound, Ok, 0, 8007 },
+    { "ExtCreatePen, flat and bevel", ExtPenFlat, Ok, 0, 8007 },
+    { "ExtCreatePen, square and miter", ExtPenSquare, Ok, 0, 8007 },
+    { "ExtCreatePen, PS_COSMETIC and PS_DOT", ExtPenDot, Ok, 0, 2302 },
     { "FillPath", PathFill, Ok, 0, 21680, TRUE },
     { "StrokePath", PathStroke, Ok, 0, 10305 },
     { "StrokeAndFillPath", PathBoth, Ok, 0, 27262 },
@@ -116,6 +120,14 @@ static void DrawRecords(HDC hdc, KIND kind)
 
     if (kind == ExtPenDashDot || kind == ExtPenDashDotDot)
         dashed = ExtCreatePen(PS_GEOMETRIC | (kind == ExtPenDashDot ? PS_DASHDOT : PS_DASHDOTDOT), 40, &solid, 0, NULL);
+    else if (kind == ExtPenRound)
+        dashed = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, 40, &solid, 0, NULL);
+    else if (kind == ExtPenFlat)
+        dashed = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_FLAT | PS_JOIN_BEVEL, 40, &solid, 0, NULL);
+    else if (kind == ExtPenSquare)
+        dashed = ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_SQUARE | PS_JOIN_MITER, 40, &solid, 0, NULL);
+    else if (kind == ExtPenDot)
+        dashed = ExtCreatePen(PS_COSMETIC | PS_DOT, 1, &solid, 0, NULL);
     else
         dashed = CreatePen(kind == PenDot ? PS_DOT : kind == PenDashDot ? PS_DASHDOT : PS_DASHDOTDOT, 1, RGB(1, 2, 3));
 
@@ -203,6 +215,10 @@ static void DrawRecords(HDC hdc, KIND kind)
     case RasterMask:    SetROP2(hdc, R2_MASKPEN); Polygon(hdc, triangle, 3); break;
     case RasterMerge:   SetROP2(hdc, R2_MERGEPEN); Polygon(hdc, triangle, 3); break;
     case Text:          ExtTextOutA(hdc, 60, 300, 0, NULL, "Ab", 2, NULL); break;
+    case ExtPenRound:
+    case ExtPenFlat:
+    case ExtPenSquare:
+    case ExtPenDot:
     case PenDot:
     case PenDashDot:
     case PenDashDotDot:
@@ -369,6 +385,8 @@ static void TestKind(int Index)
             ok(Partial > 0, "%s: the converted records are not smoothed\n", Name);
         else
             trace("%s: %d pixels are painted in part\n", Name, Partial);
+        /* FIXME: A pen of one pixel with dots is played without smoothing */
+        todo_if(g_tests[Index].kind == ExtPenDot)
         ok(Ink >= g_tests[Index].ink * 0.9 && Ink <= g_tests[Index].ink * 1.2, "%s: ink %d, expected %d\n", Name, Ink, g_tests[Index].ink);
         GdipDisposeImage((GpImage *)Result);
     }
