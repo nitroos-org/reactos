@@ -35,3 +35,11 @@ VOID FASTCALL AddPenLinesBounds(PDC,int,POINT *);
     ((pbrLine->flAttrs & BR_IS_OLDSTYLEPEN) || \
      ((pbrLine)->ulPenStyle & PS_TYPE_MASK) == PS_GEOMETRIC) \
 )
+
+/* A geometric pen that draws with a hatch or a pattern (hbmPattern is only set for a pen made with one) */
+#define PEN_bHasBrush(pbrLine) ( \
+    !((pbrLine)->flAttrs & BR_IS_OLDSTYLEPEN) && \
+    ((pbrLine)->ulPenStyle & PS_TYPE_MASK) == PS_GEOMETRIC && \
+    (((pbrLine)->iBrushStyle == BS_HATCHED && (pbrLine)->iHatch < HS_DDI_MAX) || \
+     (pbrLine)->hbmPattern != NULL) \
+)

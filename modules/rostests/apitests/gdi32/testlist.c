@@ -143,6 +143,7 @@ extern void func_PaletteIndexBrush(void);
 extern void func_PaletteIndexDcColors(void);
 extern void func_PaintRgn(void);
 extern void func_PatBlt(void);
+extern void func_PenBrushes(void);
 extern void func_DbgEscapePrivilege(void);
 extern void func_DeleteSelectedFont(void);
 extern void func_PatternBrushRealizeFailure(void);
@@ -340,6 +341,7 @@ const struct test winetest_testlist[] =
     { "PaletteIndexDcColors", func_PaletteIndexDcColors },
     { "PaintRgn", func_PaintRgn },
     { "PatBlt", func_PatBlt },
+    { "PenBrushes", func_PenBrushes },
     { "DbgEscapePrivilege", func_DbgEscapePrivilege },
     { "DeleteSelectedFont", func_DeleteSelectedFont },
     { "PatternBrushRealizeFailure", func_PatternBrushRealizeFailure },

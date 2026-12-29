@@ -124,15 +124,20 @@ IntGdiPolygon(PDC    dc,
         // Draw the Polygon Edges with the current pen ( if not a NULL pen )
         if (!(pbrLine->flAttrs & BR_IS_NULL))
         {
-            if (PATH_IsWidePen(dc, pbrLine))
+            BOOL bThin = PATH_IsThinBrushedPen(dc, pbrLine);
+
+            if (bThin || PATH_IsWidePen(dc, pbrLine))
             {
+                /* A pen of one pixel draws a closed figure, a wide pen lines that go back to the first point */
+                INT cEntries = bThin ? Count : Count + 1;
+
                 /* Clear the path */
                 PATH_Delete(dc->dclevel.hPath);
                 dc->dclevel.hPath = NULL;
 
                 /* Begin a path. Points are device coordinates plus the DC origin by now, and a path holds device
                    coordinates without the origin: add the entries as they are (PATH_LineTo would transform them again). */
-                pPath = PATH_CreatePath(Count + 1);
+                pPath = PATH_CreatePath(cEntries);
                 if (!pPath)
                 {
                     /* No memory for the outline: the polygon is filled but not outlined */
@@ -141,16 +146,17 @@ IntGdiPolygon(PDC    dc,
                 }
                 dc->dclevel.flPath |= DCPATH_ACTIVE;
                 dc->dclevel.hPath = pPath->BaseObject.hHmgr;
-                for (i = 0; i <= Count; ++i)
+                for (i = 0; i < cEntries; ++i)
                 {
                     POINT ptDev = Points[i % Count];
 
                     ptDev.x -= dc->ptlDCOrig.x;
                     ptDev.y -= dc->ptlDCOrig.y;
-                    if (!PATH_AddEntry(pPath, &ptDev, (i == 0) ? PT_MOVETO : PT_LINETO))
+                    if (!PATH_AddEntry(pPath, &ptDev,
+                                       (i == 0) ? PT_MOVETO : (bThin && i == Count - 1) ? PT_LINETO | PT_CLOSEFIGURE : PT_LINETO))
                         break;
                 }
-                bPathOk = (i > Count);
+                bPathOk = (i == cEntries);
                 if (bPathOk)
                     pPath->pos = pPath->pPoints[0];
 
@@ -906,7 +912,9 @@ IntRectangle(PDC dc,
 
     if (!(pbrLine->flAttrs & BR_IS_NULL))
     {
-        if (PATH_IsWidePen(dc, pbrLine))
+        BOOL bThin = PATH_IsThinBrushedPen(dc, pbrLine);
+
+        if (bThin || PATH_IsWidePen(dc, pbrLine))
         {
             /* Clear the path */
             PATH_Delete(dc->dclevel.hPath);
@@ -914,11 +922,22 @@ IntRectangle(PDC dc,
 
             /* Begin a path: the four corners and back to the first, in device coordinates (PATH_MoveTo would start
                at the current position, and PATH_LineTo would move it, which Rectangle must not do) */
-            ptCorner[0].x = LeftRect;  ptCorner[0].y = TopRect;
-            ptCorner[1].x = RightRect; ptCorner[1].y = TopRect;
-            ptCorner[2].x = RightRect; ptCorner[2].y = BottomRect;
-            ptCorner[3].x = LeftRect;  ptCorner[3].y = BottomRect;
-            IntLPtoDP(dc, (PPOINTL)ptCorner, 4);
+            if (bThin)
+            {
+                /* The dashes start at the top right corner and go to the left */
+                ptCorner[0].x = DestRect.right - dc->ptlDCOrig.x; ptCorner[0].y = DestRect.top - dc->ptlDCOrig.y;
+                ptCorner[1].x = DestRect.left - dc->ptlDCOrig.x;  ptCorner[1].y = ptCorner[0].y;
+                ptCorner[2].x = ptCorner[1].x;                    ptCorner[2].y = DestRect.bottom - dc->ptlDCOrig.y;
+                ptCorner[3].x = ptCorner[0].x;                    ptCorner[3].y = ptCorner[2].y;
+            }
+            else
+            {
+                ptCorner[0].x = LeftRect;  ptCorner[0].y = TopRect;
+                ptCorner[1].x = RightRect; ptCorner[1].y = TopRect;
+                ptCorner[2].x = RightRect; ptCorner[2].y = BottomRect;
+                ptCorner[3].x = LeftRect;  ptCorner[3].y = BottomRect;
+                IntLPtoDP(dc, (PPOINTL)ptCorner, 4);
+            }
 
             pPath = PATH_CreatePath(5);
             if (!pPath)
@@ -929,12 +948,13 @@ IntRectangle(PDC dc,
             }
             dc->dclevel.flPath |= DCPATH_ACTIVE;
             dc->dclevel.hPath = pPath->BaseObject.hHmgr;
-            for (i = 0; i < 5; i++)
+            for (i = 0; i < (bThin ? 4 : 5); i++)
             {
-                if (!PATH_AddEntry(pPath, &ptCorner[i & 3], (i == 0) ? PT_MOVETO : PT_LINETO))
+                if (!PATH_AddEntry(pPath, &ptCorner[i & 3],
+                                   (i == 0) ? PT_MOVETO : (bThin && i == 3) ? PT_LINETO | PT_CLOSEFIGURE : PT_LINETO))
                     break;
             }
-            bPathOk = (i == 5);
+            bPathOk = (i == (bThin ? 4 : 5));
             if (bPathOk)
                 pPath->pos = ptCorner[0];
 
