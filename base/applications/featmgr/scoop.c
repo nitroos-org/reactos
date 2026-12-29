@@ -134,6 +134,17 @@ BOOL FmScoopUsable(void)
     return FALSE;
 }
 
+BOOL FmScoopStandIn(LPWSTR buf, DWORD cch)
+{
+#if DBG
+    DWORD n = FmTestEnv(L"FEATMGR_SCOOP_RUNNER", buf, cch);
+    return n && n < cch && !wcspbrk(buf, L"\"%\r\n");
+#else
+    if (cch) buf[0] = L'\0';
+    return FALSE;
+#endif
+}
+
 /* The command line that runs "scoop <args>". Production: PowerShell 7 runs Scoop's own shim
  * script directly. (M1 avoided Scoop's scoop.cmd shim because nitro's cmd did not return the
  * code of "exit /b"; that is fixed on main now, but the .ps1 entry point is still simpler and
@@ -145,7 +156,7 @@ BOOL FmScoopCommandArgs(LPCWSTR args, LPWSTR out, DWORD cch)
     WCHAR root[MAX_PATH], runner[MAX_PATH], pwsh[MAX_PATH];
     if (!FmScoopRoot(root, MAX_PATH) || wcspbrk(root, L"\"%\r\n")) return FALSE;
     if (!args[0] || wcspbrk(args, L"\"%\r\n&|<>^")) return FALSE;
-    if (FmTestEnv(L"FEATMGR_SCOOP_RUNNER", runner, MAX_PATH) && runner[0] && !wcspbrk(runner, L"\"%\r\n"))
+    if (FmScoopStandIn(runner, MAX_PATH))
         return SUCCEEDED(StringCchPrintfW(out, cch, L"cmd.exe /c \"\"%s\" %s\"", runner, args));
     if (!FmPwshPath(pwsh, MAX_PATH)) return FALSE;
     return SUCCEEDED(StringCchPrintfW(out, cch,
@@ -1140,6 +1151,8 @@ int FmImportScoop(LPCWSTR bucket, LPCWSTR dirOverride, DWORD flags, int limit, i
         return -2;
     }
     if (!FmScoopRoot(root, MAX_PATH)) return -1;
+    /* only a named bucket with a folder of its own is read from somewhere else than the root */
+    if ((all || !dirOverride || !dirOverride[0]) && FAILED(FmScoopRootCheck(log))) return -1;
 
     if (all)
     {
@@ -1183,6 +1196,7 @@ int FmScoopReimport(LPCWSTR bucket, FILE *log)
 
     if (!FM_SCOOP_SUPPORTED || !FmScoopRoot(root, MAX_PATH) || !FmGetSoftwareCatalogDir(swDir, MAX_PATH)) return -1;
     if (!FmScoopIndexInfo(swDir, bucket, &fl, &lim)) return -1;       /* never imported: nothing to refresh */
+    if (FAILED(FmScoopRootCheck(log))) return -1;
     return ImportOneBucket(root, bucket, NULL, fl, lim, &st, log);
 }
 
@@ -1194,6 +1208,7 @@ int FmScoopReimportAll(FILE *log)
     static const LPCWSTR official[] = { L"main", L"extras" };
 
     if (!FM_SCOOP_SUPPORTED || !FmScoopRoot(root, MAX_PATH)) return -1;
+    if (FAILED(FmScoopRootCheck(log))) return -1;
     for (i = 0; i < 2; i++)
     {
         WCHAR swDir[MAX_PATH];

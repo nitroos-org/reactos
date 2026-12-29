@@ -222,6 +222,11 @@ void   FmScoopPrepareEnv(void);
 HRESULT FmScoopRootPrepare(FILE *log);   /* create the root when it is missing, then check it */
 HRESULT FmScoopRootCheck(FILE *log);     /* check an existing root; a missing one is an error */
 HRESULT FmScoopRootPublish(FILE *log);   /* check, then set the machine SCOOP variable and PATH */
+HRESULT FmScoopRootUnpublish(FILE *log); /* before Scoop is removed: take the machine SCOOP variable and PATH back */
+/* take the root out of the calling account's own SCOOP and PATH; root NULL: the one SCOOP names now */
+void    FmScoopRootForgetUser(FILE *log, LPCWSTR root);
+BOOL    FmScoopNoteLeftover(FILE *log);  /* says when PATH names a root that does not exist; TRUE then */
+BOOL    FmScoopStandIn(LPWSTR buf, DWORD cch); /* checked builds: the test stand-in for Scoop, when one is usable */
 BOOL   FmPwshPath(LPWSTR buf, DWORD cch);
 BOOL   FmVolumeIsNtfs(LPCWSTR path, LPWSTR fs, DWORD cchFs);
 
