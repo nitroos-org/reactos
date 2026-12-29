@@ -409,15 +409,23 @@ typedef struct _NFS41_FCB {
 #define NFS41GetFcbExtension(pFcb)      \
         (((pFcb) == NULL) ? NULL : (PNFS41_FCB)((pFcb)->Context))
 
+/* a security descriptor that did not fit the caller's buffer, kept for the
+ * query that follows with a larger one */
+typedef struct _NFS41_SAVED_ACL {
+    SECURITY_INFORMATION    query;  /* the parts that were asked for */
+    DWORD                   len;
+    LARGE_INTEGER           time;
+    UCHAR                   data[1];
+} NFS41_SAVED_ACL, *PNFS41_SAVED_ACL;
+
 typedef struct _NFS41_FOBX {
     NODE_TYPE_CODE          NodeTypeCode;
     NODE_BYTE_SIZE          NodeByteSize;
 
     HANDLE nfs41_open_state;
     SECURITY_CLIENT_CONTEXT sec_ctx;
-    PVOID acl;
-    DWORD acl_len;
-    LARGE_INTEGER time;
+    /* queries hold the FCB shared only: exchange the pointer to own it */
+    PNFS41_SAVED_ACL volatile acl;
     DWORD deleg_type;
     BOOLEAN write_thru;
     BOOLEAN nocache;
@@ -5209,6 +5217,70 @@ out:
     return status;
 }
 
+/* keep the descriptor for the next query. without memory for it the next query
+ * asks the server again */
+static void save_acl(
+    IN PNFS41_FOBX nfs41_fobx,
+    IN SECURITY_INFORMATION query,
+    IN PVOID acl,
+    IN DWORD acl_len)
+{
+    PNFS41_SAVED_ACL saved = NULL;
+
+    if (acl_len <= MAXULONG - FIELD_OFFSET(NFS41_SAVED_ACL, data))
+        saved = RxAllocatePoolWithTag(NonPagedPool,
+            FIELD_OFFSET(NFS41_SAVED_ACL, data) + acl_len,
+            NFS41_MM_POOLTAG_ACL);
+    if (saved) {
+        saved->query = query;
+        saved->len = acl_len;
+        KeQuerySystemTime(&saved->time);
+        RtlCopyMemory(saved->data, acl, acl_len);
+    }
+    saved = InterlockedExchangePointer((PVOID volatile *)&nfs41_fobx->acl,
+        saved);
+    if (saved)
+        RxFreePool(saved);
+}
+
+/* answer a query from the kept descriptor, which is used up by this. FALSE when
+ * there is none, it is too old, holds other parts than asked for or does not fit
+ * the caller's buffer */
+static BOOLEAN query_saved_acl(
+    IN OUT PRX_CONTEXT RxContext,
+    IN PNFS41_FOBX nfs41_fobx,
+    IN SECURITY_INFORMATION query,
+    IN ULONG buf_len)
+{
+    LARGE_INTEGER current_time;
+    BOOLEAN used = FALSE;
+    PNFS41_SAVED_ACL saved = InterlockedExchangePointer(
+        (PVOID volatile *)&nfs41_fobx->acl, NULL);
+
+    if (saved == NULL)
+        return FALSE;
+
+    KeQuerySystemTime(&current_time);
+#ifdef DEBUG_ACL_QUERY
+    DbgP("CurrentTime %llx Saved Acl time %llx\n",
+        current_time.QuadPart, saved->time.QuadPart);
+#endif
+    if (current_time.QuadPart - saved->time.QuadPart <= 20*1000 &&
+            saved->query == query && saved->len <= buf_len) {
+        RtlCopyMemory(RxContext->Info.Buffer, saved->data, saved->len);
+        RxContext->IoStatusBlock.Information =
+            RxContext->InformationToReturn = saved->len;
+        RxContext->IoStatusBlock.Status = STATUS_SUCCESS;
+#ifdef ENABLE_TIMINGS
+        InterlockedIncrement(&getacl.sops);
+        InterlockedAdd64(&getacl.size, saved->len);
+#endif
+        used = TRUE;
+    }
+    RxFreePool(saved);
+    return used;
+}
+
 #ifdef __REACTOS__
 NTSTATUS NTAPI nfs41_QuerySecurityInformation(
 #else
@@ -5226,6 +5298,8 @@ NTSTATUS nfs41_QuerySecurityInformation(
         NFS41GetNetRootExtension(SrvOpen->pVNetRoot->pNetRoot);
     SECURITY_INFORMATION info_class =
         RxContext->CurrentIrpSp->Parameters.QuerySecurity.SecurityInformation;
+    const ULONG query_len =
+        RxContext->CurrentIrpSp->Parameters.QuerySecurity.Length;
 #ifdef ENABLE_TIMINGS
     LARGE_INTEGER t1, t2;
     t1 = KeQueryPerformanceCounter(NULL);
@@ -5240,31 +5314,8 @@ NTSTATUS nfs41_QuerySecurityInformation(
     status = check_nfs41_getacl_args(RxContext);
     if (status) goto out;
 
-    if (nfs41_fobx->acl && nfs41_fobx->acl_len) {
-        LARGE_INTEGER current_time;
-        KeQuerySystemTime(&current_time);
-#ifdef DEBUG_ACL_QUERY
-        DbgP("CurrentTime %lx Saved Acl time %lx\n",
-            current_time.QuadPart, nfs41_fobx->time.QuadPart);
-#endif
-        if (current_time.QuadPart - nfs41_fobx->time.QuadPart <= 20*1000) {
-            PSECURITY_DESCRIPTOR sec_desc = (PSECURITY_DESCRIPTOR)
-                RxContext->CurrentIrp->UserBuffer;
-            RtlCopyMemory(sec_desc, nfs41_fobx->acl, nfs41_fobx->acl_len);
-            RxContext->IoStatusBlock.Information =
-                RxContext->InformationToReturn = nfs41_fobx->acl_len;
-            RxContext->IoStatusBlock.Status = status = STATUS_SUCCESS;
-#ifdef ENABLE_TIMINGS
-            InterlockedIncrement(&getacl.sops);
-            InterlockedAdd64(&getacl.size, nfs41_fobx->acl_len);
-#endif
-        } else status = 1;
-        RxFreePool(nfs41_fobx->acl);
-        nfs41_fobx->acl = NULL;
-        nfs41_fobx->acl_len = 0;
-        if (!status)
-            goto out;
-    }
+    if (query_saved_acl(RxContext, nfs41_fobx, info_class, query_len))
+        goto out;
 
     status = nfs41_UpcallCreate(NFS41_ACL_QUERY, &nfs41_fobx->sec_ctx,
         pVNetRootContext->session, nfs41_fobx->nfs41_open_state,
@@ -5275,7 +5326,7 @@ NTSTATUS nfs41_QuerySecurityInformation(
     /* we can't provide RxContext->CurrentIrp->UserBuffer to the upcall thread
      * because it becomes an invalid pointer with that execution context
      */
-    entry->buf_len = RxContext->CurrentIrpSp->Parameters.QuerySecurity.Length;
+    entry->buf_len = query_len;
 
     status = nfs41_UpcallWaitForReply(entry, pVNetRootContext->timeout);
     if (status) goto out;
@@ -5283,28 +5334,28 @@ NTSTATUS nfs41_QuerySecurityInformation(
     if (entry->status == STATUS_BUFFER_TOO_SMALL) {
 #ifdef DEBUG_ACL_QUERY
         DbgP("nfs41_QuerySecurityInformation: provided buffer size=%d but we "
-             "need %lu\n",
-             RxContext->CurrentIrpSp->Parameters.QuerySecurity.Length,
-             entry->buf_len);
+             "need %lu\n", query_len, entry->buf_len);
 #endif
         status = STATUS_BUFFER_OVERFLOW;
         RxContext->InformationToReturn = entry->buf_len;
 
-        /* Save ACL buffer */
-        nfs41_fobx->acl = entry->buf;
-        nfs41_fobx->acl_len = entry->buf_len;
-        KeQuerySystemTime(&nfs41_fobx->time);
+        if (entry->buf) {
+            save_acl(nfs41_fobx, info_class, entry->buf, entry->buf_len);
+            RxFreePool(entry->buf);
+        }
+    } else if (entry->status == STATUS_SUCCESS &&
+            (entry->buf == NULL || entry->buf_len > query_len)) {
+        /* not the reply to this query */
+        if (entry->buf)
+            RxFreePool(entry->buf);
+        status = STATUS_INVALID_NETWORK_RESPONSE;
     } else if (entry->status == STATUS_SUCCESS) {
-        PSECURITY_DESCRIPTOR sec_desc = (PSECURITY_DESCRIPTOR)
-            RxContext->CurrentIrp->UserBuffer;
-        RtlCopyMemory(sec_desc, entry->buf, entry->buf_len);
+        RtlCopyMemory(RxContext->Info.Buffer, entry->buf, entry->buf_len);
 #ifdef ENABLE_TIMINGS
         InterlockedIncrement(&getacl.sops);
         InterlockedAdd64(&getacl.size, entry->u.Acl.buf_len);
 #endif
         RxFreePool(entry->buf);
-        nfs41_fobx->acl = NULL;
-        nfs41_fobx->acl_len = 0;
         RxContext->IoStatusBlock.Information = RxContext->InformationToReturn =
             entry->buf_len;
         RxContext->IoStatusBlock.Status = status = STATUS_SUCCESS;
