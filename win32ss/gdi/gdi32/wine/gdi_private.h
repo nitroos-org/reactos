@@ -189,6 +189,8 @@ extern HPALETTE WINAPI GDISelectPalette( HDC hdc, HPALETTE hpal, WORD wBkg) DECL
 extern UINT WINAPI GDIRealizePalette( HDC hdc ) DECLSPEC_HIDDEN;
 
 DWORD WINAPI GetDCDWord(_In_ HDC hdc,_In_ UINT u,_In_ DWORD dwError);
+/* GetDCDWord index: the level the next SaveDC returns */
+#define GdiGetEMFRestorDc 5
 
 #define EMR_SETLINKEDUFI        119
 

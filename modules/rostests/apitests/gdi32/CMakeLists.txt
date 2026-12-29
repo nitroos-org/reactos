@@ -61,6 +61,7 @@ list(APPEND SOURCE
     EmfPatternBrush.c
     EmfObjectRecords.c
     EmfPenRecord.c
+    EmfPlaybackDcState.c
     EmfRegionRecords.c
     EnumFontFamilies.c
     EnumFontFamiliesArial.c

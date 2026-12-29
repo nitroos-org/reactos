@@ -1946,7 +1946,6 @@ BOOL EMFDC_SaveDC( WINEDC *dc_attr )
     emr.emr.nSize = sizeof(emr);
     return emfdc_record( dc_attr->emf, &emr.emr );
 }
-#define GdiGetEMFRestorDc 5
 BOOL EMFDC_RestoreDC( WINEDC *dc_attr, INT level )
 {
     EMRRESTOREDC emr;
@@ -2631,6 +2630,8 @@ HENHMETAFILE WINAPI CloseEnhMetaFile( HDC hdc )
     if (!(dc_attr = get_dc_ptr( hdc )) || !dc_attr->emf) return 0;
     emf = dc_attr->emf;
 
+    /* close the saves that are still open */
+    dc_attr->save_level = GetDCDWord( dc_attr->hdc, GdiGetEMFRestorDc, 1 ) - 1;
     if (dc_attr->save_level)
         RestoreDC( hdc, 1 );
 
