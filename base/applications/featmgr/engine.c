@@ -1167,6 +1167,45 @@ static BOOL FileExists(LPCWSTR path)
     return e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND;
 }
 
+/* Does the next restart still have to give this file another name, or delete it? The session manager takes the lists away when it
+ * works through them, so a file that is in none of them has had its turn. A list that cannot be read counts as one that has it. */
+static BOOL QueuedForRestart(LPCWSTR path)
+{
+    static const LPCWSTR names[] = { L"PendingFileRenameOperations", L"PendingFileRenameOperations2" };
+    WCHAR full[MAX_PATH + 16], *buf, *p;
+    DWORD n = GetFullPathNameW(path, ARRAYSIZE(full), full, NULL), cb;
+    BOOL found = FALSE;
+    HKEY k;
+    LONG r;
+    size_t i, cch;
+
+    if (!n || n >= ARRAYSIZE(full)) return TRUE;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager", 0, KEY_READ, &k) != ERROR_SUCCESS) return TRUE;
+    for (i = 0; i < ARRAYSIZE(names) && !found; i++)
+    {
+        cb = 0;
+        r = RegQueryValueExW(k, names[i], NULL, NULL, NULL, &cb);
+        if (r == ERROR_FILE_NOT_FOUND) continue;
+        buf = r == ERROR_SUCCESS ? (WCHAR *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cb + 2 * sizeof(WCHAR)) : NULL;
+        if (!buf || RegQueryValueExW(k, names[i], NULL, NULL, (LPBYTE)buf, &cb) != ERROR_SUCCESS) found = TRUE;
+        else
+        {
+            /* pairs of the file and its new name, which is empty for a file that is to be deleted */
+            cch = cb / sizeof(WCHAR);
+            for (p = buf; !found && (size_t)(p - buf) < cch && *p; )
+            {
+                if (*p == L'@') p++;
+                found = !wcsncmp(p, L"\\??\\", 4) && !_wcsicmp(p + 4, full);
+                p += wcslen(p) + 1;
+                if ((size_t)(p - buf) < cch) p += wcslen(p) + 1;
+            }
+        }
+        if (buf) HeapFree(GetProcessHeap(), 0, buf);
+    }
+    RegCloseKey(k);
+    return found;
+}
+
 /* Can the file get another name now? FALSE and the last error: it is open in a way that forbids it, or its access list does. */
 static BOOL CanRename(LPCWSTR path)
 {
@@ -1242,9 +1281,10 @@ static HRESULT RecordPayload(const FM_FEATURE *f, HKEY state, FILE *log)
         }
         if (FileExists(dest))
         {
-            for (n = 1; n < 100 && FileExists(bak); n++)
+            /* a name that the next restart gives away is not free either: the original would go back over the pack's file */
+            for (n = 1; n < 100 && (FileExists(bak) || QueuedForRestart(bak)); n++)
             {
-                if (n == 1) LOGF(log, L"  note: %s exists already and is kept\n", bak);
+                if (n == 1 && FileExists(bak)) LOGF(log, L"  note: %s exists already and is kept\n", bak);
                 StringCchPrintfW(bak, ARRAYSIZE(bak), L"%s.fmbak%d", dest, n);
             }
             StringCchPrintfW(rec, ARRAYSIZE(rec), L"%s|%s", dest, bak);
@@ -1911,18 +1951,34 @@ static void RemoveRecordedServices(HKEY state, FILE *log)
     HeapFree(GetProcessHeap(), 0, svcs);
 }
 
-/* Is a previous disable still waiting for a reboot? Clears the markers once nothing is left. */
+/* Is file one of the backup names of the Backups list ("dest|bak" lines)? */
+static BOOL IsBackupName(const WCHAR *baks, LPCWSTR file)
+{
+    const WCHAR *p, *sep;
+
+    for (p = baks; p && *p; p += wcslen(p) + 1)
+    {
+        sep = wcschr(p, L'|');
+        if (sep && !_wcsicmp(sep + 1, file)) return TRUE;
+    }
+    return FALSE;
+}
+
+/* Is a previous disable still waiting for a reboot? Clears the markers once nothing is left. An original that a restart has not
+ * put back does not wait any longer: its line is in Backups, and the next request tries again. */
 static BOOL PendingRebootActive(HKEY state)
 {
-    WCHAR *l, *p;
+    WCHAR *l, *p, *baks;
     BOOL active = FALSE;
     SC_HANDLE scm, svc;
 
     l = MultiSzRead(state, L"PendingFiles");
     if (l)
     {
+        baks = MultiSzRead(state, L"Backups");
         for (p = l; *p; p += wcslen(p) + 1)
-            if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES) active = TRUE;
+            if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES && (!IsBackupName(baks, p) || QueuedForRestart(p))) active = TRUE;
+        if (baks) HeapFree(GetProcessHeap(), 0, baks);
         HeapFree(GetProcessHeap(), 0, l);
     }
     l = MultiSzRead(state, L"PendingServices");
@@ -4630,7 +4686,8 @@ done:
  * restore any backed-up originals. Used by disable, by enable rollback and for an
  * unfinished record, so it can start over after a cut at any point: a file whose
  * recorded backup is not there is the original (never moved, or back already) and stays.
- * An error when an original is not back: its line stays in the record, and everything else is undone. */
+ * The line of an original stays in the record until the original is back; an error when it is not back and the next restart will
+ * not put it back either. Everything else is undone. */
 static HRESULT RevertState(HKEY state, FILE *log)
 {
     WCHAR *files, *undo, *baks, *p, *paths, *keep, *next;
@@ -4775,7 +4832,8 @@ static HRESULT RevertState(HKEY state, FILE *log)
     {
         for (p = baks; *p; p = next)
         {
-            WCHAR *sep = wcschr(p, L'|');
+            WCHAR *sep = wcschr(p, L'|'), *pending, *q;
+            BOOL later;
             DWORD e;
 
             next = p + wcslen(p) + 1;
@@ -4785,20 +4843,28 @@ static HRESULT RevertState(HKEY state, FILE *log)
             LOGF(log, L"  restore file: %s <- %s\n", p, sep + 1);
             if (MoveFileExW(sep + 1, p, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) continue;
             e = GetLastError();
-            if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES &&
-                MoveFileExW(sep + 1, p, MOVEFILE_DELAY_UNTIL_REBOOT | MOVEFILE_REPLACE_EXISTING))
+            later = GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES &&
+                    (QueuedForRestart(sep + 1) || MoveFileExW(sep + 1, p, MOVEFILE_DELAY_UNTIL_REBOOT | MOVEFILE_REPLACE_EXISTING));
+            if (later)
             {
                 /* the pack's file is still in place, one of the two is in use: the original takes its name at the next boot */
                 LOGF(log, L"  note: restore of %s is deferred to the next reboot (%lu)\n", p, e);
-                if (MultiSzAppend(state, L"PendingFiles", sep + 1)) continue;
+                pending = MultiSzRead(state, L"PendingFiles");
+                for (q = pending; q && *q && _wcsicmp(q, sep + 1); q += wcslen(q) + 1) ;
+                later = (q && *q) || MultiSzAppend(state, L"PendingFiles", sep + 1);
+                if (pending) HeapFree(GetProcessHeap(), 0, pending);
             }
-            LOGF(log, L"  error: the original of %s is not back (%lu); it is %s and stays in the record\n", p, e, sep + 1);
-            if (SUCCEEDED(hr))
+            if (!later)
             {
-                hr = HRESULT_FROM_WIN32(e ? e : ERROR_CANNOT_MAKE);
-                SetLastMsg(L"The original of %s could not be put back (error %lu). It is kept as %s. Close the programs that use it, "
-                           L"or restart the system, and turn the feature off again: that puts it back.", p, e, sep + 1);
+                LOGF(log, L"  error: the original of %s is not back (%lu); it is %s and stays in the record\n", p, e, sep + 1);
+                if (SUCCEEDED(hr))
+                {
+                    hr = HRESULT_FROM_WIN32(e ? e : ERROR_CANNOT_MAKE);
+                    SetLastMsg(L"The original of %s could not be put back (error %lu). It is kept as %s. Close the programs that use it, "
+                               L"or restart the system, and turn the feature off again: that puts it back.", p, e, sep + 1);
+                }
             }
+            /* also when it is put off: a restart that does not do it leaves the line for the next request */
             *sep = L'|';
             MoveMemory(keep, p, (next - p) * sizeof(WCHAR));
             keep += next - p;
@@ -4837,7 +4903,7 @@ static BOOL RevertUnfinished(const FM_FEATURE *f, HKEY state, HRESULT *result, F
 
     *result = S_OK;
     if (!HasUndo(state)) return FALSE;
-    LOGF(log, L"'%s': an earlier change was interrupted; undoing it first\n", f->Id);
+    LOGF(log, L"'%s': an earlier change is not undone completely; finishing that first\n", f->Id);
     if (RegQueryValueExW(state, L"HookStarted", NULL, NULL, NULL, NULL) == ERROR_SUCCESS &&
         FAILED(RunHook(f->ManifestPath, L"Disable", log)))
         LOGF(log, L"warn: the Disable hook failed; undoing the rest anyway\n");
