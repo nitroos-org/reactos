@@ -87,8 +87,9 @@ static void Usage(void)
 }
 
 /* featmgr /print-path [/cmd]: the PATH a new process would get, on one line, in the OEM code page (what
- * a cmd "for" or a PowerShell native call reads). /cmd prints it as a batch line: set "PATH=..." with % doubled.
- * refreshenv.cmd runs that line in the calling cmd.exe. */
+ * a cmd "for" or a PowerShell native call reads); refreshenv.cmd reads it with "for /f". /cmd prints it as a batch line:
+ * set "PATH=..." with % doubled. A quote in the PATH ends the quoted part of that line, so up to the next quote the
+ * characters that cmd acts on get a caret. */
 static int DoPrintPath(int argc, WCHAR **argv)
 {
     WCHAR *path = HeapAlloc(GetProcessHeap(), 0, 2 * 32768 * sizeof(WCHAR)), *line;
@@ -102,9 +103,12 @@ static int DoPrintPath(int argc, WCHAR **argv)
     if (!FmRefreshedPath(path, 32768)) { HeapFree(GetProcessHeap(), 0, path); return 3; }
     if (asCmd)
     {
+        BOOL quoted = TRUE;
         for (i = 0; path[i] && k < 32760; i++)
         {
-            if (path[i] == L'%') line[k++] = L'%';
+            if (path[i] == L'"') quoted = !quoted;
+            else if (path[i] == L'%') line[k++] = L'%';
+            else if (!quoted && wcschr(L"&|<>^()", path[i])) line[k++] = L'^';
             line[k++] = path[i];
         }
         line[k] = L'\0';

@@ -405,6 +405,13 @@ BOOL   FmDeleteTree(LPCWSTR dir);                      /* recursive delete; a re
 BOOL   FmSafeTreeName(LPWSTR name);                    /* archive entry name check ('/' -> '\\'); FALSE: absolute, drive, stream, ".." */
 BOOL   FmHasDeviceName(LPCWSTR path);                  /* some component is a DOS device name (NUL, CON, COM1, ..., also "NUL.txt") */
 BOOL   FmLinkBelow(LPCWSTR base, LPCWSTR path, BOOL leaf);   /* a reparse point (junction / symlink) in a component of path below base (leaf: the last one too) */
+/* folders kept open without FILE_SHARE_DELETE, so that they stay the folders that were checked while something is put into them */
+typedef struct _FM_HELDDIRS { UINT count; HANDLE h[MAX_PATH / 2]; } FM_HELDDIRS;
+HANDLE FmHoldDir(LPCWSTR dir);                          /* one folder; INVALID_HANDLE_VALUE: a link, or it cannot be opened */
+BOOL   FmHeldDirOk(HANDLE h);
+BOOL   FmHoldInstallDir(LPCWSTR dir, FM_HELDDIRS *held);   /* every folder of an install directory below its base */
+BOOL   FmHeldDirsOk(const FM_HELDDIRS *held);
+void   FmReleaseDirs(FM_HELDDIRS *held);
 BOOL   FmMakeParents(LPCWSTR base, LPCWSTR rel);
 BOOL   FmExtractCab(LPCWSTR cabFile, LPCWSTR outDir, BOOL tree, int *count);   /* CREATE_NEW into a directory the caller made */
 HRESULT FmRappsFetchDb(LPCWSTR urlOverride, FILE *log);  /* download + extract; the old entries are replaced only when the new ones are complete */
