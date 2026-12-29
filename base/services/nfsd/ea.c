@@ -40,7 +40,7 @@ static int set_ea_value(
     IN PFILE_FULL_EA_INFORMATION ea)
 {
     nfs41_path_fh file = { 0 };
-    nfs41_file_info createattrs;
+    nfs41_file_info createattrs = { 0 };
     open_claim4 claim;
     stateid_arg stateid;
     open_delegation4 delegation = { 0 };
@@ -173,7 +173,7 @@ static int handle_setexattr(nfs41_upcall *upcall)
 
     if (strncmp("NfsV3Attributes", ea->EaName, ea->EaNameLength) == 0
             && sizeof("NfsV3Attributes")-1 == ea->EaNameLength) {
-        nfs41_file_info info;
+        nfs41_file_info info = { 0 };
         stateid_arg stateid;
 
         nfs41_open_stateid_arg(state, &stateid);
@@ -422,7 +422,7 @@ static int get_ea_value(
     open_claim4 claim;
     stateid_arg stateid;
     open_delegation4 delegation = { 0 };
-    nfs41_file_info info;
+    nfs41_file_info info = { 0 };
     unsigned char *buffer;
     uint32_t diff, bytes_read;
     bool_t eof;

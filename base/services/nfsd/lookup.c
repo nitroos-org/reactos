@@ -117,6 +117,10 @@ static int lookup_rpc(
     nfs_argop4 argops[4+MAX_LOOKUP_COMPONENTS*3];
     nfs_resop4 resops[4+MAX_LOOKUP_COMPONENTS*3];
 
+    /* res is used for several lookups */
+    ZeroMemory(&res->rootinfo, sizeof(res->rootinfo));
+    ZeroMemory(res->info, sizeof(res->info));
+
     compound_init(&compound, argops, resops, "lookup");
 
     compound_add_op(&compound, OP_SEQUENCE, &args->sequence, &res->sequence);
