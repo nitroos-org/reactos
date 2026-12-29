@@ -235,8 +235,9 @@ NitroOS no longer builds or ships `rapps.exe` / `rapps.com` (the upstream source
 Everything it did for us is done here:
 
 - **Provider=native** (`native.c`, `natgen.c`; the old spelling `rapps` is read as `native`): featmgr downloads the file itself
-  (wininet; https, or http when the entry has a checksum), verifies SHA-256, else SHA-1 (both when both are given; an entry with
-  neither is refused and not imported), then installs silently: `msiexec /i ... /qn /norestart <MsiProperties>`, Inno / NSIS
+  (wininet; https, or http when the entry has a checksum, for the address of the entry and for those the server sends the
+  download on to; components, hosted packs and the catalog itself: https at every address), verifies SHA-256, else SHA-1 (both
+  when both are given; an entry with neither is refused and not imported), then installs silently: `msiexec /i ... /qn /norestart <MsiProperties>`, Inno / NSIS
   switches (from `Installer=` or detected from the file), the entry's `SilentParameters`, or `Installer=Generate` (unpack a zip or
   cab, move the `[Generate] Files`, write the Add/Remove Programs record and the Start menu shortcut) / `Installer=ExeInZip`.
   ExeInZip unpacks below `%SystemRoot%\Featmgr\Temp`, which only SYSTEM and Administrators can open (an existing folder of another
