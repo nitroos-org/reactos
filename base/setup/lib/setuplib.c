@@ -2035,7 +2035,11 @@ UpdateRegistry(
         /*************************************/
         {
             /* Something else failed */
-            return ERROR_CREATE_HIVE;
+            if (!RepairUpdateFlag)
+                return ERROR_CREATE_HIVE;
+            /* Installed hives may be loaded already: they are written out and unloaded */
+            ErrorNumber = ERROR_CREATE_HIVE;
+            goto Cleanup;
         }
     }
 
