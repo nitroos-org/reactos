@@ -51,11 +51,15 @@ list(APPEND SOURCE
     DevmodeAllocFailure.c
     DPtoLP.c
     DrawNestedPrimitives.c
+    EllipseFilled.c
     EllipseThin.c
     EngAcquireSemaphore.c
     EngCreateSemaphore.c
     EngReleaseSemaphore.c
     EmfFontRecord.c
+    EmfObjectRecords.c
+    EmfPenRecord.c
+    EmfRegionRecords.c
     EnumFontFamilies.c
     EnumFontFamiliesArial.c
     EnumFontFamiliesSize.c
@@ -138,8 +142,12 @@ list(APPEND SOURCE
     MetafileFontName.c
     NaturalWidths.c
     NtGdiAddFontResource.c
+    OneBppEdges.c
+    PatternBrushDirection.c
     OffsetClipRgn.c
     OffsetRgn.c
+    PaletteIndexBrush.c
+    PaletteIndexDcColors.c
     PaintRgn.c
     DbgEscapePrivilege.c
     DeleteSelectedFont.c
@@ -147,6 +155,7 @@ list(APPEND SOURCE
     PatternBrushRealizeFailure.c
     PaletteBrushNoEntries.c
     PathArcRobustness.c
+    PenBrushes.c
     PolyPatBlt.c
     PolygonRegionBound.c
     ProcessSetupFailure.c

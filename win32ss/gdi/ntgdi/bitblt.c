@@ -1318,7 +1318,8 @@ IntPatBlt(
     pbrush = pebo->pbrush;
     ASSERT(pbrush);
 
-    if (pbrush->flAttrs & BR_IS_NULL)
+    /* The null brush draws nothing. An operation without a pattern (WHITENESS, BLACKNESS, DSTINVERT) does not ask for it */
+    if ((pbrush->flAttrs & BR_IS_NULL) && ROP4_USES_PATTERN(WIN32_ROP3_TO_ENG_ROP4(dwRop3)))
     {
         return TRUE;
     }
@@ -1529,14 +1530,16 @@ IntGdiPolyPatBlt(
             /* Initialize a brush object */
             EBRUSHOBJ_vInitFromDC(&eboFill, pbrush, pdc);
 
-            IntPatBlt(
-                pdc,
-                pRects->r.left,
-                pRects->r.top,
-                pRects->r.right,
-                pRects->r.bottom,
-                dwRop,
-                &eboFill);
+            /* A rectangle with the null brush is left out, whatever the operation */
+            if (!(pbrush->flAttrs & BR_IS_NULL))
+                IntPatBlt(
+                    pdc,
+                    pRects->r.left,
+                    pRects->r.top,
+                    pRects->r.right,
+                    pRects->r.bottom,
+                    dwRop,
+                    &eboFill);
 
             /* Cleanup the brush object and unlock the brush */
             EBRUSHOBJ_vCleanup(&eboFill);

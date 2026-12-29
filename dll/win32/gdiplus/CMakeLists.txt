@@ -13,6 +13,7 @@ spec2def(gdiplus.dll gdiplus.spec ADD_IMPORTLIB)
 list(APPEND SOURCE
     brush.c
     customlinecap.c
+    emfconvert.c
     font.c
     gdiplus.c
     graphics.c

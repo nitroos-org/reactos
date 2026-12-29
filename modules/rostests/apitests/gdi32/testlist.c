@@ -50,11 +50,15 @@ extern void func_DcAttrPool(void);
 extern void func_DevmodeAllocFailure(void);
 extern void func_DPtoLP(void);
 extern void func_DrawNestedPrimitives(void);
+extern void func_EllipseFilled(void);
 extern void func_EllipseThin(void);
 extern void func_EngAcquireSemaphore(void);
 extern void func_EngCreateSemaphore(void);
 extern void func_EngReleaseSemaphore(void);
 extern void func_EmfFontRecord(void);
+extern void func_EmfObjectRecords(void);
+extern void func_EmfPenRecord(void);
+extern void func_EmfRegionRecords(void);
 extern void func_EnumFontFamilies(void);
 extern void func_EnumFontFamiliesArial(void);
 extern void func_EnumFontFamiliesSize(void);
@@ -85,6 +89,8 @@ extern void func_GdiDeleteLocalDC(void);
 extern void func_GdiDrawStream(void);
 extern void func_GdiInputContracts(void);
 extern void func_GdiBatchFlush(void);
+extern void func_OneBppEdges(void);
+extern void func_PatternBrushDirection(void);
 extern void func_SaveDcDibSection(void);
 extern void func_ProbeFollowupsGdi(void);
 extern void func_GdiPrinterFile(void);
@@ -139,8 +145,11 @@ extern void func_NaturalWidths(void);
 extern void func_NtGdiAddFontResource(void);
 extern void func_OffsetClipRgn(void);
 extern void func_OffsetRgn(void);
+extern void func_PaletteIndexBrush(void);
+extern void func_PaletteIndexDcColors(void);
 extern void func_PaintRgn(void);
 extern void func_PatBlt(void);
+extern void func_PenBrushes(void);
 extern void func_DbgEscapePrivilege(void);
 extern void func_DeleteSelectedFont(void);
 extern void func_PatternBrushRealizeFailure(void);
@@ -245,11 +254,15 @@ const struct test winetest_testlist[] =
     { "DevmodeAllocFailure", func_DevmodeAllocFailure },
     { "DPtoLP", func_DPtoLP },
     { "DrawNestedPrimitives", func_DrawNestedPrimitives },
+    { "EllipseFilled", func_EllipseFilled },
     { "EllipseThin", func_EllipseThin },
     { "EngAcquireSemaphore", func_EngAcquireSemaphore },
     { "EngCreateSemaphore", func_EngCreateSemaphore },
     { "EngReleaseSemaphore", func_EngReleaseSemaphore },
     { "EmfFontRecord", func_EmfFontRecord },
+    { "EmfObjectRecords", func_EmfObjectRecords },
+    { "EmfPenRecord", func_EmfPenRecord },
+    { "EmfRegionRecords", func_EmfRegionRecords },
     { "EnumFontFamilies", func_EnumFontFamilies },
     { "EnumFontFamiliesArial", func_EnumFontFamiliesArial },
     { "EnumFontFamiliesSize", func_EnumFontFamiliesSize },
@@ -280,6 +293,8 @@ const struct test winetest_testlist[] =
     { "GdiDrawStream", func_GdiDrawStream },
     { "GdiInputContracts", func_GdiInputContracts },
     { "GdiBatchFlush", func_GdiBatchFlush },
+    { "OneBppEdges", func_OneBppEdges },
+    { "PatternBrushDirection", func_PatternBrushDirection },
     { "SaveDcDibSection", func_SaveDcDibSection },
     { "ProbeFollowupsGdi", func_ProbeFollowupsGdi },
     { "GdiPrinterFile", func_GdiPrinterFile },
@@ -334,8 +349,11 @@ const struct test winetest_testlist[] =
     { "NtGdiAddFontResource", func_NtGdiAddFontResource},
     { "OffsetClipRgn", func_OffsetClipRgn },
     { "OffsetRgn", func_OffsetRgn },
+    { "PaletteIndexBrush", func_PaletteIndexBrush },
+    { "PaletteIndexDcColors", func_PaletteIndexDcColors },
     { "PaintRgn", func_PaintRgn },
     { "PatBlt", func_PatBlt },
+    { "PenBrushes", func_PenBrushes },
     { "DbgEscapePrivilege", func_DbgEscapePrivilege },
     { "DeleteSelectedFont", func_DeleteSelectedFont },
     { "PatternBrushRealizeFailure", func_PatternBrushRealizeFailure },

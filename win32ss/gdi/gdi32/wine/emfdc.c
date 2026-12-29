@@ -444,35 +444,69 @@ static BOOL emfdc_select_font( WINEDC *dc_attr, HFONT font )
     return emfdc_record( emf, &emr.emr );
 }
 
-static DWORD emfdc_create_pen( struct emf *emf, HPEN hPen )
+/* FIXME: What is recorded for the other extended pens (user styles, other lines, brushes that are
+   not solid) is not known, they are recorded as pens of CreatePen */
+static BOOL is_extpen_recorded( const EXTLOGPEN *elp )
 {
-    EMRCREATEPEN emr;
-    DWORD index = 0;
+    if (elp->elpBrushStyle != BS_SOLID || elp->elpNumEntries) return FALSE;
 
-    if (!GetObjectW( hPen, sizeof(emr.lopn), &emr.lopn ))
+    if ((elp->elpPenStyle & PS_TYPE_MASK) == PS_GEOMETRIC)
+        return (elp->elpPenStyle & PS_STYLE_MASK) == PS_SOLID;
+    return (elp->elpPenStyle & PS_STYLE_MASK) == PS_DOT;
+}
+
+/* Fills in the record that creates the pen, all but the index of the pen */
+BOOL EMF_InitPenRecord( HPEN pen, EMF_PEN_RECORD *record )
+{
+    EXTLOGPEN *elp;
+    INT size;
+
+    memset( record, 0, sizeof(*record) );
+
+    if (!GetObjectW( pen, sizeof(record->pen.lopn), &record->pen.lopn ))
     {
         /* must be an extended pen */
-        EXTLOGPEN *elp;
-        INT size = GetObjectW( hPen, 0, NULL );
+        if (!(size = GetObjectW( pen, 0, NULL ))) return FALSE;
+        if (!(elp = HeapAlloc( GetProcessHeap(), 0, size ))) return FALSE;
+        if (!GetObjectW( pen, size, elp ))
+        {
+            HeapFree( GetProcessHeap(), 0, elp );
+            return FALSE;
+        }
 
-        if (!size) return 0;
+        if (is_extpen_recorded( elp ))
+        {
+            record->extpen.elpPenStyle = elp->elpPenStyle;
+            record->extpen.elpWidth = elp->elpWidth;
+            record->extpen.elpBrushStyle = elp->elpBrushStyle;
+            record->extpen.elpColor = elp->elpColor;
+            HeapFree( GetProcessHeap(), 0, elp );
 
-        elp = HeapAlloc( GetProcessHeap(), 0, size );
+            record->emr.iType = EMR_EXTCREATEPEN;
+            record->emr.nSize = sizeof(record->extpen);
+            return TRUE;
+        }
 
-        GetObjectW( hPen, size, elp );
-        /* FIXME: add support for user style pens */
-        emr.lopn.lopnStyle = elp->elpPenStyle;
-        emr.lopn.lopnWidth.x = elp->elpWidth;
-        emr.lopn.lopnWidth.y = 0;
-        emr.lopn.lopnColor = elp->elpColor;
-
+        record->pen.lopn.lopnStyle = elp->elpPenStyle;
+        record->pen.lopn.lopnWidth.x = elp->elpWidth;
+        record->pen.lopn.lopnColor = elp->elpColor;
         HeapFree( GetProcessHeap(), 0, elp );
     }
 
-    emr.emr.iType = EMR_CREATEPEN;
-    emr.emr.nSize = sizeof(emr);
-    emr.ihPen = index = emfdc_add_handle( emf, hPen );
-    return emfdc_record( emf, &emr.emr ) ? index : 0;
+    record->emr.iType = EMR_CREATEPEN;
+    record->emr.nSize = sizeof(record->pen);
+    return TRUE;
+}
+
+static DWORD emfdc_create_pen( struct emf *emf, HPEN hPen )
+{
+    EMF_PEN_RECORD record;
+    DWORD index;
+
+    if (!EMF_InitPenRecord( hPen, &record )) return 0;
+
+    record.pen.ihPen = index = emfdc_add_handle( emf, hPen );
+    return emfdc_record( emf, &record.emr ) ? index : 0;
 }
 
 static BOOL emfdc_select_pen( WINEDC *dc_attr, HPEN pen )

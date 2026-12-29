@@ -209,14 +209,16 @@ GdiFlushUserBatch(PDC dc, PGDIBATCHHDR pHdr, ULONG cjRecord)
                 /* Initialize a brush object */
                 EBRUSHOBJ_vInitFromDC(&eboFill, pbrush, dc);
 
-                IntPatBlt(
-                    dc,
-                    pRects->r.left,
-                    pRects->r.top,
-                    pRects->r.right,
-                    pRects->r.bottom,
-                    dwRop,
-                    &eboFill);
+                /* A rectangle with the null brush is left out, whatever the operation */
+                if (!(pbrush->flAttrs & BR_IS_NULL))
+                    IntPatBlt(
+                        dc,
+                        pRects->r.left,
+                        pRects->r.top,
+                        pRects->r.right,
+                        pRects->r.bottom,
+                        dwRop,
+                        &eboFill);
 
                 /* Cleanup the brush object and unlock the brush */
                 EBRUSHOBJ_vCleanup(&eboFill);

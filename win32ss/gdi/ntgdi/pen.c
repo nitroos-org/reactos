@@ -264,12 +264,14 @@ IntGdiExtCreatePen(
 
     NT_ASSERT((pbrushPen->dwStyleCount == 0) || (pbrushPen->pStyle != NULL));
 
-    /* The brush that fills a wide line (see EBRUSHOBJ_vInitPenFromDC); a line of one pixel has the colour of the pen.
-       The pen keeps its own copy of the pattern, the caller may delete the bitmap. */
+    /* The brush of the pen (see EBRUSHOBJ_vInitPenFromDC). The pen keeps its own copy of the pattern, the caller may
+       delete the bitmap; the bitmap of a DIB was made for the pen. */
     if (ulBrushStyle == BS_HATCHED)
         pbrushPen->iHatch = (ULONG)min(ulClientHatch, HS_DDI_MAX);
     else if (ulBrushStyle == BS_PATTERN)
         pbrushPen->hbmPattern = BITMAP_CopyBitmap((HBITMAP)ulHatch);
+    else if (ulBrushStyle == BS_DIBPATTERNPT)
+        pbrushPen->hbmPattern = (HBITMAP)ulHatch;
 
     PEN_UnlockPen(pbrushPen);
     return hPen;
@@ -393,6 +395,40 @@ NtGdiCreatePen(
                               hbr);
 }
 
+/* The bitmap of a packed DIB in user memory with a table of RGB colours; NULL when the DIB cannot be read or is not valid */
+static
+HBITMAP
+PEN_CreateDIBPattern(
+    PVOID pvUnsafeDIB,
+    ULONG cjDIB)
+{
+    HBITMAP hbm = NULL;
+    PVOID pvDIB;
+
+    if (cjDIB < sizeof(BITMAPINFOHEADER))
+        return NULL;
+
+    pvDIB = ExAllocatePoolWithTag(PagedPool, cjDIB, GDITAG_TEMP);
+    if (pvDIB == NULL)
+        return NULL;
+
+    _SEH2_TRY
+    {
+        ProbeForRead(pvUnsafeDIB, cjDIB, 1);
+        RtlCopyMemory(pvDIB, pvUnsafeDIB, cjDIB);
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        ExFreePoolWithTag(pvDIB, GDITAG_TEMP);
+        _SEH2_YIELD(return NULL);
+    }
+    _SEH2_END
+
+    hbm = GreCreateDIBitmapFromPackedDIB(pvDIB, cjDIB, DIB_RGB_COLORS);
+    ExFreePoolWithTag(pvDIB, GDITAG_TEMP);
+    return hbm;
+}
+
 HPEN
 APIENTRY
 NtGdiExtCreatePen(
@@ -410,6 +446,8 @@ NtGdiExtCreatePen(
 {
     NTSTATUS Status = STATUS_SUCCESS;
     DWORD* pSafeStyle = NULL;
+    HBITMAP hbmDIB = NULL;
+    ULONG ulUsage = ulColor;
     HPEN hPen;
 
     if ((int)dwStyleCount < 0) return 0;
@@ -507,6 +545,15 @@ NtGdiExtCreatePen(
         }
     }
 
+    if (ulBrushStyle == BS_DIBPATTERNPT)
+    {
+        /* For a pattern given as a packed DIB, ulColor says what its colour table holds. Only a table of RGB colours is
+           supported: with palette indices, or with a DIB that is not valid, the pen is black. */
+        if (ulUsage == DIB_RGB_COLORS)
+            hbmDIB = PEN_CreateDIBPattern((PVOID)ulHatch, cjDIB);
+        ulHatch = (ULONG_PTR)hbmDIB;
+    }
+
     hPen = IntGdiExtCreatePen(dwPenStyle,
                               ulWidth,
                               ulBrushStyle,
@@ -522,6 +569,11 @@ NtGdiExtCreatePen(
     if (!hPen && pSafeStyle)
     {
         ExFreePoolWithTag(pSafeStyle, GDITAG_PENSTYLE);
+    }
+    /* A pen takes the bitmap only when it is created */
+    if (!hPen && hbmDIB)
+    {
+        GreDeleteObject(hbmDIB);
     }
 
     return hPen;

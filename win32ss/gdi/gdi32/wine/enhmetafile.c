@@ -320,6 +320,128 @@ static BOOL emr_dib_bits_fit( const BITMAPINFO *info, DWORD cbBits )
 }
 
 /***********************************************************************
+ *          emr_object_slot
+ *
+ * Returns the place in the handle table for the object index at the given offset of a record.
+ * Returns NULL if the record is shorter than size bytes or if the index is outside the table.
+ * Index 0 is the metafile itself, no record may name it.
+ */
+static HGDIOBJ *emr_object_slot( HANDLETABLE *table, UINT handles, const ENHMETARECORD *mr,
+                                 SIZE_T offset, SIZE_T size )
+{
+    DWORD index;
+
+    if (mr->nSize < size)
+    {
+        ERR("%s record has only %u bytes\n", get_emr_name(mr->iType), mr->nSize);
+        return NULL;
+    }
+    index = *(const DWORD *)((const BYTE *)mr + offset);
+    if (!index || index >= handles)
+    {
+        ERR("%s record names object %u of %u\n", get_emr_name(mr->iType), index, handles);
+        return NULL;
+    }
+    return &table->objectHandle[index];
+}
+
+/***********************************************************************
+ *          emr_brush_style_valid
+ *
+ * Returns whether a brush of this style is complete with the numbers of a LOGBRUSH32. In a LOGBRUSH of a pattern
+ * style lbHatch is a handle or a pointer of the program that made it, which means nothing to the one that plays it.
+ */
+static BOOL emr_brush_style_valid( const ENHMETARECORD *mr, UINT style )
+{
+    if (style == BS_SOLID || style == BS_NULL || style == BS_HATCHED) return TRUE;
+    ERR("%s record has a brush of style %u\n", get_emr_name(mr->iType), style);
+    return FALSE;
+}
+
+/***********************************************************************
+ *          emr_escape_valid
+ *
+ * Returns whether an escape record holds the data it counts and, if it names a driver, the whole name behind them.
+ */
+static BOOL emr_escape_valid( const ENHMETARECORD *mr, BOOL named )
+{
+    const EMRESCAPE *esc = (const EMRESCAPE *)mr;
+    const SIZE_T fixed = FIELD_OFFSET(EMRESCAPE, Data);
+    const WCHAR *name;
+    SIZE_T space, i;
+
+    if (mr->nSize >= fixed)
+    {
+        space = mr->nSize - fixed;
+        if (esc->cjIn >= 0 && (DWORD)esc->cjIn <= space)
+        {
+            if (!named) return TRUE;
+            i = ((SIZE_T)esc->cjIn + 3) & ~(SIZE_T)3;
+            name = (const WCHAR *)&esc->Data[i];
+            for (; i + sizeof(WCHAR) <= space; i += sizeof(WCHAR))
+                if (!*name++) return TRUE;
+        }
+    }
+    ERR("%s record of %u bytes does not hold its data\n", get_emr_name(mr->iType), mr->nSize);
+    return FALSE;
+}
+
+/***********************************************************************
+ *          emr_gradient_valid
+ *
+ * Returns whether a gradient record holds the vertices and the rectangles or triangles it counts, and whether these
+ * name only vertices of the record.
+ */
+static BOOL emr_gradient_valid( const EMRGRADIENTFILL *grad )
+{
+    const SIZE_T fixed = FIELD_OFFSET(EMRGRADIENTFILL, Ver);
+    const DWORD corners = grad->ulMode == GRADIENT_FILL_TRIANGLE ? 3 : 2;
+    const ULONG *mesh;
+    SIZE_T space, i;
+
+    if (grad->emr.nSize >= fixed)
+    {
+        space = grad->emr.nSize - fixed;
+        if (grad->nVer <= space / sizeof(TRIVERTEX))
+        {
+            space -= grad->nVer * sizeof(TRIVERTEX);
+            if (grad->nTri <= space / (corners * sizeof(ULONG)))
+            {
+                mesh = (const ULONG *)(grad->Ver + grad->nVer);
+                for (i = 0; i < (SIZE_T)grad->nTri * corners; i++)
+                    if (mesh[i] >= grad->nVer) break;
+                if (i == (SIZE_T)grad->nTri * corners) return TRUE;
+            }
+        }
+    }
+    ERR("EMR_GRADIENTFILL record of %u bytes does not hold its vertices\n", grad->emr.nSize);
+    return FALSE;
+}
+
+/***********************************************************************
+ *          emr_region_data
+ *
+ * Returns the region at the given offset of a record. cbRgnData is the size field of the record, NULL if the
+ * region may have all that is behind the offset.
+ * Returns NULL if a region of that size is not inside the record, or if it does not hold its header and all
+ * the rectangles the header counts.
+ */
+static const RGNDATA *emr_region_data( const ENHMETARECORD *mr, SIZE_T offset, const DWORD *cbRgnData )
+{
+    const RGNDATA *data = (const RGNDATA *)((const BYTE *)mr + offset);
+    SIZE_T space = mr->nSize > offset ? mr->nSize - offset : 0;
+    SIZE_T size = space && cbRgnData ? *cbRgnData : space;
+
+    if (size > space || size < sizeof(RGNDATAHEADER) ||
+        data->rdh.nCount > (size - sizeof(RGNDATAHEADER)) / sizeof(RECT))
+    {
+        ERR("%s record of %u bytes does not hold its region\n", get_emr_name(mr->iType), mr->nSize);
+        return NULL;
+    }
+    return data;
+}
+
+/***********************************************************************
  *          is_dib_monochrome
  *
  * Returns whether a DIB can be converted to a monochrome DDB.
@@ -1003,7 +1125,7 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_SELECTOBJECT:
       {
 	const EMRSELECTOBJECT *pSelectObject = (const EMRSELECTOBJECT *)mr;
-	if( pSelectObject->ihObject & 0x80000000 ) {
+	if( mr->nSize >= sizeof(*pSelectObject) && (pSelectObject->ihObject & 0x80000000) ) {
 	  /* High order bit is set - it's a stock object
 	   * Strip the high bit to get the index.
 	   * See MSDN article Q142319
@@ -1013,16 +1135,19 @@ BOOL WINAPI PlayEnhMetaFileRecord(
 	} else {
 	  /* High order bit wasn't set - not a stock object
 	   */
-	      SelectObject( hdc,
-			(handletable->objectHandle)[pSelectObject->ihObject] );
+	  HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMRSELECTOBJECT, ihObject),
+	                                  sizeof(*pSelectObject));
+	  if (slot) SelectObject( hdc, *slot );
 	}
 	break;
       }
     case EMR_DELETEOBJECT:
       {
-	const EMRDELETEOBJECT *pDeleteObject = (const EMRDELETEOBJECT *)mr;
-	DeleteObject( (handletable->objectHandle)[pDeleteObject->ihObject]);
-	(handletable->objectHandle)[pDeleteObject->ihObject] = 0;
+	HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMRDELETEOBJECT, ihObject),
+	                                sizeof(EMRDELETEOBJECT));
+	if (!slot) break;
+	DeleteObject( *slot );
+	*slot = 0;
 	break;
       }
     case EMR_SETWINDOWORGEX:
@@ -1090,41 +1215,57 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_CREATEPEN:
       {
 	const EMRCREATEPEN *pCreatePen = (const EMRCREATEPEN *)mr;
-	(handletable->objectHandle)[pCreatePen->ihPen] =
-	  CreatePenIndirect(&pCreatePen->lopn);
+	HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMRCREATEPEN, ihPen),
+	                                sizeof(*pCreatePen));
+	if (slot) *slot = CreatePenIndirect(&pCreatePen->lopn);
 	break;
       }
     case EMR_EXTCREATEPEN:
       {
-	const EMREXTCREATEPEN *pPen = (const EMREXTCREATEPEN *)mr;
+	const EMF_EXTCREATEPEN *pPen = (const EMF_EXTCREATEPEN *)mr;
+	const SIZE_T cbFixed = FIELD_OFFSET(EMF_EXTCREATEPEN, elpStyleEntry);
+	HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMF_EXTCREATEPEN, ihPen), cbFixed);
 	LOGBRUSH lb;
-	lb.lbStyle = pPen->elp.elpBrushStyle;
-	lb.lbColor = pPen->elp.elpColor;
-	lb.lbHatch = pPen->elp.elpHatch;
 
-	if(pPen->offBmi || pPen->offBits)
+	if (!slot) break;
+	if (pPen->elpNumEntries > (mr->nSize - cbFixed) / sizeof(DWORD))
+	{
+	  ERR("EMR_EXTCREATEPEN: %u style entries in a record of %u bytes\n", pPen->elpNumEntries, mr->nSize);
+	  break;
+	}
+	if (pPen->offBmi || pPen->offBits)
 	  FIXME("EMR_EXTCREATEPEN: Need to copy brush bitmap\n");
+	if (!emr_brush_style_valid(mr, pPen->elpBrushStyle)) break;
 
-	(handletable->objectHandle)[pPen->ihPen] =
-	  ExtCreatePen(pPen->elp.elpPenStyle, pPen->elp.elpWidth, &lb,
-                       pPen->elp.elpNumEntries, pPen->elp.elpNumEntries ? pPen->elp.elpStyleEntry : NULL);
+	lb.lbStyle = pPen->elpBrushStyle;
+	lb.lbColor = pPen->elpColor;
+	lb.lbHatch = pPen->elpHatch;
+
+	*slot = ExtCreatePen(pPen->elpPenStyle, pPen->elpWidth, &lb,
+                       pPen->elpNumEntries, pPen->elpNumEntries ? pPen->elpStyleEntry : NULL);
 	break;
       }
     case EMR_CREATEBRUSHINDIRECT:
       {
 	const EMRCREATEBRUSHINDIRECT *pBrush = (const EMRCREATEBRUSHINDIRECT *)mr;
+        HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMRCREATEBRUSHINDIRECT, ihBrush),
+                                        sizeof(*pBrush));
         LOGBRUSH brush;
+
+        if (!slot || !emr_brush_style_valid(mr, pBrush->lb.lbStyle)) break;
         brush.lbStyle = pBrush->lb.lbStyle;
         brush.lbColor = pBrush->lb.lbColor;
         brush.lbHatch = pBrush->lb.lbHatch;
-        (handletable->objectHandle)[pBrush->ihBrush] = CreateBrushIndirect(&brush);
+        *slot = CreateBrushIndirect(&brush);
 	break;
       }
     case EMR_EXTCREATEFONTINDIRECTW:
       {
 	const EMREXTCREATEFONTINDIRECTW *pFont = (const EMREXTCREATEFONTINDIRECTW *)mr;
-	(handletable->objectHandle)[pFont->ihFont] =
-	  CreateFontIndirectW(&pFont->elfw.elfLogFont);
+	/* The record can be shorter than the structure: only the LOGFONTW is used */
+	HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMREXTCREATEFONTINDIRECTW, ihFont),
+	                                FIELD_OFFSET(EMREXTCREATEFONTINDIRECTW, elfw) + sizeof(LOGFONTW));
+	if (slot) *slot = CreateFontIndirectW(&pFont->elfw.elfLogFont);
 	break;
       }
     case EMR_MOVETOEX:
@@ -1399,9 +1540,17 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_CREATEPALETTE:
       {
 	const EMRCREATEPALETTE *lpCreatePal = (const EMRCREATEPALETTE *)mr;
+	const SIZE_T cbFixed = FIELD_OFFSET(EMRCREATEPALETTE, lgpl.palPalEntry);
+	HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMRCREATEPALETTE, ihPal), cbFixed);
 
-	(handletable->objectHandle)[ lpCreatePal->ihPal ] =
-		CreatePalette( &lpCreatePal->lgpl );
+	if (!slot) break;
+	if (lpCreatePal->lgpl.palNumEntries > (mr->nSize - cbFixed) / sizeof(PALETTEENTRY))
+	{
+		ERR("EMR_CREATEPALETTE: %u entries in a record of %u bytes\n",
+		    lpCreatePal->lgpl.palNumEntries, mr->nSize);
+		break;
+	}
+	*slot = CreatePalette( &lpCreatePal->lgpl );
 
 	break;
       }
@@ -1410,10 +1559,12 @@ BOOL WINAPI PlayEnhMetaFileRecord(
       {
 	const EMRSELECTPALETTE *lpSelectPal = (const EMRSELECTPALETTE *)mr;
 
-	if( lpSelectPal->ihPal & 0x80000000 ) {
+	if( mr->nSize >= sizeof(*lpSelectPal) && (lpSelectPal->ihPal & 0x80000000) ) {
 		SelectPalette( hdc, GetStockObject(lpSelectPal->ihPal & 0x7fffffff), TRUE);
 	} else {
-		SelectPalette( hdc, (handletable->objectHandle)[lpSelectPal->ihPal], TRUE);
+		HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMRSELECTPALETTE, ihPal),
+		                                sizeof(*lpSelectPal));
+		if (slot) SelectPalette( hdc, *slot, TRUE);
 	}
 	break;
       }
@@ -1427,18 +1578,27 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_EXTSELECTCLIPRGN:
       {
 	const EMREXTSELECTCLIPRGN *lpRgn = (const EMREXTSELECTCLIPRGN *)mr;
-#ifdef __REACTOS__
-	const RGNDATA *pRgnData = (const RGNDATA *)lpRgn->RgnData;
-	DWORD dwSize = sizeof(RGNDATAHEADER) + pRgnData->rdh.nCount * sizeof(RECT);
-#endif
 	HRGN hRgn = 0;
 
+	if (mr->nSize < FIELD_OFFSET(EMREXTSELECTCLIPRGN, RgnData))
+	{
+	    ERR("EMR_EXTSELECTCLIPRGN record has only %u bytes\n", mr->nSize);
+	    break;
+	}
+        /* A record without a region takes the clipping away (RGN_COPY) */
         if (mr->nSize >= sizeof(*lpRgn) + sizeof(RGNDATAHEADER))
+        {
 #ifdef __REACTOS__
-            hRgn = ExtCreateRegion( &info->init_transform, dwSize, pRgnData );
+            /* The size of the region is that of its rectangles, the size field of the record is not used */
+            const RGNDATA *pRgnData = emr_region_data(mr, FIELD_OFFSET(EMREXTSELECTCLIPRGN, RgnData), NULL);
+
+            if (!pRgnData) break;
+            hRgn = ExtCreateRegion( &info->init_transform,
+                                    sizeof(RGNDATAHEADER) + pRgnData->rdh.nCount * sizeof(RECT), pRgnData );
 #else
             hRgn = ExtCreateRegion( &info->init_transform, 0, (const RGNDATA *)lpRgn->RgnData );
 #endif
+        }
 	ExtSelectClipRgn(hdc, hRgn, (INT)(lpRgn->iMode));
 	/* ExtSelectClipRgn created a copy of the region */
 	DeleteObject(hRgn);
@@ -1879,23 +2039,27 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_CREATECOLORSPACE:
       {
         PEMRCREATECOLORSPACE lpCreateColorSpace = (PEMRCREATECOLORSPACE)mr;
-        (handletable->objectHandle)[lpCreateColorSpace->ihCS] =
-           CreateColorSpaceA( &lpCreateColorSpace->lcs );
+        HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMRCREATECOLORSPACE, ihCS),
+                                        sizeof(*lpCreateColorSpace));
+        if (slot) *slot = CreateColorSpaceA( &lpCreateColorSpace->lcs );
         break;
       }
 
     case EMR_SETCOLORSPACE:
       {
-        const EMRSETCOLORSPACE *lpSetColorSpace = (const EMRSETCOLORSPACE *)mr;
-        SetColorSpace( hdc,
-                       (handletable->objectHandle)[lpSetColorSpace->ihCS] );
+        HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMRSETCOLORSPACE, ihCS),
+                                        sizeof(EMRSETCOLORSPACE));
+        if (slot) SetColorSpace( hdc, *slot );
         break;
       }
 
     case EMR_DELETECOLORSPACE:
       {
-        const EMRDELETECOLORSPACE *lpDeleteColorSpace = (const EMRDELETECOLORSPACE *)mr;
-        DeleteColorSpace( (handletable->objectHandle)[lpDeleteColorSpace->ihCS] );
+        HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMRDELETECOLORSPACE, ihCS),
+                                        sizeof(EMRDELETECOLORSPACE));
+        if (!slot) break;
+        DeleteColorSpace( *slot );
+        *slot = 0;
         break;
       }
 
@@ -1920,8 +2084,17 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_SETPALETTEENTRIES:
       {
         const EMRSETPALETTEENTRIES *lpSetPaletteEntries = (const EMRSETPALETTEENTRIES *)mr;
+        const SIZE_T cbFixed = FIELD_OFFSET(EMRSETPALETTEENTRIES, aPalEntries);
+        HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMRSETPALETTEENTRIES, ihPal), cbFixed);
 
-        SetPaletteEntries( (handletable->objectHandle)[lpSetPaletteEntries->ihPal],
+        if (!slot) break;
+        if (lpSetPaletteEntries->cEntries > (mr->nSize - cbFixed) / sizeof(PALETTEENTRY))
+        {
+            ERR("EMR_SETPALETTEENTRIES: %u entries in a record of %u bytes\n",
+                lpSetPaletteEntries->cEntries, mr->nSize);
+            break;
+        }
+        SetPaletteEntries( *slot,
                            (UINT)lpSetPaletteEntries->iStart,
                            (UINT)lpSetPaletteEntries->cEntries,
                            lpSetPaletteEntries->aPalEntries );
@@ -1932,9 +2105,10 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_RESIZEPALETTE:
       {
         const EMRRESIZEPALETTE *lpResizePalette = (const EMRRESIZEPALETTE *)mr;
+        HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMRRESIZEPALETTE, ihPal),
+                                        sizeof(*lpResizePalette));
 
-        ResizePalette( (handletable->objectHandle)[lpResizePalette->ihPal],
-                       (UINT)lpResizePalette->cEntries );
+        if (slot) ResizePalette( *slot, (UINT)lpResizePalette->cEntries );
 
         break;
       }
@@ -1942,7 +2116,11 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_CREATEDIBPATTERNBRUSHPT:
       {
         const EMRCREATEDIBPATTERNBRUSHPT *lpCreate = (const EMRCREATEDIBPATTERNBRUSHPT *)mr;
+        HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMRCREATEDIBPATTERNBRUSHPT, ihBrush),
+                                        sizeof(*lpCreate));
         LPVOID lpPackedStruct;
+
+        if (!slot) break;
 
         /* Check that offsets and data are contained within the record
          * (including checking for wrap-arounds).
@@ -1984,9 +2162,7 @@ BOOL WINAPI PlayEnhMetaFileRecord(
                 ((const BYTE *)lpCreate) + lpCreate->offBits,
                 lpCreate->cbBits );
 
-        (handletable->objectHandle)[lpCreate->ihBrush] =
-           CreateDIBPatternBrushPt( lpPackedStruct,
-                                    (UINT)lpCreate->iUsage );
+        *slot = CreateDIBPatternBrushPt( lpPackedStruct, (UINT)lpCreate->iUsage );
 
         HeapFree(GetProcessHeap(), 0, lpPackedStruct);
         break;
@@ -1995,9 +2171,13 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_CREATEMONOBRUSH:
     {
         const EMRCREATEMONOBRUSH *pCreateMonoBrush = (const EMRCREATEMONOBRUSH *)mr;
-        const BITMAPINFO *pbi = (const BITMAPINFO *)((const BYTE *)mr + pCreateMonoBrush->offBmi);
+        HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMRCREATEMONOBRUSH, ihBrush),
+                                        sizeof(*pCreateMonoBrush));
+        const BITMAPINFO *pbi;
         HBITMAP hBmp;
 
+        if (!slot) break;
+        pbi = (const BITMAPINFO *)((const BYTE *)mr + pCreateMonoBrush->offBmi);
         if (!emr_dib_in_record(mr, pCreateMonoBrush->offBmi, pCreateMonoBrush->cbBmi,
                                pCreateMonoBrush->offBits, pCreateMonoBrush->cbBits) ||
             !pCreateMonoBrush->offBmi)
@@ -2039,7 +2219,7 @@ BOOL WINAPI PlayEnhMetaFileRecord(
               (const BYTE *)mr + pCreateMonoBrush->offBits, pbi, pCreateMonoBrush->iUsage);
         }
 
-	(handletable->objectHandle)[pCreateMonoBrush->ihBrush] = CreatePatternBrush(hBmp);
+	*slot = CreatePatternBrush(hBmp);
 
 	/* CreatePatternBrush created a copy of the bitmap */
 	DeleteObject(hBmp);
@@ -2428,10 +2608,16 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_FILLRGN:
     {
 	const EMRFILLRGN *pFillRgn = (const EMRFILLRGN *)mr;
-	HRGN hRgn = ExtCreateRegion(NULL, pFillRgn->cbRgnData, (const RGNDATA *)pFillRgn->RgnData);
-	FillRgn(hdc,
-		hRgn,
-		(handletable->objectHandle)[pFillRgn->ihBrush]);
+	const SIZE_T cbFixed = FIELD_OFFSET(EMRFILLRGN, RgnData);
+	HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMRFILLRGN, ihBrush), cbFixed);
+	const RGNDATA *pData;
+	HRGN hRgn;
+
+	if (!slot) break;
+	pData = emr_region_data(mr, cbFixed, &pFillRgn->cbRgnData);
+	if (!pData) break;
+	hRgn = ExtCreateRegion(NULL, pFillRgn->cbRgnData, pData);
+	FillRgn(hdc, hRgn, *slot);
 	DeleteObject(hRgn);
 	break;
     }
@@ -2439,10 +2625,18 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_FRAMERGN:
     {
 	const EMRFRAMERGN *pFrameRgn = (const EMRFRAMERGN *)mr;
-	HRGN hRgn = ExtCreateRegion(NULL, pFrameRgn->cbRgnData, (const RGNDATA *)pFrameRgn->RgnData);
+	const SIZE_T cbFixed = FIELD_OFFSET(EMRFRAMERGN, RgnData);
+	HGDIOBJ *slot = emr_object_slot(handletable, handles, mr, FIELD_OFFSET(EMRFRAMERGN, ihBrush), cbFixed);
+	const RGNDATA *pData;
+	HRGN hRgn;
+
+	if (!slot) break;
+	pData = emr_region_data(mr, cbFixed, &pFrameRgn->cbRgnData);
+	if (!pData) break;
+	hRgn = ExtCreateRegion(NULL, pFrameRgn->cbRgnData, pData);
 	FrameRgn(hdc,
 		 hRgn,
-		 (handletable->objectHandle)[pFrameRgn->ihBrush],
+		 *slot,
 		 pFrameRgn->szlStroke.cx,
 		 pFrameRgn->szlStroke.cy);
 	DeleteObject(hRgn);
@@ -2452,7 +2646,11 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_INVERTRGN:
     {
 	const EMRINVERTRGN *pInvertRgn = (const EMRINVERTRGN *)mr;
-	HRGN hRgn = ExtCreateRegion(NULL, pInvertRgn->cbRgnData, (const RGNDATA *)pInvertRgn->RgnData);
+	const RGNDATA *pData = emr_region_data(mr, FIELD_OFFSET(EMRINVERTRGN, RgnData), &pInvertRgn->cbRgnData);
+	HRGN hRgn;
+
+	if (!pData) break;
+	hRgn = ExtCreateRegion(NULL, pInvertRgn->cbRgnData, pData);
 	InvertRgn(hdc, hRgn);
 	DeleteObject(hRgn);
 	break;
@@ -2461,7 +2659,11 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_PAINTRGN:
     {
 	const EMRPAINTRGN *pPaintRgn = (const EMRPAINTRGN *)mr;
-	HRGN hRgn = ExtCreateRegion(NULL, pPaintRgn->cbRgnData, (const RGNDATA *)pPaintRgn->RgnData);
+	const RGNDATA *pData = emr_region_data(mr, FIELD_OFFSET(EMRPAINTRGN, RgnData), &pPaintRgn->cbRgnData);
+	HRGN hRgn;
+
+	if (!pData) break;
+	hRgn = ExtCreateRegion(NULL, pPaintRgn->cbRgnData, pData);
 	PaintRgn(hdc, hRgn);
 	DeleteObject(hRgn);
 	break;
@@ -2484,6 +2686,7 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_GRADIENTFILL:
     {
         EMRGRADIENTFILL *grad = (EMRGRADIENTFILL *)mr;
+        if (!emr_gradient_valid( grad )) break;
         GdiGradientFill( hdc, grad->Ver, grad->nVer, grad->Ver + grad->nVer,
                          grad->nTri, grad->ulMode );
         break;
@@ -2492,6 +2695,7 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_DRAWESCAPE:
     {
         PEMRESCAPE pemr = (PEMRESCAPE)mr;
+        if (!emr_escape_valid( mr, FALSE )) break;
         DrawEscape( hdc, pemr->iEsc, pemr->cjIn, (LPCSTR)pemr->Data );
         break;
     }
@@ -2499,6 +2703,7 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_EXTESCAPE:
     {
         PEMRESCAPE pemr = (PEMRESCAPE)mr;
+        if (!emr_escape_valid( mr, FALSE )) break;
         ExtEscape( hdc, pemr->iEsc, pemr->cjIn, (LPCSTR)pemr->Data, 0, NULL );
         break;
     }
@@ -2506,7 +2711,10 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_NAMEDESCAPE:
     {
         PEMRNAMEDESCAPE pemr = (PEMRNAMEDESCAPE)mr;
-        INT rounded_size = (pemr->cjIn+3) & ~3;
+        INT rounded_size;
+
+        if (!emr_escape_valid( mr, TRUE )) break;
+        rounded_size = (pemr->cjIn+3) & ~3;
         NamedEscape( hdc, (PWCHAR)&pemr->Data[rounded_size], pemr->iEsc, pemr->cjIn, (LPSTR)pemr->Data, 0, NULL );
         break;
     }
@@ -2610,8 +2818,9 @@ BOOL WINAPI EnumEnhMetaFile(
         return FALSE;
     }
 
+    /* The table always has the entry of the metafile itself, whatever the header says */
     info = HeapAlloc( GetProcessHeap(), 0,
-		    sizeof (enum_emh_data) + sizeof(HANDLETABLE) * emh->nHandles );
+		    sizeof (enum_emh_data) + sizeof(HANDLETABLE) * max(emh->nHandles, 1) );
     if(!info)
     {
 	SetLastError(ERROR_NOT_ENOUGH_MEMORY);

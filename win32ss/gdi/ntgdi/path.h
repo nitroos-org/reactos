@@ -105,6 +105,7 @@ BOOL FASTCALL PATH_FillPathEx(PDC dc, PPATH pPath, PBRUSH pbrFill);
 PPATH FASTCALL PATH_FlattenPath (PPATH pPath);
 PPATH FASTCALL PATH_WidenPathEx(DC *dc, PPATH pPath);
 BOOL FASTCALL PATH_IsWidePen(DC *dc, PBRUSH pbrLine);
+BOOL FASTCALL PATH_IsThinBrushedPen(DC *dc, PBRUSH pbrLine);
 BOOL FASTCALL PATH_IsWorldFlipped(DC *dc);
 BOOL FASTCALL PATH_IsDeviceFlipped(DC *dc);
 BOOL FASTCALL PATH_IsArcDirectionTurned(DC *dc);

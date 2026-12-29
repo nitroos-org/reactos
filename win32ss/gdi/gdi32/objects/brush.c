@@ -70,6 +70,10 @@ ExtCreatePen(DWORD dwPenStyle,
                     lpPackedDIB = GlobalLock((HGLOBAL)lplb->lbHatch);
                     if (lpPackedDIB == NULL) return 0;
                 }
+                else
+                {
+                    lpPackedDIB = (PVOID)lplb->lbHatch;
+                }
                 pConvertedInfo = ConvertBitmapInfo((PBITMAPINFO)lpPackedDIB,
                                                    lplb->lbColor,
                                                    &ConvertedInfoSize,

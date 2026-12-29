@@ -2274,6 +2274,55 @@ static void row_cmd(void)
     NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "rolled back"), "rollback (exit %d: %s)\n", rc, g_cmd_out);
     rc = cmd_run(&cfg, 4, 0);
     NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "release 1") && strstr(g_cmd_out, "0 missing, 0 changed"), "after the rollback verify says release 1, all as recorded (exit %d: %s)\n", rc, g_cmd_out);
+    /* an update that has replaced the program and waits for another file: a roll-back says that, not that the record is of another installation */
+    {
+        trel p1, p2;
+        nu_txn_blobs pb;
+        HANDLE h;
+        WCHAR a[MAX_PATH];
+
+        trel_init(&p1, 1);
+        trel_add(&p1, "system32/nitro-update.exe", "program 1", 0);
+        trel_add(&p1, "system32/a.dll", "file 1", 0);
+        trel_init(&p2, 2);
+        trel_add(&p2, "system32/nitro-update.exe", "program 2", 0);
+        trel_add(&p2, "system32/a.dll", "file 2", 0);
+        rc = layout_fresh('h', &e);
+        pb.get = blob_get; pb.ctx = &p1;
+        rc = rc ? rc : nu_txn_apply(&e.env, &p1.rel, &pb, &res);
+        nu_txn_result_free(&res);
+        swprintf(a, L"%ls\\system32\\a.dll", root);
+        h = CreateFileW(a, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        pb.ctx = &p2;
+        rc = rc ? rc : nu_txn_apply(&e.env, &p2.rel, &pb, &res);
+        NUT_CHECK(rc == NU_OK && h != INVALID_HANDLE_VALUE && res.state == NU_TX_PENDING, "an update waits for a file, the program is already the new one (%s)\n", nu_code_name(rc));
+        nu_txn_result_free(&res);
+        wenv_close(&e);
+        rc = cmd_run(&cfg, 6, 0);
+        NUT_CHECK(rc != NU_CMD_OK && strstr(g_cmd_out, "was not finished") && strstr(g_cmd_out, "in use") && !strstr(g_cmd_out, "installation"),
+                  "roll-back of it: the unfinished update is the reason (exit %d: %s)\n", rc, g_cmd_out);
+        if (h != INVALID_HANDLE_VALUE)
+            CloseHandle(h);
+        rc = cmd_run(&cfg, 6, 0);
+        NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "finishing or undoing it first") && strstr(g_cmd_out, "rolled back"),
+                  "...the file is free: the update is finished, then rolled back (exit %d: %s)\n", rc, g_cmd_out);
+        swprintf(a, L"%ls\\system32\\nitro-update.exe", root);
+        DeleteFileW(a);
+        rc = cmd_run(&cfg, 6, 0);
+        NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "damaged or removed") && strstr(g_cmd_out, "nitro-update apply"),
+                  "without the program the refusal names the way out (exit %d: %s)\n", rc, g_cmd_out);
+        trel_free(&p1);
+        trel_free(&p2);
+        rc = layout_fresh('h', &e);
+        NUT_CHECK(rc == NU_OK, "a fresh scratch root for the rows that follow (%s)\n", nu_code_name(rc));
+        if (!rc)
+        {
+            rc = nu_txn_apply(&e.env, &R1.rel, &B1, &res);
+            nu_txn_result_free(&res);
+            wenv_close(&e);
+        }
+    }
+
     /* a saved state that cannot be read: kept while it reads, put aside (never deleted) only by the command that is asked for it */
     {
         WCHAR sp[MAX_PATH], bp[MAX_PATH];

@@ -331,34 +331,14 @@ done:
  */
 static DWORD EMFDRV_CreatePenIndirect(PHYSDEV dev, HPEN hPen)
 {
-    EMRCREATEPEN emr;
-    DWORD index = 0;
+    EMF_PEN_RECORD record;
+    DWORD index;
 
-    if (!GetObjectW( hPen, sizeof(emr.lopn), &emr.lopn ))
-    {
-        /* must be an extended pen */
-        EXTLOGPEN *elp;
-        INT size = GetObjectW( hPen, 0, NULL );
+    if (!EMF_InitPenRecord( hPen, &record )) return 0;
 
-        if (!size) return 0;
+    record.pen.ihPen = index = EMFDRV_AddHandle( dev, hPen );
 
-        elp = HeapAlloc( GetProcessHeap(), 0, size );
-
-        GetObjectW( hPen, size, elp );
-        /* FIXME: add support for user style pens */
-        emr.lopn.lopnStyle = elp->elpPenStyle;
-        emr.lopn.lopnWidth.x = elp->elpWidth;
-        emr.lopn.lopnWidth.y = 0;
-        emr.lopn.lopnColor = elp->elpColor;
-
-        HeapFree( GetProcessHeap(), 0, elp );
-    }
-
-    emr.emr.iType = EMR_CREATEPEN;
-    emr.emr.nSize = sizeof(emr);
-    emr.ihPen = index = EMFDRV_AddHandle( dev, hPen );
-
-    if(!EMFDRV_WriteRecord( dev, &emr.emr ))
+    if(!EMFDRV_WriteRecord( dev, &record.emr ))
         index = 0;
     return index;
 }

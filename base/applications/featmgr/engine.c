@@ -2503,11 +2503,12 @@ static BOOL ScoopRootIsFresh(void)
     return fresh;
 }
 
-/* The install and removal scripts take the root on their command line, and the removal script puts it between single
- * quotes, which the typographic ones end too: a root that holds one of these is neither installed into nor removed. */
+/* The install and removal scripts take the root on their command line, the removal script puts it between single
+ * quotes, which the typographic ones end too, and a ';' would cut <root>\shims into two PATH entries: a root that
+ * holds one of these is neither installed into nor removed. */
 static BOOL ScoopRootHandable(LPCWSTR root)
 {
-    return !wcspbrk(root, L"\"%'\x2018\x2019\x201A\x201B\r\n");
+    return !wcspbrk(root, L"\"%;'\x2018\x2019\x201A\x201B\r\n");
 }
 
 /* The removal script is told which root featmgr checked; it does not look for one itself. FALSE when that cannot be
@@ -2678,8 +2679,8 @@ static HRESULT SoftwareInstallPiece(const FM_FEATURE *f, HKEY state, FILE *log, 
         if (!FmScoopStandIn(root, MAX_PATH) && FmScoopRoot(root, MAX_PATH) && !ScoopRootHandable(root))
         {
             static const WCHAR why[] = L"Scoop was not installed and nothing was changed: the machine SCOOP variable "
-                                       L"holds a %, a quote or an apostrophe, and such a folder cannot be handed to the "
-                                       L"install and removal scripts. Name another folder.";
+                                       L"holds a %, a ;, a quote or an apostrophe, and such a folder cannot be handed to "
+                                       L"the install and removal scripts. Name another folder.";
             LOGF(log, L"error: %s\n", why);
             SetLastMsg(L"%s", why);
             return HRESULT_FROM_WIN32(ERROR_BAD_PATHNAME);
@@ -3118,8 +3119,8 @@ static HRESULT SoftwareUninstallRun(const FM_FEATURE *f, HKEY state, FILE *log)
         if (!AppendScoopRoot(cmd, ARRAYSIZE(cmd)) && !FmScoopStandIn(standIn, MAX_PATH))
         {
             static const WCHAR why[] = L"Scoop was not removed and nothing was changed: its folder cannot be handed to the "
-                                       L"removal script (the machine SCOOP variable holds a %, a quote or an "
-                                       L"apostrophe, or the recorded removal command is not the expected one).";
+                                       L"removal script (the machine SCOOP variable holds a %, a ;, a quote "
+                                       L"or an apostrophe, or the recorded removal command is not the expected one).";
             LOGF(log, L"error: %s\n", why);
             SetLastMsg(L"%s", why);
             return HRESULT_FROM_WIN32(ERROR_BAD_PATHNAME);

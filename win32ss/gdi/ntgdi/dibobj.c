@@ -1886,6 +1886,11 @@ IntCreateDIBitmap(
     // colors, which are black followed by white, nothing else. In all other cases, we create a color bitmap.
 
     if (BmpFormat != BMF_1BPP) fColor = TRUE;
+    else if (coloruse == DIB_PAL_BRUSHHACK)
+    {
+        /* The pattern of a brush: keep the two indices into the palette of the DC, whatever they are */
+        fColor = TRUE;
+    }
     else if ((coloruse > DIB_RGB_COLORS) || ((init & CBM_INIT) == 0) || !data) fColor = FALSE;
     else if ((data->bmiHeader.biSize > cjInfo) ||
              ((cjInfo - data->bmiHeader.biSize) < 2 * sizeof(RGBQUAD)))

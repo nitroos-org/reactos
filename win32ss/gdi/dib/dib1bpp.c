@@ -380,33 +380,31 @@ DIB_1BPP_BitBlt(PBLTINFO BltInfo)
 {
   LONG DestX, DestY;
   LONG SourceX, SourceY;
-  LONG PatternY = 0;
+  LONG PatternX, PatternY = 0;
   ULONG Dest, Source = 0, Pattern = 0;
   ULONG Index;
   BOOLEAN UsesSource;
   BOOLEAN UsesPattern;
+  PBYTE DestLine;
   PULONG DestBits;
-  LONG RoundedRight;
 
   UsesSource = ROP4_USES_SOURCE(BltInfo->Rop4);
   UsesPattern = ROP4_USES_PATTERN(BltInfo->Rop4);
 
-  RoundedRight = BltInfo->DestRect.right -
-    ((BltInfo->DestRect.right - BltInfo->DestRect.left) & 31);
   SourceY = BltInfo->SourcePoint.y;
 
   if (UsesPattern)
   {
     if (BltInfo->PatternSurface)
     {
-      PatternY = (BltInfo->DestRect.top + BltInfo->BrushOrigin.y) %
-        BltInfo->PatternSurface->sizlBitmap.cy;
+      PatternY = DIB_PatternPos(BltInfo->DestRect.top - BltInfo->BrushOrigin.y,
+                                BltInfo->PatternSurface->sizlBitmap.cy);
     }
     else
     {
-      /* FIXME: Shouldn't it be expanded? */
-      if (BltInfo->Brush)
-        Pattern = BltInfo->Brush->iSolidColor;
+      /* The colour in all 32 pixels of a block */
+      if (BltInfo->Brush && (BltInfo->Brush->iSolidColor & 1))
+        Pattern = 0xFFFFFFFF;
     }
   }
 
@@ -414,47 +412,33 @@ DIB_1BPP_BitBlt(PBLTINFO BltInfo)
   {
     DestX = BltInfo->DestRect.left;
     SourceX = BltInfo->SourcePoint.x;
-    DestBits = (PULONG)(
-      (PBYTE)BltInfo->DestSurface->pvScan0 +
-      (BltInfo->DestRect.left >> 3) +
-      DestY * BltInfo->DestSurface->lDelta);
+    DestLine = (PBYTE)BltInfo->DestSurface->pvScan0 + DestY * BltInfo->DestSurface->lDelta;
 
-    if (DestX & 31)
+    while (DestX < BltInfo->DestRect.right)
     {
-#if 0
-      /* FIXME: This case is completely untested!!! */
-
-      Dest = *((PBYTE)DestBits);
-      NoBits = 31 - (DestX & 31);
-
-      if (UsesSource)
+      /* Pixel by pixel up to the next 32 pixels of the surface, and for what is left at the right */
+      if ((DestX & 31) || (BltInfo->DestRect.right - DestX < 32))
       {
-        Source = 0;
-        /* FIXME: This is incorrect! */
-        for (Index = 31 - NoBits; Index >= 0; Index++)
-          Source |= (DIB_GetSource(SourceSurf, SourceX + Index, SourceY, ColorTranslation) << (31 - Index));
+        Dest = DIB_1BPP_GetPixel(BltInfo->DestSurface, DestX, DestY);
+
+        if (UsesSource)
+        {
+          Source = DIB_GetSource(BltInfo->SourceSurface, SourceX, SourceY, BltInfo->XlateSourceToDest);
+        }
+
+        if (BltInfo->PatternSurface)
+        {
+          PatternX = DIB_PatternPos(DestX - BltInfo->BrushOrigin.x, BltInfo->PatternSurface->sizlBitmap.cx);
+          Pattern = DIB_GetSourceIndex(BltInfo->PatternSurface, PatternX, PatternY);
+        }
+
+        DIB_1BPP_PutPixel(BltInfo->DestSurface, DestX, DestY, DIB_DoRop(BltInfo->Rop4, Dest, Source, Pattern));
+        DestX++;
+        SourceX++;
+        continue;
       }
 
-      if (BltInfo->PatternSurface)
-      {
-        Pattern = 0;
-        for (k = 31 - NoBits; k >= 0; k++)
-          Pattern |= (DIB_GetSourceIndex(PatternObj, (X + BrushOrigin.x + k) % PatternWidth, PatternY) << (31 - k));
-      }
-
-      Dest = DIB_DoRop(BltInfo->Rop4, Dest, Source, Pattern);
-      Dest &= ~((1 << (31 - NoBits)) - 1);
-      Dest |= *((PBYTE)DestBits) & ((1 << (31 - NoBits)) - 1);
-
-      *DestBits = Dest;
-
-      DestX += NoBits;
-      SourceX += NoBits;
-#endif
-    }
-
-    for (; DestX < RoundedRight; DestX += 32, DestBits++, SourceX += 32)
-    {
+      DestBits = (PULONG)(DestLine + (DestX >> 3));
       Dest = *DestBits;
 
       if (UsesSource)
@@ -471,37 +455,20 @@ DIB_1BPP_BitBlt(PBLTINFO BltInfo)
 
       if (BltInfo->PatternSurface)
       {
+        PatternX = DIB_PatternPos(DestX - BltInfo->BrushOrigin.x, BltInfo->PatternSurface->sizlBitmap.cx);
         Pattern = 0;
         for (Index = 0; Index < 8; Index++)
         {
-          Pattern |= DIB_GetSourceIndex(BltInfo->PatternSurface, (DestX + BltInfo->BrushOrigin.x + Index) % BltInfo->PatternSurface->sizlBitmap.cx, PatternY) << (7 - Index);
-          Pattern |= DIB_GetSourceIndex(BltInfo->PatternSurface, (DestX + BltInfo->BrushOrigin.x + Index + 8) % BltInfo->PatternSurface->sizlBitmap.cx, PatternY) << (8 + (7 - Index));
-          Pattern |= DIB_GetSourceIndex(BltInfo->PatternSurface, (DestX + BltInfo->BrushOrigin.x + Index + 16) % BltInfo->PatternSurface->sizlBitmap.cx, PatternY) << (16 + (7 - Index));
-          Pattern |= DIB_GetSourceIndex(BltInfo->PatternSurface, (DestX + BltInfo->BrushOrigin.x + Index + 24) % BltInfo->PatternSurface->sizlBitmap.cx, PatternY) << (24 + (7 - Index));
+          Pattern |= DIB_GetSourceIndex(BltInfo->PatternSurface, (PatternX + Index) % BltInfo->PatternSurface->sizlBitmap.cx, PatternY) << (7 - Index);
+          Pattern |= DIB_GetSourceIndex(BltInfo->PatternSurface, (PatternX + Index + 8) % BltInfo->PatternSurface->sizlBitmap.cx, PatternY) << (8 + (7 - Index));
+          Pattern |= DIB_GetSourceIndex(BltInfo->PatternSurface, (PatternX + Index + 16) % BltInfo->PatternSurface->sizlBitmap.cx, PatternY) << (16 + (7 - Index));
+          Pattern |= DIB_GetSourceIndex(BltInfo->PatternSurface, (PatternX + Index + 24) % BltInfo->PatternSurface->sizlBitmap.cx, PatternY) << (24 + (7 - Index));
         }
       }
 
       *DestBits = DIB_DoRop(BltInfo->Rop4, Dest, Source, Pattern);
-    }
-
-    if (DestX < BltInfo->DestRect.right)
-    {
-      for (; DestX < BltInfo->DestRect.right; DestX++, SourceX++)
-      {
-        Dest = DIB_1BPP_GetPixel(BltInfo->DestSurface, DestX, DestY);
-
-        if (UsesSource)
-        {
-          Source = DIB_GetSource(BltInfo->SourceSurface, SourceX, SourceY, BltInfo->XlateSourceToDest);
-        }
-
-        if (BltInfo->PatternSurface)
-        {
-          Pattern = DIB_GetSourceIndex(BltInfo->PatternSurface, (DestX + BltInfo->BrushOrigin.x) % BltInfo->PatternSurface->sizlBitmap.cx, PatternY);
-        }
-
-        DIB_1BPP_PutPixel(BltInfo->DestSurface, DestX, DestY, DIB_DoRop(BltInfo->Rop4, Dest, Source, Pattern) & 0xF);
-      }
+      DestX += 32;
+      SourceX += 32;
     }
 
     SourceY++;

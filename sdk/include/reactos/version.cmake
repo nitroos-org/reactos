@@ -203,6 +203,8 @@ set(NITRO_NOTICE "@NITRO_NAME@ is based on ReactOS, a trademark of the ReactOS p
 string(CONFIGURE "${NITRO_TITLE_TEMPLATE}" NITRO_TITLE @ONLY)
 # The kernel and win32k name the series, not the release: "2027.01" for 2027.01-1 and every later release of it. An update cannot replace
 # them, so they stay byte identical within a series. Every user-mode surface shows the release.
+# The series title is the title template with the series for @NITRO_ID@: a template that writes the release in another way
+# puts it into the kernel. (The 32-bit tree gets the title already expanded; it builds no kernel and no win32k.)
 if(NITRO_VERSION MATCHES "^([0-9]+[.][0-9]+)-[0-9]+$")
     set(NITRO_SERIES "${CMAKE_MATCH_1}")
 else()

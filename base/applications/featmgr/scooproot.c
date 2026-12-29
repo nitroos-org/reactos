@@ -414,13 +414,17 @@ static void RepairAdvice(SR_CHECK *c, WCHAR *out, size_t cch, LPCWSTR path, SR_F
             Append(out, cch, L" (no command is given: the path of icacls.exe in the system directory cannot be written "
                              L"into a command line)");
     }
-    /* an item with a device name is not removed by its own path: the folder that holds it is */
-    if (below && EndsInDeviceName(path))
-        Append(out, cch, L". Otherwise move or delete the folder that holds it.");
-    else if (above || EndsInDeviceName(path))
+    /* The root is never named here as a thing to move or delete, neither by itself nor as the folder that holds an
+     * item: PATH may still name it, and the order for giving it up is said after this. An item with a device name is
+     * not removed by its own path: the folder that holds it is. */
+    if (above)
         Append(out, cch, L". Otherwise use another folder (the machine SCOOP variable).");
-    else
+    else if (below && !EndsInDeviceName(path))
         Append(out, cch, L". Otherwise delete it.");
+    else if (below && wcschr(path + wcslen(c->root) + 1, L'\\'))
+        Append(out, cch, L". Otherwise move or delete the folder that holds it.");
+    else
+        Append(out, cch, L".");
 }
 
 /* Always FALSE, so that a check can "return Refuse(...)". */
