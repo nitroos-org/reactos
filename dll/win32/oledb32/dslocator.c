@@ -279,7 +279,11 @@ static void add_connections_providers(HWND lv)
     DWORD index = 0;
     LONG next_key;
     WCHAR provider[MAX_PATH];
+#ifdef __REACTOS__
+    WCHAR guidkey[MAX_PATH + ARRAY_SIZE(L"\\OLE DB Provider")];
+#else
     WCHAR guidkey[MAX_PATH];
+#endif
     LONG size;
 
     res = RegOpenKeyExW(HKEY_CLASSES_ROOT, L"CLSID", 0, KEY_READ, &key);
@@ -306,6 +310,10 @@ static void add_connections_providers(HWND lv)
                 LVITEMW item;
                 struct datasource *data;
 
+#ifdef __REACTOS__
+                /* The value may come without its end; size is in bytes and at most half of the buffer */
+                description[size / sizeof(WCHAR)] = 0;
+#endif
                 data = create_datasource(provider);
 
                 item.mask = LVIF_TEXT | LVIF_PARAM;

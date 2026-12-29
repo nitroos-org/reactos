@@ -688,7 +688,12 @@ static HRESULT WINAPI convert_DataConvert(IDataConvert* iface,
         break;
         case DBTYPE_BYTES:
         {
+#ifdef __REACTOS__
+            /* The length of a string is an UINT */
+            *d = src_len <= UINT_MAX / 2 ? SysAllocStringLen(NULL, 2 * src_len) : NULL;
+#else
             *d = SysAllocStringLen(NULL, 2 * src_len);
+#endif
             if (*d == NULL)
                 hr = E_OUTOFMEMORY;
             else
@@ -883,7 +888,11 @@ static HRESULT WINAPI convert_DataConvert(IDataConvert* iface,
     {
         BSTR b;
         DBLENGTH bstr_len;
+#ifdef __REACTOS__
+        DBLENGTH bytes_to_copy; /* two gigabytes and more do not fit in an INT */
+#else
         INT bytes_to_copy;
+#endif
         hr = IDataConvert_DataConvert(iface, src_type, DBTYPE_BSTR, src_len, &bstr_len,
                                       src, &b, sizeof(BSTR), src_status, dst_status,
                                       precision, scale, flags);
@@ -916,7 +925,11 @@ static HRESULT WINAPI convert_DataConvert(IDataConvert* iface,
     {
         BSTR b;
         DBLENGTH length;
+#ifdef __REACTOS__
+        DBLENGTH bytes_to_copy;
+#else
         INT bytes_to_copy;
+#endif
         hr = IDataConvert_DataConvert(iface, src_type, DBTYPE_BSTR, src_len, &length,
                                       src, &b, sizeof(BSTR), src_status, dst_status,
                                       precision, scale, flags);
@@ -1147,9 +1160,27 @@ static HRESULT WINAPI convert_DataConvert(IDataConvert* iface,
                     return hr;
                 }
 
+#ifdef __REACTOS__
+                {
+                    LONG lbound;
+
+                    hr = SafeArrayGetLBound(V_ARRAY((VARIANT*)src), 1, &lbound);
+                    if(FAILED(hr))
+                    {
+                        SafeArrayUnaccessData(V_ARRAY((VARIANT*)src));
+                        return hr;
+                    }
+
+                    /* As for DBTYPE_BYTES: the whole length is reported, what fits is copied */
+                    *dst_len = (ULONG)l - (ULONG)lbound + 1;
+                    *dst_status = *dst_len > dst_max_len ? DBSTATUS_S_TRUNCATED : DBSTATUS_S_OK;
+                    memcpy(d, data, min(*dst_len, dst_max_len));
+                }
+#else
                 *dst_len = l+1;
                 *dst_status = DBSTATUS_S_OK;
                 memcpy(d, data, *dst_len);
+#endif
 
                 SafeArrayUnaccessData(V_ARRAY((VARIANT*)src));
                 return S_OK;
@@ -1584,7 +1615,18 @@ static HRESULT WINAPI convert_GetConversionSize(IDataConvert* iface,
                     hr = SafeArrayGetUBound(V_ARRAY((VARIANT*)src), 1, &l);
                     if(FAILED(hr))
                         return hr;
+#ifdef __REACTOS__
+                    {
+                        LONG lbound;
+
+                        hr = SafeArrayGetLBound(V_ARRAY((VARIANT*)src), 1, &lbound);
+                        if(FAILED(hr))
+                            return hr;
+                        *dst_len = (ULONG)l - (ULONG)lbound + 1;
+                    }
+#else
                     *dst_len = l+1;
+#endif
 
                     break;
                 }
@@ -1645,6 +1687,13 @@ static HRESULT WINAPI dcinfo_GetInfo(IDCInfo *iface, ULONG num, DCINFOTYPE types
 
     TRACE("(%p)->(%ld, %p, %p)\n", This, num, types, info_ptr);
 
+#ifdef __REACTOS__
+    if(num > ~(SIZE_T)0 / sizeof(*infos))
+    {
+        *info_ptr = NULL;
+        return E_OUTOFMEMORY;
+    }
+#endif
     *info_ptr = infos = CoTaskMemAlloc(num * sizeof(*infos));
     if(!infos) return E_OUTOFMEMORY;
 

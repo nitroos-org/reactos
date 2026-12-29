@@ -4,6 +4,7 @@ add_definitions(-DUSE_WINE_TODOS)
 list(APPEND SOURCE
     convert.c
     database.c
+    limits.c
     marshal.c
     testlist.c)
 

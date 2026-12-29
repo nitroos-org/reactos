@@ -345,6 +345,11 @@ static HRESULT convert_dbproperty_mode(const WCHAR *src, VARIANT *dest)
     pos = wcschr(src, '|');
     while (pos != NULL)
     {
+#ifdef __REACTOS__
+        /* No mode name is this long */
+        if (pos - lastpos >= ARRAY_SIZE(mode))
+            goto done;
+#endif
         lstrcpynW(mode, lastpos, pos - lastpos + 1);
 
         if (!(prop = bsearch(mode, mode_propvals, ARRAY_SIZE(mode_propvals),
@@ -359,6 +364,10 @@ static HRESULT convert_dbproperty_mode(const WCHAR *src, VARIANT *dest)
 
     if (lastpos)
     {
+#ifdef __REACTOS__
+        if (lstrlenW(lastpos) >= ARRAY_SIZE(mode))
+            goto done;
+#endif
         lstrcpyW(mode, lastpos);
         if (!(prop = bsearch(mode, mode_propvals, ARRAY_SIZE(mode_propvals),
                             sizeof(struct mode_propval), dbmodeprop_compare)))
@@ -830,7 +839,12 @@ static int get_propvalue_length(DBPROP *prop)
     }
 
     VariantInit(&str);
+#ifdef __REACTOS__
+    /* The same text that write_propvalue_str() writes */
+    hr = VariantChangeType(&str, v, VARIANT_ALPHABOOL, VT_BSTR);
+#else
     hr = VariantChangeType(&str, v, 0, VT_BSTR);
+#endif
     if (hr == S_OK)
     {
         length = SysStringLen(V_BSTR(&str));
