@@ -10,6 +10,7 @@
 #include <winsock2.h>
 
 #define TIMEOUT 4000 /* 4 second timeout */
+#define RECEIVE_ERROR_DELAY 10 /* milliseconds until the next try after a receive error */
 
 typedef struct _INFO
 {
@@ -29,6 +30,7 @@ InitConnection(PINFO pInfo,
     HOSTENT *he;
     INT Ret;
 
+    pInfo->Sock = INVALID_SOCKET;
     Ret = WSAStartup(MAKEWORD(2, 2),
                      &wsaData);
     if (Ret != 0)
@@ -58,8 +60,10 @@ InitConnection(PINFO pInfo,
 
 
 static VOID
-DestroyConnection(VOID)
+DestroyConnection(PINFO pInfo)
 {
+    if (pInfo->Sock != INVALID_SOCKET)
+        closesocket(pInfo->Sock);
     WSACleanup();
 }
 
@@ -155,7 +159,11 @@ ReceiveData(PINFO pInfo)
         {
             /* a datagram larger than a packet is cut to the packet and still looked at */
             if (WSAGetLastError() != WSAEMSGSIZE)
+            {
+                /* The answer can still come. The socket may stay readable with the same error until then */
+                Sleep(RECEIVE_ERROR_DELAY);
                 continue;
+            }
             Ret = sizeof(pInfo->RecvPacket);
         }
 
@@ -202,7 +210,7 @@ GetServerTime(LPWSTR lpAddress)
                 }
             }
 
-            DestroyConnection();
+            DestroyConnection(pInfo);
         }
     }
 
