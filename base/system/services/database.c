@@ -3705,6 +3705,47 @@ ScmGetBootAndSystemDriverState(VOID)
 
 
 /*
+ * The end of an operation on the control pipe that was started with an event of its own in Overlapped. bResult is what the
+ * call that started it returned, with its last error. Waits for the event at most for the pipe timeout; an operation that is
+ * not done by then is cancelled and gives ERROR_SERVICE_REQUEST_TIMEOUT. In every case the operation has ended when the
+ * function returns, and nothing is written to Overlapped, to the count or to the buffers of the caller after that.
+ */
+static DWORD
+ScmFinishPipeOperation(
+    _In_ HANDLE hControlPipe,
+    _In_ BOOL bResult,
+    _Inout_ LPOVERLAPPED Overlapped,
+    _Inout_ LPDWORD pdwBytes)
+{
+    DWORD dwError, dwWait;
+
+    if (bResult)
+        return ERROR_SUCCESS;
+
+    /* Anything but a pending operation has ended */
+    dwError = GetLastError();
+    if (dwError != ERROR_IO_PENDING)
+        return dwError;
+
+    dwWait = WaitForSingleObject(Overlapped->hEvent, PipeTimeout);
+    if (dwWait != WAIT_OBJECT_0)
+    {
+        DPRINT1("No end of the operation on the control pipe (%lu)\n", dwWait);
+        if (!CancelIo(hControlPipe))
+            DPRINT1("CancelIo() failed (Error %lu)\n", GetLastError());
+    }
+
+    if (GetOverlappedResult(hControlPipe, Overlapped, pdwBytes, TRUE))
+        return ERROR_SUCCESS;
+
+    dwError = GetLastError();
+    if (dwWait != WAIT_OBJECT_0 && dwError == ERROR_OPERATION_ABORTED)
+        dwError = ERROR_SERVICE_REQUEST_TIMEOUT;
+    return dwError;
+}
+
+
+/*
  * ScmSendControlPacket must never be called with the database lock being held.
  * The service passed must always be referenced instead.
  */
@@ -3726,6 +3767,10 @@ ScmSendControlPacket(
     DPRINT("ScmSendControlPacket(%p, %lu, %p) called\n",
            hControlPipe, dwControlPacketSize, pControlPacket);
 
+    Overlapped.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (Overlapped.hEvent == NULL)
+        return GetLastError();
+
     /* Acquire the control lock of the image, to synchronize the requests on its pipe: the controls of
      * the services of other images do not wait for this one */
     EnterCriticalSection(&pImage->ControlLock);
@@ -3737,47 +3782,14 @@ ScmSendControlPacket(
                                 sizeof(ReplyPacket),
                                 &dwReadCount,
                                 &Overlapped);
-    if (!bResult)
-    {
-        /* Fail for any error other than pending IO */
-        dwError = GetLastError();
-        if (dwError != ERROR_IO_PENDING)
-        {
-            DPRINT1("TransactNamedPipe(%S, %d) failed (Error %lu)\n", pServiceName, dwControl, dwError);
-            goto Done;
-        }
+    dwError = ScmFinishPipeOperation(hControlPipe, bResult, &Overlapped, &dwReadCount);
+    if (dwError != ERROR_SUCCESS)
+        DPRINT1("Control %lu to %S failed (Error %lu)\n", dwControl, pServiceName, dwError);
 
-        DPRINT("TransactNamedPipe(%S, %d) returned ERROR_IO_PENDING\n", pServiceName, dwControl);
-
-        dwError = WaitForSingleObject(hControlPipe, PipeTimeout);
-        DPRINT("WaitForSingleObject(%S, %d) returned %lu\n", pServiceName, dwControl, dwError);
-
-        if (dwError == WAIT_TIMEOUT)
-        {
-            DPRINT1("WaitForSingleObject(%S, %d) timed out\n", pServiceName, dwControl);
-            bResult = CancelIo(hControlPipe);
-            if (!bResult)
-                DPRINT1("CancelIo(%S, %d) failed (Error %lu)\n", pServiceName, dwControl, GetLastError());
-
-            dwError = ERROR_SERVICE_REQUEST_TIMEOUT;
-        }
-        else if (dwError == WAIT_OBJECT_0)
-        {
-            bResult = GetOverlappedResult(hControlPipe,
-                                          &Overlapped,
-                                          &dwReadCount,
-                                          TRUE);
-            if (!bResult)
-            {
-                dwError = GetLastError();
-                DPRINT1("GetOverlappedResult(%S, %d) failed (Error %lu)\n", pServiceName, dwControl, dwError);
-            }
-        }
-    }
-
-Done:
     /* Release the control lock of the image */
     LeaveCriticalSection(&pImage->ControlLock);
+
+    CloseHandle(Overlapped.hEvent);
 
     if (dwReadCount == sizeof(ReplyPacket))
         dwError = ReplyPacket.dwError;
@@ -4017,6 +4029,7 @@ done:
 }
 
 
+/* Called with the control lock of the image held: nobody else has an operation open on the pipe */
 static DWORD
 ScmWaitForServiceConnect(PSERVICE Service,
                          PSERVICE_IMAGE pImage)
@@ -4025,6 +4038,8 @@ ScmWaitForServiceConnect(PSERVICE Service,
     DWORD dwProcessId = 0;
     DWORD dwError = ERROR_SUCCESS;
     DWORD dwRefused = 0;
+    ULONG ulClientPid;
+    BOOL bFirstConnect;
     BOOL bResult;
     OVERLAPPED Overlapped = {0};
 #if 0
@@ -4035,93 +4050,52 @@ ScmWaitForServiceConnect(PSERVICE Service,
 
     DPRINT("ScmWaitForServiceConnect()\n");
 
-reconnect:
-    RtlZeroMemory(&Overlapped, sizeof(Overlapped));
-    bResult = ConnectNamedPipe(pImage->hControlPipe,
-                               &Overlapped);
-    if (bResult == FALSE)
+    Overlapped.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (Overlapped.hEvent == NULL)
+        return GetLastError();
+
+    for (;;)
     {
-        DPRINT("ConnectNamedPipe() returned FALSE\n");
-
-        dwError = GetLastError();
-        if (dwError == ERROR_IO_PENDING)
+        bResult = ConnectNamedPipe(pImage->hControlPipe, &Overlapped);
+        dwError = ScmFinishPipeOperation(pImage->hControlPipe, bResult, &Overlapped, &dwRead);
+        if (dwError != ERROR_SUCCESS && dwError != ERROR_PIPE_CONNECTED)
         {
-            DPRINT("dwError: ERROR_IO_PENDING\n");
-
-            dwError = WaitForSingleObject(pImage->hControlPipe,
-                                          PipeTimeout);
-            DPRINT("WaitForSingleObject() returned %lu\n", dwError);
-
-            if (dwError == WAIT_TIMEOUT)
-            {
-                DPRINT("WaitForSingleObject() returned WAIT_TIMEOUT\n");
-
-                bResult = CancelIo(pImage->hControlPipe);
-                if (bResult == FALSE)
-                {
-                    DPRINT1("CancelIo() failed (Error: %lu)\n", GetLastError());
-                }
-
 #if 0
-                _ultow(PipeTimeout, szBuffer1, 10);
-                lpLogStrings[0] = Service->lpDisplayName;
-                lpLogStrings[1] = szBuffer1;
+            _ultow(PipeTimeout, szBuffer1, 10);
+            lpLogStrings[0] = Service->lpDisplayName;
+            lpLogStrings[1] = szBuffer1;
 
-                ScmLogEvent(EVENT_CONNECTION_TIMEOUT,
-                            EVENTLOG_ERROR_TYPE,
-                            2,
-                            lpLogStrings);
+            ScmLogEvent(EVENT_CONNECTION_TIMEOUT,
+                        EVENTLOG_ERROR_TYPE,
+                        2,
+                        lpLogStrings);
 #endif
-                DPRINT1("Log EVENT_CONNECTION_TIMEOUT by %S\n", Service->lpDisplayName);
-
-                return ERROR_SERVICE_REQUEST_TIMEOUT;
-            }
-            else if (dwError == WAIT_OBJECT_0)
-            {
-                bResult = GetOverlappedResult(pImage->hControlPipe,
-                                              &Overlapped,
-                                              &dwRead,
-                                              TRUE);
-                if (bResult == FALSE)
-                {
-                    dwError = GetLastError();
-                    DPRINT1("GetOverlappedResult failed (Error %lu)\n", dwError);
-
-                    return dwError;
-                }
-            }
+            DPRINT1("%S did not connect to the control pipe (Error %lu)\n", Service->lpDisplayName, dwError);
+            goto Done;
         }
-        else if (dwError != ERROR_PIPE_CONNECTED)
+
+        DPRINT("Control pipe connected\n");
+
+        /* Not the service's process: drop it and wait for the service again. The security service runs in a process
+         * that this controller did not start (lsass is started by winlogon): until its process id is recorded, the
+         * first connect from a process in the logon session of its account (SYSTEM) is accepted and that process
+         * id (from the pipe) is recorded here, so that the status of the service reports it; after that, a second
+         * process on this path is refused like any other. */
+        ulClientPid = 0;
+        bFirstConnect = (pImage->dwProcessId == 0);
+        if (ScmIsControlPipeClientValid(pImage, &ulClientPid))
+            break;
+
+        DisconnectNamedPipe(pImage->hControlPipe);
+        if (++dwRefused == 4)
         {
-            DPRINT1("ConnectNamedPipe failed (Error %lu)\n", dwError);
-            return dwError;
+            dwError = ERROR_SERVICE_REQUEST_TIMEOUT;
+            goto Done;
         }
     }
 
-    DPRINT("Control pipe connected\n");
-
-    /* Not the service's process: drop it and wait for the service again. The security service runs in a process
-     * that this controller did not start (lsass is started by winlogon): until its process id is recorded, the
-     * first connect from a process in the logon session of its account (SYSTEM) is accepted and that process
-     * id (from the pipe) is recorded here, so that the status of the service reports it; after that, a second
-     * process on this path is refused like any other. */
-    {
-        ULONG ulClientPid = 0;
-        BOOL bFirstConnect = (pImage->dwProcessId == 0);
-
-        if (!ScmIsControlPipeClientValid(pImage, &ulClientPid))
-        {
-            DisconnectNamedPipe(pImage->hControlPipe);
-            if (++dwRefused < 4)
-                goto reconnect;
-            return ERROR_SERVICE_REQUEST_TIMEOUT;
-        }
-
-        if (bFirstConnect && ScmIsSecurityService(pImage) != FALSE && ulClientPid != 0)
-            pImage->dwProcessId = ulClientPid;
-    }
-
-    Overlapped.hEvent = NULL;
+    if (bFirstConnect && ScmIsSecurityService(pImage) != FALSE && ulClientPid != 0)
+        pImage->dwProcessId = ulClientPid;
 
     /* Read the process id from pipe */
     bResult = ReadFile(pImage->hControlPipe,
@@ -4129,69 +4103,23 @@ reconnect:
                        sizeof(DWORD),
                        &dwRead,
                        &Overlapped);
-    if (bResult == FALSE)
+    dwError = ScmFinishPipeOperation(pImage->hControlPipe, bResult, &Overlapped, &dwRead);
+    if (dwError != ERROR_SUCCESS)
     {
-        DPRINT("ReadFile() returned FALSE\n");
-
-        dwError = GetLastError();
-        if (dwError == ERROR_IO_PENDING)
-        {
-            DPRINT("dwError: ERROR_IO_PENDING\n");
-
-            dwError = WaitForSingleObject(pImage->hControlPipe,
-                                          PipeTimeout);
-            if (dwError == WAIT_TIMEOUT)
-            {
-                DPRINT("WaitForSingleObject() returned WAIT_TIMEOUT\n");
-
-                bResult = CancelIo(pImage->hControlPipe);
-                if (bResult == FALSE)
-                {
-                    DPRINT1("CancelIo() failed (Error: %lu)\n", GetLastError());
-                }
-
 #if 0
-                _ultow(PipeTimeout, szBuffer1, 10);
-                lpLogStrings[0] = szBuffer1;
+        _ultow(PipeTimeout, szBuffer1, 10);
+        lpLogStrings[0] = szBuffer1;
 
-                ScmLogEvent(EVENT_READFILE_TIMEOUT,
-                            EVENTLOG_ERROR_TYPE,
-                            1,
-                            lpLogStrings);
+        ScmLogEvent(EVENT_READFILE_TIMEOUT,
+                    EVENTLOG_ERROR_TYPE,
+                    1,
+                    lpLogStrings);
 #endif
-                DPRINT1("Log EVENT_READFILE_TIMEOUT by %S\n", Service->lpDisplayName);
-
-                return ERROR_SERVICE_REQUEST_TIMEOUT;
-            }
-            else if (dwError == WAIT_OBJECT_0)
-            {
-                DPRINT("WaitForSingleObject() returned WAIT_OBJECT_0\n");
-
-                DPRINT("Process Id: %lu\n", dwProcessId);
-
-                bResult = GetOverlappedResult(pImage->hControlPipe,
-                                              &Overlapped,
-                                              &dwRead,
-                                              TRUE);
-                if (bResult == FALSE)
-                {
-                    dwError = GetLastError();
-                    DPRINT1("GetOverlappedResult() failed (Error %lu)\n", dwError);
-
-                    return dwError;
-                }
-            }
-            else
-            {
-                DPRINT1("WaitForSingleObject() returned %lu\n", dwError);
-            }
-        }
-        else
-        {
-            DPRINT1("ReadFile() failed (Error %lu)\n", dwError);
-            return dwError;
-        }
+        DPRINT1("No process id from %S (Error %lu)\n", Service->lpDisplayName, dwError);
+        goto Done;
     }
+
+    DPRINT("Process Id: %lu\n", dwProcessId);
 
     if ((ScmIsSecurityService(pImage) == FALSE)&&
         (dwProcessId != pImage->dwProcessId))
@@ -4213,9 +4141,11 @@ reconnect:
         DPRINT1("Log EVENT_SERVICE_DIFFERENT_PID_CONNECTED by %S\n", Service->lpDisplayName);
     }
 
-    DPRINT("ScmWaitForServiceConnect() done\n");
+Done:
+    CloseHandle(Overlapped.hEvent);
 
-    return ERROR_SUCCESS;
+    DPRINT("ScmWaitForServiceConnect() done (Error %lu)\n", dwError);
+    return dwError;
 }
 
 
@@ -4438,6 +4368,23 @@ ScmBeginServiceStart(
 
 
 static DWORD
+ScmSendStartCommand(
+    _In_ PSERVICE Service,
+    _In_ PSERVICE_IMAGE pImage,
+    _In_ DWORD argc,
+    _In_reads_opt_(argc) const PCWSTR* argv)
+{
+    return ScmControlServiceEx(pImage,
+                               Service->lpServiceName,
+                               (Service->Status.dwServiceType & SERVICE_WIN32_OWN_PROCESS)
+                                  ? SERVICE_CONTROL_START_OWN : SERVICE_CONTROL_START_SHARE,
+                               Service->dwStatusHandle,
+                               Service->dwServiceTag,
+                               argc, argv);
+}
+
+
+static DWORD
 ScmStartUserModeService(PSERVICE Service,
                         PSERVICE_IMAGE pImage,
                         DWORD argc,
@@ -4456,7 +4403,7 @@ ScmStartUserModeService(PSERVICE Service,
     if (pImage->dwImageRunCount > 1)
     {
         ScmEnableServiceSidInProcess(Service);
-        goto Quit;
+        return ScmSendStartCommand(Service, pImage, argc, argv);
     }
 
     /* Otherwise start its process */
@@ -4657,6 +4604,10 @@ SdQuit:
     /* From here on the service can report a state */
     ScmBeginServiceStart(Service, pImage);
 
+    /* The pipe belongs to this thread until the start command has been answered: a control that is sent to the process
+     * meanwhile, the end of its dispatcher for one, comes after that */
+    EnterCriticalSection(&pImage->ControlLock);
+
     /* Resume the main thread and close its handle */
     ResumeThread(ProcessInformation.hThread);
     CloseHandle(ProcessInformation.hThread);
@@ -4667,18 +4618,14 @@ SdQuit:
     {
         DPRINT1("Connecting control pipe failed! (Error %lu)\n", dwError);
         pImage->dwProcessId = 0;
-        return dwError;
+        goto Done;
     }
 
-Quit:
-    /* Send the start command and return */
-    return ScmControlServiceEx(pImage,
-                               Service->lpServiceName,
-                               (Service->Status.dwServiceType & SERVICE_WIN32_OWN_PROCESS)
-                                  ? SERVICE_CONTROL_START_OWN : SERVICE_CONTROL_START_SHARE,
-                               Service->dwStatusHandle,
-                               Service->dwServiceTag,
-                               argc, argv);
+    dwError = ScmSendStartCommand(Service, pImage, argc, argv);
+
+Done:
+    LeaveCriticalSection(&pImage->ControlLock);
+    return dwError;
 }
 
 
