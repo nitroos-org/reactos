@@ -153,7 +153,16 @@ HRESULT WINAPI CoMarshalHresult(IStream *stream, HRESULT hresult)
  */
 HRESULT WINAPI CoUnmarshalHresult(IStream *stream, HRESULT *phresult)
 {
-    return IStream_Read(stream, phresult, sizeof(*phresult), NULL);
+    ULONG res = 0;
+    HRESULT hr;
+
+    hr = IStream_Read(stream, phresult, sizeof(*phresult), &res);
+
+    /* A value that the stream holds only part of is completed with zeros */
+    if (hr == S_OK && res && res < sizeof(*phresult))
+        memset((BYTE *)phresult + res, 0, sizeof(*phresult) - res);
+
+    return hr;
 }
 
 /***********************************************************************
@@ -773,7 +782,8 @@ static HRESULT std_release_marshal_data(IStream *stream)
     HRESULT hr;
 
     hr = IStream_Read(stream, &obj, FIELD_OFFSET(struct OR_STANDARD, saResAddr.aStringArray), &res);
-    if (hr != S_OK) return STG_E_READFAULT;
+    if (hr != S_OK || res != FIELD_OFFSET(struct OR_STANDARD, saResAddr.aStringArray))
+        return STG_E_READFAULT;
 
     if (obj.saResAddr.wNumEntries)
     {
@@ -857,7 +867,7 @@ static HRESULT std_unmarshal_interface(MSHCTX dest_context, void *dest_context_d
 
     /* read STDOBJREF from wire */
     hres = IStream_Read(stream, &obj, FIELD_OFFSET(struct OR_STANDARD, saResAddr.aStringArray), &res);
-    if (hres != S_OK)
+    if (hres != S_OK || res != FIELD_OFFSET(struct OR_STANDARD, saResAddr.aStringArray))
     {
         apartment_release(apt);
         return STG_E_READFAULT;
@@ -979,6 +989,11 @@ HRESULT WINAPI CoUnmarshalInterface(IStream *stream, REFIID riid, void **ppv)
         {
             *ppv = object;
         }
+    }
+    else if (hr == STG_E_READFAULT)
+    {
+        /* the stream does not hold the whole object reference */
+        *ppv = NULL;
     }
 
     TRACE("completed with hr %#lx\n", hr);
