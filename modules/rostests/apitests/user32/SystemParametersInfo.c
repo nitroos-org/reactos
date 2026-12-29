@@ -452,7 +452,7 @@ static void Test_MouseSonarVanish(void)
     Test_UserPrefBool(SPI_GETMOUSEVANISH, SPI_SETMOUSEVANISH, "MOUSEVANISH", 2, 0x01);
 }
 
-/* The windows for the tests of the layout, on a desktop of their own: the call lays out all windows of the input desktop */
+/* The windows for the tests of the layout, on a desktop of their own: the call lays out all windows of the caller's desktop */
 enum { LAYOUT_SIZABLE, LAYOUT_DIALOG, LAYOUT_TOOL, LAYOUT_PLAIN, LAYOUT_CHILD, LAYOUT_SIZABLE_CHILD, LAYOUT_SIZABLE_PLAIN, LAYOUT_WINDOWS };
 
 static const struct

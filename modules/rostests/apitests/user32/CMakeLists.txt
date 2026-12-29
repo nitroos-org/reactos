@@ -326,6 +326,7 @@ list(APPEND SOURCE
     SysCommandHidden.c
     SysTimerDispatch.c
     SystemMenu.c
+    SystemParametersDesktop.c
     SystemParametersInfo.c
     TaskButtonNotify.c
     TimerLifetime.c
