@@ -18,18 +18,23 @@ static BOOL engine_present(void)
     WCHAR path[MAX_PATH];
     BOOL res;
 
+    /* mshtml takes the engine by its VERSION file; a removal may leave xul.dll without it */
     GetSystemDirectoryW(path, ARRAYSIZE(path));
-    PathAppendW(path, L"gecko\\2.47.4\\wine_gecko\\xul.dll");
+    PathAppendW(path, L"gecko\\2.47.4\\wine_gecko\\VERSION");
     res = GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    if (res)
+    {
+        PathRemoveFileSpecW(path);
+        PathAppendW(path, L"xul.dll");
+        res = GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    }
     ok(res, "no HTML engine: %S is not there\n", path);
     return res;
 }
 
 /* The engine's place must not follow the environment: point %SystemRoot% of this process at a directory without one */
-static void redirect_systemroot(const WCHAR *temp)
+static void redirect_systemroot(const WCHAR *temp, WCHAR *dir)
 {
-    WCHAR dir[MAX_PATH];
-
     wcscpy(dir, temp);
     PathAppendW(dir, L"gko-noroot");
     CreateDirectoryW(dir, NULL);
@@ -132,7 +137,7 @@ START_TEST(GeckoControl)
     AXGETCONTROL get_control;
     IUnknown *unk = NULL;
     IWebBrowser2 *browser = NULL;
-    WCHAR dir[MAX_PATH], file[MAX_PATH];
+    WCHAR dir[MAX_PATH], file[MAX_PATH], noroot[MAX_PATH];
     HMODULE atl;
     HANDLE handle;
     DWORD written;
@@ -153,7 +158,7 @@ START_TEST(GeckoControl)
     WriteFile(handle, page, sizeof(page) - 1, &written, NULL);
     CloseHandle(handle);
 
-    redirect_systemroot(dir);
+    redirect_systemroot(dir, noroot);
 
     hr = OleInitialize(NULL);
     ok(hr == S_OK, "OleInitialize: 0x%08lx\n", hr);
@@ -189,4 +194,5 @@ START_TEST(GeckoControl)
 
     OleUninitialize();
     DeleteFileW(file);
+    RemoveDirectoryW(noroot);
 }
