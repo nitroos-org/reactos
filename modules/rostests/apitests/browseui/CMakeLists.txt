@@ -7,6 +7,7 @@ list(APPEND SOURCE
     AutoCompleteThread.cpp
     BandSite.cpp
     BandWindowFailure.cpp
+    FindFolderItems.cpp
     FolderWindowResources.c
     IACLCustomMRU.cpp
     IACLHistory.cpp
