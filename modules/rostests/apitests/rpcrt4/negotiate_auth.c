@@ -34,6 +34,7 @@
 #define PKT_RESPONSE 2
 #define PKT_BIND 11
 #define PKT_BIND_ACK 12
+#define PKT_BIND_NACK 13
 #define PKT_ALTER_CONTEXT 14
 #define PKT_ALTER_CONTEXT_RESP 15
 
@@ -421,7 +422,15 @@ static void wire(enum wire_case c, const char *row, BOOL tcp)
                             RPC_C_AUTHN_LEVEL_CONNECT, 0, tok, tok_len);
         send_pdu(&ch, pdu, pdu_len);
         type = recv_pdu(&ch, pdu, &len);
-        ok(type != PKT_ALTER_CONTEXT_RESP && type != PKT_BIND_ACK, "%s: answered with PDU type %d\n", name, type);
+        ok(type == PKT_BIND_NACK, "%s: no bind_nak (type %d)\n", name, type);
+        if (type == PKT_BIND_NACK)
+        {
+            /* reason 4, one version (5.0), zeros up to 24 bytes */
+            static const BYTE body[8] = { 4, 0, 1, 5, 0, 0, 0, 0 };
+
+            ok(len == 16 + sizeof(body), "%s: bind_nak of %lu bytes\n", name, len);
+            ok(len >= 16 + sizeof(body) && !memcmp(pdu + 16, body, sizeof(body)), "%s: wrong bind_nak body\n", name);
+        }
         goto done;
     }
 

@@ -236,17 +236,22 @@ RpcPktHdr *RPCRT4_BuildBindNackHeader(ULONG DataRepresentation,
                                       unsigned short RejectReason)
 {
   RpcPktBindNAckHdr *header;
+  /* the answer with one version is padded with zeros to this length */
+  const unsigned short padded_len = 24;
 #ifndef _MSC_VER
-  C_ASSERT(sizeof(*header) >= FIELD_OFFSET(RpcPktBindNAckHdr, protocols[1]));
+  C_ASSERT(sizeof(*header) <= 24);
 #endif
 
-  header = calloc(1, sizeof(*header));
+  header = calloc(1, padded_len);
   if (header == NULL) {
     return NULL;
   }
 
   RPCRT4_BuildCommonHeader(&header->common, PKT_BIND_NACK, DataRepresentation);
-  header->common.frag_len = FIELD_OFFSET(RpcPktBindNAckHdr, protocols[1]);
+  if (RejectReason == REJECT_PROTOCOL_VERSION_NOT_SUPPORTED)
+    header->common.frag_len = padded_len;
+  else
+    header->common.frag_len = FIELD_OFFSET(RpcPktBindNAckHdr, protocols[1]);
   header->reject_reason = RejectReason;
   header->protocols_count = 1;
   header->protocols[0].rpc_ver = RpcVersion;
