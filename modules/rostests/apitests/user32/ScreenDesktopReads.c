@@ -224,9 +224,8 @@ START_TEST(ScreenDesktopReads)
     ReleaseDC(NULL, hdc);
 
     /*
-     * Which of the kept DCs draw on the screen at all while A has the input: the DC of the desktop window clips the
-     * windows on it (WS_CLIPCHILDREN), so where a window covers the screen it draws nothing, before the switch as
-     * after it. What a DC could draw before, it must draw again after the switch back. Each route has a rectangle
+     * Which of the kept DCs draw on the screen at all while A has the input (every route does, also where a window covers
+     * the screen). What a DC could draw before, it must draw again after the switch back. Each route has a rectangle
      * of its own (what one route drew must not be what another one reads back), in a colour that is not the mark.
      * The rectangle of the probe is the one the mark goes into after the switch back: a window that covers one part
      * of the screen and not another (the console window of the program that runs the test covers the top left) must
