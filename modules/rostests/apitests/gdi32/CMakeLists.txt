@@ -139,6 +139,7 @@ list(APPEND SOURCE
     NaturalWidths.c
     NtGdiAddFontResource.c
     OneBppEdges.c
+    PatternBrushDirection.c
     OffsetClipRgn.c
     OffsetRgn.c
     PaletteIndexBrush.c

@@ -86,6 +86,7 @@ extern void func_GdiDrawStream(void);
 extern void func_GdiInputContracts(void);
 extern void func_GdiBatchFlush(void);
 extern void func_OneBppEdges(void);
+extern void func_PatternBrushDirection(void);
 extern void func_SaveDcDibSection(void);
 extern void func_ProbeFollowupsGdi(void);
 extern void func_GdiPrinterFile(void);
@@ -285,6 +286,7 @@ const struct test winetest_testlist[] =
     { "GdiInputContracts", func_GdiInputContracts },
     { "GdiBatchFlush", func_GdiBatchFlush },
     { "OneBppEdges", func_OneBppEdges },
+    { "PatternBrushDirection", func_PatternBrushDirection },
     { "SaveDcDibSection", func_SaveDcDibSection },
     { "ProbeFollowupsGdi", func_ProbeFollowupsGdi },
     { "GdiPrinterFile", func_GdiPrinterFile },
