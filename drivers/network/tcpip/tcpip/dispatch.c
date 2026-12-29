@@ -780,7 +780,8 @@ NTSTATUS DispTdiQueryInformation(
     case TDI_QUERY_ROS_CONNECTION_STATUS:
       {
         /* Whether the peer reset the connection: the error callback of the PCB leaves the PCB cleared and the
-         * reset as the receive status. The request carries no data */
+         * reset as the receive status. STATUS_GRACEFUL_DISCONNECT: it did so after its end, and what it sent before
+         * can still be read. The request carries no data */
         PCONNECTION_ENDPOINT Connection;
         NTSTATUS Status = STATUS_SUCCESS;
 
@@ -795,6 +796,8 @@ NTSTATUS DispTdiQueryInformation(
         if (Connection->SocketContext == NULL && Connection->ReceiveShutdown &&
             Connection->ReceiveShutdownStatus == STATUS_CONNECTION_RESET)
           Status = STATUS_CONNECTION_RESET;
+        else if (Connection->ResetAfterEnd)
+          Status = STATUS_GRACEFUL_DISCONNECT;
         UnlockObject(Connection);
 
         return Status;
