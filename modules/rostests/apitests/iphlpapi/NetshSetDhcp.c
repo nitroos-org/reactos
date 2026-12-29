@@ -8,7 +8,8 @@
  *              fixed address with gateway=none on an interface that has a gateway: no default route, empty lists.
  *              Only exit codes, the address and route tables and the registry are looked at. The adapter is given
  *              back to DHCP at the end; a fixed default route or gateway that is still there then is removed, so
- *              that a failure does not spill into later tests.
+ *              that a failure does not spill into later tests. The default route through the gateway of the DHCP
+ *              server right after source=dhcp is a choice of ReactOS: Windows 10 has none at that moment.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -20,30 +21,73 @@
 
 #define OWN_GATEWAY 0xfe4da8c0  /* 192.168.77.254 */
 
+/* The time of the test. The steps wait for nothing past STEPS_LIMIT ms after the start and start no netsh then.
+   The way back to DHCP has its own waits: for a netsh that is still running (NETSH_WAIT), then at most
+   2 * (NETSH_WAIT + 5 s). Under 60 s in the worst case */
+#define STEPS_LIMIT 22000
+#define NETSH_WAIT  8000
+
+static DWORD StartTime, Limit = STEPS_LIMIT;
+static HANDLE Running;  /* a netsh that did not end in its wait */
+
 static WCHAR Name[256];
 static WCHAR KeyName[200];
 static ULONG Index;
 static ULONG DhcpAddress, DhcpMask, DhcpGateway;
 
+/* The milliseconds a wait of Want ms can have before the limit (0: none left) */
+static ULONG TimeFor(ULONG Want)
+{
+    ULONG Elapsed = GetTickCount() - StartTime;
+
+    if (Elapsed >= Limit)
+        return 0;
+    return min(Want, Limit - Elapsed);
+}
+
+/* Waits for a netsh that was left running. FALSE when it still runs */
+static BOOL Settle(void)
+{
+    if (!Running)
+        return TRUE;
+    if (WaitForSingleObject(Running, TimeFor(NETSH_WAIT)) != WAIT_OBJECT_0)
+        return FALSE;
+    CloseHandle(Running);
+    Running = NULL;
+    return TRUE;
+}
+
 /* Runs netsh and returns its exit code, -1 when it did not run or did not end. A netsh that is still running is not
-   stopped: stopped half way it would leave the adapter half configured */
+   stopped: stopped half way it would leave the adapter half configured. It is waited for before anything else
+   changes the interface: it may still do so */
 static LONG Netsh(PCWSTR Arguments)
 {
     WCHAR Line[768];
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
-    DWORD Code = (DWORD)-1;
+    DWORD Code = (DWORD)-1, Time;
 
+    if (!Settle())
+        return -1;
+    Time = TimeFor(NETSH_WAIT);
+    if (!Time)
+        return -1;
     _snwprintf(Line, ARRAYSIZE(Line), L"netsh.exe interface ip set address name=\"%s\" %s", Name, Arguments);
     Line[ARRAYSIZE(Line) - 1] = 0;
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);
     if (!CreateProcessW(NULL, Line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi))
         return -1;
-    if (WaitForSingleObject(pi.hProcess, 15000) == WAIT_OBJECT_0)
-        GetExitCodeProcess(pi.hProcess, &Code);
-    CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
+    if (WaitForSingleObject(pi.hProcess, Time) == WAIT_OBJECT_0)
+    {
+        GetExitCodeProcess(pi.hProcess, &Code);
+        CloseHandle(pi.hProcess);
+    }
+    else
+    {
+        Running = pi.hProcess;
+    }
     return (LONG)Code;
 }
 
@@ -135,6 +179,7 @@ static BOOL Wait(BOOL (*Condition)(void), ULONG Milliseconds)
 {
     ULONG Start = GetTickCount();
 
+    Milliseconds = TimeFor(Milliseconds);
     while (!Condition())
     {
         if (GetTickCount() - Start >= Milliseconds)
@@ -204,7 +249,7 @@ static BOOL SwitchWithoutGateway(ULONG Address, ULONG Mask)
     WCHAR Arguments[256];
     char AddressA[16], MaskA[16];
     struct in_addr In;
-    ULONG Start;
+    ULONG Start, Time;
     LONG Code;
 
     In.s_addr = Address;
@@ -214,7 +259,7 @@ static BOOL SwitchWithoutGateway(ULONG Address, ULONG Mask)
     _snwprintf(Arguments, ARRAYSIZE(Arguments), L"source=static addr=%S mask=%S", AddressA, MaskA);
     Code = Netsh(Arguments);
     ok(Code == 0, "no gateway: set address static: %ld\n", Code);
-    for (Start = GetTickCount(); !HasAddress(Address) && GetTickCount() - Start < 5000; )
+    for (Start = GetTickCount(), Time = TimeFor(5000); !HasAddress(Address) && GetTickCount() - Start < Time; )
         Sleep(200);
     if (!HasAddress(Address))
     {
@@ -238,7 +283,7 @@ static BOOL GatewayNone(const char *Case, ULONG Address, ULONG NewAddress, ULONG
     WCHAR Arguments[256];
     char AddressA[16], MaskA[16];
     struct in_addr In;
-    ULONG Start;
+    ULONG Start, Time;
     LONG Code;
 
     if (!SetFixed(Case, Address, Mask, Gateway))
@@ -251,8 +296,8 @@ static BOOL GatewayNone(const char *Case, ULONG Address, ULONG NewAddress, ULONG
     _snwprintf(Arguments, ARRAYSIZE(Arguments), L"source=static addr=%S mask=%S gateway=none", AddressA, MaskA);
     Code = Netsh(Arguments);
     ok(Code == 0, "%s: set address with gateway=none: %ld\n", Case, Code);
-    for (Start = GetTickCount();
-         (!HasAddress(NewAddress) || DefaultRoutes(0)) && GetTickCount() - Start < 5000; )
+    for (Start = GetTickCount(), Time = TimeFor(5000);
+         (!HasAddress(NewAddress) || DefaultRoutes(0)) && GetTickCount() - Start < Time; )
         Sleep(200);
     ok(HasAddress(NewAddress), "%s: the new address is not there\n", Case);
     ok(!HasAddress(Address), "%s: the old address is still there\n", Case);
@@ -293,8 +338,8 @@ static BOOL FindAdapter(void)
         DhcpMask = inet_addr(A->IpAddressList.IpMask.String);
         DhcpGateway = Gateway;
         MultiByteToWideChar(CP_ACP, 0, A->AdapterName, -1, Guid, ARRAYSIZE(Guid));
-        _snwprintf(KeyName, ARRAYSIZE(KeyName), L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\%s",
-                   Guid);
+        _snwprintf(KeyName, ARRAYSIZE(KeyName),
+                   L"SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\%s", Guid);
         /* the name netsh knows the interface by */
         {
             PIP_ADAPTER_ADDRESSES All, B;
@@ -321,9 +366,12 @@ static void CleanUp(void)
     MIB_IPFORWARDROW Row;
     HKEY Key;
 
+    Limit = MAXDWORD;
+    /* before looking at the interface: a netsh of a step may still be about to change it */
+    Settle();
     if (!IsOnDhcp())
         Netsh(L"source=dhcp");
-    if (!Wait(IsOnDhcp, 8000))
+    if (!Wait(IsOnDhcp, 5000) && !Running)
         Netsh(L"source=dhcp");
     memset(&Row, 0, sizeof(Row));
     Row.dwForwardIfIndex = Index;
@@ -336,7 +384,7 @@ static void CleanUp(void)
         RegSetValueExW(Key, L"DefaultGatewayMetric", 0, REG_MULTI_SZ, (const BYTE *)L"", sizeof(WCHAR));
         RegCloseKey(Key);
     }
-    if (!Wait(IsOnDhcp, 8000))
+    if (!Wait(IsOnDhcp, 5000))
     {
         ok(FALSE, "the adapter is not as it was\n");
         if (!DefaultRoutes(DhcpGateway))
@@ -351,6 +399,7 @@ static void CleanUp(void)
 
 START_TEST(NetshSetDhcp)
 {
+    StartTime = GetTickCount();
     if (!FindAdapter())
     {
         skip("no adapter that takes its address and gateway from DHCP\n");
