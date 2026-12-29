@@ -150,6 +150,11 @@ Escape(
             retValue = GetETM(hdc, (EXTTEXTMETRIC *)lpvOutData) != 0;
             break;
 
+        case GETPHYSPAGESIZE:
+        case GETPRINTINGOFFSET:
+            retValue = PrnDcPageEscape(hdc, nEscape, lpvOutData);
+            break;
+
         case STARTDOC:
         {
             DOCINFOA di;
