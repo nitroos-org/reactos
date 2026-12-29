@@ -11,6 +11,7 @@ list(APPEND SOURCE
     programfiles.c
     proppage.c
     security.c
+    themepage.c
     unattend.c
     windowsjunction.c
     wizard.c

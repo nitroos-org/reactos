@@ -12,6 +12,7 @@
 #include <winreg.h>
 #include <wingdi.h>
 #include <winuser.h>
+#include <commctrl.h>
 #define NTOS_MODE_USER
 #include <ndk/rtlfuncs.h>
 #include <setupapi.h>
