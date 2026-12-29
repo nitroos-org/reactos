@@ -2244,6 +2244,7 @@ static bool_t encode_op_read(
 
 static bool_t decode_read_res_ok(
     XDR *xdr,
+    uint32_t count,
     nfs41_read_res_ok *res)
 {
     unsigned char *data = res->data;
@@ -2251,13 +2252,15 @@ static bool_t decode_read_res_ok(
     if (!xdr_bool(xdr, &res->eof))
         return FALSE;
 
-    return xdr_bytes(xdr, (char **)&data, &res->data_len, NFS41_MAX_FILEIO_SIZE);
+    /* the buffer of the caller has room for what was requested */
+    return xdr_bytes(xdr, (char **)&data, &res->data_len, count);
 }
 
 static bool_t decode_op_read(
     XDR *xdr,
     nfs_resop4 *resop)
 {
+    const nfs41_read_args *args = (const nfs41_read_args*)resop->arg;
     nfs41_read_res *res = (nfs41_read_res*)resop->res;
 
     if (unexpected_op(resop->op, OP_READ))
@@ -2267,7 +2270,7 @@ static bool_t decode_op_read(
         return FALSE;
 
     if (res->status == NFS4_OK)
-        return decode_read_res_ok(xdr, &res->resok4);
+        return decode_read_res_ok(xdr, args ? args->count : 0, &res->resok4);
 
     return TRUE;
 }
