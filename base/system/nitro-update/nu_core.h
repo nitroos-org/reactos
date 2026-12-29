@@ -58,6 +58,7 @@ enum nu_code
     NU_E_RACE,
     NU_E_NOTHING,
     NU_E_NOMEM,
+    NU_E_UNREACHABLE,           /* a mirror did not answer (transport failure or an unexpected status): not the same as NU_E_MISSING */
     NU_E_COUNT
 };
 
@@ -67,6 +68,8 @@ const char *nu_code_name(int code);
 #define NU_MAX_META_SMALL   (1u << 20)      /* root.json, channel.json, signature files */
 #define NU_MAX_DEST         400                     /* longest destination path (the system view builds paths of this length) */
 #define NU_MAX_META_RELEASE (16u << 20)     /* release.json */
+#define NU_MAX_FILE         (512u << 20)    /* largest file a release may install */
+#define NU_MAX_BLOB         (NU_MAX_FILE + (1u << 20))  /* its compressed form, which can be a little larger */
 
 /* ---- JSON (strict: no duplicate keys, no BOM, no comments, integers only, depth and node limits) ---- */
 typedef struct nu_jv nu_jv;
@@ -238,6 +241,9 @@ void nu_chainsrc_free(nu_chainsrc *s);
 int nu_verify_metadata(const nu_source *src, const uint8_t *pinned_root, size_t pinned_len,
                        const nu_state *st, const char *channel, int64_t now, nu_verified *out);
 void nu_verified_free(nu_verified *v);
+/* release.json as text: NU_OK and the parsed release (nu_release_free), or what is wrong with it. The signature is not looked at. */
+int nu_release_parse(const uint8_t *buf, size_t len, nu_release **out);
+void nu_release_free(nu_release *rel);
 
 /* Verify one blob in memory against its signed entry: size, SHA-256 of the compressed bytes, bounded inflate
  * (never more than f->size bytes), size and SHA-256 of the file. If sink is not NULL it receives the file bytes in order
@@ -282,6 +288,8 @@ typedef struct nu_plan
     size_t           nsame;
     size_t           nkept;
     const nu_file  **kept;          /* config files edited locally: left alone, reported as "kept, locally changed" */
+    size_t           nabsent;
+    const nu_file  **absent;        /* boot-critical files of the release that this installation does not have and does not register: left out */
 } nu_plan;
 
 /* The directories a release may change or add files in (one table, see SPEC.md: widening it is a spec change). dest is the path relative
@@ -298,7 +306,12 @@ int nu_dest_config_allowed(const char *dest);
 /* Which changed files this engine version must never replace: by the signed class, by the built-in list, or by the host. */
 int nu_dest_is_boot_critical_builtin(const char *dest);
 
-/* Computes the files to fetch/replace. NU_E_BOOT_CRITICAL (nothing planned) if any of them is boot-critical. */
+/* 1 when setup installs a file of the release that has the digest h under the name dest: the kernel and the HAL chosen for a machine are installed
+ * under the names ntoskrnl.exe and hal.dll. */
+int nu_release_has_variant(const nu_release *rel, const char *dest, const uint8_t h[32]);
+/* Computes the files to fetch/replace. A release is made from the whole install media, so it lists boot-critical files that setup did not install
+ * here (other HALs, the other kernel, drivers it did not need): those are left out (never one that every installation has), and an installed kernel or HAL that equals the
+ * release's variant of it counts as unchanged. NU_E_BOOT_CRITICAL (nothing planned) if any other boot-critical file differs: none is ever replaced. */
 int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, const char **offender);
 void nu_plan_free(nu_plan *plan);
 

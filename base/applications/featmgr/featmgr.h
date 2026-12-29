@@ -217,6 +217,11 @@ BOOL   FmScoopValidApp(LPCWSTR s);
 BOOL   FmScoopValidBucket(LPCWSTR s);
 BOOL   FmScoopCommand(LPCWSTR verb, LPCWSTR bucket, LPCWSTR app, LPWSTR out, DWORD cch);
 void   FmScoopPrepareEnv(void);
+/* The Scoop root (scooproot.c): nothing is run out of it, and SCOOP and PATH are not pointed at it, unless only
+ * administrators can change it. A refusal leaves the folder as it is and sets the last message. */
+HRESULT FmScoopRootPrepare(FILE *log);   /* create the root when it is missing, then check it */
+HRESULT FmScoopRootCheck(FILE *log);     /* check an existing root; a missing one is an error */
+HRESULT FmScoopRootPublish(FILE *log);   /* check, then set the machine SCOOP variable and PATH */
 BOOL   FmPwshPath(LPWSTR buf, DWORD cch);
 BOOL   FmVolumeIsNtfs(LPCWSTR path, LPWSTR fs, DWORD cchFs);
 
@@ -312,7 +317,7 @@ typedef struct _FM_COMPONENT
     BOOL     Default;            /* installed by the first-boot installer */
     BOOL     ArchOk;             /* Arch= lists this build's architecture */
     ULONGLONG MaxSize;           /* > 0: the download is aborted once it is larger (hosted packs: the pinned size) */
-    WCHAR    Cleanup[512];       /* Also= components: run after every package's Uninstall line succeeded (Gecko: its two MSIs share a component, each leaves files) */
+    WCHAR    Cleanup[1024];       /* Also= components: run after every package's Uninstall line succeeded (Gecko: its two MSIs share a component, each leaves files) */
     WCHAR    Also[FM_MAX_ID];    /* another section of the list that belongs to this one (Wine Gecko: the 64-bit package after the 32-bit one) */
     WCHAR    SignedBy[96];       /* SignedBy=: no pinned hash; the file must carry a valid Authenticode signature whose signer certificate has this display name */
     WCHAR    Hosts[192];         /* Hosts=: ";"-separated exact host names; the address the download ends at (after redirects) must be https on one of them */

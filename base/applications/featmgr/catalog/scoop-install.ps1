@@ -1,13 +1,15 @@
 <#
 .SYNOPSIS
-    featmgr "scoop" feature: install Scoop headless, machine-wide (SCOOP-FEATMGR-01).
+    featmgr "scoop" feature: install Scoop headless into the root featmgr prepared (SCOOP-FEATMGR-01).
 .DESCRIPTION
     Run by featmgr with PowerShell 7 (pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File).
+    Before this script runs, featmgr creates the root (or checks an existing one): only administrators can change
+    it. After it succeeds, featmgr checks everything in the root again and only then sets the machine SCOOP variable
+    and puts <root>\shims on the machine PATH (scooproot.c). The script does neither.
     1. Adopts an existing Scoop in the root (exit 0), refuses a non-empty foreign directory.
     2. Downloads the upstream installer from a COMMIT-PINNED URL (not the moving get.scoop.sh) and
        refuses to run it unless its SHA-256 equals $InstallerSha256.
     3. Runs it with -ScoopDir <root> -RunAsAdmin (nitro's account is an administrator).
-    4. Makes Scoop machine-wide: machine SCOOP variable + <root>\shims on the machine PATH.
     Exit 0 = Scoop is installed and usable; anything else = failure (message on stdout).
 
     What the pin covers: this script. The pinned installer itself downloads Scoop and the Main bucket
@@ -29,58 +31,6 @@ $InstallerUrl    = "https://raw.githubusercontent.com/ScoopInstaller/Install/$In
 
 function Say($m) { Write-Output ("scoop-install: " + $m) }
 function Die($m) { Write-Output ("scoop-install: ERROR: " + $m); exit 1 }
-
-function New-ScoopAcl($isDir) {
-    $fs = [System.Security.AccessControl.FileSystemRights]
-    $allow = [System.Security.AccessControl.AccessControlType]::Allow
-    $none = [System.Security.AccessControl.PropagationFlags]::None
-    if ($isDir) {
-        $sec = New-Object System.Security.AccessControl.DirectorySecurity
-        $inh = [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
-    } else {
-        $sec = New-Object System.Security.AccessControl.FileSecurity
-        $inh = [System.Security.AccessControl.InheritanceFlags]::None
-    }
-    $sec.SetAccessRuleProtection($true, $false)                # nothing inherited from the parent
-    $grants = @(@('S-1-5-18', $fs::FullControl), @('S-1-5-32-544', $fs::FullControl),
-                @('S-1-5-32-545', $fs::ReadAndExecute), @('S-1-5-11', $fs::ReadAndExecute))
-    # The installing account's own SID too. Administrators alone is not enough: a program that drops the
-    # Administrators group from its token (PostgreSQL's initdb and pg_ctl re-run themselves with
-    # CreateRestrictedToken, Administrators deny-only) is left with Users / Authenticated Users, i.e.
-    # read-only, and its chmod of the data directory fails with "Permission denied". Windows does the same
-    # with the same ACL (measured on Windows 10 22H2); an ACE for the user's own SID lets it through.
-    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-    if ($me -and $me.Value -ne 'S-1-5-18') { $grants += ,@($me.Value, $fs::FullControl) }
-    foreach ($g in $grants) {
-        $sid = New-Object System.Security.Principal.SecurityIdentifier($g[0])
-        $sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, $g[1], $inh, $none, $allow)))
-    }
-    return $sec
-}
-
-function Lock-ScoopRoot($dir) {
-    # The shims dir is on the MACHINE PATH, so a user who could write into it could plant a program that
-    # administrators then run. Folders created under C:\ normally inherit "Authenticated Users: Modify".
-    # Cut that inheritance and grant SYSTEM and Administrators full control, Users and Authenticated Users
-    # read and execute only (well-known SIDs: independent of the display language). Measured on nitro: an
-    # ACL set on the root is NOT pushed down to the files that already exist, so every existing item gets
-    # the ACL explicitly (junctions are not followed); items created later inherit from their parent.
-    # Best effort: where the file system cannot hold or apply ACLs, say so and carry on.
-    try {
-        Set-Acl -LiteralPath $dir -AclObject (New-ScoopAcl $true)
-        $n = 0; $bad = 0
-        Get-ChildItem -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue |
-            Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
-            ForEach-Object {
-                try { Set-Acl -LiteralPath $_.FullName -AclObject (New-ScoopAcl $_.PSIsContainer); $n++ } catch { $bad++ }
-            }
-        $back = Get-Acl -LiteralPath $dir
-        Say ("ACL on ${dir}: inheritance " + $(if ($back.AreAccessRulesProtected) { 'off' } else { 'STILL ON' }) + "; $n existing items locked, $bad failed")
-        foreach ($a in $back.Access) { Say ("  " + $a.IdentityReference + " " + $a.FileSystemRights + " " + $a.AccessControlType) }
-    } catch {
-        Say ("WARNING: could not restrict the ACL of ${dir}: " + $_.Exception.Message)
-    }
-}
 
 try {
     if (-not $Root) {
@@ -110,8 +60,10 @@ try {
                 Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint } |
                 ForEach-Object { cmd.exe /c rmdir "$($_.FullName)" 2>&1 | Out-Null }
         }
-        Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
-        if (Test-Path $Root) { Die "cannot remove the half-finished Scoop install in $Root" }
+        # what is in the root, not the root: its owner and permissions stay
+        Get-ChildItem -LiteralPath $Root -Force -ErrorAction SilentlyContinue |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        if (Get-ChildItem -LiteralPath $Root -Force -ErrorAction SilentlyContinue) { Die "cannot remove the half-finished Scoop install in $Root" }
     }
 
     if (Test-Path $core) {
@@ -151,14 +103,6 @@ try {
 
     if (-not (Test-Path $shim)) { Die "Scoop installer finished but $shim is missing" }
 
-    # --- machine-wide: SCOOP + shims on the machine PATH (the installer only touched the user's)
-    [Environment]::SetEnvironmentVariable('SCOOP', $Root, 'Machine')
-    $shims = Join-Path $Root 'shims'
-    $mp = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-    if (-not (($mp -split ';') -contains $shims)) {
-        [Environment]::SetEnvironmentVariable('Path', ($shims + ';' + $mp), 'Machine')
-    }
-    Lock-ScoopRoot $Root
     Say "Scoop is installed in $Root"
     exit 0
 } catch {

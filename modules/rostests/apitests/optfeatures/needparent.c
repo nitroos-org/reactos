@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Starts optfeatures /need:wine-gecko as its child, writes the child's process id to the file named on
+ * PURPOSE:     Starts optfeatures /need:<second argument> as its child, writes the child's process id to the file named on
  *              the command line and ends with the child's exit code; ends the child itself when the file cannot be
  *              written or the child is still running after 60 seconds
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
@@ -13,7 +13,7 @@
 
 int wmain(int argc, WCHAR **argv)
 {
-    WCHAR App[MAX_PATH], Cmd[MAX_PATH + 32];
+    WCHAR App[MAX_PATH], Cmd[MAX_PATH + 80];
     STARTUPINFOW Si = { sizeof(Si) };
     PROCESS_INFORMATION Pi;
     DWORD ExitCode = 100, Written;
@@ -21,13 +21,13 @@ int wmain(int argc, WCHAR **argv)
     char Pid[16];
     UINT Len;
 
-    if (argc < 2)
+    if (argc < 3)
         return 101;
     Len = GetSystemDirectoryW(App, MAX_PATH);
     if (!Len || Len >= MAX_PATH - 20)
         return 102;
     wcscpy(App + Len, L"\\optfeatures.exe");
-    _snwprintf(Cmd, ARRAYSIZE(Cmd) - 1, L"\"%ls\" /need:wine-gecko", App);
+    _snwprintf(Cmd, ARRAYSIZE(Cmd) - 1, L"\"%ls\" /need:%ls", App, argv[2]);
     Cmd[ARRAYSIZE(Cmd) - 1] = UNICODE_NULL;
     if (!CreateProcessW(App, Cmd, NULL, NULL, FALSE, 0, NULL, NULL, &Si, &Pi))
         return 103;

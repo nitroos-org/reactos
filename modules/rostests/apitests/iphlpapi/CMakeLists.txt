@@ -39,6 +39,9 @@ list(APPEND SOURCE
     NeighborEntry2.c
     NetstatOutput.c
     NetshAddAddress.c
+    NetshAddressText.c
+    NetshDhcpAgain.c
+    NetshLocked.c
     NetshSetDhcp.c
     NetshSetNoSource.c
     NslookupErrors.c
@@ -64,7 +67,7 @@ list(APPEND SOURCE
     testlist.c)
 
 add_executable(iphlpapi_apitest ${SOURCE})
-target_link_libraries(iphlpapi_apitest wine addrsel ${PSEH_LIB})
+target_link_libraries(iphlpapi_apitest wine addrsel uuid ${PSEH_LIB})
 set_module_type(iphlpapi_apitest win32cui)
-add_importlibs(iphlpapi_apitest iphlpapi ws2_32 advapi32 msvcrt kernel32 ntdll)
+add_importlibs(iphlpapi_apitest iphlpapi ws2_32 advapi32 ole32 msvcrt kernel32 ntdll)
 add_rostests_file(TARGET iphlpapi_apitest)

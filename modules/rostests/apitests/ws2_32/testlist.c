@@ -48,6 +48,7 @@ extern void func_connectbylist(void);
 extern void func_connectexcontext(void);
 extern void func_acceptv6id(void);
 extern void func_asyncselect(void);
+extern void func_emptycatalog(void);
 extern void func_eventselectconnect(void);
 extern void func_gethostname(void);
 extern void func_getnameinfo(void);
@@ -220,6 +221,7 @@ const struct test winetest_testlist[] =
     { "connectexcontext", func_connectexcontext },
     { "acceptv6id", func_acceptv6id },
     { "asyncselect", func_asyncselect },
+    { "emptycatalog", func_emptycatalog },
     { "eventselectconnect", func_eventselectconnect },
     { "tcpnodelay", func_tcpnodelay },
     { "tcpchurn", func_tcpchurn },

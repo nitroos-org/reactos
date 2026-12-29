@@ -4,6 +4,7 @@
 extern void func_AttachmentExecute(void);
 extern void func_DownloadNames(void);
 extern void func_FileDownload(void);
+extern void func_GeckoControl(void);
 extern void func_IexploreGecko(void);
 extern void func_InternetShortcut(void);
 extern void func_MRUList(void);
@@ -14,6 +15,7 @@ const struct test winetest_testlist[] =
     { "AttachmentExecute", func_AttachmentExecute },
     { "DownloadNames", func_DownloadNames },
     { "FileDownload", func_FileDownload },
+    { "GeckoControl", func_GeckoControl },
     { "IexploreGecko", func_IexploreGecko },
     { "InternetShortcut", func_InternetShortcut },
     { "MRUList", func_MRUList },

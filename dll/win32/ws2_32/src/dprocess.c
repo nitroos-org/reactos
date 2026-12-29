@@ -149,32 +149,39 @@ PTCATALOG
 WSAAPI
 WsProcGetTCatalog(IN PWSPROCESS Process)
 {
-    /* Check if the catalogs have been modified */
-    if (WsCheckCatalogState(Process->ProtocolCatalogEvent))
+    PTCATALOG Catalog = Process->ProtocolCatalog;
+
+    /* Check if the catalogs have been modified. An empty one was read before TCP/IP was installed (the first start
+     * of a live CD): a service process that lives on must find the protocols when they are there. The list is
+     * tested without the lock of the catalog on purpose: a wrong answer while another thread fills the list costs
+     * one more refresh, which tests it again under the lock */
+    if (Catalog &&
+        (WsCheckCatalogState(Process->ProtocolCatalogEvent) || IsListEmpty(&Catalog->ProtocolList)))
     {
         /* Modification happened, reload them */
-        WsTcRefreshFromRegistry(Process->ProtocolCatalog,
-                                Process->ProtocolCatalogEvent);
+        WsTcRefreshFromRegistry(Catalog, Process->ProtocolCatalogEvent);
     }
 
     /* Return it */
-    return Process->ProtocolCatalog;
+    return Catalog;
 }
 
 PNSCATALOG
 WSAAPI
 WsProcGetNsCatalog(IN PWSPROCESS Process)
 {
-    /* Check if the catalogs have been modified */
-    if (WsCheckCatalogState(Process->NamespaceCatalogEvent))
+    PNSCATALOG Catalog = Process->NamespaceCatalog;
+
+    /* Check if the catalogs have been modified, or if this one is empty (see WsProcGetTCatalog) */
+    if (Catalog &&
+        (WsCheckCatalogState(Process->NamespaceCatalogEvent) || IsListEmpty(&Catalog->CatalogList)))
     {
         /* Modification happened, reload them */
-        WsNcRefreshFromRegistry(Process->NamespaceCatalog,
-                                Process->NamespaceCatalogEvent);
+        WsNcRefreshFromRegistry(Catalog, Process->NamespaceCatalogEvent);
     }
 
     /* Return it */
-    return Process->NamespaceCatalog;
+    return Catalog;
 }
 
 /* Set by WSACleanup while the last reference to the process goes away: the sockets are closed then */

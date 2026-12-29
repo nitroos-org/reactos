@@ -44,14 +44,15 @@ _1 = %cdname%,%cdtagfile%,,""
 ; (including what first-boot add-ons stage and install) plus about 20 % for the
 ; file system, the registry hives, logs, and temporary files of the first boot.
 ; Measured on Release builds without test binaries: i386 about 390 MB
-; installed. Architectures with a bigger installed set have their own section.
-FreeSysPartDiskSpace = 500
+; installed, plus about 110 MB for the HTML engine (dll/3rdparty/wine-gecko). Architectures with a bigger installed set have their own section.
+FreeSysPartDiskSpace = 650
 
 [DiskSpaceRequirements.amd64]
 ; amd64 with the 32-bit side (WoW64), the Mesa pack, and PowerShell 7: the
 ; installed set peaks at about 1010 MB (the PowerShell 7 MSI is staged, installed,
-; and cached by Windows Installer at the same time before the staged copy is deleted)
-FreeSysPartDiskSpace = 1250
+; and cached by Windows Installer at the same time before the staged copy is deleted),
+; plus about 215 MB for the HTML engine, 64-bit and 32-bit (dll/3rdparty/wine-gecko)
+FreeSysPartDiskSpace = 1500
 
 ;
 ; The [SourceDisksFiles] section lists all the files available to the

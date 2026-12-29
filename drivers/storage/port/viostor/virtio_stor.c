@@ -2423,19 +2423,14 @@ VOID VioStorCompleteRequest(IN PVOID DeviceExtension, IN ULONG MessageID, IN BOO
                     if ((cdb->CDB6INQUIRY3.PageCode == VPD_SERIAL_NUMBER) &&
                         (cdb->CDB6INQUIRY3.EnableVitalProductData == 1))
                     {
+                        UCHAR Page[sizeof(VPD_SERIAL_NUMBER_PAGE) + BLOCK_SERIAL_STRLEN];
                         PVPD_SERIAL_NUMBER_PAGE SerialPage;
-                        ULONG dataLen = SRB_DATA_TRANSFER_LENGTH(Srb);
                         UCHAR len = strlen(adaptExt->sn);
 
-                        SerialPage = (PVPD_SERIAL_NUMBER_PAGE)SRB_DATA_BUFFER(Srb);
-                        RhelDbgPrint(TRACE_LEVEL_INFORMATION, "dataLen = %d\n", dataLen);
-                        if (dataLen < 0x18)
-                        {
-                            /* The same answer as when the serial number is already known */
-                            CompleteRequestWithStatus(DeviceExtension, (PSRB_TYPE)Srb, SRB_STATUS_INVALID_REQUEST);
-                            continue;
-                        }
-                        RtlZeroMemory(SerialPage, dataLen);
+                        /* The page is built here and copied for no more than the data length */
+                        SerialPage = (PVPD_SERIAL_NUMBER_PAGE)Page;
+                        RhelDbgPrint(TRACE_LEVEL_INFORMATION, "dataLen = %d\n", SRB_DATA_TRANSFER_LENGTH(Srb));
+                        RtlZeroMemory(Page, sizeof(Page));
                         SerialPage->DeviceType = DIRECT_ACCESS_DEVICE;
                         SerialPage->DeviceTypeQualifier = DEVICE_CONNECTED;
                         SerialPage->PageCode = VPD_SERIAL_NUMBER;
@@ -2444,7 +2439,7 @@ VOID VioStorCompleteRequest(IN PVOID DeviceExtension, IN ULONG MessageID, IN BOO
                         StorPortCopyMemory(&SerialPage->SerialNumber, &adaptExt->sn, SerialPage->PageLength);
                         RhelDbgPrint(TRACE_LEVEL_INFORMATION, "PageLength = %d (%d)\n", SerialPage->PageLength, len);
 
-                        SRB_SET_DATA_TRANSFER_LENGTH(Srb, (sizeof(VPD_SERIAL_NUMBER_PAGE) + SerialPage->PageLength));
+                        RhelCopyAnswer(Srb, Page, sizeof(VPD_SERIAL_NUMBER_PAGE) + SerialPage->PageLength);
                         CompleteRequestWithStatus(DeviceExtension, (PSRB_TYPE)Srb, SRB_STATUS_SUCCESS);
                     }
                     else if ((cdb->CDB6INQUIRY3.PageCode == VPD_DEVICE_IDENTIFIERS) &&

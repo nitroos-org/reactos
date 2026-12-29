@@ -164,7 +164,8 @@ IopLogWorker(IN PVOID Parameter)
     POBJECT_NAME_INFORMATION ObjectNameInfo = (POBJECT_NAME_INFORMATION)&Buffer;
     POBJECT_NAME_INFORMATION PoolObjectNameInfo;
     ULONG ReturnedLength, MessageLength;
-    ULONG ExtraStringLength;
+    ULONG PacketLength, ExtraStringLength;
+    BOOLEAN HasStrings;
     PWCHAR p;
 
     PAGED_CODE();
@@ -208,16 +209,19 @@ IopLogWorker(IN PVOID Parameter)
                         LogEntry->Size;
 
         /* Copy the packet */
-        RtlCopyMemory(&ErrorMessage->EntryData,
-                      Packet,
-                      LogEntry->Size - sizeof(ERROR_LOG_ENTRY));
+        PacketLength = LogEntry->Size - sizeof(ERROR_LOG_ENTRY);
+        RtlCopyMemory(&ErrorMessage->EntryData, Packet, PacketLength);
 
         /* Set the timestamp and time */
         ErrorMessage->TimeStamp = LogEntry->TimeStamp;
         ErrorMessage->Type = IO_TYPE_ERROR_MESSAGE;
 
+        /* The driver sets the offset of its strings: a packet whose strings would start after its end has none */
+        HasStrings = (Packet->NumberOfStrings != 0) && (Packet->StringOffset <= PacketLength);
+        if (!HasStrings) ErrorMessage->EntryData.NumberOfStrings = 0;
+
         /* Check if this message has any strings */
-        if (Packet->NumberOfStrings)
+        if (HasStrings)
         {
             /* String buffer is after the current strings */
             StringBuffer = (PCHAR)&ErrorMessage->EntryData +
@@ -401,15 +405,13 @@ IopLogWorker(IN PVOID Parameter)
         RemainingLength -= DeviceNameLength;
 
         /* Check if we have any extra strings */
-        if (Packet->NumberOfStrings)
+        if (HasStrings)
         {
             /* Find out the size of the extra strings */
-            ExtraStringLength = LogEntry->Size -
-                                sizeof(ERROR_LOG_ENTRY) -
-                                Packet->StringOffset;
+            ExtraStringLength = PacketLength - Packet->StringOffset;
 
-            /* Round up the length */
-            ExtraStringLength = ROUND_UP(ExtraStringLength, sizeof(WCHAR));
+            /* Whole characters only, up to the end of the packet */
+            ExtraStringLength = ROUND_DOWN(ExtraStringLength, sizeof(WCHAR));
 
             /* Make sure that the extra strings fit in our buffer */
             if (ExtraStringLength > (RemainingLength - sizeof(UNICODE_NULL)))

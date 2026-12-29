@@ -42,6 +42,7 @@ typedef struct sess
     char      **mir;
     size_t      nmir;
     char        log[LOG_CAP];
+    int64_t     record_seq;                 /* the installed record's release, 0 when there is none */
 } sess;
 
 static void say(const nu_cmd_cfg *cfg, const char *fmt, ...)
@@ -243,6 +244,10 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
     size_t used = 0;
     int rc, http;
     int64_t seq = 0;
+    nu_state floor;
+
+    if (!channel)
+        channel = cfg->channel ? cfg->channel : "stable";
 
     if (!cfg->root || !cfg->root_len)
     {
@@ -261,7 +266,8 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
         *exit_code = failed(cfg, "the installed release cannot be read", rc, "");
         return rc;
     }
-    s->st.installed_seq = seq;
+    s->record_seq = seq;
+    s->st.installed_seq = seq > cfg->image_seq ? seq : cfg->image_seq;
     rc = nu_root_file_mirrors(cfg->root, cfg->root_len, &s->mir, &s->nmir);
     if (rc || !s->nmir)
     {
@@ -279,7 +285,13 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
     }
     if (s->rcache.n)
         nu_net_set_rootcache(s->net, &s->rcache);
-    rc = nu_net_check(s->net, cfg->root, cfg->root_len, &s->st, channel ? channel : "test", cfg->now ? cfg->now : clock_now(), &s->ver, &used, s->log,
+    floor = s->st;
+    if (cfg->image_time && (rc = nu_state_raise(&floor, channel, 0, cfg->image_time)) != 0)
+    {
+        *exit_code = failed(cfg, "the state cannot hold this channel", rc, "");
+        return rc;
+    }
+    rc = nu_net_check(s->net, cfg->root, cfg->root_len, &floor, channel, cfg->now ? cfg->now : clock_now(), &s->ver, &used, s->log,
                       sizeof(s->log));
     if (rc)
     {
@@ -292,7 +304,7 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
     s->have_ver = 1;
     if (s->ver.root_version > s->st.last_root_version)
         s->st.last_root_version = s->ver.root_version;
-    rc = nu_state_raise(&s->st, channel ? channel : "test", s->ver.channel_seq, s->ver.signed_at);
+    rc = nu_state_raise(&s->st, channel, s->ver.channel_seq, s->ver.signed_at);
     if (rc)
     {
         *exit_code = failed(cfg, "the state cannot hold this channel", rc, "");
@@ -333,6 +345,29 @@ static int refuse_unfinished(sess *s, int *exit_code)
     return NU_OK;
 }
 
+/* A record of an earlier update that is older than the image means that the system was installed again from a newer image over it: the record and
+ * the files kept for a roll-back describe the older installation, and using them would put older files into this one. Returns NU_E_RELEASE_OLDER and
+ * sets exit FAILED in that case. An apply is not refused: it plans from the files on the disk and writes a new record. */
+static int refuse_stale_record(sess *s, int *exit_code)
+{
+    int64_t seq = 0;
+    int rc = nu_txn_installed_seq(&s->env, &seq);
+
+    if (rc)
+    {
+        *exit_code = failed(s->cfg, "the installed release cannot be read", rc, "");
+        return rc;
+    }
+    if (seq && seq < s->cfg->image_seq)
+    {
+        say(s->cfg, "refused: the record of the last update (release %lld) is older than this system (release %lld): it was installed again since",
+            (long long)seq, (long long)s->cfg->image_seq);
+        *exit_code = NU_CMD_FAILED;
+        return NU_E_RELEASE_OLDER;
+    }
+    return NU_OK;
+}
+
 /* 1 when updates are on hold (an apply refuses with NU_E_HELD); said by check and download so that they do not offer what the apply would refuse */
 static int say_hold(sess *s)
 {
@@ -360,6 +395,10 @@ static int make_plan(sess *s, int *exit_code)
     s->have_plan = 1;
     say(s->cfg, "%u file(s) of %u differ from the installed ones, %u are as they should be, %u config file(s) kept as edited, %u file(s) to remove",
         (unsigned)s->plan.nchange, (unsigned)s->ver.release->nfiles, (unsigned)s->plan.nsame, (unsigned)s->plan.nkept, (unsigned)s->ol.nremove);
+    if (s->plan.nabsent)
+        say(s->cfg, "%u boot file(s) of the release are not installed on this system and are left out", (unsigned)s->plan.nabsent);
+    for (size_t i = 0; i < s->plan.nabsent && i < 20; i++)
+        say(s->cfg, "  left out: %s", s->plan.absent[i]->dest);
     for (size_t i = 0; i < s->ol.nremove && i < 20; i++)
         say(s->cfg, "  removes: %s", s->ol.remove[i]);
     return NU_OK;
@@ -446,7 +485,7 @@ int nu_cmd_check(const nu_cmd_cfg *cfg, const char *channel)
         say_hold(&s);
         if (s.ol.noop)
             say(cfg, "this system is up to date: %lld", (long long)s.ver.release->seq);
-        else if (!s.plan.nchange && !s.ol.nremove && !s.st.installed_seq)
+        else if (!s.plan.nchange && !s.ol.nremove && !s.record_seq)
             say(cfg, "an update is available: %lld (no file changes: applying it only records that this system is that release)", (long long)s.ver.release->seq);
         else
             say(cfg, "an update is available: %lld", (long long)s.ver.release->seq);
@@ -572,6 +611,8 @@ int nu_cmd_verify(const nu_cmd_cfg *cfg)
     }
     memset(&rep, 0, sizeof(rep));
     rc = refuse_unfinished(&s, &ec);
+    if (!rc)
+        rc = refuse_stale_record(&s, &ec);
     if (rc)
     {
         close_session(&s);
@@ -611,6 +652,8 @@ int nu_cmd_repair(const nu_cmd_cfg *cfg, const char *channel)
     ec = NU_CMD_OK;
     memset(&rep, 0, sizeof(rep));
     rc = refuse_unfinished(&s, &ec);                    /* before any request to a mirror: a refused repair fetches nothing */
+    if (!rc)
+        rc = refuse_stale_record(&s, &ec);
     if (!rc)
         rc = remote_check(&s, channel, &ec);
     if (!rc && s.ver.release->seq != s.st.installed_seq)
@@ -701,6 +744,12 @@ int nu_cmd_rollback(const nu_cmd_cfg *cfg)
     if ((ec = open_session(cfg, 1, &s)))
         return ec;
     memset(&res, 0, sizeof(res));
+    ec = NU_CMD_OK;
+    if (refuse_stale_record(&s, &ec))
+    {
+        close_session(&s);
+        return ec;
+    }
     rc = nu_txn_rollback(&s.env, &res);
     if (rc == NU_E_NOTHING)
     {

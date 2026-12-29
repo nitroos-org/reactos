@@ -605,6 +605,9 @@ static void set_preferences(void)
     set_bool_pref(pref, "security.warn_entering_secure", FALSE);
     set_bool_pref(pref, "security.warn_submit_insecure", FALSE);
     set_bool_pref(pref, "dom.ipc.plugins.enabled", FALSE);
+    /* no browser plugins from the directories that Software\MozillaPlugins names: the user can write that key in HKCU, and
+     * with plugins in the process they would be loaded into the program. APluginsDL (the system directory) stays. */
+    set_bool_pref(pref, "plugin.scan.plid.all", FALSE);
     set_bool_pref(pref, "layout.css.grid.enabled", TRUE);
     set_int_pref(pref, "layout.spellcheckDefault", 0);
 
@@ -748,7 +751,7 @@ static WCHAR *check_version(const WCHAR *path)
         return NULL;
     }
 
-    ReadFile(hfile, version, sizeof(version), &read, NULL);
+    ReadFile(hfile, version, sizeof(version) - 1, &read, NULL);
     version[read] = 0;
     CloseHandle(hfile);
 
@@ -766,20 +769,27 @@ static WCHAR *check_version(const WCHAR *path)
 
 static WCHAR *find_wine_gecko_reg(void)
 {
-    WCHAR buffer[MAX_PATH];
-    DWORD res, type, size;
-    HKEY hkey;
+    WCHAR buffer[MAX_PATH], *ret;
+    DWORD res, size;
+
+    /* Where Setup and the WineHQ packages put the engine (a 32-bit program's system directory is SysWOW64). The path
+     * comes from the system, not from the process environment, which a user can change. */
+    size = GetSystemDirectoryW(buffer, ARRAY_SIZE(buffer));
+    if(size && size + ARRAY_SIZE(L"\\gecko\\" GECKO_VERSION L"\\wine_gecko") <= ARRAY_SIZE(buffer))
+    {
+        wcscat(buffer, L"\\gecko\\" GECKO_VERSION L"\\wine_gecko");
+        ret = check_version(buffer);
+        if(ret)
+            return ret;
+    }
 
     /* @@ Wine registry key: HKLM\Software\Wine\MSHTML\<version> */
-    res = RegOpenKeyW(HKEY_LOCAL_MACHINE, L"Software\\Wine\\MSHTML\\" GECKO_VERSION, &hkey);
+    /* A literal REG_SZ only: a REG_EXPAND_SZ would be expanded with the caller's environment */
+    size = sizeof(buffer);
+    res = RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\Wine\\MSHTML\\" GECKO_VERSION, L"GeckoPath",
+                       RRF_RT_REG_SZ | RRF_NOEXPAND, NULL, buffer, &size);
     if(res != ERROR_SUCCESS)
         return NULL;
-
-    size = sizeof(buffer);
-    res = RegQueryValueExW(hkey, L"GeckoPath", NULL, &type, (LPBYTE)buffer, &size);
-    RegCloseKey(hkey);
-    if(res != ERROR_SUCCESS || type != REG_SZ)
-        return FALSE;
 
     return check_version(buffer);
 }

@@ -126,7 +126,8 @@ const nu_dir_rule nu_dir_allow[] =
     { "repair", 1 }, { "resources/themes", 2 },
     { "syswow64", 1 }, { "syswow64/wbem", 1 }, { "syswow64/winmetadata", 1 },
     { "system32", 1 }, { "system32/drivers", 1 }, { "system32/drivers/etc", 1 },
-    { "system32/spool/drivers/color", 1 }, { "system32/spool/prtprocs/w32x86", 1 }, { "system32/spool/prtprocs/x64", 1 },
+    { "system32/spool/drivers/color", 1 }, { "system32/spool/drivers/w32x86/3", 1 }, { "system32/spool/drivers/x64/3", 1 },
+    { "system32/spool/prtprocs/w32x86", 1 }, { "system32/spool/prtprocs/x64", 1 },
     { "system32/wbem", 1 }, { "system32/windowspowershell/v1.0/modules", 3 }, { "system32/winmetadata", 1 },
     { "web/wallpaper", 1 }, { "winsxs", 2 },
     { NULL, 0 }
@@ -161,6 +162,56 @@ int nu_dest_dir_check(const char *dest)
     return NU_E_DIR_REFUSED;
 }
 
+int nu_release_has_variant(const nu_release *rel, const char *dest, const uint8_t h[32])
+{
+    static const struct { const char *installed, *source; } renames[] =
+    {
+        { "system32/ntoskrnl.exe", "system32/ntkrnlmp.exe" },
+        { "system32/hal.dll", "system32/halaacpi.dll" }, { "system32/hal.dll", "system32/halacpi.dll" },
+        { "system32/hal.dll", "system32/halapic.dll" }, { "system32/hal.dll", "system32/halmacpi.dll" },
+        { "system32/hal.dll", "system32/halmp.dll" }, { "system32/hal.dll", "system32/halpc98.dll" },
+        { "system32/hal.dll", "system32/halxbox.dll" },
+    };
+
+    for (size_t r = 0; r < sizeof(renames) / sizeof(renames[0]); r++)
+    {
+        const char *a = renames[r].installed, *b = dest;
+
+        while (*a && lower(*b) == *a) { a++; b++; }
+        if (*a || *b)
+            continue;
+        for (size_t i = 0; i < rel->nfiles; i++)
+        {
+            const char *x = renames[r].source, *y = rel->files[i].dest;
+
+            while (*x && lower(*y) == *x) { x++; y++; }
+            if (!*x && !*y && !memcmp(rel->files[i].sha256, h, 32))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+/* the boot-critical files every installation has, whatever the machine: one of them missing is not a choice setup made */
+static int every_installation_has(const char *dest)
+{
+    static const char *const names[] =
+    {
+        "system32/ntoskrnl.exe", "system32/hal.dll", "system32/kdcom.dll", "system32/bootvid.dll", "system32/ci.dll", "system32/ntdll.dll",
+        "system32/win32k.sys", "system32/smss.exe", "system32/autochk.exe", "system32/nitro-bootrec.exe", NULL
+    };
+
+    for (int i = 0; names[i]; i++)
+    {
+        const char *a = names[i], *b = dest;
+
+        while (*a && lower(*b) == *a) { a++; b++; }
+        if (!*a && !*b)
+            return 1;
+    }
+    return 0;
+}
+
 int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, const char **offender)
 {
     size_t n = 0, nk = 0;
@@ -170,7 +221,8 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
         *offender = NULL;
     plan->change = calloc(rel->nfiles ? rel->nfiles : 1, sizeof(*plan->change));
     plan->kept = calloc(rel->nfiles ? rel->nfiles : 1, sizeof(*plan->kept));
-    if (!plan->change || !plan->kept)
+    plan->absent = calloc(rel->nfiles ? rel->nfiles : 1, sizeof(*plan->absent));
+    if (!plan->change || !plan->kept || !plan->absent)
     {
         nu_plan_free(plan);
         return NU_E_NOMEM;
@@ -221,6 +273,16 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
         }
         if (f->boot_critical || nu_dest_is_boot_critical_builtin(f->dest) || hb)
         {
+            if (!exists && hb != 1 && !every_installation_has(f->dest))
+            {
+                plan->absent[plan->nabsent++] = f;          /* not part of this installation: never added */
+                continue;
+            }
+            if (exists && nu_release_has_variant(rel, f->dest, h))     /* h is the hash of a file only when there is one */
+            {
+                plan->nsame++;
+                continue;
+            }
             if (offender)
                 *offender = f->dest;
             nu_plan_free(plan);
@@ -249,5 +311,6 @@ void nu_plan_free(nu_plan *plan)
 {
     free(plan->change);
     free(plan->kept);
+    free((void *)plan->absent);
     memset(plan, 0, sizeof(*plan));
 }

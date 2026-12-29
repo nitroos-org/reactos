@@ -704,6 +704,7 @@ SysWOW64/WinMetadata/Windows.UI.Input.winmd
 @tests SysWOW64/ntdll_wow64_apitest.exe
 @tests SysWOW64/rpcrt4_wow64_apitest.exe
 @tests SysWOW64/secur32_wow64_apitest.exe
+@tests SysWOW64/shdocvw_wow64_apitest.exe
 @tests SysWOW64/user32_wow64_apitest.exe
 @tests SysWOW64/win32k_wow64_apitest.exe
 @tests SysWOW64/winmm_wow64_apitest.exe

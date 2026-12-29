@@ -79,7 +79,7 @@ typedef struct nu_fs
 #define NU_P_REPAIRED   "system32/nitro/store/repaired.json"
 #define NU_STAGE_SUFFIX ".nitro-new"
 
-#define NU_TXN_MAX_FILE  (512u << 20)        /* largest file a release may install */
+#define NU_TXN_MAX_FILE  NU_MAX_FILE         /* largest file a release may install */
 #define NU_TXN_MAX_META  (16u << 20)         /* installed.json, journal and the manifests */
 
 /* what the host knows besides the file system */
