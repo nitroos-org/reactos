@@ -1781,6 +1781,8 @@ typedef struct _COPYCONTEXT
     PSETUPDATA pSetupData;
     ULONG TotalOperations;
     ULONG CompletedOperations;
+    UINT FailedStatus;              /* Of the copy that stopped an update */
+    WCHAR FailedFile[MAX_PATH];
 } COPYCONTEXT, *PCOPYCONTEXT;
 
 static UINT
@@ -1891,6 +1893,18 @@ FileCopyCallback(PVOID Context,
         case SPFILENOTIFY_COPYERROR:
         {
             FilePathInfo = (PFILEPATHS_W)Param1;
+
+            /* An update does not go on without one of its files */
+            if (CopyContext->pSetupData->RepairUpdateFlag)
+            {
+                DPRINT1("Copy of '%S' failed (error 0x%08lx), stopping the update\n",
+                        FilePathInfo->Target, FilePathInfo->Win32Error);
+                CopyContext->FailedStatus = FilePathInfo->Win32Error;
+                StringCchCopyW(CopyContext->FailedFile,
+                               _countof(CopyContext->FailedFile),
+                               FilePathInfo->Target);
+                return FILEOP_ABORT;
+            }
 
             DPRINT1("An error happened while trying to copy file '%S' (error 0x%08lx), skipping it...\n",
                     FilePathInfo->Target, FilePathInfo->Win32Error);
@@ -2179,6 +2193,23 @@ PrepareAndDoCopyThread(
         goto Quit;
     }
 
+    /* An update that would run out of room half way leaves neither system: check first */
+    if (pSetupData->RepairUpdateFlag)
+    {
+        ULONGLONG Needed, Free;
+
+        if (!SetupQueueHasRoom((HSPFILEQ)pSetupData->USetupData.SetupFileQueue,
+                               pSetupData->USetupData.DestinationPath.Buffer,
+                               &Needed, &Free))
+        {
+            Success = FALSE;
+            DisplayMessage(hWndParent, MB_ICONERROR, NULL,
+                           MAKEINTRESOURCEW(IDS_ERROR_UPDATE_NO_SPACE),
+                           (Needed + 0xFFFFF) >> 20, Free >> 20);
+            goto Quit;
+        }
+    }
+
 
     /*
      * Perform the file copy
@@ -2194,6 +2225,8 @@ PrepareAndDoCopyThread(
     CopyContext.pSetupData = pSetupData;
     CopyContext.TotalOperations = 0;
     CopyContext.CompletedOperations = 0;
+    CopyContext.FailedStatus = 0;
+    CopyContext.FailedFile[0] = UNICODE_NULL;
 
     /* Do the file copying - The callback handles whether or not we should stop file copying */
     Success = DoFileCopy(&pSetupData->USetupData, FileCopyCallback, &CopyContext);
@@ -2201,7 +2234,18 @@ PrepareAndDoCopyThread(
     {
         /* Display an error only if an unexpected failure happened, and not because the user cancelled the installation */
         if (!pSetupData->bAbortInstall)
-            MessageBoxW(hWndParent, L"Failed to copy the files!", NULL, MB_ICONERROR);
+        {
+            if (CopyContext.FailedFile[0])
+            {
+                DisplayMessage(hWndParent, MB_ICONERROR, NULL,
+                               MAKEINTRESOURCEW(IDS_ERROR_UPDATE_COPY),
+                               CopyContext.FailedStatus, CopyContext.FailedFile);
+            }
+            else
+            {
+                MessageBoxW(hWndParent, L"Failed to copy the files!", NULL, MB_ICONERROR);
+            }
+        }
         goto Quit;
     }
 

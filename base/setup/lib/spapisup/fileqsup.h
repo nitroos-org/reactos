@@ -140,4 +140,16 @@ extern /*SPLIBAPI*/ SPFILE_EXPORTS SpFileExports;
 #define SpFileQueueRename   (SpFileExports.SpFileQueueRename)
 #define SpFileQueueCommit   (SpFileExports.SpFileQueueCommit)
 
+/*
+ * Defined with the file queue of each front end of Setup: whether the volume of
+ * Directory has the room for the queued copies. Nothing is written.
+ */
+BOOLEAN
+NTAPI
+SetupQueueHasRoom(
+    IN HSPFILEQ QueueHandle,
+    IN PCWSTR Directory,
+    OUT PULONGLONG Needed,
+    OUT PULONGLONG Free);
+
 /* EOF */

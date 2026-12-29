@@ -4260,6 +4260,27 @@ PrepareCopyPage(PINPUT_RECORD Ir)
         return QUIT_PAGE;
     }
 
+    /* An update that would run out of room half way leaves neither system: check first */
+    if (RepairUpdateFlag)
+    {
+        ULONGLONG Needed, Free;
+
+        if (!SetupQueueHasRoom((HSPFILEQ)USetupData.SetupFileQueue,
+                               USetupData.DestinationPath.Buffer,
+                               &Needed, &Free))
+        {
+            CHAR Message[256];
+
+            RtlStringCbPrintfA(Message, sizeof(Message),
+                               "There is not enough free space to update this installation:\n"
+                               "%I64u MB are needed, %I64u MB are free.\n\n"
+                               "No file of the installation was changed.",
+                               (Needed + 0xFFFFF) >> 20, Free >> 20);
+            PopupError(Message, MUIGetString(STRING_REBOOTCOMPUTER), Ir, POPUP_WAIT_ENTER);
+            return QUIT_PAGE;
+        }
+    }
+
     return FILE_COPY_PAGE;
 }
 
@@ -4269,6 +4290,8 @@ typedef struct _COPYCONTEXT
     ULONG CompletedOperations;
     PPROGRESSBAR ProgressBar;
     PPROGRESSBAR MemoryBars[4];
+    UINT FailedStatus;              /* Of the copy that stopped an update */
+    WCHAR FailedFile[MAX_PATH];
 } COPYCONTEXT, *PCOPYCONTEXT;
 
 static VOID
@@ -4388,6 +4411,18 @@ FileCopyCallback(PVOID Context,
         {
             FilePathInfo = (PFILEPATHS_W)Param1;
 
+            /* An update does not go on without one of its files */
+            if (RepairUpdateFlag)
+            {
+                DPRINT1("Copy of '%S' failed (error 0x%08lx), stopping the update\n",
+                        FilePathInfo->Target, FilePathInfo->Win32Error);
+                CopyContext->FailedStatus = FilePathInfo->Win32Error;
+                RtlStringCchCopyW(CopyContext->FailedFile,
+                                  ARRAYSIZE(CopyContext->FailedFile),
+                                  FilePathInfo->Target);
+                return FILEOP_ABORT;
+            }
+
             DPRINT1("An error happened while trying to copy file '%S' (error 0x%08lx), skipping it...\n",
                     FilePathInfo->Target, FilePathInfo->Win32Error);
             return FILEOP_SKIP;
@@ -4430,12 +4465,15 @@ FileCopyPage(PINPUT_RECORD Ir)
 {
     COPYCONTEXT CopyContext;
     UINT MemBarWidth;
+    BOOLEAN Success;
 
     MUIDisplayPage(FILE_COPY_PAGE);
 
     /* Create context for the copy process */
     CopyContext.TotalOperations = 0;
     CopyContext.CompletedOperations = 0;
+    CopyContext.FailedStatus = 0;
+    CopyContext.FailedFile[0] = UNICODE_NULL;
 
     /* Create the progress bar as well */
     CopyContext.ProgressBar = CreateProgressBar(13,
@@ -4482,13 +4520,33 @@ FileCopyPage(PINPUT_RECORD Ir)
                                                   "Free Memory");
 
     /* Do the file copying */
-    DoFileCopy(&USetupData, FileCopyCallback, &CopyContext);
+    Success = DoFileCopy(&USetupData, FileCopyCallback, &CopyContext);
 
     /* If we get here, we're done, so cleanup the progress bar */
     DestroyProgressBar(CopyContext.ProgressBar);
     DestroyProgressBar(CopyContext.MemoryBars[0]);
     DestroyProgressBar(CopyContext.MemoryBars[1]);
     DestroyProgressBar(CopyContext.MemoryBars[2]);
+
+    if (!Success && RepairUpdateFlag)
+    {
+        CHAR Message[MAX_PATH + 160];
+        PCWSTR File = CopyContext.FailedFile;
+        PCSTR Cut = "";
+
+        /* The popup has the width of the screen: show the end of a long path */
+        if (wcslen(File) > 70)
+        {
+            File += wcslen(File) - 67;
+            Cut = "...";
+        }
+        RtlStringCbPrintfA(Message, sizeof(Message),
+                           "Setup could not copy this file (error 0x%08lx):\n%s%S\n\n"
+                           "The update is not complete.",
+                           CopyContext.FailedStatus, Cut, File);
+        PopupError(Message, MUIGetString(STRING_REBOOTCOMPUTER), Ir, POPUP_WAIT_ENTER);
+        return QUIT_PAGE;
+    }
 
     /* Create the $winnt$.inf file */
     InstallSetupInfFile(&USetupData);

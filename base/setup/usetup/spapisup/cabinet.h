@@ -190,6 +190,11 @@ CabinetFindNextFileSequential(
     IN PCWSTR FileName,
     IN OUT PCAB_SEARCH Search);
 
+/* The size of the file that a search has found */
+ULONG
+CabinetGetFileSize(
+    IN PCAB_SEARCH Search);
+
 /* Extracts a file from the current cabinet file */
 ULONG
 CabinetExtractFile(

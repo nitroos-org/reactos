@@ -955,6 +955,16 @@ Validate(VOID)
 #endif
 
 /*
+ * FUNCTION: The size of the file that a search has found
+ */
+ULONG
+CabinetGetFileSize(
+    IN PCAB_SEARCH Search)
+{
+    return Search->File->FileSize;
+}
+
+/*
  * FUNCTION: Extracts a file from the cabinet
  * ARGUMENTS:
  *     Search = Pointer to PCAB_SEARCH structure used to locate the file
@@ -1101,6 +1111,43 @@ CabinetExtractFile(
                                         FILE_OVERWRITE,
                                         FILE_SYNCHRONOUS_IO_ALERT,
                                         NULL, 0);
+
+                /* A read-only, hidden or system file refuses the overwrite: clear its attributes and retry */
+                if (NtStatus == STATUS_ACCESS_DENIED)
+                {
+                    NtStatus = NtCreateFile(&DestFile,
+                                            FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+                                            &ObjectAttributes,
+                                            &IoStatusBlock,
+                                            NULL,
+                                            FILE_ATTRIBUTE_NORMAL,
+                                            0,
+                                            FILE_OPEN,
+                                            FILE_SYNCHRONOUS_IO_ALERT,
+                                            NULL, 0);
+                    if (NT_SUCCESS(NtStatus))
+                    {
+                        RtlZeroMemory(&FileBasic, sizeof(FileBasic));
+                        FileBasic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+                        NtSetInformationFile(DestFile,
+                                             &IoStatusBlock,
+                                             &FileBasic,
+                                             sizeof(FileBasic),
+                                             FileBasicInformation);
+                        NtClose(DestFile);
+
+                        NtStatus = NtCreateFile(&DestFile,
+                                                GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
+                                                &ObjectAttributes,
+                                                &IoStatusBlock,
+                                                NULL,
+                                                FILE_ATTRIBUTE_NORMAL,
+                                                0,
+                                                FILE_OVERWRITE,
+                                                FILE_SYNCHRONOUS_IO_ALERT,
+                                                NULL, 0);
+                    }
+                }
 
                 if (!NT_SUCCESS(NtStatus))
                 {

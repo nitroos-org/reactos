@@ -431,7 +431,8 @@ AddSectionToCopyQueue(
     IN PUSETUP_DATA pSetupData,
     IN HINF InfFile,
     IN PCWSTR SectionName,
-    IN PCUNICODE_STRING DestinationPath)
+    IN PCUNICODE_STRING DestinationPath,
+    IN BOOLEAN Optional)    /* A file that the medium does not have is not queued */
 {
     NTSTATUS Status;
     INFCONTEXT FilesContext;
@@ -511,6 +512,21 @@ AddSectionToCopyQueue(
 
         INF_FreeData(TargetDirectory);
 
+        if (Optional)
+        {
+            WCHAR FileSrcPath[MAX_PATH];
+
+            CombinePaths(FileSrcPath, ARRAYSIZE(FileSrcPath), 3,
+                         FileSrcRootPath, SourcePath, SourceFileName);
+            if (!DoesFileExist(NULL, FileSrcPath))
+            {
+                INF_FreeData(TargetFileName);
+                INF_FreeData(SourcePath);
+                INF_FreeData(SourceFileName);
+                continue;
+            }
+        }
+
         if (!SpFileQueueCopy((HSPFILEQ)pSetupData->SetupFileQueue,
                              FileSrcRootPath,
                              SourcePath,
@@ -554,7 +570,8 @@ PrepareCopyInfFile(
         /* Search in the optional platform-specific first (currently hardcoded; make it runtime-dependent?) */
         Success = AddSectionToCopyQueue(pSetupData, InfFile,
                                         L"SourceDisksFiles." INF_ARCH,
-                                        &pSetupData->DestinationPath);
+                                        &pSetupData->DestinationPath,
+                                        FALSE);
         if (!Success)
         {
             DPRINT1("AddSectionToCopyQueue(%S) failed!\n", L"SourceDisksFiles." INF_ARCH);
@@ -562,7 +579,8 @@ PrepareCopyInfFile(
         /* Search in the global section */
         Success = AddSectionToCopyQueue(pSetupData, InfFile,
                                         L"SourceDisksFiles",
-                                        &pSetupData->DestinationPath);
+                                        &pSetupData->DestinationPath,
+                                        FALSE);
         if (!Success)
         {
             DPRINT1("AddSectionToCopyQueue(%S) failed!\n", L"SourceDisksFiles");
@@ -571,6 +589,12 @@ PrepareCopyInfFile(
                 pSetupData->ErrorRoutine(pSetupData, L"SourceDisksFiles");
             return FALSE;
         }
+
+        /* Files that only some builds put on the medium; the section may be absent */
+        AddSectionToCopyQueue(pSetupData, InfFile,
+                              L"SourceDisksFiles.Optional",
+                              &pSetupData->DestinationPath,
+                              TRUE);
 
         /* Add specific files depending of computer type */
         {
@@ -587,7 +611,8 @@ PrepareCopyInfFile(
         if (AdditionalSectionName &&
             !AddSectionToCopyQueue(pSetupData, InfFile,
                                    AdditionalSectionName,
-                                   &pSetupData->DestinationPath))
+                                   &pSetupData->DestinationPath,
+                                   FALSE))
         {
             pSetupData->LastErrorNumber = ERROR_TXTSETUP_SECTION;
             if (pSetupData->ErrorRoutine)
