@@ -19,6 +19,7 @@ list(APPEND SOURCE
     RootDeviceInstallRestart.c
     RootDeviceRemove.c
     SetupDiInstallClassExA.c
+    SetupDiClassInstallParams.c
     SetupDiGetActualModelsSection.c
     SetupDiGetDeviceProperty.c
     SetupDiGetDeviceRegistryProperty.c

@@ -121,8 +121,11 @@ struct DriverInfoElement /* Element of DeviceInfoSet.DriverListHead and DeviceIn
 
 struct ClassInstallParams
 {
+    DI_FUNCTION InstallFunction; /* of the parameters that were set last */
     PSP_PROPCHANGE_PARAMS PropChangeParams;
     PSP_ADDPROPERTYPAGE_DATA AddPropertyPageData;
+    PSP_REMOVEDEVICE_PARAMS RemoveDeviceParams;
+    PSP_SELECTDEVICE_PARAMS_W SelectDeviceParams;
 };
 
 struct DeviceInfo /* Element of DeviceInfoSet.ListHead */
