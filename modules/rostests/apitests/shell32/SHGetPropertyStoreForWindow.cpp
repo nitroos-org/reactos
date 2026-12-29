@@ -350,6 +350,137 @@ static void Test_Properties(void)
     DestroyWindow(hwnd);
 }
 
+/* The type of every property of System.AppUserModel, with the texts "1" and "some text" */
+static void Test_TypeTable(void)
+{
+    static const struct
+    {
+        PCSTR pszPids;
+        VARTYPE vt;
+        HRESULT hrNumber, hrText;
+    } s_Types[] =
+    {
+        { " 2 3 4 5 10 15 17 19 20 21 22 27 28 29 30 31 34 ", VT_LPWSTR, S_OK, S_OK },
+        { " 6 7 8 9 11 23 35 ", VT_BOOL, S_OK, TYPE_E_TYPEMISMATCH },
+        { " 12 14 16 18 25 ", VT_UI4, S_OK, TYPE_E_TYPEMISMATCH },
+        { " 13 ", VT_R8, S_OK, TYPE_E_TYPEMISMATCH },
+        { " 33 ", VT_VECTOR | VT_LPWSTR, S_OK, S_OK },
+        { " 26 32 ", VT_EMPTY, E_INVALIDARG, E_INVALIDARG },
+        { " 24 36 37 38 39 40 ", VT_LPWSTR, S_FALSE, S_FALSE },
+    };
+    HWND hwnd = MakeWindow(NULL);
+    IPropertyStore *pStore = GetStore(__LINE__, hwnd);
+    PROPERTYKEY key = s_KeyId;
+    PROPVARIANT pvSet, pv;
+    CHAR szPid[16];
+
+    if (!pStore)
+        return;
+
+    PropVariantInit(&pvSet);
+    pvSet.vt = VT_LPWSTR;
+    for (key.pid = 2; key.pid <= 40; ++key.pid)
+    {
+        sprintf(szPid, " %lu ", key.pid);
+        for (UINT i = 0; i < _countof(s_Types); ++i)
+        {
+            if (!strstr(s_Types[i].pszPids, szPid))
+                continue;
+            trace("pid %lu\n", key.pid);
+            pvSet.pwszVal = const_cast<PWSTR>(L"1");
+            SetAndGet(__LINE__, pStore, key, pvSet, S_OK, &pv, s_Types[i].hrNumber, s_Types[i].vt);
+            PropVariantClear(&pv);
+            pvSet.pwszVal = const_cast<PWSTR>(L"some text");
+            SetAndGet(__LINE__, pStore, key, pvSet, S_OK, &pv, s_Types[i].hrText,
+                      s_Types[i].hrText == TYPE_E_TYPEMISMATCH ? VT_EMPTY : s_Types[i].vt);
+            PropVariantClear(&pv);
+        }
+    }
+
+    pStore->Release();
+    DestroyWindow(hwnd);
+}
+
+/* What a text gives as a number and as a boolean value */
+static void Test_Conversions(void)
+{
+    enum { NONE = -1, RANGE = -2 }; /* no number; a number that the property cannot have */
+    static const struct
+    {
+        PCWSTR pszText;
+        LONG Rating, PinOption, Pinning;
+    } s_Texts[] =
+    {
+        { L"0", RANGE, 0, 0 }, { L"1", 1, 1, 1 }, { L"2", 2, 2, 1 }, { L"3", 3, RANGE, 1 }, { L"50", 50, RANGE, 1 },
+        { L"-1", NONE, NONE, 1 }, { L"1.5", NONE, NONE, 1 }, { L"1e2", NONE, NONE, 1 }, { L"0x10", 16, RANGE, NONE },
+        { L"010", 8, RANGE, 1 }, { L" 1", 1, 1, 1 }, { L"1 ", NONE, NONE, 1 }, { L"+1", 1, 1, 1 },
+        { L"65535", RANGE, RANGE, 1 }, { L"4294967295", RANGE, RANGE, 1 }, { L"4294967296", NONE, NONE, 1 },
+        { L"true", NONE, NONE, 1 }, { L"false", NONE, NONE, 0 }, { L"#TRUE#", NONE, NONE, 1 }, { L"yes", NONE, NONE, NONE },
+    };
+    HWND hwnd = MakeWindow(NULL);
+    IPropertyStore *pStore = GetStore(__LINE__, hwnd);
+    PROPVARIANT pvSet, pv;
+
+    if (!pStore)
+        return;
+
+    PropVariantInit(&pvSet);
+    pvSet.vt = VT_LPWSTR;
+    for (UINT i = 0; i < _countof(s_Texts); ++i)
+    {
+        const LONG Expected[] = { s_Texts[i].Rating, s_Texts[i].PinOption };
+        trace("Text %u\n", i);
+        pvSet.pwszVal = const_cast<PWSTR>(s_Texts[i].pszText);
+        for (UINT k = 0; k < _countof(Expected); ++k)
+        {
+            SetAndGet(__LINE__, pStore, k ? s_KeyPinOption : s_KeyRating, pvSet, S_OK, &pv,
+                      Expected[k] == NONE ? TYPE_E_TYPEMISMATCH : Expected[k] == RANGE ? INPLACE_S_TRUNCATED : S_OK,
+                      Expected[k] < 0 ? VT_EMPTY : VT_UI4);
+            if (Expected[k] >= 0)
+                ok(pv.lVal == Expected[k], "Text %u, property %u: %ld\n", i, k, pv.lVal);
+        }
+        SetAndGet(__LINE__, pStore, s_KeyPinning, pvSet, S_OK, &pv, s_Texts[i].Pinning == NONE ? TYPE_E_TYPEMISMATCH : S_OK,
+                  s_Texts[i].Pinning == NONE ? VT_EMPTY : VT_BOOL);
+        if (s_Texts[i].Pinning != NONE)
+            ok(pv.boolVal == (s_Texts[i].Pinning ? VARIANT_TRUE : VARIANT_FALSE), "Text %u: %d\n", i, pv.boolVal);
+    }
+
+    pStore->Release();
+    DestroyWindow(hwnd);
+}
+
+/* Several texts in one value */
+static void Test_Lists(void)
+{
+    PWSTR pszTexts[] = { const_cast<PWSTR>(L"a; b"), const_cast<PWSTR>(L""), const_cast<PWSTR>(L" c ") };
+    HWND hwnd = MakeWindow(NULL);
+    IPropertyStore *pStore = GetStore(__LINE__, hwnd);
+    PROPVARIANT pvSet, pv;
+
+    if (!pStore)
+        return;
+
+    PropVariantInit(&pvSet);
+    pvSet.vt = VT_VECTOR | VT_LPWSTR;
+    pvSet.calpwstr.cElems = _countof(pszTexts);
+    pvSet.calpwstr.pElems = pszTexts;
+    SetAndGet(__LINE__, pStore, s_KeyAuthor, pvSet, S_OK, &pv, S_OK, VT_VECTOR | VT_LPWSTR);
+    if (pv.vt == (VT_VECTOR | VT_LPWSTR))
+    {
+        ok(pv.calpwstr.cElems == 3, "%lu elements\n", pv.calpwstr.cElems);
+        for (ULONG i = 0; i < pv.calpwstr.cElems && i < 3; ++i)
+            ok(pv.calpwstr.pElems[i][0] == L'a' + i && !pv.calpwstr.pElems[i][1], "%lu: got %S\n", i, pv.calpwstr.pElems[i]);
+    }
+    PropVariantClear(&pv);
+
+    /* As one text: a blank at the end goes, if the property is known */
+    SetAndGetText(__LINE__, pStore, s_KeyTitle, pvSet, INPLACE_S_TRUNCATED, L"a; b; ;  c");
+    SetAndGetText(__LINE__, pStore, s_KeyOwn, pvSet, S_FALSE, L"a; b; ;  c ");
+
+    pStore->Release();
+    DestroyWindow(hwnd);
+}
+
 static void Test_Types(void)
 {
     HWND hwnd = MakeWindow(NULL);
@@ -381,11 +512,64 @@ static void Test_Types(void)
     TEST_TYPE(VT_INT, lVal, -70000, L"-70000");
     TEST_TYPE(VT_UINT, ulVal, 70000, L"70000");
     TEST_TYPE(VT_R4, fltVal, 1.5f, L"1.5");
+    TEST_TYPE(VT_R4, fltVal, 0.1f, L"0.100000001490116119");
+    TEST_TYPE(VT_R4, fltVal, 16777216.0f, L"16777216");
+    TEST_TYPE(VT_R4, fltVal, 1e10f, L"10000000000");
+    TEST_TYPE(VT_R4, fltVal, -1e-10f, L"-1.00000001335143196e-010");
+    TEST_TYPE(VT_R4, fltVal, 3e38f, L"3.00000000549775576e+038");
     TEST_TYPE(VT_R8, dblVal, 0.1, L"0.1");
+    TEST_TYPE(VT_R8, dblVal, 1.0 / 3, L"0.333333333333333315");
+    TEST_TYPE(VT_R8, dblVal, 123456789.123456789, L"123456789.123456791");
+    TEST_TYPE(VT_R8, dblVal, 0.0001, L"0.0001");
+    TEST_TYPE(VT_R8, dblVal, 1e-10, L"0.0000000001");
+    TEST_TYPE(VT_R8, dblVal, 1e15, L"1E+15");
+    TEST_TYPE(VT_R8, dblVal, 1.25e100, L"1.25E+100");
+    TEST_TYPE(VT_R8, dblVal, 1e-100, L"1E-100");
+    TEST_TYPE(VT_R8, dblVal, -1.7e308, L"-1.7E+308");
     TEST_TYPE(VT_R8, dblVal, 1e20, L"1E+20");
     TEST_TYPE(VT_BOOL, boolVal, VARIANT_TRUE, L"-1");
     TEST_TYPE(VT_BOOL, boolVal, VARIANT_FALSE, L"0");
+    TEST_TYPE(VT_DATE, date, 43831.25, L"2020/01/01:06:00:00.000");
 #undef TEST_TYPE
+
+    static LONG s_Longs[] = { 1, -2, 3 };
+    static VARIANT_BOOL s_Bools[] = { VARIANT_TRUE, VARIANT_FALSE };
+    static DOUBLE s_Doubles[] = { 1.5, 2.5 };
+    static BYTE s_Bytes[] = { 1, 2, 3, 10 };
+    PropVariantInit(&pvSet);
+    pvSet.vt = VT_VECTOR | VT_I4;
+    pvSet.cal.cElems = _countof(s_Longs);
+    pvSet.cal.pElems = s_Longs;
+    SetAndGetText(__LINE__, pStore, s_KeyOwn, pvSet, S_FALSE, L"1; -2; 3");
+    pvSet.vt = VT_VECTOR | VT_BOOL;
+    pvSet.cabool.cElems = _countof(s_Bools);
+    pvSet.cabool.pElems = s_Bools;
+    SetAndGetText(__LINE__, pStore, s_KeyOwn, pvSet, S_FALSE, L"-1; 0");
+    pvSet.vt = VT_VECTOR | VT_R8;
+    pvSet.cadbl.cElems = _countof(s_Doubles);
+    pvSet.cadbl.pElems = s_Doubles;
+    SetAndGetText(__LINE__, pStore, s_KeyOwn, pvSet, S_FALSE, L"1.5; 2.5");
+    pvSet.vt = VT_VECTOR | VT_UI1;
+    pvSet.caub.cElems = _countof(s_Bytes);
+    pvSet.caub.pElems = s_Bytes;
+    SetAndGetText(__LINE__, pStore, s_KeyOwn, pvSet, S_FALSE, L"1; 2; 3; 10");
+
+    /* These have no text: the old value stays */
+    PropVariantInit(&pvSet);
+    pvSet.vt = VT_CY;
+    pvSet.cyVal.int64 = 123456;
+    SetAndGet(__LINE__, pStore, s_KeyId, pvSet, TYPE_E_TYPEMISMATCH, &pv, S_OK, VT_LPWSTR);
+    PropVariantClear(&pv);
+    PropVariantInit(&pvSet);
+    pvSet.vt = VT_ERROR;
+    pvSet.scode = E_FAIL;
+    SetAndGet(__LINE__, pStore, s_KeyId, pvSet, TYPE_E_TYPEMISMATCH, &pv, S_OK, VT_LPWSTR);
+    PropVariantClear(&pv);
+    PropVariantInit(&pvSet);
+    pvSet.vt = VT_UNKNOWN;
+    pvSet.punkVal = pStore;
+    SetAndGet(__LINE__, pStore, s_KeyId, pvSet, TYPE_E_TYPEMISMATCH, &pv, S_OK, VT_LPWSTR);
+    PropVariantClear(&pv);
 
     PropVariantInit(&pvSet);
     pvSet.vt = VT_LPSTR;
@@ -423,7 +607,9 @@ static void Test_Types(void)
         HRESULT hr;
     } s_Lengths[] =
     {
-        { 253, S_OK }, { 254, S_OK }, { 255, S_OK }, { 256, E_INVALIDARG }, { 257, E_INVALIDARG },
+        { 253, S_OK }, { 254, S_OK }, { 255, S_OK }, { 256, E_INVALIDARG }, { 257, E_INVALIDARG }, { 258, E_INVALIDARG },
+        { 259, E_INVALIDARG }, { 260, HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) },
+        { 261, HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) },
         { 299, HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) },
     };
     PropVariantInit(&pvSet);
@@ -562,6 +748,11 @@ static void Test_Store(void)
     pv.pwszVal = const_cast<PWSTR>(L"Test.Late");
     hr = pStore1->SetValue(s_KeyId, pv);
     ok(hr == HRESULT_FROM_WIN32(ERROR_INVALID_WINDOW_HANDLE), "hr = 0x%lx\n", hr);
+    /* The value is looked at first */
+    szText[256] = UNICODE_NULL;
+    pv.pwszVal = szText;
+    hr = pStore1->SetValue(s_KeyId, pv);
+    ok(hr == E_INVALIDARG, "hr = 0x%lx\n", hr);
     PropVariantInit(&pv);
     hr = pStore1->SetValue(s_KeyId, pv);
     ok(hr == S_OK, "Taking away: 0x%lx\n", hr);
@@ -633,8 +824,45 @@ static void Test_ManyWindows(void)
         wsprintfW(szId, L"Test.%u", i);
         SetString(__LINE__, hwnd, s_KeyId, szId);
         ExpectString(__LINE__, hwnd, s_KeyId, szId);
+        SetString(__LINE__, hwnd, s_KeyId, NULL);
         DestroyWindow(hwnd);
     }
+}
+
+static BOOL CALLBACK FindName(HWND hwnd, LPWSTR pszName, HANDLE hData, ULONG_PTR lParam)
+{
+    if (IS_INTRESOURCE(pszName) || wcsncmp(pszName, L"ShellWindowValue:", 17))
+        return TRUE;
+    lstrcpynW((LPWSTR)lParam, pszName, 128);
+    return FALSE;
+}
+
+/* Another program can put any number on the window: one that is no atom is neither read nor deleted */
+static void Test_ForeignNumber(void)
+{
+    HWND hwnd = MakeWindow(NULL);
+    WCHAR szName[128] = L"";
+    ATOM Atom;
+
+    SetString(__LINE__, hwnd, s_KeyId, L"Test.Name");
+    EnumPropsExW(hwnd, FindName, (LPARAM)szName);
+    SetString(__LINE__, hwnd, s_KeyId, NULL);
+    if (!*szName)
+    {
+        skip("The values are not kept as window properties with known names\n");
+        DestroyWindow(hwnd);
+        return;
+    }
+
+    Atom = GlobalAddAtomW(L"Test.Foreign");
+    ok(Atom != 0, "No atom\n");
+    ok(SetPropW(hwnd, szName, (HANDLE)(ULONG_PTR)(0x20000 | Atom)), "SetPropW failed\n");
+    ExpectString(__LINE__, hwnd, s_KeyId, NULL);
+    SetString(__LINE__, hwnd, s_KeyId, NULL);
+    ok(!GetPropW(hwnd, szName), "The number is still there\n");
+    ok(GlobalFindAtomW(L"Test.Foreign") == Atom, "The atom is gone\n");
+    GlobalDeleteAtom(Atom);
+    DestroyWindow(hwnd);
 }
 
 /* Runs in the other process */
@@ -705,10 +933,14 @@ START_TEST(SHGetPropertyStoreForWindow)
         Test_Interfaces();
         Test_Handles();
         Test_Properties();
+        Test_TypeTable();
+        Test_Conversions();
+        Test_Lists();
         Test_Types();
         Test_GetAt();
         Test_Texts();
         Test_ManyWindows();
+        Test_ForeignNumber();
         Test_OtherProcess();
     }
     CoUninitialize();
