@@ -105,6 +105,8 @@ the Enable hook may have done something. The order:
 - The record can name a change that was not made. A file whose recorded backup does not exist is the original: it stays.
 - A backup gets a free name (`.fmbak`, `.fmbak1`, ...). An enable never deletes or replaces an existing `.fmbak`. When only the
   `.fmbak` of a file exists and not the file, it is moved back first.
+- An original that cannot be put back, now or at the next restart, keeps its `Backups` line. The disable ends with an error that names
+  it; the next `/disable`, `/uninstall` or `/enable` tries again first. Until it is back the feature is not turned on again.
 - One lock for the machine: enables, disables and uninstalls of features, programs and operating system components wait for each
   other. The lock is in a private namespace of the Administrators group. When it cannot be opened, nothing is changed.
 - Installers, uninstallers and hooks run with System32 as their current folder, whatever folder featmgr was started from. A command line
