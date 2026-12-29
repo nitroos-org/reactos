@@ -3012,6 +3012,16 @@ NTSTATUS nfs41_MountConfig_ParseOptions(
         usValue.Buffer = (PWCH)(Option->EaName +
             Option->EaNameLength + sizeof(WCHAR));
 
+        /* the names end with a WCHAR here, one byte more than the check of
+         * the I/O manager counts. the value has to end within the list */
+        if (Option->EaValueLength &&
+                (Option->EaValueLength % sizeof(WCHAR) ||
+                (ULONG_PTR)usValue.Buffer - (ULONG_PTR)EaBuffer +
+                    usValue.Length > EaLength)) {
+            status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+
         if (wcsncmp(L"ro", Name, NameLen) == 0) {
             status = nfs41_MountConfig_ParseBoolean(Option, &usValue,
                 &Config->ReadOnly);
