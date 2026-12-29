@@ -2431,8 +2431,12 @@ static void widen_dashed_figure(GpPath *path, int start, int end, int closed,
     dash_pattern_scaled = malloc(dash_count * sizeof(REAL));
     if (!dash_pattern_scaled) return;
 
+    /* A step that is too short, or not a number, would not move along the line */
     for (i = 0; i < dash_count; i++)
-        dash_pattern_scaled[i] = dash_pattern_scaling * dash_pattern[i];
+    {
+        REAL length = dash_pattern_scaling * dash_pattern[i];
+        dash_pattern_scaled[i] = length > 0.1f ? length : 0.1f;
+    }
 
     tmp_points = calloc(end - start + 2, sizeof(*tmp_points));
     if (!tmp_points) {
@@ -2585,6 +2589,12 @@ GpStatus widen_flat_path_anchors(GpPath *flat_path, GpPen *pen, REAL pen_width, 
     return stat;
 }
 
+/* A custom style that was given no pattern draws a solid line */
+static BOOL is_dashed(const GpPen *pen)
+{
+    return pen->dash != DashStyleSolid && (pen->dash != DashStyleCustom || pen->numdashes);
+}
+
 GpStatus WINGDIPAPI GdipWidenPath(GpPath *path, GpPen *pen, GpMatrix *matrix,
     REAL flatness)
 {
@@ -2635,7 +2645,7 @@ GpStatus WINGDIPAPI GdipWidenPath(GpPath *path, GpPen *pen, GpMatrix *matrix,
 
             if ((types[i]&PathPointTypeCloseSubpath) == PathPointTypeCloseSubpath)
             {
-                if (pen->dash != DashStyleSolid)
+                if (is_dashed(pen))
                     widen_dashed_figure(flat_path, subpath_start, i, 1, pen, pen_width, &last_point);
                 else
                     widen_closed_figure(flat_path->pathdata.Points, subpath_start, i, pen, pen_width, &last_point);
@@ -2643,7 +2653,7 @@ GpStatus WINGDIPAPI GdipWidenPath(GpPath *path, GpPen *pen, GpMatrix *matrix,
             else if (i == flat_path->pathdata.Count-1 ||
                 (types[i+1]&PathPointTypePathTypeMask) == PathPointTypeStart)
             {
-                if (pen->dash != DashStyleSolid)
+                if (is_dashed(pen))
                     widen_dashed_figure(flat_path, subpath_start, i, 0, pen, pen_width, &last_point);
                 else
                     widen_open_figure(flat_path->pathdata.Points, subpath_start, i, pen, pen_width,

@@ -18,6 +18,7 @@
 
 #include <stdarg.h>
 #include <math.h>
+#include <float.h>
 #include <assert.h>
 
 #include "windef.h"
@@ -2617,7 +2618,8 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
 
         if (pendata->PenDataFlags & PenDataTransform)
         {
-            FIXME("PenDataTransform is not supported.\n");
+            /* a matrix that the pen refuses leaves it without one */
+            GdipSetPenTransform(pen, (GpMatrix *)((BYTE *)pendata + offset));
             offset += sizeof(EmfPlusTransformMatrix);
         }
 
@@ -2658,7 +2660,8 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
 
         if (pendata->PenDataFlags & PenDataDashedLineCap)
         {
-            FIXME("PenDataDashedLineCap is not supported.\n");
+            if ((status = GdipSetPenDashCap197819(pen, *(DWORD *)((BYTE *)pendata + offset))) != Ok)
+                goto penfailed;
             offset += sizeof(DWORD);
         }
 
@@ -2672,20 +2675,41 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
         if (pendata->PenDataFlags & PenDataDashedLine)
         {
             EmfPlusDashedLineData *dashedline = (EmfPlusDashedLineData *)((BYTE *)pendata + offset);
-            FIXME("PenDataDashedLine is not supported.\n");
+            const REAL *dashes = (const REAL *)dashedline->data;
+            DWORD i;
+
+            /* the lengths are positive numbers */
+            for (i = 0; i < dashedline->DashedLineDataSize; i++)
+            {
+                if (!(dashes[i] > 0.0f && dashes[i] <= FLT_MAX))
+                {
+                    status = InvalidParameter;
+                    goto penfailed;
+                }
+            }
+
+            /* without any length the pen keeps no pattern and draws a solid line */
+            if (dashedline->DashedLineDataSize &&
+                (status = GdipSetPenDashArray(pen, dashes, dashedline->DashedLineDataSize)) != Ok)
+                goto penfailed;
+
             offset += FIELD_OFFSET(EmfPlusDashedLineData, data) + dashedline->DashedLineDataSize * sizeof(float);
         }
 
         if (pendata->PenDataFlags & PenDataNonCenter)
         {
-            FIXME("PenDataNonCenter is not supported.\n");
+            DWORD alignment = *(DWORD *)((BYTE *)pendata + offset);
+
+            if (alignment <= PenAlignmentInset)
+                GdipSetPenMode(pen, alignment);
             offset += sizeof(DWORD);
         }
 
         if (pendata->PenDataFlags & PenDataCompoundLine)
         {
             EmfPlusCompoundLineData *compoundline = (EmfPlusCompoundLineData *)((BYTE *)pendata + offset);
-            FIXME("PenDataCompoundLine is not supported.\n");
+            /* an array that the pen refuses leaves it without one */
+            GdipSetPenCompoundArray(pen, (const REAL *)compoundline->data, compoundline->CompoundLineDataSize);
             offset += FIELD_OFFSET(EmfPlusCompoundLineData, data) + compoundline->CompoundLineDataSize * sizeof(float);
         }
 
@@ -5198,7 +5222,7 @@ static GpStatus METAFILE_AddPenObject(GpMetafile *metafile, GpPen *pen, DWORD *i
     }
     if (data_flags & PenDataNonCenter)
     {
-        *(REAL*)(pen_data->OptionalData + i) = pen->align;
+        *(DWORD*)(pen_data->OptionalData + i) = pen->align;
         i += sizeof(DWORD);
     }
     if (data_flags & PenDataCustomStartCap)

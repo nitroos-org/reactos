@@ -328,7 +328,7 @@ static INT prepare_dc(GpGraphics *graphics, HDC hdc, GpPen *pen)
         width *= hypotf(pt[1].X - pt[0].X, pt[1].Y - pt[0].Y) / sqrt(2.0);
     }
 
-    if(pen->dash == DashStyleCustom){
+    if(pen->dash == DashStyleCustom && pen->numdashes){
         numdashes = min(pen->numdashes, MAX_DASHLEN);
 
         TRACE("dashes are: ");
@@ -345,8 +345,14 @@ static INT prepare_dc(GpGraphics *graphics, HDC hdc, GpPen *pen)
     }
     else
     {
+        DWORD style = pen->style;
+
+        /* a custom style that was given no pattern draws a solid line */
+        if (pen->dash == DashStyleCustom)
+            style = (style & ~PS_STYLE_MASK) | PS_SOLID;
+
         create_gdi_logbrush(pen->brush, &lb, graphics->origin_x, graphics->origin_y);
-        gdipen = ExtCreatePen(pen->style, gdip_round(width), &lb, 0, NULL);
+        gdipen = ExtCreatePen(style, gdip_round(width), &lb, 0, NULL);
         free_gdi_logbrush(&lb);
     }
 
@@ -3865,10 +3871,13 @@ static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPa
             {
             case DashStyleCustom:
             {
+                int count;
+
                 dash_pattern_size = 0;
 
-                for (i=0; i < pen->numdashes; i++)
-                    dash_pattern_size += gdip_round(pen->dashes[i]);
+                /* one byte per pixel: a length and the whole pattern are limited */
+                for (count=0; count < pen->numdashes && dash_pattern_size < MAX_DASH_PIXELS; count++)
+                    dash_pattern_size += gdip_round(min(pen->dashes[count], MAX_DASH_PIXELS));
 
                 if (dash_pattern_size != 0)
                 {
@@ -3877,10 +3886,10 @@ static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPa
                     if (dyn_dash_pattern)
                     {
                         int j=0;
-                        for (i=0; i < pen->numdashes; i++)
+                        for (i=0; i < count; i++)
                         {
                             int k;
-                            for (k=0; k < gdip_round(pen->dashes[i]); k++)
+                            for (k=0; k < gdip_round(min(pen->dashes[i], MAX_DASH_PIXELS)); k++)
                                 dyn_dash_pattern[j++] = (i&1)^1;
                         }
                     }

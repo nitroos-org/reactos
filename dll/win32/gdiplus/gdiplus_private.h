@@ -37,6 +37,7 @@
 #define GP_DEFAULT_PENSTYLE (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_FLAT | PS_JOIN_MITER)
 #define MAX_ARC_PTS (13)
 #define MAX_DASHLEN (16) /* this is a limitation of gdi */
+#define MAX_DASH_PIXELS (0x10000)
 #define INCH_HIMETRIC (2540)
 
 #define VERSION_MAGIC  0xdbc01001
