@@ -1798,7 +1798,18 @@ static DWORD WINAPI stub_thread(void *arg)
                 break;
         }
         req[n] = 0;
-        if (!strncmp(req, "GET /", 5) && (end = strchr(req + 5, ' ')) && end - (req + 5) < 500)
+        if (!strncmp(req, "CONNECT ", 8))
+        {
+            /* the stub as a proxy that does not open the tunnel; a negative status: with an empty body */
+            EnterCriticalSection(&g_stub.lock);
+            strcat(g_stub.asked, " CONNECT ");
+            status = g_stub.status;
+            LeaveCriticalSection(&g_stub.lock);
+            sprintf(head, "HTTP/1.1 %d X\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", status < 0 ? -status : status, status < 0 ? 0 : 1,
+                    status < 0 ? "" : "x");
+            send(c, head, (int)strlen(head), 0);
+        }
+        else if (!strncmp(req, "GET /", 5) && (end = strchr(req + 5, ' ')) && end - (req + 5) < 500)
         {
             *end = 0;
             path = req + 5;
@@ -1811,7 +1822,14 @@ static DWORD WINAPI stub_thread(void *arg)
             }
             status = !strcmp(path, g_stub.path) ? g_stub.status : 0;
             LeaveCriticalSection(&g_stub.lock);
-            if (!status)
+            if (status == -1)
+                Sleep(6000);                    /* longer than the client waits */
+            if (status == -200 || status == -1)
+            {
+                status = 200;                   /* a 200 with nothing in it */
+                f = NULL;
+            }
+            else if (!status)
             {
                 sprintf(name, "origin/%s", path);
                 f = nu_vec_find(g_stub.v, name);
@@ -1907,7 +1925,10 @@ static void row_net(const WCHAR *root)
         { 200, NU_OK, 0 }, { 404, NU_E_MISSING, 0 }, { 410, NU_E_MISSING, 0 },
         { 302, NU_E_UNREACHABLE, 1 }, { 403, NU_E_UNREACHABLE, 1 }, { 500, NU_E_UNREACHABLE, 1 }, { 503, NU_E_UNREACHABLE, 1 },
     };
-    static const struct { int status, want; } chain[] = { { 404, NU_OK }, { 410, NU_OK }, { 500, NU_E_UNREACHABLE }, { 403, NU_E_UNREACHABLE } };
+    static const struct { int status, want; } chain[] =
+    {
+        { 404, NU_OK }, { 410, NU_OK }, { 500, NU_E_UNREACHABLE }, { 403, NU_E_UNREACHABLE }, { 302, NU_E_UNREACHABLE }, { -200, NU_E_BAD_JSON },
+    };
     size_t plen = 0, ilen = 0, nids = 0, i;
     uint8_t *pack = testdata("nitro-update-test-vectors.nuv", &plen), *ids = testdata("nitro-update-test-key-ids.txt", &ilen);
     const char *idp[64];
@@ -1994,6 +2015,45 @@ static void row_net(const WCHAR *root)
         nu_verified_free(&ver);
     }
     nu_net_free(net);
+
+    /* a mirror that does not answer in time has not said that there is no next root */
+    net = nu_net_new(mirrors, 1, 1, 2000);
+    {
+        nu_state st;
+        nu_verified ver;
+        size_t used = 0;
+        char log[512];
+        int rc;
+
+        memset(&st, 0, sizeof(st));
+        stub_set("root/2.root.json", -1);
+        rc = nu_net_check(net, pr->data, pr->len, &st, "test", now, &ver, &used, log, sizeof(log));
+        NUT_CHECK(rc == NU_E_UNREACHABLE && !strstr(g_stub.asked, "channels/"), "no answer for the next root in time: %s (asked:%s)\n", nu_code_name(rc), g_stub.asked);
+        nu_verified_free(&ver);
+    }
+    nu_net_free(net);
+
+    /* "not there" for an https mirror counts only from the mirror: what a proxy says to the request for a tunnel does not */
+    {
+        static const int answers[] = { 404, 410, -404, -410 };
+        static const char *const secure[] = { "https://mirror.invalid/" };
+        char proxy[64];
+
+        net = nu_net_new(secure, 1, 0, 10000);
+        sprintf(proxy, "127.0.0.1:%u", g_stub.port);
+        NUT_CHECK(net && nu_net_test_proxy(net, proxy), "a mirror asked through a proxy\n");
+        for (i = 0; net && i < sizeof(answers) / sizeof(answers[0]); i++)
+        {
+            uint8_t *d = NULL;
+            size_t n = 0;
+            int tf = 0, rc;
+
+            stub_set("", answers[i]);
+            rc = nu_net_fetch_from(net, 0, "root/2.root.json", 1 << 20, &d, &n, &tf);
+            NUT_CHECK(rc == NU_E_UNREACHABLE && tf && strstr(g_stub.asked, " CONNECT "), "the proxy answers %d to the tunnel request: %s\n", answers[i], nu_code_name(rc));
+        }
+        nu_net_free(net);
+    }
 
     /* the channel a command asks for: the one named, else the one of the image, else "stable" */
     rootjson = stub_root(pr, g_stub.port);

@@ -25,8 +25,9 @@ void nu_net_free(nu_net *n);
  * timeout, any 3xx or other HTTP status, no redirect is followed); *transport_failed is set in the last case. */
 int nu_net_fetch_from(nu_net *n, size_t mirror, const char *rel, size_t maxlen, uint8_t **data, size_t *len, int *transport_failed);
 
-/* nu_source callback over all mirrors in order (the first that has the file wins). ctx = nu_net*. */
-int nu_net_fetch(void *ctx, const char *rel, size_t maxlen, uint8_t **data, size_t *len);
+#ifdef NU_TEST_HOOKS
+int nu_net_test_proxy(nu_net *n, const char *proxy);    /* "host:port": use this proxy instead of the account's */
+#endif
 
 /* Verify the metadata chain against each mirror in turn; the first mirror whose metadata verifies is used. If none does, the
  * result is the first failure that is not a plain "not there" (one that did not
