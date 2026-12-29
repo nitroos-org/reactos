@@ -174,15 +174,19 @@ static HRESULT ToNumbers(VARIANT *v)
     BOOL all = count != 0;
     for (ULONG i = 0; i < count && all; i++) all = V_VT(&items[i]) == VT_I4;
     SAFEARRAY *array = all ? SafeArrayCreateVector(VT_I4, V_ARRAY(v)->rgsabound[0].lLbound, count) : NULL;
-    if (array)
+    if (array && SUCCEEDED(hr = SafeArrayAccessData(array, (void **)&numbers)))
     {
-        SafeArrayAccessData(array, (void **)&numbers);
         for (ULONG i = 0; i < count; i++) numbers[i] = V_I4(&items[i]);
         SafeArrayUnaccessData(array);
     }
     SafeArrayUnaccessData(V_ARRAY(v));
     if (!all) return S_OK;
     if (!array) return E_OUTOFMEMORY;
+    if (FAILED(hr))
+    {
+        SafeArrayDestroy(array);
+        return hr;
+    }
     VariantClear(v);
     V_VT(v) = VT_ARRAY | VT_I4;
     V_ARRAY(v) = array;

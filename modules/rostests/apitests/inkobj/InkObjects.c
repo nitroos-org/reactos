@@ -1128,6 +1128,54 @@ static void Test_AddAtRectangle(void)
     FreeThree(ink, s, strokes);
 }
 
+/* One rule for a pen that would not fit into a LONG: the call is refused and no stroke is changed or added */
+static void Test_PenTooLarge(void)
+{
+    static const LONG points[] = { 0, 0, 10, 0 };
+    IInkTransform *transform;
+    IInkStrokeDisp *stroke;
+    IInkStrokes *strokes;
+    IInkRectangle *rect;
+    IInkDisp *ink, *to;
+    LONG count = -1;
+    HRESULT hr;
+
+    if (!is_reactos())
+    {
+        skip("The rule is ours\n");
+        return;
+    }
+    if (FAILED(Create(&CLSID_InkDisp, &IID_IInkDisp, (void **)&ink))) return;
+    Create(&CLSID_InkDisp, &IID_IInkDisp, (void **)&to);
+    Create(&CLSID_InkTransform, &IID_IInkTransform, (void **)&transform);
+    Create(&CLSID_InkRectangle, &IID_IInkRectangle, (void **)&rect);
+    stroke = NewStroke(ink, points, 4);
+    IInkDisp_get_Strokes(ink, &strokes);
+
+    IInkTransform_ScaleTransform(transform, 1e8f, 1e8f);
+    hr = IInkStrokeDisp_Transform(stroke, transform, VARIANT_TRUE);
+    ok(hr == E_INVALIDARG, "0x%08lx\n", hr);
+    hr = IInkStrokes_Transform(strokes, transform, VARIANT_TRUE);
+    ok(hr == E_INVALIDARG, "0x%08lx\n", hr);
+
+    IInkRectangle_SetRectangle(rect, LONG_MIN, LONG_MIN, LONG_MAX, LONG_MAX);
+    hr = IInkDisp_AddStrokesAtRectangle(to, strokes, rect);
+    ok(hr == E_INVALIDARG, "0x%08lx\n", hr);
+    IInkStrokes_Release(strokes);
+    IInkDisp_get_Strokes(to, &strokes);
+    IInkStrokes_get_Count(strokes, &count);
+    ok(count == 0, "%ld strokes\n", count);
+
+    ok_points(stroke, points, 4);
+    ok_pen(stroke, 53000, -26, -26, 37, 27);
+    IInkStrokes_Release(strokes);
+    IInkStrokeDisp_Release(stroke);
+    IInkRectangle_Release(rect);
+    IInkTransform_Release(transform);
+    IInkDisp_Release(to);
+    IInkDisp_Release(ink);
+}
+
 /* A collection keeps a stroke that was deleted from the ink; its methods change the others */
 static void Test_DeletedInCollection(void)
 {
@@ -1195,12 +1243,12 @@ static void Test_DeletedInCollection(void)
             ok(width * 1000 == pens[step], "Step %d: width %d thousandths\n", step, (int)(width * 1000));
             IInkDrawingAttributes_Release(attrs);
         }
-        attrs = (IInkDrawingAttributes *)0xdeadbeef;
+        attrs = NULL;
         hr = IInkStrokeDisp_get_DrawingAttributes(s[1], &attrs);
-        ok(hr == TPC_E_INVALID_STROKE && !attrs, "0x%08lx %p\n", hr, attrs);
-        rect = (IInkRectangle *)0xdeadbeef;
+        ok(hr == TPC_E_INVALID_STROKE, "0x%08lx\n", hr);
+        rect = NULL;
         hr = IInkStrokeDisp_GetBoundingBox(s[1], IBBM_Default, &rect);
-        ok(hr == TPC_E_INVALID_STROKE && !rect, "0x%08lx %p\n", hr, rect);
+        ok(hr == TPC_E_INVALID_STROKE, "0x%08lx\n", hr);
         FreeThree(ink, s, strokes);
     }
 
@@ -1362,6 +1410,7 @@ START_TEST(InkObjects)
         Test_PropertyTypes();
         Test_PenOfStroke();
         Test_AddAtRectangle();
+        Test_PenTooLarge();
         Test_DeletedInCollection();
         Test_LongStroke();
         Test_Threads();

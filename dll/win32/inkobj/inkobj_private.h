@@ -301,6 +301,7 @@ struct CStroke : public CObj<IInkStrokeDisp, &IID_IInkStrokeDisp, &IID_CStroke>
     HRESULT Init(LONG count, LONG values, const PACKETPROP *desc, const LONG *data);
     CStroke *Copy(CInk *ink, LONG id) const;
     void AddBounds(InkBoundingBoxMode mode, BOOL *any, double *box) const;
+    BOOL CanScalePen(double by) const;
     HRESULT CheckTransform(const XFORM *xf, BOOL pen) const;
     HRESULT SetAttributes(CAttributes *attrs);
     void ApplyTransform(const XFORM *xf, BOOL pen);

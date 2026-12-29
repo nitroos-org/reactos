@@ -255,15 +255,18 @@ static BOOL TransformPoint(const XFORM *xf, LONG *x, LONG *y)
     return ToCoordinate(px * xf->eM11 + py * xf->eM21 + xf->eDx, x) && ToCoordinate(px * xf->eM12 + py * xf->eM22 + xf->eDy, y);
 }
 
+/* A pen stays within a LONG: whatever would make a larger one is refused before it changes a stroke */
+BOOL CStroke::CanScalePen(double by) const
+{
+    double scale = m_pen_scale * by;
+    return IsValidElement(scale) && max(m_attrs->m_pen.Width, m_attrs->m_pen.Height) * scale <= LONG_MAX;
+}
+
 /* Whether the transform can be applied: a list of strokes is transformed as a whole or not at all */
 HRESULT CStroke::CheckTransform(const XFORM *xf, BOOL pen) const
 {
     if (m_deleted) return TPC_E_INVALID_STROKE;
-    if (pen)
-    {
-        double scale = m_pen_scale * XfPenScale(xf);
-        if (!IsValidElement(scale) || !(max(m_attrs->m_pen.Width, m_attrs->m_pen.Height) * scale <= LONG_MAX)) return E_INVALIDARG;
-    }
+    if (pen && !CanScalePen(XfPenScale(xf))) return E_INVALIDARG;
     for (LONG i = 0; i < m_count; i++)
     {
         LONG x = m_data[(SIZE_T)i * m_values + m_x], y = m_data[(SIZE_T)i * m_values + m_y];
@@ -293,12 +296,7 @@ void CStroke::ApplyFit(const FIT *fit)
         ToCoordinate(FitCoordinate(fit, 0, packet[m_x]), &packet[m_x]);
         ToCoordinate(FitCoordinate(fit, 1, packet[m_y]), &packet[m_y]);
     }
-    if (fit->pen_scale != 1.0)
-    {
-        double size = max(m_attrs->m_pen.Width, m_attrs->m_pen.Height);
-        m_pen_scale *= fit->pen_scale;
-        if (size * m_pen_scale > LONG_MAX) m_pen_scale = LONG_MAX / size;
-    }
+    m_pen_scale *= fit->pen_scale;
     m_ink->m_dirty = TRUE;
 }
 
@@ -1188,7 +1186,12 @@ STDMETHODIMP CInk::AddStrokesAtRectangle(IInkStrokes *strokes, IInkRectangle *re
                     { (double)to.left, (double)to.top, (double)to.right, (double)to.bottom } };
         fit.pen_scale = sqrt(fabs((fit.to[2] - fit.to[0]) * (fit.to[3] - fit.to[1]) /
                                   ((fit.from[2] - fit.from[0]) * (fit.from[3] - fit.from[1]))));
-        hr = CopyStrokes(&obj->m_list, FALSE);
+        for (LONG i = 0; i < obj->m_list.m_count && SUCCEEDED(hr); i++)
+        {
+            const CStroke *stroke = obj->m_list.m_items[i];
+            if (!stroke->m_deleted && !stroke->CanScalePen(fit.pen_scale)) hr = E_INVALIDARG;
+        }
+        if (SUCCEEDED(hr)) hr = CopyStrokes(&obj->m_list, FALSE);
         for (LONG i = old; i < m_list.m_count && SUCCEEDED(hr); i++)
         {
             m_list.m_items[i]->m_attrs_given = FALSE; /* nobody has those of a copy */
