@@ -13,6 +13,7 @@ extern void func_D3D11StencilRefOption(void);
 extern void func_DeviceWindowPumped(void);
 extern void func_EnumWarpAdapter(void);
 extern void func_LayeredChildFlip(void);
+extern void func_PresentDirtyRects(void);
 extern void func_SharedResource(void);
 extern void func_SharedResourceChild(void);
 
@@ -23,6 +24,7 @@ const struct test winetest_testlist[] =
     { "DeviceWindowPumped", func_DeviceWindowPumped },
     { "EnumWarpAdapter", func_EnumWarpAdapter },
     { "LayeredChildFlip", func_LayeredChildFlip },
+    { "PresentDirtyRects", func_PresentDirtyRects },
     { "SharedResource", func_SharedResource },
     { "SharedResourceChild", func_SharedResourceChild },
 
