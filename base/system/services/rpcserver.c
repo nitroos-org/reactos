@@ -2302,6 +2302,8 @@ typedef struct _SCM_STOP_CONTEXT
 {
     PSERVICE lpService;
     PSERVICE_IMAGE lpImage;
+    DWORD dwWin32ExitCode;              /* As reported with SERVICE_STOPPED */
+    DWORD dwServiceSpecificExitCode;
 } SCM_STOP_CONTEXT, *PSCM_STOP_CONTEXT;
 
 /* Called with the database locked exclusively */
@@ -2339,6 +2341,8 @@ ScmStopThread(PVOID pParam)
     PSCM_STOP_CONTEXT Context = (PSCM_STOP_CONTEXT)pParam;
     PSERVICE lpService = Context->lpService;
     PSERVICE_IMAGE lpImage = Context->lpImage;
+    DWORD dwWin32ExitCode = Context->dwWin32ExitCode;
+    DWORD dwServiceSpecificExitCode = Context->dwServiceSpecificExitCode;
     BOOL bStopDispatcher;
     WCHAR szLogBuffer[80];
     LPCWSTR lpLogStrings[2];
@@ -2382,17 +2386,17 @@ ScmStopThread(PVOID pParam)
 
     /* A service that stopped with an error may have failure actions for that (before the image goes) */
     InitializeListHead(&LogQueue);
-    ScmServiceStoppedWithError(lpService, lpImage, &LogQueue);
+    ScmServiceStoppedWithError(lpService, lpImage, dwWin32ExitCode, dwServiceSpecificExitCode, &LogQueue);
 
     /* Release the image the service ran in; a restarted service has its own reference */
     ScmReleaseStoppedImage(lpService, lpImage);
 
     /* Report the results of the status change here */
-    if (lpService->Status.dwWin32ExitCode != ERROR_SUCCESS)
+    if (dwWin32ExitCode != ERROR_SUCCESS)
     {
         /* Log a failed service stop */
         StringCchPrintfW(szLogBuffer, ARRAYSIZE(szLogBuffer),
-                         L"%lu", lpService->Status.dwWin32ExitCode);
+                         L"%lu", dwWin32ExitCode);
         lpLogStrings[0] = lpService->lpDisplayName;
         lpLogStrings[1] = szLogBuffer;
 
@@ -2576,6 +2580,8 @@ ScmSetServiceStatus(
         {
             StopContext->lpService = lpService;
             StopContext->lpImage = lpStoppedImage;
+            StopContext->dwWin32ExitCode = lpServiceStatus->dwWin32ExitCode;
+            StopContext->dwServiceSpecificExitCode = lpServiceStatus->dwServiceSpecificExitCode;
             hStopThread = CreateThread(NULL,
                                        0,
                                        ScmStopThread,

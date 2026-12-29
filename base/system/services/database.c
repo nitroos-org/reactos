@@ -2600,17 +2600,21 @@ ScmProcessServiceFailure(PSERVICE Service, PSERVICE_IMAGE Image, PLIST_ENTRY pLo
 /*
  * A service that reported itself stopped with an error: its failure actions run only when it asked for
  * that (the FailureActionsOnNonCrashFailures value). Called with the database lock held exclusively,
- * before the service gives up its image.
+ * before the service gives up its image. The exit codes are those of the report: a new start can have changed the ones of
+ * the service.
  */
 VOID
-ScmServiceStoppedWithError(PSERVICE Service, PSERVICE_IMAGE Image, PLIST_ENTRY pLogQueue)
+ScmServiceStoppedWithError(PSERVICE Service,
+                           PSERVICE_IMAGE Image,
+                           DWORD dwWin32ExitCode,
+                           DWORD dwServiceSpecificExitCode,
+                           PLIST_ENTRY pLogQueue)
 {
     if (ScmShutdown || Service->bDeleted)
         return;
 
-    if (Service->Status.dwWin32ExitCode == ERROR_SUCCESS ||
-        (Service->Status.dwWin32ExitCode == ERROR_SERVICE_SPECIFIC_ERROR &&
-         Service->Status.dwServiceSpecificExitCode == 0))
+    if (dwWin32ExitCode == ERROR_SUCCESS ||
+        (dwWin32ExitCode == ERROR_SERVICE_SPECIFIC_ERROR && dwServiceSpecificExitCode == 0))
         return;
 
     /* Only a service that asked for it has failure actions to run: no registry access for the others */

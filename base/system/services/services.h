@@ -244,7 +244,8 @@ DWORD ScmDereferenceService(PSERVICE lpService);
 
 VOID ScmWatchServiceProcess(PSERVICE_IMAGE pServiceImage);
 VOID ScmCheckServiceProcessExited(PSERVICE Service);
-VOID ScmServiceStoppedWithError(PSERVICE Service, PSERVICE_IMAGE Image, PLIST_ENTRY pLogQueue);
+VOID ScmServiceStoppedWithError(PSERVICE Service, PSERVICE_IMAGE Image, DWORD dwWin32ExitCode, DWORD dwServiceSpecificExitCode,
+                                PLIST_ENTRY pLogQueue);
 VOID ScmFlushFailureLog(PLIST_ENTRY pQueue);
 
 VOID ScmRemoveServiceImage(PSERVICE_IMAGE pServiceImage);
