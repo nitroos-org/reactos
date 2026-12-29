@@ -488,6 +488,9 @@ typedef struct EmfPlusPoint
     short Y;
 } EmfPlusPoint;
 
+/* ImageAttributesID of a record that draws an image without image attributes */
+#define NO_IMAGE_ATTRIBUTES 0xffffffff
+
 typedef struct EmfPlusDrawImage
 {
     EmfPlusRecordHeader Header;
@@ -3370,6 +3373,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
         case EmfPlusRecordTypeDrawImagePoints:
         {
             EmfPlusDrawImagePoints *draw = (EmfPlusDrawImagePoints *)header;
+            const GpImageAttributes *attributes = NULL;
             static const UINT fixed_part_size = FIELD_OFFSET(EmfPlusDrawImagePoints, PointData) -
                 FIELD_OFFSET(EmfPlusDrawImagePoints, ImageAttributesID);
             BYTE image = flags & 0xff;
@@ -3384,9 +3388,13 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                 return InvalidParameter;
             dataSize -= fixed_part_size;
 
-            if (draw->ImageAttributesID >= EmfPlusObjectTableSize ||
-                    real_metafile->objtable[draw->ImageAttributesID].type != ObjectTypeImageAttributes)
-                return InvalidParameter;
+            if (draw->ImageAttributesID != NO_IMAGE_ATTRIBUTES)
+            {
+                if (draw->ImageAttributesID >= EmfPlusObjectTableSize ||
+                        real_metafile->objtable[draw->ImageAttributesID].type != ObjectTypeImageAttributes)
+                    return InvalidParameter;
+                attributes = real_metafile->objtable[draw->ImageAttributesID].u.image_attributes;
+            }
 
             if (draw->count != 3)
                 return InvalidParameter;
@@ -3427,7 +3435,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
 
             return GdipDrawImagePointsRect(real_metafile->playback_graphics, real_metafile->objtable[image].u.image,
                 points, 3, draw->SrcRect.X, draw->SrcRect.Y, draw->SrcRect.Width, draw->SrcRect.Height, draw->SrcUnit,
-                real_metafile->objtable[draw->ImageAttributesID].u.image_attributes, NULL, NULL);
+                attributes, NULL, NULL);
         }
         case EmfPlusRecordTypeFillPath:
         {
@@ -4468,9 +4476,9 @@ GpStatus WINGDIPAPI GdipCreateMetafileFromEmf(HENHMETAFILE hemf, BOOL delete,
     (*metafile)->metafile_type = header.Type;
     (*metafile)->hemf = hemf;
     (*metafile)->preserve_hemf = !delete;
-    /* If the 31th bit of EmfPlusFlags was set, metafile was recorded with a DC for a video display.
-     * If clear, metafile was recorded with a DC for a printer */
-    (*metafile)->printer_display = !(header.EmfPlusFlags & (1u << 31));
+    /* If the lowest bit of EmfPlusFlags is set, the metafile was recorded with a DC for a video
+     * display. If it is clear, it was recorded with a DC for a printer. */
+    (*metafile)->printer_display = !(header.EmfPlusFlags & 1);
     (*metafile)->logical_dpix = header.LogicalDpiX;
     (*metafile)->logical_dpiy = header.LogicalDpiY;
     list_init(&(*metafile)->containers);
