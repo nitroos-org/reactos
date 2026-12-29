@@ -91,7 +91,16 @@ AcpiHwGetPciDeviceInfo (
     ACPI_PCI_ID             *PciId,
     ACPI_HANDLE             PciDevice,
     UINT16                  *BusNumber,
-    BOOLEAN                 *IsBridge);
+    BOOLEAN                 *IsBridge
+#ifdef __REACTOS__
+    , BOOLEAN               IsLast
+#endif
+    );
+
+#ifdef __REACTOS__
+/* PCI bus numbers end at 255: the OS layer treats any higher number as a bus without functions */
+#define ACPI_PCI_UNREACHABLE_BUS            0xFFFF
+#endif
 
 
 /*******************************************************************************
@@ -293,7 +302,11 @@ AcpiHwProcessPciList (
     while (Info)
     {
         Status = AcpiHwGetPciDeviceInfo (PciId, Info->Device,
-            &BusNumber, &IsBridge);
+            &BusNumber, &IsBridge
+#ifdef __REACTOS__
+            , Info->Next == NULL
+#endif
+            );
         if (ACPI_FAILURE (Status))
         {
             return (Status);
@@ -368,7 +381,11 @@ AcpiHwGetPciDeviceInfo (
     ACPI_PCI_ID             *PciId,
     ACPI_HANDLE             PciDevice,
     UINT16                  *BusNumber,
-    BOOLEAN                 *IsBridge)
+    BOOLEAN                 *IsBridge
+#ifdef __REACTOS__
+    , BOOLEAN               IsLast
+#endif
+    )
 {
     ACPI_STATUS             Status;
     ACPI_OBJECT_TYPE        ObjectType;
@@ -426,6 +443,22 @@ AcpiHwGetPciDeviceInfo (
     {
         return (Status);
     }
+
+#ifdef __REACTOS__
+    /*
+     * A path element above the region's device that reads all ones is not
+     * present (the OS layer answers an absent function with all ones). The
+     * devices below it cannot be reached: give the region a bus number that
+     * no PCI function has, so that its accesses read all ones and its writes
+     * go nowhere, instead of landing on the function with the same device
+     * and function numbers on the parent bus.
+     */
+    if (!IsLast && (PciValue & 0xFF) == 0xFF)
+    {
+        PciId->Bus = ACPI_PCI_UNREACHABLE_BUS;
+        return (AE_OK);
+    }
+#endif
 
     /* We only care about bridges (1=PciBridge, 2=CardBusBridge) */
 
