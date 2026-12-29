@@ -2232,6 +2232,18 @@ Cleanup:
     if (!NT_SUCCESS(Status) && ErrorNumber == ERROR_SUCCESS)
         ErrorNumber = ERROR_IMPORT_HIVE;
 
+    if (RepairUpdateFlag && ErrorNumber == ERROR_SUCCESS)
+    {
+        pSetupData->RegistryFailures = RegQueryUpdateFailures(pSetupData->RegistryFirstFailure,
+                                                              ARRAYSIZE(pSetupData->RegistryFirstFailure));
+        if (pSetupData->RegistryFailures)
+        {
+            DPRINT1("%lu keys or values were not written, the first: %S\n",
+                    pSetupData->RegistryFailures, pSetupData->RegistryFirstFailure);
+            ErrorNumber = ERROR_UPDATE_HIVE_ENTRIES;
+        }
+    }
+
     /* A mark that stays only makes the next update keep the set it has */
     if (RepairUpdateFlag && ErrorNumber == ERROR_SUCCESS)
     {

@@ -98,6 +98,12 @@ RegInitializeRegistry(
     IN PUNICODE_STRING NtSystemRoot,
     IN BOOLEAN UpdateExisting);
 
+/* How many keys and values the last update could not write; First names one, empty if none */
+ULONG
+RegQueryUpdateFailures(
+    _Out_writes_(Length) PWSTR First,
+    _In_ ULONG Length);
+
 /* After an update whose every step succeeded and whose hives are unloaded: removes its mark */
 NTSTATUS
 RegEndRegistryUpdate(

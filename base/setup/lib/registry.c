@@ -214,6 +214,60 @@ static void delete_multi_sz_value( HKEY hkey, const WCHAR *value, const WCHAR *s
 }
 #endif
 
+/*
+ * Set while an update writes into the hives of the installed system: what is there stays. Keys are created when
+ * missing, a value is written only when it does not exist, and nothing is deleted.
+ */
+static BOOLEAN RegistryMissingOnly = FALSE;
+static ULONG RegistryValuesAdded = 0;
+/* Keys and values an update could not write, and the first of them */
+static ULONG RegistryFailures = 0;
+static WCHAR RegistryFirstFailure[200];
+static WCHAR RegistryCurrentKey[200];
+
+static VOID
+RegistryWriteFailed(
+    _In_ PCWSTR Key,
+    _In_opt_ PCUNICODE_STRING ValueName,
+    _In_ NTSTATUS Status)
+{
+    DPRINT1("Cannot write %S '%wZ' (Status 0x%08lx)\n", Key, ValueName, Status);
+    if (!RegistryMissingOnly || RegistryFailures++)
+        return;
+    /* A name cut short still tells where to look */
+    if (ValueName)
+    {
+        RtlStringCchPrintfW(RegistryFirstFailure, ARRAYSIZE(RegistryFirstFailure), L"%s, %wZ", Key, ValueName);
+    }
+    else
+    {
+        RtlStringCchCopyW(RegistryFirstFailure, ARRAYSIZE(RegistryFirstFailure), Key);
+    }
+}
+
+static VOID
+RegistrySetValue(
+    _In_ HANDLE KeyHandle,
+    _In_opt_ PUNICODE_STRING ValueName,
+    _In_ ULONG Type,
+    _In_opt_ PVOID Data,
+    _In_ ULONG Size)
+{
+    NTSTATUS Status = NtSetValueKey(KeyHandle, ValueName, 0, Type, Data, Size);
+
+    if (!NT_SUCCESS(Status))
+        RegistryWriteFailed(RegistryCurrentKey, ValueName, Status);
+}
+
+ULONG
+RegQueryUpdateFailures(
+    _Out_writes_(Length) PWSTR First,
+    _In_ ULONG Length)
+{
+    RtlStringCchCopyW(First, Length, RegistryFailures ? RegistryFirstFailure : L"");
+    return RegistryFailures;
+}
+
 /***********************************************************************
  *            do_reg_operation
  *
@@ -342,12 +396,7 @@ do_reg_operation(HANDLE KeyHandle,
 
           DPRINT("setting dword %wZ to %lx\n", ValueName, dw);
 
-          NtSetValueKey (KeyHandle,
-                         ValueName,
-                         0,
-                         Type,
-                         (PVOID)&dw,
-                         sizeof(ULONG));
+          RegistrySetValue(KeyHandle, ValueName, Type, &dw, sizeof(ULONG));
         }
       else
         {
@@ -355,21 +404,11 @@ do_reg_operation(HANDLE KeyHandle,
 
           if (Str)
             {
-              NtSetValueKey (KeyHandle,
-                             ValueName,
-                             0,
-                             Type,
-                             (PVOID)Str,
-                             Size * sizeof(WCHAR));
+              RegistrySetValue(KeyHandle, ValueName, Type, Str, Size * sizeof(WCHAR));
             }
           else
             {
-              NtSetValueKey (KeyHandle,
-                             ValueName,
-                             0,
-                             Type,
-                             (PVOID)&EmptyStr,
-                             sizeof(WCHAR));
+              RegistrySetValue(KeyHandle, ValueName, Type, &EmptyStr, sizeof(WCHAR));
             }
         }
       RtlFreeHeap (ProcessHeap, 0, Str);
@@ -391,12 +430,7 @@ do_reg_operation(HANDLE KeyHandle,
           SpInfGetBinaryField(Context, 5, Data, Size, NULL);
         }
 
-      NtSetValueKey (KeyHandle,
-                     ValueName,
-                     0,
-                     Type,
-                     (PVOID)Data,
-                     Size);
+      RegistrySetValue(KeyHandle, ValueName, Type, Data, Size);
 
       RtlFreeHeap (ProcessHeap, 0, Data);
     }
@@ -405,13 +439,6 @@ do_reg_operation(HANDLE KeyHandle,
 }
 
 static PREGISTRY_LINE_FILTER RegistryLineFilter = NULL;
-
-/*
- * Set while an update writes into the hives of the installed system: what is there stays. Keys are created when
- * missing, a value is written only when it does not exist, and nothing is deleted.
- */
-static BOOLEAN RegistryMissingOnly = FALSE;
-static ULONG RegistryValuesAdded = 0;
 
 static BOOLEAN
 RegistryValueExists(
@@ -484,7 +511,7 @@ AppendMultiSz(
 
     Success = TRUE;
     if (Changed)
-        Success = NT_SUCCESS(NtSetValueKey(KeyHandle, ValueName, 0, REG_MULTI_SZ, List, (Used + 1) * sizeof(WCHAR)));
+        RegistrySetValue(KeyHandle, ValueName, REG_MULTI_SZ, List, (Used + 1) * sizeof(WCHAR));
 
 Quit:
     if (List) RtlFreeHeap(ProcessHeap, 0, List);
@@ -588,6 +615,15 @@ registry_callback(HINF hInf, PCWSTR Section, BOOLEAN Delete)
 
         DPRINT("Flags: %lx\n", Flags);
 
+        /* for the report of a failure, under the root's name in the INF file; Buffer is used again */
+        {
+            WCHAR RootName[16];
+
+            if (!SpInfGetStringField(&Context, 1, RootName, ARRAYSIZE(RootName), NULL))
+                RootName[0] = UNICODE_NULL;
+            RtlStringCchPrintfW(RegistryCurrentKey, ARRAYSIZE(RegistryCurrentKey), L"%s\\%s", RootName, Buffer);
+        }
+
         RtlInitUnicodeString(&Name, Buffer);
         InitializeObjectAttributes(&ObjectAttributes,
                                    &Name,
@@ -619,6 +655,27 @@ registry_callback(HINF hInf, PCWSTR Section, BOOLEAN Delete)
             if (!NT_SUCCESS(Status))
             {
                 DPRINT1("CreateNestedKey(%wZ) failed (Status %lx)\n", &Name, Status);
+                if (RegistryMissingOnly)
+                {
+                    WCHAR ValueText[100];
+                    BOOLEAN KeyOnly = (Flags & FLG_ADDREG_KEYONLY) != 0;
+
+                    if (KeyOnly || !SpInfGetStringField(&Context, 3, ValueText, ARRAYSIZE(ValueText), NULL))
+                        *ValueText = UNICODE_NULL;
+                    RtlInitUnicodeString(&Value, ValueText);
+
+                    /* a key that only refuses to be written has lost nothing if the line's value is in it */
+                    if (!(Flags & FLG_ADDREG_APPEND) &&
+                        NT_SUCCESS(NtOpenKey(&KeyHandle, KEY_QUERY_VALUE, &ObjectAttributes)))
+                    {
+                        BOOLEAN There = KeyOnly || RegistryValueExists(KeyHandle, &Value);
+
+                        NtClose(KeyHandle);
+                        if (There)
+                            continue;
+                    }
+                    RegistryWriteFailed(RegistryCurrentKey, KeyOnly ? NULL : &Value, Status);
+                }
                 continue;
             }
         }
@@ -778,6 +835,7 @@ SetRegistryValue(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("CreateNestedKey(%wZ) failed (Status %lx)\n", &Name, Status);
+        RegistryWriteFailed(KeyName, NULL, Status);
         return FALSE;
     }
 
@@ -786,6 +844,8 @@ SetRegistryValue(
         Status = STATUS_SUCCESS;
     else
         Status = NtSetValueKey(KeyHandle, &Value, 0, Type, Data, Size);
+    if (!NT_SUCCESS(Status))
+        RegistryWriteFailed(KeyName, &Value, Status);
     NtClose(KeyHandle);
     return NT_SUCCESS(Status);
 }
@@ -2179,7 +2239,7 @@ CreateOverrideKeys(
                 NtClose(Parent);
             if (!NT_SUCCESS(Status))
             {
-                DPRINT1("NtCreateKey(%S) failed (Status 0x%08lx)\n", SdOverrides[i].Path, Status);
+                RegistryWriteFailed(SdOverrides[i].Path, NULL, Status);
                 Parent = NULL;
                 break;
             }
@@ -2325,6 +2385,7 @@ RegInitializeRegistry(
 
     RegistryMissingOnly = UpdateExisting;
     RegistryValuesAdded = 0;
+    RegistryFailures = 0;
 
     /* Before the first load of an installed hive: a load can already write it */
     if (UpdateExisting)

@@ -165,6 +165,10 @@ typedef struct _USETUP_DATA
 
     /* Optional components of the answer file's [Components] section (components.c); NULL = install everything */
     PVOID Components; // PCOMPONENTS_STATE
+
+    /* Set by UpdateRegistry() when it returns ERROR_UPDATE_HIVE_ENTRIES */
+    ULONG RegistryFailures;
+    WCHAR RegistryFirstFailure[200];
 } USETUP_DATA, *PUSETUP_DATA;
 
 
@@ -292,6 +296,8 @@ LoadSetupInf(
 /* plus the index of the hive of which a file cannot be opened for writing: SYSTEM, SOFTWARE, DEFAULT */
 #define ERROR_UPDATE_HIVE_ACCESS            (ERROR_UPDATE_HIVE_FOREIGN + 7)
 #define ERROR_UPDATE_HIVE_ACCESS_LAST       (ERROR_UPDATE_HIVE_ACCESS + 2)
+/* UpdateRegistry() only, after the registry was written: keys or values are missing, see USETUP_DATA */
+#define ERROR_UPDATE_HIVE_ENTRIES           (ERROR_UPDATE_HIVE_ACCESS_LAST + 1)
 
 BOOLEAN
 NTAPI

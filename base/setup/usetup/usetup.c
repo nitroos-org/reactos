@@ -4555,7 +4555,23 @@ RegistryPage(PINPUT_RECORD Ir)
                            SelectedLanguageId,
                            RegistryStatus,
                            &s_SubstSettings);
-    if (Error != ERROR_SUCCESS)
+    if (Error == ERROR_UPDATE_HIVE_ENTRIES)
+    {
+        CHAR Text[400];
+        PCWSTR First = USetupData.RegistryFirstFailure;
+
+        /* A line wider than the screen makes the whole box invisible */
+        sprintf(Text, "%lu registry entries of this release could not be written,\n"
+                      "the first:\n"
+                      "%.70S\n"
+                      "%.70S\n"
+                      "The system files were replaced. The copies of the registry\n"
+                      "from before are in System32\\config\\upg.",
+                USetupData.RegistryFailures, First, wcslen(First) > 70 ? First + 70 : L"");
+        PopupError(Text, "ENTER = Reboot computer", Ir, POPUP_WAIT_ENTER);
+        return QUIT_PAGE;
+    }
+    else if (Error != ERROR_SUCCESS)
     {
         MUIDisplayError(Error, Ir, POPUP_WAIT_ENTER);
         return QUIT_PAGE;
