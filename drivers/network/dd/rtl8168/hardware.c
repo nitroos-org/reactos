@@ -524,8 +524,9 @@ R8168TracePhy(
 #endif
 
 /* The PHY has a controller of its own that starts after the power-down bit is cleared. Until it reports that the PHY
-   is on, settings can get lost. An access that times out meanwhile only means that the PHY is not on yet; AccessFailed
-   tells about the last one. A PHY that answers without that report is used all the same. */
+   is on, settings can get lost. An access that times out meanwhile only means that the PHY is not on yet. Only the
+   last read decides about AccessFailed, and with it about the start: a PHY that answers without that report is used
+   all the same, one that does not answer at the end of the time is not. */
 static
 VOID
 R8168WaitForPhy(
@@ -576,13 +577,22 @@ R8168StartPhy(
     _In_ PR8168_ADAPTER Adapter)
 {
     USHORT Bmcr;
+    ULONG i;
 
     Adapter->AccessFailed = FALSE;
 #if DBG
     R8168TracePhy(Adapter, "as found");
 #endif
 
+    /* A PHY that has just got its power may not answer yet: the first access gets the time of R8168WaitForPhy */
+    Adapter->AccessFailed = FALSE;
     Bmcr = R8168PhyRead(Adapter, R8168_PHY_MII(MII_BMCR));
+    for (i = 0; i < 50 && Adapter->AccessFailed; i++)
+    {
+        R8168Delay(10000);
+        Adapter->AccessFailed = FALSE;
+        Bmcr = R8168PhyRead(Adapter, R8168_PHY_MII(MII_BMCR));
+    }
     if (Adapter->AccessFailed)
         return NDIS_STATUS_HARD_ERRORS;
     if (Bmcr & MII_BMCR_POWERDOWN)
@@ -599,7 +609,8 @@ R8168StartPhy(
     if (Adapter->AccessFailed)
         return NDIS_STATUS_HARD_ERRORS;
 
-    /* Once more when it did not end: autonegotiation below starts with or without it */
+    /* Once more when the reset bit stays set: autonegotiation below starts with or without the reset. An access that
+       times out ends both tries and the start. */
     if (!R8168ResetPhy(Adapter) && !R8168ResetPhy(Adapter))
         DbgPrint("rtl8168: the PHY does not come out of reset\n");
 
