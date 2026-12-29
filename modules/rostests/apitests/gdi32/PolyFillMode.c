@@ -6,7 +6,7 @@
  *
  * Measured on Windows 10: the numbers of pixels, the pictures (Hash) and the modes, for every way of drawing, the
  * figures that reach far beyond the surface, and the turned and slanted ones. Not measured: the time that a far
- * figure takes.
+ * figure takes, and the figures with many edges, whose picture follows from the fill rule.
  */
 
 #include "precomp.h"
@@ -324,6 +324,107 @@ static void Test_Transform(void)
     }
 }
 
+/* An outline that runs around a column again and again: many edges on thousands of rows, nearly all of them outside */
+static void Test_ManyEdges(void)
+{
+    enum { ROUNDS = 201, FAR_AWAY = 14000 };
+    static const struct { int Top, Bottom, Pixels; } s_Columns[] =
+    {
+        { -FAR_AWAY, FAR_AWAY, 25 * EDGE },
+        { -FAR_AWAY, 20, 25 * 20 },
+        { 20, FAR_AWAY, 25 * (EDGE - 20) },
+        /* So far away that the polygons are cut first */
+        { -2 * FAR_AWAY, 2 * FAR_AWAY, 25 * EDGE },
+    };
+    static POINT points[ROUNDS * 4];
+    static INT counts[ROUNDS];
+    int i, c, mode, way;
+    BOOL ret;
+
+    for (c = 0; c < ARRAYSIZE(s_Columns); c++)
+    {
+        for (i = 0; i < ROUNDS; i++)
+        {
+            counts[i] = 4;
+            points[4 * i].x = points[4 * i + 3].x = 5;
+            points[4 * i + 1].x = points[4 * i + 2].x = 30;
+            points[4 * i].y = points[4 * i + 1].y = s_Columns[c].Top;
+            points[4 * i + 2].y = points[4 * i + 3].y = s_Columns[c].Bottom;
+        }
+
+        for (mode = ALTERNATE; mode <= WINDING; mode++)
+        {
+            SetPolyFillMode(hdc, mode);
+            for (way = 0; way < 2; way++)
+            {
+                PatBlt(hdc, 0, 0, EDGE, EDGE, BLACKNESS);
+                if (way == 0)
+                    ret = Polygon(hdc, points, ARRAYSIZE(points));
+                else
+                    ret = PolyPolygon(hdc, points, counts, ROUNDS);
+                ok(ret, "Column %d, mode %d, way %d failed\n", c, mode, way);
+                ok(Filled() == s_Columns[c].Pixels, "Column %d, mode %d, way %d: %d pixels\n", c, mode, way, Filled());
+            }
+        }
+    }
+    SetPolyFillMode(hdc, ALTERNATE);
+}
+
+/* The time of a polygon follows from the rows that are seen, not from the ones above them */
+static void Test_Bounds(void)
+{
+    enum { EDGES = 100000, ROUNDS = 50101 };
+    POINT *points = HeapAlloc(GetProcessHeap(), 0, ROUNDS * 4 * sizeof(POINT));
+    DWORD start;
+    BOOL ret;
+    int i;
+
+    ok(points != NULL, "No memory\n");
+    if (!points)
+        return;
+
+    /* A line that runs up and down, from far above to the row 20. The lines of a pair lie on each other. */
+    for (i = 0; i < EDGES; i++)
+    {
+        points[i].x = 5 + (i / 2) % 25;
+        points[i].y = (i & 1) ? 20 : -14000;
+    }
+    PatBlt(hdc, 0, 0, EDGE, EDGE, BLACKNESS);
+    start = GetTickCount();
+    ret = Polygon(hdc, points, EDGES);
+    GdiFlush();
+    start = GetTickCount() - start;
+    ok(ret, "Failed\n");
+    ok(start < 5000, "%lu ms\n", start);
+    trace("%d edges, 14000 rows above the surface: %lu ms\n", EDGES, start);
+
+    /* All of it below the surface, and all of it above */
+    for (i = 0; i < EDGES; i++)
+        points[i].y += 15000;
+    PatBlt(hdc, 0, 0, EDGE, EDGE, BLACKNESS);
+    ok(Polygon(hdc, points, EDGES), "Failed\n");
+    ok(Filled() == 0, "%d pixels\n", Filled());
+    for (i = 0; i < EDGES; i++)
+        points[i].y -= 15100;
+    ok(Polygon(hdc, points, EDGES), "Failed\n");
+    ok(Filled() == 0, "%d pixels\n", Filled());
+
+    /* More than four million crossings on the rows that are seen. The limit is one of ours. */
+    if (is_reactos())
+    {
+        for (i = 0; i < ROUNDS; i++)
+        {
+            points[4 * i].x = points[4 * i + 3].x = 5;
+            points[4 * i + 1].x = points[4 * i + 2].x = 30;
+            points[4 * i].y = points[4 * i + 1].y = -100;
+            points[4 * i + 2].y = points[4 * i + 3].y = 100;
+        }
+        ok(!Polygon(hdc, points, ROUNDS * 4), "Above the limit, and no failure\n");
+        ok(Filled() == 0, "%d pixels\n", Filled());
+    }
+    HeapFree(GetProcessHeap(), 0, points);
+}
+
 START_TEST(PolyFillMode)
 {
     BITMAPINFO info;
@@ -349,6 +450,8 @@ START_TEST(PolyFillMode)
     Test_Modes();
     Test_Figures();
     Test_Far();
+    Test_ManyEdges();
+    Test_Bounds();
     Test_Transform();
 
     SelectObject(hdc, old);
