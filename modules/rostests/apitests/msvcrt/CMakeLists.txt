@@ -53,6 +53,7 @@ list(APPEND SOURCE_CRT_TESTS
     ../crt/static_construct.cpp
     ../crt/static_init.c
     ../crt/strcpy.c
+    ../crt/strcpy_s.c
     ../crt/strlen.c
     ../crt/strtoul.c
     ../crt/system.c

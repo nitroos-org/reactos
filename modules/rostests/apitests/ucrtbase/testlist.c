@@ -19,6 +19,7 @@ extern void func_round(void);
 extern void func_setjmp(void);
 extern void func_sin(void);
 extern void func_sqrt(void);
+extern void func_strcpy_s(void);
 extern void func_system(void);
 extern void func_tan(void);
 extern void func_wctomb(void);
@@ -47,6 +48,7 @@ const struct test winetest_testlist[] =
     { "setjmp", func_setjmp },
     { "sin", func_sin },
     { "sqrt", func_sqrt },
+    { "strcpy_s", func_strcpy_s },
     { "system", func_system },
     { "tan", func_tan },
     { "wctomb", func_wctomb },

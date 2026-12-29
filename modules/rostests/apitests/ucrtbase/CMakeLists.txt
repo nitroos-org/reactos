@@ -22,6 +22,7 @@ list(APPEND SOURCE
     ../crt/setjmp.c
     ../crt/sin.c
     ../crt/sqrt.c
+    ../crt/strcpy_s.c
     ../crt/system.c
     ../crt/tan.c
     ../crt/wctomb.c
