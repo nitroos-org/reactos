@@ -322,8 +322,18 @@ or set InstallationDirectory in unattend.inf, and run Setup again."
     IDS_ERROR_REGISTRY_FAILED "Setup could not update the registry (error %lu).\n\n\
 The installation is not complete."
     IDS_ERROR_REGISTRY_NO_ROOM "Not enough free space to keep a copy of the registry.\n\
-The registry was not changed. Free some space and run the update again."
-    IDS_ERROR_REGISTRY_BAD_HIVE "The registry hive %s is missing or damaged.\nThe registry was not changed."
+No system file and nothing in the registry was changed.\n\
+Free some space (System32\\config\\upg.old may be removed) and run the update again."
+    IDS_ERROR_REGISTRY_BAD_HIVE "The registry hive %s is missing or damaged.\nNo system file and nothing in the registry was changed."
+    IDS_ERROR_REGISTRY_PATH "The path of this installation is too long to keep a copy of its registry.\n\
+No system file and nothing in the registry was changed."
+    IDS_ERROR_REGISTRY_UNFINISHED "This installation was never finished; install anew.\n\
+No system file and nothing in the registry was changed."
+    IDS_ERROR_REGISTRY_UNCLEAN "The installed system was not shut down cleanly.\n\
+Start it once, shut it down, then run the update again.\n\
+No system file and nothing in the registry was changed."
+    IDS_ERROR_REGISTRY_CHECK "Setup could not prepare the update of the registry (error %lu).\n\
+No system file and nothing in the registry was changed."
     IDS_ERROR_UPDATE_NO_SPACE "There is not enough free space to update this installation: %I64u MB are needed, %I64u MB are free.\n\n\
 No file of the installation was changed."
     IDS_ERROR_UPDATE_COPY "Setup could not copy this file (error 0x%08lx):\n%s\n\nThe update is not complete."

@@ -1999,10 +1999,16 @@ PropSheet_SetCloseCancel(
 #define PM_INSTALL_START    (WM_APP + 1)
 #define PM_INSTALL_DONE     (WM_APP + 2)
 
+/* PrepareRegistryUpdate() gives it for a system that was not shut down cleanly; setuplib.h may not have it yet */
+#ifndef ERROR_UPDATE_HIVE_UNCLEAN
+#define ERROR_UPDATE_HIVE_UNCLEAN   (ERROR_UPDATE_HIVE_DAMAGED_LAST + 3)
+#endif
+
 static VOID
 DisplayRegistryError(
     _In_ HWND hWnd,
-    _In_ ERROR_NUMBER ErrorNumber)
+    _In_ ERROR_NUMBER ErrorNumber,
+    _In_ BOOLEAN BeforeCopy)    /* No file has been copied yet */
 {
     /* The failures that have a text of their own. A text of a range of numbers is
      * given the name of the number's place in the range; the others ignore it. */
@@ -2015,13 +2021,16 @@ DisplayRegistryError(
     {
         { ERROR_UPDATE_HIVE_ROOM, ERROR_UPDATE_HIVE_ROOM, IDS_ERROR_REGISTRY_NO_ROOM },
         { ERROR_UPDATE_HIVE_DAMAGED, ERROR_UPDATE_HIVE_DAMAGED_LAST, IDS_ERROR_REGISTRY_BAD_HIVE },
+        { ERROR_UPDATE_HIVE_PATH, ERROR_UPDATE_HIVE_PATH, IDS_ERROR_REGISTRY_PATH },
+        { ERROR_UPDATE_HIVE_UNFINISHED, ERROR_UPDATE_HIVE_UNFINISHED, IDS_ERROR_REGISTRY_UNFINISHED },
+        { ERROR_UPDATE_HIVE_UNCLEAN, ERROR_UPDATE_HIVE_UNCLEAN, IDS_ERROR_REGISTRY_UNCLEAN },
     };
     /* In the order of the numbers from ERROR_UPDATE_HIVE_DAMAGED on */
     static const PCWSTR HiveNames[] = { L"SYSTEM", L"SOFTWARE", L"DEFAULT", L"SAM", L"SECURITY" };
     ULONG Number = (ULONG)ErrorNumber;
     ULONG i;
 
-    DPRINT1("UpdateRegistry() failed with error %lu\n", Number);
+    DPRINT1("The update of the registry failed with error %lu\n", Number);
 
     for (i = 0; i < _countof(Texts); ++i)
     {
@@ -2033,7 +2042,7 @@ DisplayRegistryError(
         }
     }
 
-    DisplayError(hWnd, 0, IDS_ERROR_REGISTRY_FAILED, Number);
+    DisplayError(hWnd, 0, BeforeCopy ? IDS_ERROR_REGISTRY_CHECK : IDS_ERROR_REGISTRY_FAILED, Number);
 }
 
 static DWORD
@@ -2192,6 +2201,20 @@ PrepareAndDoCopyThread(
                       IDS_PREPARE_FILES);
     SetDlgItemTextW(hwndDlg, IDC_ITEM, L"");
 
+    /* At an update the installed registry is checked, and copied, before any file is replaced */
+    if (pSetupData->RepairUpdateFlag)
+    {
+        PropSheet_SetCloseCancel(hWndParent, FALSE);
+        ErrorNumber = PrepareRegistryUpdate(&pSetupData->USetupData);
+        PropSheet_SetCloseCancel(hWndParent, TRUE);
+        if (ErrorNumber != ERROR_SUCCESS)
+        {
+            DisplayRegistryError(hWndParent, ErrorNumber, TRUE);
+            Success = FALSE;
+            goto Quit;
+        }
+    }
+
     /* Set progress marquee style and start it up */
     dwStyle = GetWindowLongPtrW(hWndProgress, GWL_STYLE);
     SetWindowLongPtrW(hWndProgress, GWL_STYLE, dwStyle | PBS_MARQUEE);
@@ -2313,7 +2336,7 @@ PrepareAndDoCopyThread(
     if (ErrorNumber != ERROR_SUCCESS)
     {
         /* Stop here: the boot loader is not installed and the installation is not reported as done */
-        DisplayRegistryError(hWndParent, ErrorNumber);
+        DisplayRegistryError(hWndParent, ErrorNumber, FALSE);
         Success = FALSE;
         goto Quit;
     }
