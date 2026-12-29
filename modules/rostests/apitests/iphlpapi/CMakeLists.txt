@@ -40,6 +40,7 @@ list(APPEND SOURCE
     NetstatOutput.c
     NetshAddAddress.c
     NetshAddressText.c
+    NetshDhcpAgain.c
     NetshLocked.c
     NetshSetDhcp.c
     NetshSetNoSource.c
