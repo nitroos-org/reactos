@@ -112,6 +112,7 @@ AddReg=Classes
 11,,objsel.dll,1
 11,,oleacc.dll,1
 11,,oleaut32.dll,1
+11,,oledb32.dll,1
 11,,olepro32.dll,1
 11,,propsys.dll,1
 11,,pstorec.dll,1
@@ -262,6 +263,8 @@ hhctrl.ocx
 mshtml.dll
 uiautomationcore.dll
 wuapi.dll
+; The OLE DB conversion library, error object and data links: 32-bit database providers create them by CLSID
+oledb32.dll
 
 [TypeLibraries]
 activeds.tlb
