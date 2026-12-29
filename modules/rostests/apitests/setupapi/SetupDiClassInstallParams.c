@@ -177,41 +177,97 @@ static void TestOtherFunctions(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceIn
     }
 }
 
-/* Get calls that fail and leave the last error alone */
-static void TestSilentFailures(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData)
+/*
+ * With nothing stored, Get has no parameters to return, also after the caller has tried to turn
+ * DI_CLASSINSTALLPARAMS on. Whether that attempt succeeds is not checked.
+ */
+static void CheckNothingStored(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData)
 {
+    SP_DEVINSTALL_PARAMS_W InstallParams;
+    BOOL Ret;
+
+    InstallParams.cbSize = sizeof(InstallParams);
+    Ret = SetupDiGetDeviceInstallParamsW(DeviceInfoSet, DeviceInfoData, &InstallParams);
+    ok(Ret, "SetupDiGetDeviceInstallParamsW failed, 0x%lx\n", GetLastError());
+    InstallParams.Flags |= DI_CLASSINSTALLPARAMS;
+    SetupDiSetDeviceInstallParamsW(DeviceInfoSet, DeviceInfoData, &InstallParams);
+
+    CheckGet(TRUE, DeviceInfoSet, DeviceInfoData, 64, ERROR_NO_CLASSINSTALL_PARAMS, 0xdeadbeef, __LINE__);
+    CheckGet(FALSE, DeviceInfoSet, DeviceInfoData, 64, ERROR_NO_CLASSINSTALL_PARAMS, 0xdeadbeef, __LINE__);
+}
+
+/* A bad set, a bad element, and nothing stored */
+static void TestBadArguments(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceInfoData)
+{
+    static const HDEVINFO BadSets[] = { NULL, INVALID_HANDLE_VALUE };
     SP_PROPCHANGE_PARAMS Params = { { sizeof(SP_CLASSINSTALL_HEADER), DIF_PROPERTYCHANGE },
                                     DICS_ENABLE, DICS_FLAG_GLOBAL, 0 };
-    SP_DEVINSTALL_PARAMS_W InstallParams;
-    SP_DEVINFO_DATA Bad = *DeviceInfoData;
+    SP_DEVINFO_DATA Bad = *DeviceInfoData, Other = { sizeof(Other) };
+    HDEVINFO OtherSet;
+    DWORD i;
     BOOL Ret, Ansi;
+
+    OtherSet = SetupDiGetClassDevsW(&SystemClass, NULL, NULL, DIGCF_PRESENT);
+    Ret = OtherSet != INVALID_HANDLE_VALUE && SetupDiEnumDeviceInfo(OtherSet, 0, &Other);
+    ok(Ret, "cannot make a second set, 0x%lx\n", GetLastError());
+    if (!Ret)
+        return;
 
     Bad.cbSize = 0;
     for (Ansi = FALSE; Ansi <= TRUE; Ansi++)
     {
-        CheckGet(Ansi, NULL, NULL, 64, 0xdeadbeef, 0xdeadbeef, __LINE__);
-        CheckGet(Ansi, NULL, NULL, 7, 0xdeadbeef, 0xdeadbeef, __LINE__);
-        CheckGet(Ansi, DeviceInfoSet, &Bad, 64, 0xdeadbeef, 0xdeadbeef, __LINE__);
+        for (i = 0; i < ARRAYSIZE(BadSets); i++)
+        {
+            CheckGet(Ansi, BadSets[i], NULL, 64, ERROR_INVALID_HANDLE, 0xdeadbeef, __LINE__);
+            CheckGet(Ansi, BadSets[i], NULL, 7, ERROR_INVALID_HANDLE, 0xdeadbeef, __LINE__);
+            CheckGet(Ansi, BadSets[i], NULL, MAXDWORD, ERROR_INVALID_HANDLE, 0xdeadbeef, __LINE__);
+
+            Params.ClassInstallHeader.cbSize = sizeof(SP_CLASSINSTALL_HEADER);
+            SetLastError(0xdeadbeef);
+            Ret = (Ansi ? SetupDiSetClassInstallParamsA : SetupDiSetClassInstallParamsW)(
+                      BadSets[i], NULL, &Params.ClassInstallHeader, sizeof(Params));
+            ok(!Ret && GetLastError() == ERROR_INVALID_HANDLE, "%d: ret %d, error 0x%lx\n",
+               Ansi, Ret, GetLastError());
+
+            /* A clear only where the call above saw the bad set: an A function that reads the
+               parameters first would fault on NULL */
+            if (!Ret && GetLastError() == ERROR_INVALID_HANDLE)
+            {
+                SetLastError(0xdeadbeef);
+                Ret = (Ansi ? SetupDiSetClassInstallParamsA : SetupDiSetClassInstallParamsW)(
+                          BadSets[i], NULL, NULL, 0);
+                ok(!Ret && GetLastError() == ERROR_INVALID_HANDLE, "%d: clear: ret %d, error 0x%lx\n",
+                   Ansi, Ret, GetLastError());
+            }
+
+            /* The A function looks at the header first */
+            Params.ClassInstallHeader.cbSize = 0;
+            SetLastError(0xdeadbeef);
+            Ret = (Ansi ? SetupDiSetClassInstallParamsA : SetupDiSetClassInstallParamsW)(
+                      BadSets[i], NULL, &Params.ClassInstallHeader, sizeof(Params));
+            ok(!Ret && GetLastError() == (Ansi ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE),
+               "%d: cbSize 0: ret %d, error 0x%lx\n", Ansi, Ret, GetLastError());
+        }
+        CheckGet(Ansi, DeviceInfoSet, &Bad, 64, ERROR_INVALID_PARAMETER, 0xdeadbeef, __LINE__);
+        CheckGet(Ansi, DeviceInfoSet, &Bad, 7, ERROR_INVALID_PARAMETER, 0xdeadbeef, __LINE__);
+        CheckGet(Ansi, DeviceInfoSet, &Other, 64, ERROR_INVALID_PARAMETER, 0xdeadbeef, __LINE__);
+        CheckGet(Ansi, DeviceInfoSet, &Other, 7, ERROR_INVALID_PARAMETER, 0xdeadbeef, __LINE__);
     }
 
-    Params.ClassInstallHeader.cbSize = 0;
-    SetLastError(0xdeadbeef);
-    Ret = SetupDiSetClassInstallParamsA(NULL, NULL, &Params.ClassInstallHeader, sizeof(Params));
-    ok(!Ret && GetLastError() == 0xdeadbeef, "ret %d, error 0x%lx\n", Ret, GetLastError());
-    Params.ClassInstallHeader.cbSize = sizeof(SP_CLASSINSTALL_HEADER);
+    /* Nothing was ever stored in the second set or its element */
+    CheckNothingStored(OtherSet, &Other);
+    CheckNothingStored(OtherSet, NULL);
 
-    /* Cleared parameters stay cleared when the caller sets the flag again */
+    /* Cleared parameters stay cleared */
+    Params.ClassInstallHeader.cbSize = sizeof(SP_CLASSINSTALL_HEADER);
     Ret = SetupDiSetClassInstallParamsW(DeviceInfoSet, DeviceInfoData, &Params.ClassInstallHeader,
                                         sizeof(Params));
     ok(Ret, "Setting failed, 0x%lx\n", GetLastError());
     Ret = SetupDiSetClassInstallParamsW(DeviceInfoSet, DeviceInfoData, NULL, 0);
     ok(Ret, "Clearing failed, 0x%lx\n", GetLastError());
-    InstallParams.cbSize = sizeof(InstallParams);
-    Ret = SetupDiGetDeviceInstallParamsW(DeviceInfoSet, DeviceInfoData, &InstallParams);
-    InstallParams.Flags |= DI_CLASSINSTALLPARAMS;
-    Ret = Ret && SetupDiSetDeviceInstallParamsW(DeviceInfoSet, DeviceInfoData, &InstallParams);
-    ok(Ret, "Setting the flag failed, 0x%lx\n", GetLastError());
-    CheckGet(FALSE, DeviceInfoSet, DeviceInfoData, 64, 0xdeadbeef, 0xdeadbeef, __LINE__);
+    CheckNothingStored(DeviceInfoSet, DeviceInfoData);
+
+    SetupDiDestroyDeviceInfoList(OtherSet);
 }
 
 static LONG InstallerCalls;
@@ -264,11 +320,16 @@ static void TestPropertySheets(HDEVINFO DeviceInfoSet, PSP_DEVINFO_DATA DeviceIn
     Value[Length++] = 0;
 
     Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, KeyName, 0, NULL, 0, KEY_SET_VALUE, NULL, &Key, NULL);
-    if (Error == ERROR_SUCCESS)
-        Error = RegSetValueExW(Key, ValueName, 0, REG_MULTI_SZ, (const BYTE *)Value, Length * sizeof(WCHAR));
+    if (Error != ERROR_SUCCESS)
+    {
+        skip("cannot open the co-installer key, error %ld\n", Error);
+        return;
+    }
+    Error = RegSetValueExW(Key, ValueName, 0, REG_MULTI_SZ, (const BYTE *)Value, Length * sizeof(WCHAR));
     if (Error != ERROR_SUCCESS)
     {
         skip("cannot register the co-installer, error %ld\n", Error);
+        RegCloseKey(Key);
         return;
     }
 
@@ -340,7 +401,7 @@ START_TEST(SetupDiClassInstallParams)
         TestSetErrors(DeviceInfoSet, &DeviceInfoData);
         TestGetErrors(DeviceInfoSet, &DeviceInfoData);
         TestOtherFunctions(DeviceInfoSet, &DeviceInfoData);
-        TestSilentFailures(DeviceInfoSet, &DeviceInfoData);
+        TestBadArguments(DeviceInfoSet, &DeviceInfoData);
         TestPropertySheets(DeviceInfoSet, &DeviceInfoData);
     }
 

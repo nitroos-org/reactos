@@ -635,19 +635,22 @@ cleanup:
     return ret;
 }
 
+/* Checks the set and the element, which has to belong to the set */
 static BOOL
-SETUP_IsSetAndElement(
+SETUP_CheckSetAndElement(
     IN HDEVINFO DeviceInfoSet,
     IN PSP_DEVINFO_DATA DeviceInfoData OPTIONAL)
 {
     struct DeviceInfoSet *set = (struct DeviceInfoSet *)DeviceInfoSet;
 
     if (!DeviceInfoSet || DeviceInfoSet == INVALID_HANDLE_VALUE || set->magic != SETUP_DEVICE_INFO_SET_MAGIC)
-        return FALSE;
-    if (!DeviceInfoData)
+        SetLastError(ERROR_INVALID_HANDLE);
+    else if (DeviceInfoData && (DeviceInfoData->cbSize != sizeof(SP_DEVINFO_DATA) || !DeviceInfoData->Reserved ||
+                                ((struct DeviceInfo *)DeviceInfoData->Reserved)->set != set))
+        SetLastError(ERROR_INVALID_PARAMETER);
+    else
         return TRUE;
-    return DeviceInfoData->cbSize == sizeof(SP_DEVINFO_DATA) && DeviceInfoData->Reserved &&
-           ((struct DeviceInfo *)DeviceInfoData->Reserved)->set == set;
+    return FALSE;
 }
 
 static BOOL
@@ -664,8 +667,7 @@ SETUP_GetClassInstallParams(
     PSP_CLASSINSTALL_HEADER Params = NULL;
     DWORD i, Size = 0;
 
-    /* A bad set or element fails without a last error of its own */
-    if (!SETUP_IsSetAndElement(DeviceInfoSet, DeviceInfoData))
+    if (!SETUP_CheckSetAndElement(DeviceInfoSet, DeviceInfoData))
         return FALSE;
 
     /* Unlike the W function, the A function checks the buffer before it looks for parameters */
@@ -695,14 +697,11 @@ SETUP_GetClassInstallParams(
         }
     }
 
-    if (!(InstallParams.Flags & DI_CLASSINSTALLPARAMS))
+    if (!(InstallParams.Flags & DI_CLASSINSTALLPARAMS) || !Params)
     {
         SetLastError(ERROR_NO_CLASSINSTALL_PARAMS);
         return FALSE;
     }
-    /* The flag was set by the caller and nothing is stored */
-    if (!Params)
-        return FALSE;
     if (ClassInstallParams && (ClassInstallParams->cbSize != sizeof(SP_CLASSINSTALL_HEADER) ||
                                ClassInstallParamsSize < sizeof(SP_CLASSINSTALL_HEADER)))
     {
@@ -1216,9 +1215,7 @@ SetupDiSetClassInstallParamsW(
     TRACE("%p %p %p %lu\n", DeviceInfoSet, DeviceInfoData,
         ClassInstallParams, ClassInstallParamsSize);
 
-    if (!DeviceInfoSet)
-        SetLastError(ERROR_INVALID_PARAMETER);
-    else if (DeviceInfoSet == (HDEVINFO)INVALID_HANDLE_VALUE)
+    if (!DeviceInfoSet || DeviceInfoSet == (HDEVINFO)INVALID_HANDLE_VALUE)
         SetLastError(ERROR_INVALID_HANDLE);
     else if ((list = (struct DeviceInfoSet *)DeviceInfoSet)->magic != SETUP_DEVICE_INFO_SET_MAGIC)
         SetLastError(ERROR_INVALID_HANDLE);
