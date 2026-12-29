@@ -36,16 +36,17 @@ static int glob_ci(const char *pat, const char *s)
     return !*s;
 }
 
-/* Files the kernel and the boot loader need before any service runs, plus ntdll.dll and ci.dll (the same list the publisher uses), and the three
- * programs that are mapped while the boot-time step of the update program runs (the session manager, the disk check and that step itself): a file
- * that is mapped cannot be replaced then, so a plan that changes one is refused here instead of staying pending at every boot.
+/* Files the kernel and the boot loader need before any service runs, plus ci.dll, and what is held or in use when the boot-time step of the
+ * update program runs: ntdll.dll (the kernel keeps the section of both, the native one and the 32-bit one, from boot to shutdown), the session
+ * manager and that step itself, which cannot be replaced then, so a plan that changes one is refused here instead of staying pending at every
+ * boot. The disk check, a native program that runs just before the step, stays with them. The publisher reads this list from this file.
  * Anything outside the system directory (freeldr.sys, freeldr.ini, rosload.exe) is not addressable by a release at all. */
 int nu_dest_is_boot_critical_builtin(const char *dest)
 {
     static const char *const pats[] =
     {
         "system32/ntoskrnl.exe", "system32/ntkrnl*.exe", "system32/hal*.dll", "system32/kd*.dll", "system32/bootvid.dll",
-        "system32/win32k.sys", "system32/ntdll.dll", "system32/ci.dll", "system32/drivers/*.nitroboot",
+        "system32/win32k.sys", "system32/ntdll.dll", "syswow64/ntdll.dll", "system32/ci.dll", "system32/drivers/*.nitroboot",
         "system32/smss.exe", "system32/autochk.exe", "system32/nitro-bootrec.exe", NULL
     };
     for (int i = 0; pats[i]; i++)

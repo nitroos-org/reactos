@@ -217,12 +217,13 @@ static void test_boot_critical_names(void)
     ok(nu_dest_is_boot_critical_builtin("system32/win32k.sys"), "win32k\n");
     ok(nu_dest_is_boot_critical_builtin("system32/ntdll.dll"), "ntdll\n");
     ok(nu_dest_is_boot_critical_builtin("system32/smss.exe"), "the session manager is mapped while the boot step runs\n");
-    ok(nu_dest_is_boot_critical_builtin("System32/AUTOCHK.EXE"), "the disk check is mapped while the boot step runs\n");
+    ok(nu_dest_is_boot_critical_builtin("System32/AUTOCHK.EXE"), "the disk check runs just before the boot step\n");
     ok(nu_dest_is_boot_critical_builtin("system32/nitro-bootrec.exe"), "the boot step itself is mapped while it runs\n");
     ok(!nu_dest_is_boot_critical_builtin("system32/nitro-update.exe"), "the service program is replaced through the pending retry\n");
     ok(!nu_dest_is_boot_critical_builtin("SysWOW64/smss.exe"), "there is no WoW64 session manager\n");
     ok(!nu_dest_is_boot_critical_builtin("system32/user32.dll"), "user32\n");
-    ok(!nu_dest_is_boot_critical_builtin("SysWOW64/ntdll.dll"), "the WoW64 ntdll is user mode only\n");
+    ok(nu_dest_is_boot_critical_builtin("SysWOW64/ntdll.dll"), "the kernel holds the section of the 32-bit ntdll from boot to shutdown\n");
+    ok(!nu_dest_is_boot_critical_builtin("SysWOW64/kernel32.dll"), "other 32-bit libraries are not held\n");
     ok(!nu_dest_is_boot_critical_builtin("system32/halo.txt"), "halo.txt\n");
 }
 
