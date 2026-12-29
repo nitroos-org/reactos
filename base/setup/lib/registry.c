@@ -1768,6 +1768,7 @@ CheckHivesWritable(
 /*
  * While an update is unfinished, the kept set is the one from before it and
  * stays. The new set becomes upg.now, in place of the one of an earlier run.
+ * It is the registry as it is now, with whatever that run added already.
  */
 static NTSTATUS
 PutCurrentCopiesInPlace(
@@ -1852,12 +1853,6 @@ IsHiveDamage(
            Status != STATUS_INSUFFICIENT_RESOURCES && Status != STATUS_NO_MEMORY;
 }
 
-/*
- * The loader starts a system whose SYSTEM hive it cannot use, after a stop in
- * the middle of a write, from the alternate copy: the amd64 loader does not
- * recover that hive from a log. This tries that copy, as config\SYSTEM.chk. FailedStatus is what
- * the hive itself failed with and is returned if there is no alternate copy.
- */
 static NTSTATUS
 VerifyTrialHive(
     _In_ PUNICODE_STRING NtSystemRoot,
@@ -1905,6 +1900,12 @@ VerifyTrialHive(
     return STATUS_SUCCESS;
 }
 
+/*
+ * The loader starts a system whose SYSTEM hive it cannot use, after a stop in
+ * the middle of a write, from the alternate copy: the amd64 loader does not
+ * recover that hive from a log. This tries that copy, as config\SYSTEM.chk. FailedStatus is what
+ * the hive itself failed with and is returned if there is no alternate copy.
+ */
 static NTSTATUS
 VerifyAlternateHive(
     _In_ PUNICODE_STRING NtSystemRoot,
