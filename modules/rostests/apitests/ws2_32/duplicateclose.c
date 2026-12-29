@@ -268,6 +268,167 @@ static void Test_Datagram(void)
     closesocket(Peer);
 }
 
+/* The source's connect is under way when it is duplicated and succeeds later: the port listens only then. The new
+ * socket is made before that (Late FALSE) or after it, the source closed at once (Open FALSE) or at the end. The new
+ * socket works, but getpeername knows the peer only when the source, still open, knew it at that time.
+ * Own: the source makes no connect, the new socket does */
+static void Test_ConnectUnderWay(BOOL Late, BOOL Open, BOOL Own)
+{
+    SOCKET Listener, Source, s = INVALID_SOCKET, Peer = INVALID_SOCKET;
+    WSAPROTOCOL_INFOW Info;
+    struct sockaddr_in Addr, Local;
+    int Length = sizeof(Addr), Result, Error, Timeout = 5000;
+    BOOL Known = Own || (Late && Open);
+    ULONG NonBlocking = 1;
+    char Buffer[16];
+    fd_set Set;
+    struct timeval Time = {8, 0};
+
+    LoopbackAddress(&Addr);
+    LoopbackAddress(&Local);
+    Listener = socket(AF_INET, SOCK_STREAM, 0);
+    ok(bind(Listener, (struct sockaddr *)&Addr, sizeof(Addr)) == 0, "bind failed: %d\n", WSAGetLastError());
+    getsockname(Listener, (struct sockaddr *)&Addr, &Length);
+    Source = socket(AF_INET, SOCK_STREAM, 0);
+    ioctlsocket(Source, FIONBIO, &NonBlocking);
+    if (Own)
+        ok(bind(Source, (struct sockaddr *)&Local, sizeof(Local)) == 0, "bind failed: %d\n", WSAGetLastError());
+    else
+        ok(connect(Source, (struct sockaddr *)&Addr, sizeof(Addr)) == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK,
+           "connect: error %d\n", WSAGetLastError());
+    Duplicate(Source, &Info);
+    if (!Open)
+        CLOSE(Source);
+    if (!Late)
+        s = Create(&Info);
+    if (Own)
+        ok(connect(s, (struct sockaddr *)&Addr, sizeof(Addr)) == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK,
+           "connect: error %d\n", WSAGetLastError());
+
+    ok(listen(Listener, 1) == 0, "listen failed: %d\n", WSAGetLastError());
+    FD_ZERO(&Set);
+    FD_SET(Listener, &Set);
+    if (select(0, &Set, NULL, NULL, &Time) == 1)
+        Peer = accept(Listener, NULL, NULL);
+    ok(Peer != INVALID_SOCKET, "%d %d %d: no connection\n", Late, Open, Own);
+    setsockopt(Peer, SOL_SOCKET, SO_RCVTIMEO, (const char *)&Timeout, sizeof(Timeout));
+    Sleep(200);
+    if (Late)
+        s = Create(&Info);
+
+    FD_ZERO(&Set);
+    FD_SET(s, &Set);
+    ok(select(0, NULL, &Set, NULL, &Time) == 1, "%d %d %d: the new socket is not writable\n", Late, Open, Own);
+    Length = sizeof(Local);
+    Result = getpeername(s, (struct sockaddr *)&Local, &Length);
+    Error = Result ? WSAGetLastError() : 0;
+    ok(Error == (Known ? 0 : WSAENOTCONN), "%d %d %d: getpeername gave error %d\n", Late, Open, Own, Error);
+    ok(send(s, "abc", 3, 0) == 3, "%d %d %d: send failed: %d\n", Late, Open, Own, WSAGetLastError());
+    Result = recv(Peer, Buffer, sizeof(Buffer), 0);
+    ok(Result == 3, "%d %d %d: the peer received %d: %d\n", Late, Open, Own, Result, WSAGetLastError());
+    CLOSE(s);
+    if (Open)
+        CLOSE(Source);
+    Result = recv(Peer, Buffer, sizeof(Buffer), 0);
+    ok(Result == 0, "%d %d %d: the connection did not end with its last socket: %d, %d\n", Late, Open, Own, Result,
+       WSAGetLastError());
+    closesocket(Peer);
+    closesocket(Listener);
+}
+
+/* A non-blocking connect that succeeds while the source is open, and the source closed before the new socket is made.
+ * Before: duplicated during the connect, not after it. Asked: select on the source notices the end of the connect */
+static void Test_ConnectThenClose(BOOL Before, BOOL Asked)
+{
+    SOCKET Listener, Source, s, Peer;
+    WSAPROTOCOL_INFOW Info;
+    struct sockaddr_in Addr, Name;
+    int Length = sizeof(Addr);
+    ULONG NonBlocking = 1;
+    fd_set Set;
+    struct timeval Time = {8, 0};
+
+    LoopbackAddress(&Addr);
+    Listener = socket(AF_INET, SOCK_STREAM, 0);
+    ok(bind(Listener, (struct sockaddr *)&Addr, sizeof(Addr)) == 0, "bind failed: %d\n", WSAGetLastError());
+    getsockname(Listener, (struct sockaddr *)&Addr, &Length);
+    if (!Before)
+        ok(listen(Listener, 1) == 0, "listen failed: %d\n", WSAGetLastError());
+    Source = socket(AF_INET, SOCK_STREAM, 0);
+    ioctlsocket(Source, FIONBIO, &NonBlocking);
+    connect(Source, (struct sockaddr *)&Addr, sizeof(Addr));
+    if (Before)
+    {
+        Duplicate(Source, &Info);
+        ok(listen(Listener, 1) == 0, "listen failed: %d\n", WSAGetLastError());
+    }
+    if (Asked)
+    {
+        FD_ZERO(&Set);
+        FD_SET(Source, &Set);
+        ok(select(0, NULL, &Set, NULL, &Time) == 1, "%d %d: the connect did not end\n", Before, Asked);
+    }
+    else
+    {
+        /* no wait in which the socket could notice */
+        Sleep(4000);
+    }
+    if (!Before)
+        Duplicate(Source, &Info);
+    CLOSE(Source);
+    s = Create(&Info);
+    Length = sizeof(Name);
+    ZeroMemory(&Name, sizeof(Name));
+    ok(getpeername(s, (struct sockaddr *)&Name, &Length) == 0, "%d %d: getpeername failed: %d\n", Before, Asked, WSAGetLastError());
+    ok(Name.sin_port == Addr.sin_port, "%d %d: the peer has port %u, not %u\n", Before, Asked, ntohs(Name.sin_port), ntohs(Addr.sin_port));
+    Peer = accept(Listener, NULL, NULL);
+    ok(Peer != INVALID_SOCKET, "%d %d: accept failed: %d\n", Before, Asked, WSAGetLastError());
+    CLOSE(s);
+    closesocket(Peer);
+    closesocket(Listener);
+}
+
+/* A duplicate of a duplicate whose first source closed during its connect. Open: the first new socket is still there */
+static void Test_SecondDuplicate(BOOL Open)
+{
+    SOCKET Listener, Source, First, s, Peer = INVALID_SOCKET;
+    WSAPROTOCOL_INFOW Info, Second;
+    struct sockaddr_in Addr, Name;
+    int Length = sizeof(Addr), Result;
+    ULONG NonBlocking = 1;
+    fd_set Set;
+    struct timeval Time = {8, 0};
+
+    LoopbackAddress(&Addr);
+    Listener = socket(AF_INET, SOCK_STREAM, 0);
+    ok(bind(Listener, (struct sockaddr *)&Addr, sizeof(Addr)) == 0, "bind failed: %d\n", WSAGetLastError());
+    getsockname(Listener, (struct sockaddr *)&Addr, &Length);
+    Source = socket(AF_INET, SOCK_STREAM, 0);
+    ioctlsocket(Source, FIONBIO, &NonBlocking);
+    connect(Source, (struct sockaddr *)&Addr, sizeof(Addr));
+    Duplicate(Source, &Info);
+    CLOSE(Source);
+    First = Create(&Info);
+    Duplicate(First, &Second);
+    ok(listen(Listener, 1) == 0, "listen failed: %d\n", WSAGetLastError());
+    FD_ZERO(&Set);
+    FD_SET(Listener, &Set);
+    if (select(0, &Set, NULL, NULL, &Time) == 1)
+        Peer = accept(Listener, NULL, NULL);
+    ok(Peer != INVALID_SOCKET, "%d: no connection\n", Open);
+    if (!Open)
+        CLOSE(First);
+    s = Create(&Second);
+    Length = sizeof(Name);
+    Result = getpeername(s, (struct sockaddr *)&Name, &Length);
+    ok(Result == SOCKET_ERROR && WSAGetLastError() == WSAENOTCONN, "%d: getpeername returned %d, error %d\n", Open, Result, WSAGetLastError());
+    if (Open)
+        CLOSE(First);
+    CLOSE(s);
+    closesocket(Peer);
+    closesocket(Listener);
+}
+
 START_TEST(duplicateclose)
 {
     WSADATA Data;
@@ -279,5 +440,16 @@ START_TEST(duplicateclose)
     for (Kind = 0; Kind < 4; Kind++)
         Test_Listener(Kind);
     Test_Datagram();
+    Test_ConnectUnderWay(FALSE, FALSE, FALSE);
+    Test_ConnectUnderWay(TRUE, FALSE, FALSE);
+    Test_ConnectUnderWay(FALSE, TRUE, FALSE);
+    Test_ConnectUnderWay(TRUE, TRUE, FALSE);
+    Test_ConnectUnderWay(FALSE, FALSE, TRUE);
+    Test_ConnectThenClose(FALSE, TRUE);
+    Test_ConnectThenClose(FALSE, FALSE);
+    Test_ConnectThenClose(TRUE, FALSE);
+    Test_ConnectThenClose(TRUE, TRUE);
+    Test_SecondDuplicate(TRUE);
+    Test_SecondDuplicate(FALSE);
     WSACleanup();
 }

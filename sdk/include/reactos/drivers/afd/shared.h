@@ -527,6 +527,7 @@ typedef struct _SOCK_SHARED_INFO {
 		BOOLEAN					KeepAlive:1; /* SO_KEEPALIVE and SO_DONTROUTE as set, for getsockopt and for the socket accept() makes: */
 		BOOLEAN					DontRoute:1; /* the first bits of a third byte, in the padding before CreateFlags: layout unchanged */
 		BOOLEAN					Ipv4V6OnlyOff:1; /* IPV6_V6ONLY set to 0 on an AF_INET socket (the default is 1), for getsockopt */
+		BOOLEAN					ConnectedAtClose:1; /* State is SocketClosed: it was SocketConnected before (a bit of that third byte) */
     }; // Flags
     DWORD						CreateFlags;
     DWORD						ServiceFlags1;
