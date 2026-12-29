@@ -134,21 +134,27 @@ static LONG OpenStateKey(LPCWSTR id, BOOL create, REGSAM sam, HKEY *out)
     return RegOpenKeyExW(HKEY_LOCAL_MACHINE, sub, 0, sam, out);
 }
 
+/* Read a REG_SZ value; out is empty when there is none or it does not fit. The registry gives back what was stored, also a string
+ * without its terminator: out always ends where the data ends. */
+static void GetStateSz(HKEY k, LPCWSTR name, LPWSTR out, DWORD cch)
+{
+    DWORD cb = (cch - 1) * sizeof(WCHAR), type = 0;
+
+    if (RegQueryValueExW(k, name, NULL, &type, (LPBYTE)out, &cb) != ERROR_SUCCESS || type != REG_SZ) cb = 0;
+    out[cb / sizeof(WCHAR)] = L'\0';
+}
+
 static FM_STATE RawState(LPCWSTR id)
 {
     HKEY k;
     WCHAR v[32];
-    DWORD cb = sizeof(v), type = 0;
     FM_STATE s = FM_STATE_NOT_INSTALLED;
 
     if (OpenStateKey(id, FALSE, KEY_READ, &k) != ERROR_SUCCESS)
         return FM_STATE_NOT_INSTALLED;
-    if (RegQueryValueExW(k, L"State", NULL, &type, (LPBYTE)v, &cb) == ERROR_SUCCESS
-        && type == REG_SZ)
-    {
-        if (!_wcsicmp(v, L"Enabled"))  s = FM_STATE_ENABLED;
-        else if (!_wcsicmp(v, L"Disabled")) s = FM_STATE_DISABLED;
-    }
+    GetStateSz(k, L"State", v, ARRAYSIZE(v));
+    if (!_wcsicmp(v, L"Enabled"))  s = FM_STATE_ENABLED;
+    else if (!_wcsicmp(v, L"Disabled")) s = FM_STATE_DISABLED;
     RegCloseKey(k);
     return s;
 }
@@ -232,14 +238,14 @@ static WCHAR *MultiSzRead(HKEY k, LPCWSTR name)
     if (RegQueryValueExW(k, name, NULL, &type, NULL, &cb) != ERROR_SUCCESS
         || type != REG_MULTI_SZ || cb < sizeof(WCHAR))
         return NULL;
-    buf = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, cb + sizeof(WCHAR));
+    buf = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, cb + 2 * sizeof(WCHAR));
     if (!buf) return NULL;
     if (RegQueryValueExW(k, name, NULL, &type, (LPBYTE)buf, &cb) != ERROR_SUCCESS)
     {
         HeapFree(GetProcessHeap(), 0, buf);
         return NULL;
     }
-    buf[cb / sizeof(WCHAR)] = L'\0';
+    buf[cb / sizeof(WCHAR)] = buf[cb / sizeof(WCHAR) + 1] = L'\0';     /* the last string and the list, also when they were stored without */
     return buf;
 }
 
@@ -751,31 +757,16 @@ static BOOL PendingRebootActive(HKEY state);
 static void ReadStateExtras(FM_FEATURE *f)
 {
     HKEY k;
-    DWORD cb, type;
     WCHAR v[32];
 
     f->InstallDate[0] = L'\0';
     f->InstalledVersion[0] = L'\0';
     f->PendingReboot = FALSE;
     if (OpenStateKey(f->Id, FALSE, KEY_READ, &k) != ERROR_SUCCESS) return;
-    cb = sizeof(f->InstalledVersion) - sizeof(WCHAR);
-    if (RegQueryValueExW(k, L"Version", NULL, &type, (LPBYTE)f->InstalledVersion, &cb) != ERROR_SUCCESS
-        || type != REG_SZ)
-        f->InstalledVersion[0] = L'\0';
-    f->InstalledVersion[FM_MAX_VER - 1] = L'\0';
-    cb = sizeof(f->InstallDate) - sizeof(WCHAR);
-    if (RegQueryValueExW(k, L"InstallDate", NULL, &type, (LPBYTE)f->InstallDate, &cb) != ERROR_SUCCESS
-        || type != REG_SZ)
-        f->InstallDate[0] = L'\0';
-    f->InstallDate[31] = L'\0';
-    cb = sizeof(v) - sizeof(WCHAR);
-    v[0] = L'\0';
-    if (RegQueryValueExW(k, L"PendingReboot", NULL, &type, (LPBYTE)v, &cb) == ERROR_SUCCESS
-        && type == REG_SZ)
-    {
-        v[31] = L'\0';
-        if (!_wcsicmp(v, L"Yes")) f->PendingReboot = TRUE;
-    }
+    GetStateSz(k, L"Version", f->InstalledVersion, ARRAYSIZE(f->InstalledVersion));
+    GetStateSz(k, L"InstallDate", f->InstallDate, ARRAYSIZE(f->InstallDate));
+    GetStateSz(k, L"PendingReboot", v, ARRAYSIZE(v));
+    if (!_wcsicmp(v, L"Yes")) f->PendingReboot = TRUE;
     RegCloseKey(k);
     if (f->PendingReboot && OpenStateKey(f->Id, FALSE, KEY_READ | KEY_WRITE, &k) == ERROR_SUCCESS)
     {
@@ -1396,8 +1387,8 @@ static HRESULT ApplyRegAction(LPCWSTR spec, HKEY state, FILE *log)
     HKEY hive, k;
     LPCWSTR valName;
     WCHAR undo[1200];
-    WCHAR prev[1024];
-    DWORD prevType = 0, prevCb = sizeof(prev);
+    WCHAR prev[1024 + 1];
+    DWORD prevType = 0, prevCb = sizeof(prev) - sizeof(WCHAR);
     HRESULT hr;
     LONG r;
 
@@ -1451,6 +1442,7 @@ static HRESULT ApplyRegAction(LPCWSTR spec, HKEY state, FILE *log)
 
     /* record undo: existed? save prior; else mark for delete */
     r = RegQueryValueExW(k, valName, NULL, &prevType, (LPBYTE)prev, &prevCb);
+    if (r == ERROR_SUCCESS) prev[prevCb / sizeof(WCHAR)] = L'\0';       /* a string can be stored without its terminator */
     if (r == ERROR_SUCCESS && prevType == REG_BINARY && prevCb <= 512)
     {
         WCHAR hex[1100];
@@ -3329,7 +3321,7 @@ static HRESULT RunUninstallLines(const FM_FEATURE *f, WCHAR *cmd, FILE *log)
 static HRESULT SoftwareUninstallRun(const FM_FEATURE *f, HKEY state, FILE *log)
 {
     WCHAR cmd[2048];
-    DWORD cb = sizeof(cmd) - sizeof(WCHAR), type = 0, code;
+    DWORD code;
     HRESULT hr;
 
     cmd[0] = L'\0';
@@ -3367,10 +3359,9 @@ static HRESULT SoftwareUninstallRun(const FM_FEATURE *f, HKEY state, FILE *log)
         }
         cmd[0] = L'\0';
     }
-    if (RegQueryValueExW(state, L"Uninstall", NULL, &type, (LPBYTE)cmd, &cb) != ERROR_SUCCESS
-        || type != REG_SZ || !cmd[0])
+    GetStateSz(state, L"Uninstall", cmd, ARRAYSIZE(cmd));
+    if (!cmd[0])
     {
-        cmd[0] = L'\0';
         /* installed outside featmgr (scoop CLI; setup for an image-bundled rapps entry): no recorded line,
          * derive it from the manifest */
         if (f && (!_wcsicmp(f->Provider, L"scoop") || FmNativeIsProvider(f->Provider) || !_wcsicmp(f->Provider, L"component")))
