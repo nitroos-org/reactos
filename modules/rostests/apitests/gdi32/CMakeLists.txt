@@ -15,6 +15,7 @@ list(APPEND SOURCE
     BitBltBrushOrigin.c
     BitBltPointer.c
     BitmapSizeOverflow.c
+    BlitSourceOutside.c
     ClipExtremeCoords.c
     LineToHugeCoordinate.c
     LineRop2.c

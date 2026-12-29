@@ -15,6 +15,7 @@ extern void func_BezierExtremeCoords(void);
 extern void func_BitBltBrushOrigin(void);
 extern void func_BitBltPointer(void);
 extern void func_BitmapSizeOverflow(void);
+extern void func_BlitSourceOutside(void);
 extern void func_ClipExtremeCoords(void);
 extern void func_LineToHugeCoordinate(void);
 extern void func_LineRop2(void);
@@ -225,6 +226,7 @@ const struct test winetest_testlist[] =
     { "BitBltBrushOrigin", func_BitBltBrushOrigin },
     { "BitBltPointer", func_BitBltPointer },
     { "BitmapSizeOverflow", func_BitmapSizeOverflow },
+    { "BlitSourceOutside", func_BlitSourceOutside },
     { "ClipExtremeCoords", func_ClipExtremeCoords },
     { "LineToHugeCoordinate", func_LineToHugeCoordinate },
     { "LineRop2", func_LineRop2 },
