@@ -56,6 +56,7 @@ extern void func_EngAcquireSemaphore(void);
 extern void func_EngCreateSemaphore(void);
 extern void func_EngReleaseSemaphore(void);
 extern void func_EmfFontRecord(void);
+extern void func_EmfDrawRecords(void);
 extern void func_EmfObjectRecords(void);
 extern void func_EmfPenRecord(void);
 extern void func_EmfRegionRecords(void);
@@ -260,6 +261,7 @@ const struct test winetest_testlist[] =
     { "EngCreateSemaphore", func_EngCreateSemaphore },
     { "EngReleaseSemaphore", func_EngReleaseSemaphore },
     { "EmfFontRecord", func_EmfFontRecord },
+    { "EmfDrawRecords", func_EmfDrawRecords },
     { "EmfObjectRecords", func_EmfObjectRecords },
     { "EmfPenRecord", func_EmfPenRecord },
     { "EmfRegionRecords", func_EmfRegionRecords },

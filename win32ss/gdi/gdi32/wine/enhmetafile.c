@@ -320,6 +320,97 @@ static BOOL emr_dib_bits_fit( const BITMAPINFO *info, DWORD cbBits )
 }
 
 /***********************************************************************
+ *          emr_fixed_size
+ *
+ * Returns how many bytes a record needs at least, so that the player can look at its counts.
+ */
+static DWORD emr_fixed_size( DWORD type )
+{
+    switch (type)
+    {
+    case EMR_POLYBEZIER16:
+    case EMR_POLYGON16:
+    case EMR_POLYLINE16:
+    case EMR_POLYBEZIERTO16:
+    case EMR_POLYLINETO16:          return FIELD_OFFSET(EMRPOLYLINE16, apts);
+    case EMR_POLYDRAW16:            return FIELD_OFFSET(EMRPOLYDRAW16, apts);
+    case EMR_POLYPOLYLINE16:
+    case EMR_POLYPOLYGON16:         return FIELD_OFFSET(EMRPOLYPOLYLINE16, aPolyCounts);
+    case EMR_POLYTEXTOUTA:          return FIELD_OFFSET(EMRPOLYTEXTOUTA, aemrtext);
+    case EMR_POLYTEXTOUTW:          return FIELD_OFFSET(EMRPOLYTEXTOUTW, aemrtext);
+    default:                        return sizeof(EMR);
+    }
+}
+
+/***********************************************************************
+ *          emr_array_fits
+ *
+ * Returns whether count entries of size bytes at the given offset lie inside the record.
+ */
+static BOOL emr_array_fits( const ENHMETARECORD *mr, SIZE_T offset, DWORD count, SIZE_T size )
+{
+    if (offset <= mr->nSize && count <= (mr->nSize - offset) / size) return TRUE;
+    ERR("%s record of %u bytes does not hold %u entries\n", get_emr_name(mr->iType), mr->nSize, count);
+    return FALSE;
+}
+
+/***********************************************************************
+ *          emr_points16
+ *
+ * Returns a copy of the 16-bit points at the given offset of a record, which the caller frees.
+ * Returns NULL if they are not inside the record.
+ */
+static POINT *emr_points16( const ENHMETARECORD *mr, SIZE_T offset, DWORD count )
+{
+    const POINTS *src = (const POINTS *)((const BYTE *)mr + offset);
+    const ULONGLONG size = (ULONGLONG)count * sizeof(POINT);
+    POINT *pts;
+    DWORD i;
+
+    if (!emr_array_fits( mr, offset, count, sizeof(POINTS) ) || (SIZE_T)size != size) return NULL;
+    if (!(pts = HeapAlloc( GetProcessHeap(), 0, (SIZE_T)size ))) return NULL;
+    for (i = 0; i < count; i++)
+    {
+        pts[i].x = src[i].x;
+        pts[i].y = src[i].y;
+    }
+    return pts;
+}
+
+/***********************************************************************
+ *          emr_poly_counts_fit
+ *
+ * Returns whether the polygons or polylines of a record have together no more than the given number of points.
+ */
+static BOOL emr_poly_counts_fit( const ENHMETARECORD *mr, const DWORD *counts, DWORD polys, DWORD points )
+{
+    DWORD i;
+
+    for (i = 0; i < polys && counts[i] <= points; i++)
+        points -= counts[i];
+    if (i == polys) return TRUE;
+    ERR("%s record counts more points than it has\n", get_emr_name(mr->iType));
+    return FALSE;
+}
+
+/***********************************************************************
+ *          emr_text_fits
+ *
+ * Returns whether the characters of a text and their distances lie inside the record. A text without
+ * characters (a filled rectangle) has neither.
+ */
+static BOOL emr_text_fits( const ENHMETARECORD *mr, const EMRTEXT *text, BOOL unicode, BOOL has_dx )
+{
+    /* Glyph indices are always 16 bits, and with ETO_PDY each character has two distances */
+    const SIZE_T char_size = unicode || (text->fOptions & ETO_GLYPH_INDEX) ? sizeof(WCHAR) : sizeof(CHAR);
+    const SIZE_T dx_size = (text->fOptions & ETO_PDY) ? 2 * sizeof(INT) : sizeof(INT);
+
+    if (!text->nChars) return TRUE;
+    return emr_array_fits( mr, text->offString, text->nChars, char_size ) &&
+           (!has_dx || emr_array_fits( mr, text->offDx, text->nChars, dx_size ));
+}
+
+/***********************************************************************
  *          emr_object_slot
  *
  * Returns the place in the handle table for the object index at the given offset of a record.
@@ -1028,6 +1119,14 @@ BOOL WINAPI PlayEnhMetaFileRecord(
   type = mr->iType;
 
   TRACE("record %s\n", get_emr_name(type));
+
+  /* A record that does not hold its fields is skipped, like one that does not hold its data */
+  if (mr->nSize < emr_fixed_size(type))
+  {
+      ERR("%s record has only %u bytes\n", get_emr_name(type), mr->nSize);
+      return TRUE;
+  }
+
   switch(type)
     {
     case EMR_HEADER:
@@ -1298,14 +1397,8 @@ BOOL WINAPI PlayEnhMetaFileRecord(
       {
 	const EMRPOLYGON16 *pPoly = (const EMRPOLYGON16 *)mr;
 	/* Shouldn't use Polygon16 since pPoly->cpts is DWORD */
-	POINT *pts = HeapAlloc( GetProcessHeap(), 0,
-				pPoly->cpts * sizeof(POINT) );
-	DWORD i;
-	for(i = 0; i < pPoly->cpts; i++)
-	{
-	    pts[i].x = pPoly->apts[i].x;
-	    pts[i].y = pPoly->apts[i].y;
-	}
+	POINT *pts = emr_points16( mr, FIELD_OFFSET(EMRPOLYGON16, apts), pPoly->cpts );
+	if (!pts) break;
 	Polygon(hdc, pts, pPoly->cpts);
 	HeapFree( GetProcessHeap(), 0, pts );
 	break;
@@ -1314,14 +1407,8 @@ BOOL WINAPI PlayEnhMetaFileRecord(
       {
 	const EMRPOLYLINE16 *pPoly = (const EMRPOLYLINE16 *)mr;
 	/* Shouldn't use Polyline16 since pPoly->cpts is DWORD */
-	POINT *pts = HeapAlloc( GetProcessHeap(), 0,
-				pPoly->cpts * sizeof(POINT) );
-	DWORD i;
-	for(i = 0; i < pPoly->cpts; i++)
-	{
-	    pts[i].x = pPoly->apts[i].x;
-	    pts[i].y = pPoly->apts[i].y;
-	}
+	POINT *pts = emr_points16( mr, FIELD_OFFSET(EMRPOLYLINE16, apts), pPoly->cpts );
+	if (!pts) break;
 	Polyline(hdc, pts, pPoly->cpts);
 	HeapFree( GetProcessHeap(), 0, pts );
 	break;
@@ -1330,14 +1417,8 @@ BOOL WINAPI PlayEnhMetaFileRecord(
       {
 	const EMRPOLYLINETO16 *pPoly = (const EMRPOLYLINETO16 *)mr;
 	/* Shouldn't use PolylineTo16 since pPoly->cpts is DWORD */
-	POINT *pts = HeapAlloc( GetProcessHeap(), 0,
-				pPoly->cpts * sizeof(POINT) );
-	DWORD i;
-	for(i = 0; i < pPoly->cpts; i++)
-	{
-	    pts[i].x = pPoly->apts[i].x;
-	    pts[i].y = pPoly->apts[i].y;
-	}
+	POINT *pts = emr_points16( mr, FIELD_OFFSET(EMRPOLYLINETO16, apts), pPoly->cpts );
+	if (!pts) break;
 	PolylineTo(hdc, pts, pPoly->cpts);
 	HeapFree( GetProcessHeap(), 0, pts );
 	break;
@@ -1346,14 +1427,8 @@ BOOL WINAPI PlayEnhMetaFileRecord(
       {
 	const EMRPOLYBEZIER16 *pPoly = (const EMRPOLYBEZIER16 *)mr;
 	/* Shouldn't use PolyBezier16 since pPoly->cpts is DWORD */
-	POINT *pts = HeapAlloc( GetProcessHeap(), 0,
-				pPoly->cpts * sizeof(POINT) );
-	DWORD i;
-	for(i = 0; i < pPoly->cpts; i++)
-	{
-	    pts[i].x = pPoly->apts[i].x;
-	    pts[i].y = pPoly->apts[i].y;
-	}
+	POINT *pts = emr_points16( mr, FIELD_OFFSET(EMRPOLYBEZIER16, apts), pPoly->cpts );
+	if (!pts) break;
 	PolyBezier(hdc, pts, pPoly->cpts);
 	HeapFree( GetProcessHeap(), 0, pts );
 	break;
@@ -1362,14 +1437,8 @@ BOOL WINAPI PlayEnhMetaFileRecord(
       {
 	const EMRPOLYBEZIERTO16 *pPoly = (const EMRPOLYBEZIERTO16 *)mr;
 	/* Shouldn't use PolyBezierTo16 since pPoly->cpts is DWORD */
-	POINT *pts = HeapAlloc( GetProcessHeap(), 0,
-				pPoly->cpts * sizeof(POINT) );
-	DWORD i;
-	for(i = 0; i < pPoly->cpts; i++)
-	{
-	    pts[i].x = pPoly->apts[i].x;
-	    pts[i].y = pPoly->apts[i].y;
-	}
+	POINT *pts = emr_points16( mr, FIELD_OFFSET(EMRPOLYBEZIERTO16, apts), pPoly->cpts );
+	if (!pts) break;
 	PolyBezierTo(hdc, pts, pPoly->cpts);
 	HeapFree( GetProcessHeap(), 0, pts );
 	break;
@@ -1380,14 +1449,13 @@ BOOL WINAPI PlayEnhMetaFileRecord(
 	/* NB POINTS array doesn't start at pPolyPoly->apts it's actually
 	   pPolyPoly->aPolyCounts + pPolyPoly->nPolys */
 
-        const POINTS *pts = (const POINTS *)(pPolyPoly->aPolyCounts + pPolyPoly->nPolys);
-        POINT *pt = HeapAlloc( GetProcessHeap(), 0, pPolyPoly->cpts * sizeof(POINT) );
-	DWORD i;
-	for(i = 0; i < pPolyPoly->cpts; i++)
-        {
-            pt[i].x = pts[i].x;
-            pt[i].y = pts[i].y;
-        }
+        const SIZE_T offset = FIELD_OFFSET(EMRPOLYPOLYGON16, aPolyCounts);
+        POINT *pt;
+
+        if (!emr_array_fits( mr, offset, pPolyPoly->nPolys, sizeof(DWORD) ) ||
+            !emr_poly_counts_fit( mr, pPolyPoly->aPolyCounts, pPolyPoly->nPolys, pPolyPoly->cpts )) break;
+        pt = emr_points16( mr, offset + pPolyPoly->nPolys * sizeof(DWORD), pPolyPoly->cpts );
+        if (!pt) break;
 	PolyPolygon(hdc, pt, (const INT*)pPolyPoly->aPolyCounts, pPolyPoly->nPolys);
 	HeapFree( GetProcessHeap(), 0, pt );
 	break;
@@ -1398,14 +1466,13 @@ BOOL WINAPI PlayEnhMetaFileRecord(
 	/* NB POINTS array doesn't start at pPolyPoly->apts it's actually
 	   pPolyPoly->aPolyCounts + pPolyPoly->nPolys */
 
-        const POINTS *pts = (const POINTS *)(pPolyPoly->aPolyCounts + pPolyPoly->nPolys);
-        POINT *pt = HeapAlloc( GetProcessHeap(), 0, pPolyPoly->cpts * sizeof(POINT) );
-	DWORD i;
-	for(i = 0; i < pPolyPoly->cpts; i++)
-        {
-            pt[i].x = pts[i].x;
-            pt[i].y = pts[i].y;
-        }
+        const SIZE_T offset = FIELD_OFFSET(EMRPOLYPOLYLINE16, aPolyCounts);
+        POINT *pt;
+
+        if (!emr_array_fits( mr, offset, pPolyPoly->nPolys, sizeof(DWORD) ) ||
+            !emr_poly_counts_fit( mr, pPolyPoly->aPolyCounts, pPolyPoly->nPolys, pPolyPoly->cpts )) break;
+        pt = emr_points16( mr, offset + pPolyPoly->nPolys * sizeof(DWORD), pPolyPoly->cpts );
+        if (!pt) break;
 	PolyPolyline(hdc, pt, pPolyPoly->aPolyCounts, pPolyPoly->nPolys);
 	HeapFree( GetProcessHeap(), 0, pt );
 	break;
@@ -1414,22 +1481,18 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_POLYDRAW16:
     {
         const EMRPOLYDRAW16 *pPolyDraw16 = (const EMRPOLYDRAW16 *)mr;
-        const POINTS *ptl = pPolyDraw16->apts;
-        POINT *pts = HeapAlloc(GetProcessHeap(), 0, pPolyDraw16->cpts * sizeof(POINT));
-        DWORD i;
+        POINT *pts;
 
         /* NB abTypes array doesn't start at pPolyDraw16->abTypes. It's actually
            pPolyDraw16->apts + pPolyDraw16->cpts. */
         const BYTE *types = (BYTE*)(pPolyDraw16->apts + pPolyDraw16->cpts);
 
+        /* A point and its type */
+        if (!emr_array_fits( mr, FIELD_OFFSET(EMRPOLYDRAW16, apts), pPolyDraw16->cpts, sizeof(POINTS) + 1 ))
+            break;
+        pts = emr_points16( mr, FIELD_OFFSET(EMRPOLYDRAW16, apts), pPolyDraw16->cpts );
         if (!pts)
             break;
-
-        for (i = 0; i < pPolyDraw16->cpts; ++i)
-        {
-            pts[i].x = ptl[i].x;
-            pts[i].y = ptl[i].y;
-        }
 
         PolyDraw(hdc, pts, types, pPolyDraw16->cpts);
         HeapFree(GetProcessHeap(), 0, pts);
@@ -2526,10 +2589,18 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_POLYTEXTOUTA:
     {
 	const EMRPOLYTEXTOUTA *pPolyTextOutA = (const EMRPOLYTEXTOUTA *)mr;
-	POLYTEXTA *polytextA = HeapAlloc(GetProcessHeap(), 0, pPolyTextOutA->cStrings * sizeof(POLYTEXTA));
+	POLYTEXTA *polytextA;
 	LONG i;
 	XFORM xform, xformOld;
 	int gModeOld;
+
+	if (!emr_array_fits(mr, FIELD_OFFSET(EMRPOLYTEXTOUTA, aemrtext), pPolyTextOutA->cStrings, sizeof(EMRTEXT)))
+	    break;
+	for (i = 0; i < pPolyTextOutA->cStrings; i++)
+	    if (!emr_text_fits(mr, &pPolyTextOutA->aemrtext[i], FALSE, TRUE)) break;
+	if (i < pPolyTextOutA->cStrings) break;
+	polytextA = HeapAlloc(GetProcessHeap(), 0, pPolyTextOutA->cStrings * sizeof(POLYTEXTA));
+	if (!polytextA) break;
 
 	gModeOld = SetGraphicsMode(hdc, pPolyTextOutA->iGraphicsMode);
 	GetWorldTransform(hdc, &xformOld);
@@ -2567,10 +2638,18 @@ BOOL WINAPI PlayEnhMetaFileRecord(
     case EMR_POLYTEXTOUTW:
     {
 	const EMRPOLYTEXTOUTW *pPolyTextOutW = (const EMRPOLYTEXTOUTW *)mr;
-	POLYTEXTW *polytextW = HeapAlloc(GetProcessHeap(), 0, pPolyTextOutW->cStrings * sizeof(POLYTEXTW));
+	POLYTEXTW *polytextW;
 	LONG i;
 	XFORM xform, xformOld;
 	int gModeOld;
+
+	if (!emr_array_fits(mr, FIELD_OFFSET(EMRPOLYTEXTOUTW, aemrtext), pPolyTextOutW->cStrings, sizeof(EMRTEXT)))
+	    break;
+	for (i = 0; i < pPolyTextOutW->cStrings; i++)
+	    if (!emr_text_fits(mr, &pPolyTextOutW->aemrtext[i], TRUE, TRUE)) break;
+	if (i < pPolyTextOutW->cStrings) break;
+	polytextW = HeapAlloc(GetProcessHeap(), 0, pPolyTextOutW->cStrings * sizeof(POLYTEXTW));
+	if (!polytextW) break;
 
 	gModeOld = SetGraphicsMode(hdc, pPolyTextOutW->iGraphicsMode);
 	GetWorldTransform(hdc, &xformOld);
