@@ -639,8 +639,14 @@ CsrCreateRemoteThread(IN HANDLE hThread,
     Status = CsrInsertThread(CsrProcess, CsrThread);
     if (!NT_SUCCESS(Status))
     {
-        /* Bail out */
-        if (CsrThread->ThreadHandle != hThread) NtClose(CsrThread->ThreadHandle);
+        /*
+         * Bail out: the thread has ended already. As in CsrCreateThread, give back the reference that
+         * CsrAllocateThread took on the process for it, so that the process and what the servers keep for it
+         * (its console) can go. The handle is protected from close by now.
+         */
+        UnProtectHandle(ThreadHandle);
+        if (ThreadHandle != hThread) NtClose(ThreadHandle);
+        CsrLockedDereferenceProcess(CsrProcess);
         CsrUnlockProcess(CsrProcess);
         CsrDeallocateThread(CsrThread);
         return Status;
