@@ -167,7 +167,7 @@ int compound_encode_send_decode(
     nfs41_compound *compound,
     bool_t try_recovery)
 {
-    int status, retry_count = 0, delayby = 0, secinfo_status;
+    int status, retry_count = 0, repeat_count = 0, delayby = 0, secinfo_status;
     nfs41_sequence_args *args = (nfs41_sequence_args *)
         compound->args.argarray[0].arg;
     uint32_t saved_sec_flavor;
@@ -292,10 +292,11 @@ retry:
         /* the reply was lost with its connection, and the server did not keep
          * it: ask again as a new request. the slot has a new sequence number
          * only when the server took the SEQUENCE */
-        if (op1 != OP_SEQUENCE || retry_count > 3 ||
+        if (op1 != OP_SEQUENCE || repeat_count >= 3 ||
                 compound->res.resarray_count < 2 ||
                 !compound_is_repeatable(compound))
             goto out_free_slot;
+        repeat_count++;
         nfs41_session_free_slot(session, args->sa_slotid);
         goto do_retry;
 
