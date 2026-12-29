@@ -168,6 +168,63 @@ static void Test_GetTextFaceW_NoDC(void)
     }
 }
 
+static INT CallGetTextFace(UINT uFunction, HDC hDC, INT cch, PVOID pvBuffer)
+{
+    switch (uFunction)
+    {
+        case 0: return GetTextFaceW(hDC, cch, pvBuffer);
+        case 1: return GetTextFaceA(hDC, cch, pvBuffer);
+        default: return GetTextFaceAliasW(hDC, cch, pvBuffer);
+    }
+}
+
+/* All three functions, also for the DC of an old metafile, and with a negative count when there is no buffer */
+static void Test_AllFunctions_NoDC(void)
+{
+    static const char * const Functions[] = { "GetTextFaceW", "GetTextFaceA", "GetTextFaceAliasW" };
+    static const char * const Handles[] = { "deleted DC", "NULL", "brush", "old metafile DC" };
+    HDC ahDC[_countof(Handles)];
+    BYTE Buffer[64 * sizeof(WCHAR)];
+    HMETAFILE hMetaFile;
+    INT ret;
+    UINT i, k, f, cWritten;
+
+    ahDC[3] = CreateMetaFileW(NULL);
+    ok(ahDC[3] != NULL, "CreateMetaFileW failed\n");
+    ahDC[0] = CreateCompatibleDC(NULL);
+    ok(ahDC[0] != NULL && DeleteDC(ahDC[0]), "No deleted DC\n");
+    ahDC[1] = NULL;
+    ahDC[2] = (HDC)GetStockObject(WHITE_BRUSH);
+
+    for (i = 0; i < _countof(ahDC); i++)
+    {
+        for (f = 0; f < _countof(Functions); f++)
+        {
+            FillMemory(Buffer, sizeof(Buffer), 0x5A);
+            SetLastError(0xE000BEEF);
+            ret = CallGetTextFace(f, ahDC[i], 64, Buffer);
+            ok(ret == 0, "%s, %s: returned %d\n", Functions[f], Handles[i], ret);
+            ok(GetLastError() == 0xE000BEEF, "%s, %s: error %lu\n", Functions[f], Handles[i], GetLastError());
+            for (k = 0, cWritten = 0; k < sizeof(Buffer); k++)
+                cWritten += (Buffer[k] != 0x5A);
+            ok(cWritten == 0, "%s, %s: %u bytes are written\n", Functions[f], Handles[i], cWritten);
+
+            for (k = 0; k < 2; k++)
+            {
+                SetLastError(0xE000BEEF);
+                ret = CallGetTextFace(f, ahDC[i], k ? -1 : 0, NULL);
+                ok(ret == 0, "%s, %s, count %d, no buffer: returned %d\n", Functions[f], Handles[i], k ? -1 : 0, ret);
+                ok(GetLastError() == 0xE000BEEF, "%s, %s, count %d, no buffer: error %lu\n",
+                   Functions[f], Handles[i], k ? -1 : 0, GetLastError());
+            }
+        }
+    }
+
+    hMetaFile = CloseMetaFile(ahDC[3]);
+    ok(hMetaFile != NULL, "CloseMetaFile failed\n");
+    DeleteMetaFile(hMetaFile);
+}
+
 void Test_GetTextFaceAliasW(void)
 {
     HDC hDC;
@@ -235,5 +292,6 @@ START_TEST(GetTextFace)
     Test_GetTextFace();
     Test_GetTextFaceA();
     Test_GetTextFaceW_NoDC();
+    Test_AllFunctions_NoDC();
     Test_GetTextFaceAliasW();
 }
