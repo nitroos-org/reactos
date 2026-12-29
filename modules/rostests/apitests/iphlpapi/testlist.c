@@ -5,6 +5,7 @@
 extern void func_AddrSortEngine(void);
 extern void func_ArpNeighbor(void);
 extern void func_CreateSortedAddressPairs(void);
+extern void func_GatewayMetricList(void);
 extern void func_GetAdaptersAddresses(void);
 extern void func_GetBestInterfaceEx(void);
 extern void func_GetBestRoute(void);
@@ -67,6 +68,7 @@ const struct test winetest_testlist[] =
     { "AddrSortEngine",             func_AddrSortEngine },
     { "ArpNeighbor",                func_ArpNeighbor },
     { "CreateSortedAddressPairs",   func_CreateSortedAddressPairs },
+    { "GatewayMetricList",          func_GatewayMetricList },
     { "GetAdaptersAddresses",       func_GetAdaptersAddresses },
     { "GetBestInterfaceEx",         func_GetBestInterfaceEx },
     { "GetBestRoute",              func_GetBestRoute },

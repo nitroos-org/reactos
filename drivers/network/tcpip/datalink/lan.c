@@ -1139,7 +1139,7 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
 {
     OBJECT_ATTRIBUTES ObjectAttributes;
     HANDLE ParameterHandle;
-    PKEY_VALUE_PARTIAL_INFORMATION KeyValueInfo, ValueInfo;
+    PKEY_VALUE_PARTIAL_INFORMATION KeyValueInfo, ValueInfo, MetricInfo;
     ULONG KeyValueInfoLength;
     WCHAR Buffer[150];
     UNICODE_STRING IPAddress = RTL_CONSTANT_STRING(L"IPAddress");
@@ -1298,30 +1298,29 @@ BOOLEAN ReadIpConfiguration(PIP_INTERFACE Interface)
                     {
                         /* The metric of the gateway as entered in the network settings (a list that goes with
                            the gateways, the first one is the one of this gateway), 0 or none: automatic. The
-                           settings take no more than 9999 */
+                           settings take no more than 9999. The list is read whole, like the addresses: with a
+                           few gateways it is longer than the small block of the other values */
                         RouteMetric = 0;
-                        Status = ZwQueryValueKey(ParameterHandle,
-                                                 &GatewayMetric,
-                                                 KeyValuePartialInformation,
-                                                 KeyValueInfo,
-                                                 KeyValueInfoLength,
-                                                 &Unused);
-                        if (NT_SUCCESS(Status) &&
-                            (KeyValueInfo->Type == REG_MULTI_SZ || KeyValueInfo->Type == REG_SZ))
+                        Status = LanQueryValueWhole(ParameterHandle, &GatewayMetric, &MetricInfo);
+                        if (NT_SUCCESS(Status))
                         {
-                            PWCHAR Digits = (PWCHAR)KeyValueInfo->Data;
-                            ULONG Count = KeyValueInfo->DataLength / sizeof(WCHAR);
-                            ULONG n;
-
-                            for (n = 0; n < Count && Digits[n] >= L'0' && Digits[n] <= L'9'; n++)
+                            if (MetricInfo->Type == REG_MULTI_SZ || MetricInfo->Type == REG_SZ)
                             {
-                                RouteMetric = RouteMetric * 10 + (Digits[n] - L'0');
-                                if (RouteMetric > 9999)
+                                PWCHAR Digits = (PWCHAR)MetricInfo->Data;
+                                ULONG Count = MetricInfo->DataLength / sizeof(WCHAR);
+                                ULONG n;
+
+                                for (n = 0; n < Count && Digits[n] >= L'0' && Digits[n] <= L'9'; n++)
                                 {
-                                    RouteMetric = 9999;
-                                    break;
+                                    RouteMetric = RouteMetric * 10 + (Digits[n] - L'0');
+                                    if (RouteMetric > 9999)
+                                    {
+                                        RouteMetric = 9999;
+                                        break;
+                                    }
                                 }
                             }
+                            ExFreePoolWithTag(MetricInfo, KEY_VALUE_TAG);
                         }
 
                         RouterCreateRoute(&DefaultMask, &DefaultMask, &Router, Interface, RouteMetric);
