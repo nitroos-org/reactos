@@ -454,6 +454,31 @@ RegistryValueExists(
     return Status != STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
+/*
+ * At an update: whether a key that refuses to be written already holds what is
+ * asked for (ValueName NULL: the key alone). Then nothing is missing.
+ */
+static BOOLEAN
+RegistryIsThere(
+    _In_ POBJECT_ATTRIBUTES ObjectAttributes,
+    _In_opt_ PUNICODE_STRING ValueName)
+{
+    HANDLE KeyHandle;
+    BOOLEAN There;
+    NTSTATUS Status;
+
+    Status = NtOpenKey(&KeyHandle, KEY_QUERY_VALUE, ObjectAttributes);
+    /* the key is looked up before the access is checked: one that cannot even be read is there */
+    if (Status == STATUS_ACCESS_DENIED)
+        return ValueName == NULL;
+    if (!NT_SUCCESS(Status))
+        return FALSE;
+
+    There = !ValueName || RegistryValueExists(KeyHandle, ValueName);
+    NtClose(KeyHandle);
+    return There;
+}
+
 /* Add to a list the strings of one line that it does not hold yet; the rest of the list stays as it is */
 static BOOLEAN
 AppendMultiSz(
@@ -668,14 +693,24 @@ registry_callback(HINF hInf, PCWSTR Section, BOOLEAN Delete)
                     RtlInitUnicodeString(&Value, ValueText);
 
                     /* a key that only refuses to be written has lost nothing if the line's value is in it */
-                    if (!(Flags & FLG_ADDREG_APPEND) &&
-                        NT_SUCCESS(NtOpenKey(&KeyHandle, KEY_QUERY_VALUE, &ObjectAttributes)))
+                    if (!(Flags & FLG_ADDREG_APPEND))
                     {
-                        BOOLEAN There = KeyOnly || RegistryValueExists(KeyHandle, &Value);
-
-                        NtClose(KeyHandle);
-                        if (There)
+                        if (RegistryIsThere(&ObjectAttributes, KeyOnly ? NULL : &Value))
                             continue;
+                    }
+                    else if (NT_SUCCESS(NtOpenKey(&KeyHandle, KEY_QUERY_VALUE, &ObjectAttributes)))
+                    {
+                        /* a list is written only if it lacks a string: AppendMultiSz counts that failure */
+                        if (RegistryValueExists(KeyHandle, &Value))
+                        {
+                            BOOLEAN Done = AppendMultiSz(KeyHandle, &Value, &Context);
+
+                            NtClose(KeyHandle);
+                            if (!Done)
+                                return FALSE;
+                            continue;
+                        }
+                        NtClose(KeyHandle);
                     }
                     RegistryWriteFailed(RegistryCurrentKey, KeyOnly ? NULL : &Value, Status);
                 }
@@ -833,16 +868,18 @@ SetRegistryValue(
         return FALSE;
 
     RtlInitUnicodeString(&Name, KeyName);
+    RtlInitUnicodeString(&Value, ValueName ? ValueName : L"");
     InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, RootKeyHandle, NULL);
     Status = CreateNestedKey(&KeyHandle, KEY_ALL_ACCESS, &ObjectAttributes, REG_OPTION_NON_VOLATILE);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("CreateNestedKey(%wZ) failed (Status %lx)\n", &Name, Status);
-        RegistryWriteFailed(KeyName, NULL, Status);
+        if (RegistryMissingOnly && RegistryIsThere(&ObjectAttributes, &Value))
+            return TRUE;
+        RegistryWriteFailed(KeyName, &Value, Status);
         return FALSE;
     }
 
-    RtlInitUnicodeString(&Value, ValueName ? ValueName : L"");
     if (RegistryMissingOnly && RegistryValueExists(KeyHandle, &Value))
         Status = STATUS_SUCCESS;
     else
@@ -1731,6 +1768,7 @@ CheckHivesWritable(
 /*
  * While an update is unfinished, the kept set is the one from before it and
  * stays. The new set becomes upg.now, in place of the one of an earlier run.
+ * It is the registry as it is now, with whatever that run added already.
  */
 static NTSTATUS
 PutCurrentCopiesInPlace(
@@ -1815,12 +1853,6 @@ IsHiveDamage(
            Status != STATUS_INSUFFICIENT_RESOURCES && Status != STATUS_NO_MEMORY;
 }
 
-/*
- * The loader starts a system whose SYSTEM hive it cannot use, after a stop in
- * the middle of a write, from the alternate copy: the amd64 loader does not
- * recover that hive from a log. This tries that copy, as config\SYSTEM.chk. FailedStatus is what
- * the hive itself failed with and is returned if there is no alternate copy.
- */
 static NTSTATUS
 VerifyTrialHive(
     _In_ PUNICODE_STRING NtSystemRoot,
@@ -1868,6 +1900,12 @@ VerifyTrialHive(
     return STATUS_SUCCESS;
 }
 
+/*
+ * The loader starts a system whose SYSTEM hive it cannot use, after a stop in
+ * the middle of a write, from the alternate copy: the amd64 loader does not
+ * recover that hive from a log. This tries that copy, as config\SYSTEM.chk. FailedStatus is what
+ * the hive itself failed with and is returned if there is no alternate copy.
+ */
 static NTSTATUS
 VerifyAlternateHive(
     _In_ PUNICODE_STRING NtSystemRoot,
@@ -2216,6 +2254,19 @@ CreateOverrideKeys(
             continue;
         wcscpy(Path, SdOverrides[i].Path);
 
+        /* an installed system's key that is there is left alone, whatever access it grants */
+        if (ExistingSystem)
+        {
+            RtlInitUnicodeString(&KeyName, Path);
+            InitializeObjectAttributes(&ObjectAttributes,
+                                       &KeyName,
+                                       OBJ_CASE_INSENSITIVE,
+                                       RootKeys[GetPredefKeyIndex(HKEY_LOCAL_MACHINE)].Handle,
+                                       NULL);
+            if (RegistryIsThere(&ObjectAttributes, NULL))
+                continue;
+        }
+
         Parent = RootKeys[GetPredefKeyIndex(HKEY_LOCAL_MACHINE)].Handle;
         for (Component = Path; Component; Component = Next)
         {
@@ -2238,6 +2289,9 @@ CreateOverrideKeys(
                                  NULL,
                                  REG_OPTION_NON_VOLATILE,
                                  NULL);
+            /* a key on the way that is there only has to be passed */
+            if (!NT_SUCCESS(Status) && ExistingSystem)
+                Status = NtOpenKey(&Key, MAXIMUM_ALLOWED, &ObjectAttributes);
             if (Parent != RootKeys[GetPredefKeyIndex(HKEY_LOCAL_MACHINE)].Handle)
                 NtClose(Parent);
             if (!NT_SUCCESS(Status))
@@ -2492,7 +2546,8 @@ RegInitializeRegistry(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtCreateKey(%wZ) failed (Status 0x%08lx)\n", &KeyName, Status);
-        // return Status;
+        if (UpdateExisting)
+            goto Quit;
     }
     RootKeys[GetPredefKeyIndex(HKEY_LOCAL_MACHINE)].Handle = KeyHandle;
 
@@ -2516,7 +2571,8 @@ RegInitializeRegistry(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtCreateKey(%wZ) failed (Status 0x%08lx)\n", &KeyName, Status);
-        // return Status;
+        if (UpdateExisting)
+            goto Quit;
     }
     RootKeys[GetPredefKeyIndex(HKEY_USERS)].Handle = KeyHandle;
 
@@ -2554,6 +2610,13 @@ RegInitializeRegistry(
             {
                 DPRINT1("CreateSymLinkKey(%S) failed, Status 0x%08lx\n",
                         RegistryHives[i].RegSymLink, Status);
+            }
+            /* At an update the lines of this hive would go nowhere. "Name exists" is no link either */
+            if (UpdateExisting && Status != STATUS_SUCCESS)
+            {
+                if (NT_SUCCESS(Status))
+                    Status = STATUS_OBJECT_NAME_COLLISION;
+                goto Quit;
             }
         }
         else
@@ -2606,9 +2669,14 @@ RegInitializeRegistry(
     Status = NtOpenKey(&KeyHandle,
                        KEY_ALL_ACCESS,
                        &ObjectAttributes);
+    /* an installed key may grant less: what is missing below it is then counted line by line */
+    if (!NT_SUCCESS(Status) && UpdateExisting)
+        Status = NtOpenKey(&KeyHandle, MAXIMUM_ALLOWED, &ObjectAttributes);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtOpenKey(%wZ) failed (Status %lx)\n", &KeyName, Status);
+        if (UpdateExisting)
+            goto Quit;
     }
     RootKeys[GetPredefKeyIndex(HKEY_CURRENT_USER)].Handle = KeyHandle;
 
@@ -2640,9 +2708,16 @@ RegInitializeRegistry(
                          NULL,
                          REG_OPTION_NON_VOLATILE,
                          &Disposition);
+    if (!NT_SUCCESS(Status) && UpdateExisting)
+    {
+        Disposition = REG_OPENED_EXISTING_KEY;
+        Status = NtOpenKey(&KeyHandle, MAXIMUM_ALLOWED, &ObjectAttributes);
+    }
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtCreateKey(%wZ) failed (Status %lx)\n", &KeyName, Status);
+        if (UpdateExisting)
+            goto Quit;
     }
     else
     {
@@ -2664,6 +2739,7 @@ RegInitializeRegistry(
                                OBJ_CASE_INSENSITIVE,
                                RootKeys[GetPredefKeyIndex(HKEY_LOCAL_MACHINE)].Handle,
                                NULL);
+    KeyHandle = NULL; /* the handle of HKCR is still in it */
     Status = NtCreateKey(&KeyHandle,
                          KEY_ALL_ACCESS,
                          &ObjectAttributes,
@@ -2674,7 +2750,8 @@ RegInitializeRegistry(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("NtCreateKey() failed to create the ControlSet001 key (Status %lx)\n", Status);
-        // return Status;
+        if (UpdateExisting && !RegistryIsThere(&ObjectAttributes, NULL))
+            goto Quit;
     }
     else
     {
@@ -2697,6 +2774,13 @@ RegInitializeRegistry(
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("CreateSymLinkKey(CurrentControlSet) failed, Status 0x%08lx\n", Status);
+    }
+    /* an ordinary key of that name would take every line of the control set */
+    if (UpdateExisting && Status != STATUS_SUCCESS)
+    {
+        if (NT_SUCCESS(Status))
+            Status = STATUS_OBJECT_NAME_COLLISION;
+        goto Quit;
     }
 
 
@@ -2727,7 +2811,8 @@ FlushHive(
 
     RtlInitUnicodeString(&KeyName, MountPoint);
     InitializeObjectAttributes(&ObjectAttributes, &KeyName, OBJ_CASE_INSENSITIVE, NULL, NULL);
-    Status = NtOpenKey(&KeyHandle, KEY_ALL_ACCESS, &ObjectAttributes);
+    /* a flush asks for no right: whatever the root of the installed hive grants will do */
+    Status = NtOpenKey(&KeyHandle, MAXIMUM_ALLOWED, &ObjectAttributes);
     if (!NT_SUCCESS(Status))
         return Status;
     Status = NtFlushKey(KeyHandle);
