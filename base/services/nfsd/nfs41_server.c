@@ -101,7 +101,8 @@ static int server_create(
     server = calloc(1, sizeof(nfs41_server));
     if (server == NULL) {
         status = GetLastError();
-        eprintf("failed to allocate server %s\n", info->owner);
+        eprintf("failed to allocate server %.*s\n",
+            NFS4_OPAQUE_LIMIT, info->owner);
         goto out;
     }
 

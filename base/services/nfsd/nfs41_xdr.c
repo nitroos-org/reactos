@@ -2335,14 +2335,14 @@ static bool_t decode_readdir_entry(
     readdir_entry_iterator *it)
 {
     uint64_t cookie;
-    unsigned char name[NFS4_OPAQUE_LIMIT];
+    unsigned char name[NFS4_OPAQUE_LIMIT + 1]; /* and a terminator */
     unsigned char *nameptr = &name[0];
     uint32_t name_len, entry_len;
     fattr4 attrs;
 
     /* decode into temporaries so we can determine if there's enough
      * room in the buffer for this entry */
-    ZeroMemory(name, NFS4_OPAQUE_LIMIT);
+    ZeroMemory(name, sizeof(name));
     name_len = NFS4_OPAQUE_LIMIT;
     entry_len = (uint32_t)FIELD_OFFSET(nfs41_readdir_entry, name);
     attrs.attr_vals_len = NFS4_OPAQUE_LIMIT;
