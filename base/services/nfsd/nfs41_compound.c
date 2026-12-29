@@ -134,6 +134,34 @@ out:
     return status;
 }
 
+/* TRUE when the operations of a compound can be done a second time without
+ * another result */
+static bool_t compound_is_repeatable(
+    IN const nfs41_compound *compound)
+{
+    uint32_t i;
+    for (i = 1; i < compound->args.argarray_count; i++) {
+        switch (compound->args.argarray[i].op) {
+        case OP_PUTFH:
+        case OP_PUTROOTFH:
+        case OP_SAVEFH:
+        case OP_RESTOREFH:
+        case OP_GETFH:
+        case OP_LOOKUP:
+        case OP_ACCESS:
+        case OP_GETATTR:
+        case OP_READDIR:
+        case OP_READLINK:
+        case OP_READ:
+        case OP_WRITE:
+            break;
+        default:
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 int compound_encode_send_decode(
     nfs41_session *session,
     nfs41_compound *compound,
@@ -259,6 +287,17 @@ retry:
         if (op1 != OP_SEQUENCE || nfs41_session_bad_slot(session, args))
             goto out;
         goto retry;
+
+    case NFS4ERR_RETRY_UNCACHED_REP:
+        /* the reply was lost with its connection, and the server did not keep
+         * it: ask again as a new request. the slot has a new sequence number
+         * only when the server took the SEQUENCE */
+        if (op1 != OP_SEQUENCE || retry_count > 3 ||
+                compound->res.resarray_count < 2 ||
+                !compound_is_repeatable(compound))
+            goto out_free_slot;
+        nfs41_session_free_slot(session, args->sa_slotid);
+        goto do_retry;
 
     case NFS4ERR_GRACE:
     case NFS4ERR_DELAY:
