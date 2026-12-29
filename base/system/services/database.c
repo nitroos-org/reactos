@@ -3175,6 +3175,21 @@ ScmDeleteServiceRecord(PSERVICE lpService)
     ScmFreeServiceRecord(lpService);
 }
 
+/*
+ * Deletes the stored password of a service whose key is gone. Most services have none. The type is not looked at: a
+ * configuration change can turn a service with a password into a driver.
+ */
+static VOID
+ScmDeleteServicePassword(PSERVICE lpService)
+{
+    DWORD dwError;
+
+    dwError = ScmSetServicePassword(lpService->lpServiceName, NULL);
+    if (dwError != ERROR_SUCCESS && dwError != ERROR_FILE_NOT_FOUND)
+        DPRINT1("The password of %S was not removed (Error %lu)\n", lpService->lpServiceName, dwError);
+}
+
+
 DWORD ScmDeleteService(PSERVICE lpService)
 {
     DWORD dwError;
@@ -3219,6 +3234,9 @@ DWORD ScmDeleteService(PSERVICE lpService)
         DPRINT1("Failed to delete the Service Registry key\n");
         return dwError;
     }
+
+    /* The next service with this name does not get the password */
+    ScmDeleteServicePassword(lpService);
 
     /* Delete the Service */
     ScmDeleteServiceRecord(lpService);
@@ -3461,6 +3479,7 @@ ScmDeleteMarkedServices(VOID)
                 RegCloseKey(hServicesKey);
                 if (dwError == ERROR_SUCCESS)
                 {
+                    ScmDeleteServicePassword(CurrentService);
                     RemoveEntryList(&CurrentService->ServiceListEntry);
                     HeapFree(GetProcessHeap(), 0, CurrentService);
                 }
