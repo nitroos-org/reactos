@@ -350,15 +350,12 @@ IsReconnectHackNeeded(PDHCP_ADAPTER Adapter, const MIB_IFROW* IfEntry)
         Adapter->DhclientInfo.client->state != S_STATIC)
         return FALSE;
 
-    ApiUnlock();
-
+    /* The lock stays held while the addresses are read (GetAdaptersInfo does not call this service): the adapter, its
+       state, its protocol entry and the address read here all belong to the same moment */
     Orig = AdapterInfo = HeapAlloc(GetProcessHeap(), 0, sizeof(IP_ADAPTER_INFO));
     Size = sizeof(IP_ADAPTER_INFO);
     if (!AdapterInfo)
-    {
-        ApiLock();
         return FALSE;
-    }
 
     Ret = GetAdaptersInfo(AdapterInfo, &Size);
     if (Ret == ERROR_BUFFER_OVERFLOW)
@@ -366,16 +363,10 @@ IsReconnectHackNeeded(PDHCP_ADAPTER Adapter, const MIB_IFROW* IfEntry)
         HeapFree(GetProcessHeap(), 0, AdapterInfo);
         AdapterInfo = HeapAlloc(GetProcessHeap(), 0, Size);
         if (!AdapterInfo)
-        {
-            ApiLock();
             return FALSE;
-        }
 
         if (GetAdaptersInfo(AdapterInfo, &Size) != NO_ERROR)
-        {
-            ApiLock();
             return FALSE;
-        }
 
         Orig = AdapterInfo;
         for (; AdapterInfo != NULL; AdapterInfo = AdapterInfo->Next)
@@ -387,27 +378,23 @@ IsReconnectHackNeeded(PDHCP_ADAPTER Adapter, const MIB_IFROW* IfEntry)
         if (AdapterInfo == NULL)
         {
             HeapFree(GetProcessHeap(), 0, Orig);
-            ApiLock();
             return FALSE;
         }
     }
     else if (Ret != NO_ERROR)
     {
         HeapFree(GetProcessHeap(), 0, Orig);
-        ApiLock();
         return FALSE;
     }
 
     if (!strcmp(AdapterInfo->IpAddressList.IpAddress.String, ZeroAddress))
     {
         HeapFree(GetProcessHeap(), 0, Orig);
-        ApiLock();
         return TRUE;
     }
     else
     {
         HeapFree(GetProcessHeap(), 0, Orig);
-        ApiLock();
         return FALSE;
     }
 }
@@ -606,6 +593,9 @@ DWORD WINAPI AdapterDiscoveryThread(LPVOID Context) {
 
                     read_client_conf(&Adapter->DhclientInfo);
 
+                    /* the protocol and timer lists are the dispatcher's too: add to them under the lock */
+                    ApiLock();
+
                     if (Adapter->DhclientInfo.client->state == S_INIT)
                     {
                         add_protocol(Adapter->DhclientInfo.name,
@@ -615,7 +605,6 @@ DWORD WINAPI AdapterDiscoveryThread(LPVOID Context) {
                         state_init(&Adapter->DhclientInfo);
                     }
 
-                    ApiLock();
                     InsertTailList( &AdapterList, &Adapter->ListEntry );
                     AdapterCount++;
                     SetEvent(hAdapterStateChangedEvent);
