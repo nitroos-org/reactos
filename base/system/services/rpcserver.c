@@ -1728,13 +1728,13 @@ RControlService(
             }
             LoadStringW(GetModuleHandle(NULL), uID, szLogBuffer, ARRAYSIZE(szLogBuffer));
 
-            lpLogStrings[0] = lpService->lpDisplayName;
             lpLogStrings[1] = szLogBuffer;
 
-            ScmLogEvent(EVENT_SERVICE_CONTROL_SUCCESS,
-                        EVENTLOG_INFORMATION_TYPE,
-                        2,
-                        lpLogStrings);
+            ScmLogServiceEvent(lpService,
+                               EVENT_SERVICE_CONTROL_SUCCESS,
+                               EVENTLOG_INFORMATION_TYPE,
+                               2,
+                               lpLogStrings);
         }
     }
 
@@ -2650,16 +2650,16 @@ ScmSetServiceStatus(
         }
 
         LoadStringW(GetModuleHandle(NULL), uID, szLogBuffer, ARRAYSIZE(szLogBuffer));
-        lpLogStrings[0] = lpService->lpDisplayName;
         lpLogStrings[1] = szLogBuffer;
 
-        ScmLogEvent(EVENT_SERVICE_STATUS_SUCCESS,
-                    EVENTLOG_INFORMATION_TYPE,
-                    2,
-                    lpLogStrings);
+        ScmLogServiceEvent(lpService,
+                           EVENT_SERVICE_STATUS_SUCCESS,
+                           EVENTLOG_INFORMATION_TYPE,
+                           2,
+                           lpLogStrings);
     }
 
-    DPRINT("Set %S to %lu\n", lpService->lpDisplayName, lpService->Status.dwCurrentState);
+    DPRINT("Set %S to %lu\n", lpService->lpServiceName, lpService->Status.dwCurrentState);
     DPRINT("RSetServiceStatus() done\n");
 
     return ERROR_SUCCESS;
@@ -4278,12 +4278,16 @@ RGetServiceDisplayNameW(
         return ERROR_INVALID_HANDLE;
     }
 
+    /* The record and its names belong to the database: it is locked from the lookup until the copy is done */
+    ScmLockDatabaseShared();
+
     /* Get service database entry */
     lpService = ScmGetServiceEntryByName(lpServiceName);
     if (lpService == NULL)
     {
         DPRINT("Could not find service\n");
-        return ERROR_SERVICE_DOES_NOT_EXIST;
+        dwError = ERROR_SERVICE_DOES_NOT_EXIST;
+        goto Done;
     }
 
     if (lpService->lpDisplayName)
@@ -4306,6 +4310,9 @@ RGetServiceDisplayNameW(
     }
 
     *lpcchBuffer = dwLength;
+
+Done:
+    ScmUnlockDatabase();
 
     return dwError;
 }
@@ -4338,12 +4345,16 @@ RGetServiceKeyNameW(
         return ERROR_INVALID_HANDLE;
     }
 
+    /* The record and its names belong to the database: it is locked from the lookup until the copy is done */
+    ScmLockDatabaseShared();
+
     /* Get service database entry */
     lpService = ScmGetServiceEntryByDisplayName(lpDisplayName);
     if (lpService == NULL)
     {
         DPRINT("Could not find service\n");
-        return ERROR_SERVICE_DOES_NOT_EXIST;
+        dwError = ERROR_SERVICE_DOES_NOT_EXIST;
+        goto Done;
     }
 
     dwLength = (DWORD)wcslen(lpService->lpServiceName);
@@ -4361,6 +4372,9 @@ RGetServiceKeyNameW(
     }
 
     *lpcchBuffer = dwLength;
+
+Done:
+    ScmUnlockDatabase();
 
     return dwError;
 }
@@ -5384,10 +5398,11 @@ RGetServiceDisplayNameA(
     LPBOUNDED_DWORD_4K lpcchBuffer)
 {
     // PMANAGER_HANDLE hManager;
-    PSERVICE lpService = NULL;
+    PSERVICE lpService;
     LPCWSTR lpSvcDisplayName;
     LPWSTR lpServiceNameW;
     DWORD dwLength;
+    DWORD dwError = ERROR_SUCCESS;
 
     DPRINT("RGetServiceDisplayNameA() called\n");
     DPRINT("hSCManager = %p\n", hSCManager);
@@ -5402,32 +5417,39 @@ RGetServiceDisplayNameA(
         return ERROR_INVALID_HANDLE;
     }
 
-    /* Get service database entry */
-    if (lpServiceName != NULL)
+    if (lpServiceName == NULL)
     {
-        dwLength = (DWORD)(strlen(lpServiceName) + 1);
-        lpServiceNameW = HeapAlloc(GetProcessHeap(),
-                                   HEAP_ZERO_MEMORY,
-                                   dwLength * sizeof(WCHAR));
-        if (!lpServiceNameW)
-            return ERROR_NOT_ENOUGH_MEMORY;
-
-        MultiByteToWideChar(CP_ACP,
-                            0,
-                            lpServiceName,
-                            -1,
-                            lpServiceNameW,
-                            dwLength);
-
-        lpService = ScmGetServiceEntryByName(lpServiceNameW);
-
-        HeapFree(GetProcessHeap(), 0, lpServiceNameW);
+        DPRINT("Could not find service\n");
+        return ERROR_SERVICE_DOES_NOT_EXIST;
     }
+
+    dwLength = (DWORD)(strlen(lpServiceName) + 1);
+    lpServiceNameW = HeapAlloc(GetProcessHeap(),
+                               HEAP_ZERO_MEMORY,
+                               dwLength * sizeof(WCHAR));
+    if (!lpServiceNameW)
+        return ERROR_NOT_ENOUGH_MEMORY;
+
+    MultiByteToWideChar(CP_ACP,
+                        0,
+                        lpServiceName,
+                        -1,
+                        lpServiceNameW,
+                        dwLength);
+
+    /* The record and its names belong to the database: it is locked from the lookup until the copy is done */
+    ScmLockDatabaseShared();
+
+    /* Get service database entry */
+    lpService = ScmGetServiceEntryByName(lpServiceNameW);
+
+    HeapFree(GetProcessHeap(), 0, lpServiceNameW);
 
     if (lpService == NULL)
     {
         DPRINT("Could not find service\n");
-        return ERROR_SERVICE_DOES_NOT_EXIST;
+        dwError = ERROR_SERVICE_DOES_NOT_EXIST;
+        goto Done;
     }
 
     if (lpService->lpDisplayName)
@@ -5471,14 +5493,13 @@ RGetServiceDisplayNameA(
                                                   NULL);
             *lpDisplayName = 0;
             *lpcchBuffer = dwLength;
-            return ERROR_INSUFFICIENT_BUFFER;
+            dwError = ERROR_INSUFFICIENT_BUFFER;
         }
 
         /*
          * NOTE: On Windows, RGetServiceDisplayNameA() does not update
          * *lpcchBuffer on success, contrary to RGetServiceDisplayNameW().
          */
-        return ERROR_SUCCESS;
     }
     else
     {
@@ -5489,8 +5510,13 @@ RGetServiceDisplayNameA(
          * for the presence of any possible DBCS characters.
          */
         *lpcchBuffer = dwLength * sizeof(WCHAR);
-        return ERROR_INSUFFICIENT_BUFFER;
+        dwError = ERROR_INSUFFICIENT_BUFFER;
     }
+
+Done:
+    ScmUnlockDatabase();
+
+    return dwError;
 }
 
 
@@ -5507,6 +5533,7 @@ RGetServiceKeyNameA(
     PSERVICE lpService;
     LPWSTR lpDisplayNameW;
     DWORD dwLength;
+    DWORD dwError = ERROR_SUCCESS;
 
     DPRINT("RGetServiceKeyNameA() called\n");
     DPRINT("hSCManager = %p\n", hSCManager);
@@ -5520,8 +5547,6 @@ RGetServiceKeyNameA(
         DPRINT("Invalid manager handle\n");
         return ERROR_INVALID_HANDLE;
     }
-
-    /* Get service database entry */
 
     dwLength = (DWORD)(strlen(lpDisplayName) + 1);
     lpDisplayNameW = HeapAlloc(GetProcessHeap(),
@@ -5537,6 +5562,10 @@ RGetServiceKeyNameA(
                         lpDisplayNameW,
                         dwLength);
 
+    /* The record and its names belong to the database: it is locked from the lookup until the copy is done */
+    ScmLockDatabaseShared();
+
+    /* Get service database entry */
     lpService = ScmGetServiceEntryByDisplayName(lpDisplayNameW);
 
     HeapFree(GetProcessHeap(), 0, lpDisplayNameW);
@@ -5544,7 +5573,8 @@ RGetServiceKeyNameA(
     if (lpService == NULL)
     {
         DPRINT("Could not find service\n");
-        return ERROR_SERVICE_DOES_NOT_EXIST;
+        dwError = ERROR_SERVICE_DOES_NOT_EXIST;
+        goto Done;
     }
 
     /*
@@ -5583,14 +5613,13 @@ RGetServiceKeyNameA(
                                                   NULL);
             *lpServiceName = 0;
             *lpcchBuffer = dwLength;
-            return ERROR_INSUFFICIENT_BUFFER;
+            dwError = ERROR_INSUFFICIENT_BUFFER;
         }
 
         /*
          * NOTE: On Windows, RGetServiceKeyNameA() does not update
          * *lpcchBuffer on success, contrary to RGetServiceKeyNameW().
          */
-        return ERROR_SUCCESS;
     }
     else
     {
@@ -5601,8 +5630,13 @@ RGetServiceKeyNameA(
          * for the presence of any possible DBCS characters.
          */
         *lpcchBuffer = dwLength * sizeof(WCHAR);
-        return ERROR_INSUFFICIENT_BUFFER;
+        dwError = ERROR_INSUFFICIENT_BUFFER;
     }
+
+Done:
+    ScmUnlockDatabase();
+
+    return dwError;
 }
 
 
@@ -8674,6 +8708,7 @@ RI_ScValidatePnPService(
 {
     PMANAGER_HANDLE hManager;
     PSERVICE pService;
+    DWORD dwError = ERROR_SUCCESS;
 
     DPRINT("RI_ScValidatePnPService(%p %S %p)\n", hSCManager, pszServiceName, phServiceStatus);
 
@@ -8695,14 +8730,16 @@ RI_ScValidatePnPService(
         return ERROR_ACCESS_DENIED;
     }
 
+    ScmLockDatabaseShared();
     pService = ScmGetServiceEntryByName(pszServiceName);
     DPRINT("pService: %p\n", pService);
     if (pService == NULL)
-        return ERROR_SERVICE_DOES_NOT_EXIST;
+        dwError = ERROR_SERVICE_DOES_NOT_EXIST;
+    else
+        *phServiceStatus = pService->dwStatusHandle;
+    ScmUnlockDatabase();
 
-    *phServiceStatus = pService->dwStatusHandle;
-
-    return ERROR_SUCCESS;
+    return dwError;
 }
 
 

@@ -256,6 +256,9 @@ DWORD Int_EnumDependentServices(_In_ HKEY hServicesKey,
                                 _In_ BOOL bStartingIsActive,
                                 _Inout_ PSCM_DEPENDENTS pDependents);
 
+VOID ScmLogServiceEvent(_In_ PSERVICE lpService, _In_ DWORD dwEventId, _In_ WORD wType, _In_ WORD wStrings,
+                        _Inout_updates_(wStrings) LPCWSTR *lpStrings);
+
 DWORD ScmReferenceService(PSERVICE lpService);
 DWORD ScmDereferenceService(PSERVICE lpService);
 
