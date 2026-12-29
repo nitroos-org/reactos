@@ -182,9 +182,11 @@ delete_and_check(SC_HANDLE service, PCWSTR name)
     ok(error == ERROR_SERVICE_DOES_NOT_EXIST, "%ls: opened after the delete, error %lu\n", name, error);
 }
 
-static void
+/* Returns FALSE when a start failed: it can have taken the whole time limit of a start, and the next one would again */
+static BOOL
 test_quick_stop(PCWSTR mode, DWORD type)
 {
+    BOOL started = TRUE;
     SERVICE_STATUS_PROCESS status;
     SC_HANDLE service;
     HANDLE process;
@@ -194,12 +196,14 @@ test_quick_stop(PCWSTR mode, DWORD type)
 
     service = create_test_service(name, _countof(name), mode, mode, type);
     if (!service)
-        return;
+        return TRUE;
 
     for (i = 0; i < QUICK_STARTS; i++)
     {
-        ret = StartServiceW(service, 0, NULL);
-        ok(ret, "%ls %d: StartService failed: %lu\n", mode, i, GetLastError());
+        started = StartServiceW(service, 0, NULL);
+        ok(started, "%ls %d: StartService failed: %lu\n", mode, i, GetLastError());
+        if (!started)
+            break;
 
         ret = wait_stopped(service, &status);
         ok(ret, "%ls %d: state %lu, expected stopped\n", mode, i, status.dwCurrentState);
@@ -229,6 +233,7 @@ test_quick_stop(PCWSTR mode, DWORD type)
     }
 
     delete_and_check(service, name);
+    return started;
 }
 
 /* The process of the service does not have the service in its table: the start fails, and the service is stopped */
@@ -252,6 +257,8 @@ test_failed_start(void)
         ret = StartServiceW(service, 0, NULL);
         error = GetLastError();
         ok(!ret && error == ERROR_SERVICE_NOT_IN_EXE, "%d: StartService: %d, error %lu\n", i, ret, error);
+        if (ret || error != ERROR_SERVICE_NOT_IN_EXE)
+            break;
 
         ZeroMemory(&status, sizeof(status));
         ret = QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO, (BYTE *)&status, sizeof(status), &size);
@@ -266,6 +273,7 @@ test_failed_start(void)
 START_TEST(ServiceQuickStop)
 {
     SYSTEM_INFO info;
+    BOOL started = TRUE;
     int argc;
     char **argv;
 
@@ -294,13 +302,15 @@ START_TEST(ServiceQuickStop)
     GetSystemInfo(&info);
     if (info.dwNumberOfProcessors > 1)
     {
-        test_quick_stop(L"early", SERVICE_WIN32_OWN_PROCESS);
-        test_quick_stop(L"early-share", SERVICE_WIN32_SHARE_PROCESS);
+        started = test_quick_stop(L"early", SERVICE_WIN32_OWN_PROCESS) &&
+                  test_quick_stop(L"early-share", SERVICE_WIN32_SHARE_PROCESS);
     }
     else
         skip("The early report needs two processors\n");
-    test_quick_stop(L"plain", SERVICE_WIN32_OWN_PROCESS);
-    test_failed_start();
+    if (started && test_quick_stop(L"plain", SERVICE_WIN32_OWN_PROCESS))
+        test_failed_start();
+    else
+        skip("A service does not start\n");
 
     CloseServiceHandle(hSC);
 }
