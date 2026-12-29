@@ -16,6 +16,9 @@ function Say($m) { Write-Output ("scoop-uninstall: " + $m) }
 # apps\<app>\<version>). A link is removed itself, never entered; no outside program is used. A file link goes with the
 # tree, which does not follow it.
 function Remove-Links($item) {
+    # read again just before use: what the listing of the parent said may be old by the time this one has its turn
+    $item.Refresh()
+    if (-not $item.Exists) { return }
     if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
         # Scoop marks its junctions read-only
         if ($item.Attributes -band [IO.FileAttributes]::ReadOnly) {
