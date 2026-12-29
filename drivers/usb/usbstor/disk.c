@@ -251,7 +251,10 @@ USBSTOR_HandleQueryProperty(
     DPRINT("USBSTOR_HandleQueryProperty\n");
 
     IoStack = IoGetCurrentIrpStackLocation(Irp);
-    ASSERT(IoStack->Parameters.DeviceIoControl.InputBufferLength >= sizeof(STORAGE_PROPERTY_QUERY));
+    if (IoStack->Parameters.DeviceIoControl.InputBufferLength < FIELD_OFFSET(STORAGE_PROPERTY_QUERY, AdditionalParameters))
+    {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
     ASSERT(Irp->AssociatedIrp.SystemBuffer);
 
     PropertyQuery = (PSTORAGE_PROPERTY_QUERY)Irp->AssociatedIrp.SystemBuffer;
@@ -328,6 +331,7 @@ USBSTOR_HandleQueryProperty(
         // initialize the device descriptor
         DeviceDescriptor = (PSTORAGE_DEVICE_DESCRIPTOR)Irp->AssociatedIrp.SystemBuffer;
 
+        RtlZeroMemory(DeviceDescriptor, TotalLength);
         DeviceDescriptor->Version = sizeof(STORAGE_DEVICE_DESCRIPTOR);
         DeviceDescriptor->Size = TotalLength;
         DeviceDescriptor->DeviceType = InquiryData->DeviceType;
@@ -402,15 +406,14 @@ USBSTOR_HandleQueryProperty(
         // fill out descriptor
         // NOTE: STORAGE_ADAPTER_DESCRIPTOR_WIN8 may vary in size, so it's important to zero out
         // all unused fields
-        *AdapterDescriptor = (STORAGE_ADAPTER_DESCRIPTOR_WIN8) {
-            .Version = sizeof(STORAGE_ADAPTER_DESCRIPTOR_WIN8),
-            .Size = sizeof(STORAGE_ADAPTER_DESCRIPTOR_WIN8),
-            .MaximumTransferLength = USBSTOR_DEFAULT_MAX_TRANSFER_LENGTH,
-            .MaximumPhysicalPages = USBSTOR_DEFAULT_MAX_PHYS_PAGES,
-            .BusType = BusTypeUsb,
-            .BusMajorVersion = 2, //FIXME verify
-            .BusMinorVersion = 0 //FIXME
-        };
+        RtlZeroMemory(AdapterDescriptor, sizeof(STORAGE_ADAPTER_DESCRIPTOR_WIN8));
+        AdapterDescriptor->Version = sizeof(STORAGE_ADAPTER_DESCRIPTOR_WIN8);
+        AdapterDescriptor->Size = sizeof(STORAGE_ADAPTER_DESCRIPTOR_WIN8);
+        AdapterDescriptor->MaximumTransferLength = USBSTOR_DEFAULT_MAX_TRANSFER_LENGTH;
+        AdapterDescriptor->MaximumPhysicalPages = USBSTOR_DEFAULT_MAX_PHYS_PAGES;
+        AdapterDescriptor->BusType = BusTypeUsb;
+        AdapterDescriptor->BusMajorVersion = 2; //FIXME verify
+        AdapterDescriptor->BusMinorVersion = 0; //FIXME
 
         // __debugbreak();
 
@@ -478,6 +481,11 @@ USBSTOR_HandleDeviceControl(
                                                                                                    USB_STOR_TAG);
                 Irp->IoStatus.Information = sizeof(PVOID);
             }
+            else if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(IO_SCSI_CAPABILITIES))
+            {
+                Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
             else
             {
                 Capabilities = Irp->AssociatedIrp.SystemBuffer;
@@ -486,6 +494,8 @@ USBSTOR_HandleDeviceControl(
 
             if (Capabilities)
             {
+                RtlZeroMemory(Capabilities, sizeof(IO_SCSI_CAPABILITIES));
+                Capabilities->Length = sizeof(IO_SCSI_CAPABILITIES);
                 Capabilities->MaximumTransferLength = USBSTOR_DEFAULT_MAX_TRANSFER_LENGTH;
                 Capabilities->MaximumPhysicalPages = USBSTOR_DEFAULT_MAX_PHYS_PAGES;
                 Capabilities->SupportedAsynchronousEvents = 0;
@@ -508,11 +518,19 @@ USBSTOR_HandleDeviceControl(
             ASSERT(PDODeviceExtension);
             ASSERT(PDODeviceExtension->Common.IsFDO == FALSE);
 
+            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength <
+                sizeof(SCSI_ADAPTER_BUS_INFO) + sizeof(SCSI_INQUIRY_DATA) + sizeof(INQUIRYDATA) - 1)
+            {
+                Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+
             // get parameters
             BusInfo = Irp->AssociatedIrp.SystemBuffer;
             ScsiInquiryData = (PSCSI_INQUIRY_DATA)(BusInfo + 1);
             InquiryData = (PINQUIRYDATA)ScsiInquiryData->InquiryData;
 
+            RtlZeroMemory(BusInfo, sizeof(SCSI_ADAPTER_BUS_INFO) + sizeof(SCSI_INQUIRY_DATA) + sizeof(INQUIRYDATA) - 1);
 
             BusInfo->NumberOfBuses = 1;
             BusInfo->BusData[0].NumberOfLogicalUnits = 1; //FIXME
@@ -541,6 +559,12 @@ USBSTOR_HandleDeviceControl(
         case IOCTL_SCSI_GET_ADDRESS:
         {
             PSCSI_ADDRESS Address = Irp->AssociatedIrp.SystemBuffer;
+
+            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(SCSI_ADDRESS))
+            {
+                Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
 
             Address->Length = sizeof(SCSI_ADDRESS);
             Address->PortNumber = 0;

@@ -280,6 +280,8 @@ USBPORT_GetUnicodeName(IN PDEVICE_OBJECT FdoDevice,
         return STATUS_UNSUCCESSFUL;
     }
 
+    RtlZeroMemory(DriverKey, sizeof(USB_UNICODE_NAME));
+
     ActualLength = sizeof(ULONG) + ControllerName->UnicodeName.Length;
 
     DriverKey->ActualLength = ActualLength;

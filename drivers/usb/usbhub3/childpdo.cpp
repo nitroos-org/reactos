@@ -2211,7 +2211,7 @@ HubPdoRouteUrb(
     }
 }
 
-/* Information may exceed the output buffer when the name does not fit */
+/* Only the fixed part is reported when the name does not fit */
 static
 NTSTATUS
 NTAPI
@@ -2242,6 +2242,7 @@ HubPdoGetHubName(
 
     if (!Pdo->m_Child->HasProperty(ChildProperty::IsHub))
     {
+        RtlZeroMemory(HubName, sizeof(*HubName));
         HubName->ActualLength = sizeof(*HubName);
         HubName->HubName[0] = UNICODE_NULL;
         Irp->IoStatus.Information = sizeof(*HubName);
@@ -2269,8 +2270,9 @@ HubPdoGetHubName(
     if (NameBytes != 0 && OutputLength >= NameBytes + sizeof(*HubName))
         RtlCopyMemory(HubName->HubName, Name, NameBytes);
 
+    /* A name that does not fit is not copied: only the fixed part goes back, with the length it needs */
     HubName->ActualLength = NameBytes + sizeof(*HubName);
-    Irp->IoStatus.Information = HubName->ActualLength;
+    Irp->IoStatus.Information = (OutputLength >= HubName->ActualLength) ? HubName->ActualLength : sizeof(*HubName);
     return HubPdoCompleteIrp(Irp, STATUS_SUCCESS);
 }
 

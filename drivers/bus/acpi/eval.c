@@ -737,6 +737,7 @@ EvalCreateOutputArguments(
 #else
     OutputBuffer = Irp->AssociatedIrp.SystemBuffer;
 #endif
+    RtlZeroMemory(OutputBuffer, sizeof(*OutputBuffer));
     OutputBuffer->Signature = ACPI_EVAL_OUTPUT_BUFFER_SIGNATURE;
     OutputBuffer->Length = OutputBufSize;
     OutputBuffer->Count = Count;
@@ -752,6 +753,8 @@ EvalCreateOutputArguments(
         Irp->IoStatus.Information = sizeof(*OutputBuffer);
         return STATUS_BUFFER_OVERFLOW;
     }
+
+    RtlZeroMemory(OutputBuffer->Argument, ExtraParamLength);
 
     Status = EvalConvertEvaluationResults(OutputBuffer->Argument, 0, Obj);
     if (!NT_SUCCESS(Status))
