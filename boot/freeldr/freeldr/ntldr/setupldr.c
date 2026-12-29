@@ -12,6 +12,7 @@
 #include "winldr.h"
 #include "inffile.h"
 #include "ntldropts.h"
+#include "bootset.h"
 
 #include <debug.h>
 DBG_DEFAULT_CHANNEL(WINDOWS);
@@ -754,6 +755,7 @@ LoadReactOSSetup(
 
     /* Post-process the boot options */
     NtLdrNormalizeOptions(UserBootOptions);
+    WinLdrForgetBootSet(UserBootOptions, sizeof(UserBootOptions));
     BootOptions = UserBootOptions;
     TRACE("BootOptions(2): '%s'\n", BootOptions);
 

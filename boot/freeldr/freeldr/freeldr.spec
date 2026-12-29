@@ -58,6 +58,7 @@
 @ cdecl PeLdrAllocateDataTableEntry()
 @ cdecl PeLdrCheckForLoadedDll()
 @ cdecl PeLdrFreeDataTableEntry()
+@ extern PeLdrImagePathCallback
 @ extern PeLdrImportDllLoadCallback
 @ cdecl PeLdrInitSecurityCookie()
 @ cdecl PeLdrLoadBootImage()
