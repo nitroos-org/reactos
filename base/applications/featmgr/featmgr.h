@@ -401,6 +401,7 @@ BOOL   FmCanonPath(LPCWSTR in, LPWSTR out, DWORD cch);   /* "X:\..." canonical: 
 BOOL   FmInstallDirOk(LPCWSTR dir, LPWSTR canon);      /* strictly below Program Files (x86) / LocalAppData\Programs, not protected; canon MAX_PATH */
 BOOL   FmGenRegOk(LPCWSTR spec, BOOL tree);             /* a Generate DelReg key: the app's own key under HKCU\Software / HKLM\SOFTWARE */
 BOOL   FmDeleteTree(LPCWSTR dir);                      /* recursive delete; a reparse point is removed, never entered */
+#define FM_MAX_TREE_NAME 220                           /* the longest name of an archive entry */
 BOOL   FmSafeTreeName(LPWSTR name);                    /* archive entry name check ('/' -> '\\'); FALSE: absolute, drive, stream, ".." */
 BOOL   FmHasDeviceName(LPCWSTR path);                  /* some component is a DOS device name (NUL, CON, COM1, ..., also "NUL.txt") */
 BOOL   FmLinkBelow(LPCWSTR base, LPCWSTR path, BOOL leaf);   /* a reparse point (junction / symlink) in a component of path below base (leaf: the last one too) */
