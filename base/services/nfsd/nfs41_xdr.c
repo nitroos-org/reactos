@@ -1784,6 +1784,8 @@ static bool_t decode_file_attrs(
         }
         if (attrs->attrmask.arr[0] & FATTR4_WORD0_ACL) {
             nfsacl41 *acl = info->acl;
+            /* entries of an earlier reply to the same request */
+            nfsacl41_free(acl);
             if (!xdr_array(xdr, (char**)&acl->aces, &acl->count,
                 32, sizeof(nfsace4), (xdrproc_t)xdr_nfsace4))
                 return FALSE;
@@ -1889,6 +1891,7 @@ static bool_t decode_file_attrs(
                 return FALSE;
         }
         if (attrs->attrmask.arr[1] & FATTR4_WORD1_DACL) {
+            nfsacl41_free(info->acl);
             if (!xdr_nfsdacl41(xdr, info->acl))
                 return FALSE;
         }
