@@ -1264,9 +1264,12 @@ static HRESULT RecordPayload(const FM_FEATURE *f, HKEY state, FILE *log)
 
 /* Copy one payload file that RecordPayload has recorded. It is written under its recorded new name, flushed and checked there; only
  * then a file that is there is moved to its recorded backup name, so that disable can put the original back instead of just
- * deleting it, and the complete new file takes the name. A new name that is taken by now fails the change. */
+ * deleting it, and the complete new file takes the name. A new name or a backup name that is taken by now fails the change, and so
+ * does a file that has appeared under a name that was free; none of them is touched.
+ * again: an earlier line of the pack has put a file there, which this one replaces; the backup is made.
+ * *placed: something was moved here, so the undo has work with this destination. */
 static HRESULT ApplyPayloadFile(LPCWSTR payloadDir, LPCWSTR srcRel, LPCWSTR destRaw,
-                                LPCWSTR wantSha, HKEY state, FILE *log)
+                                LPCWSTR wantSha, BOOL again, BOOL *placed, HKEY state, FILE *log)
 {
     WCHAR src[MAX_PATH], dest[MAX_PATH], destDir[MAX_PATH], bak[MAX_PATH + 16], fresh[MAX_PATH + 16], *list;
     BOOL backedUp, named;
@@ -1318,30 +1321,85 @@ static HRESULT ApplyPayloadFile(LPCWSTR payloadDir, LPCWSTR srcRel, LPCWSTR dest
             goto fail;
         }
     }
-    if (backedUp && !FileExists(bak))
+    if (backedUp && !again)
     {
+        /* the move does not replace a file: a backup name that somebody has taken since it was recorded stops the change here */
         LOGF(log, L"  backup: %s -> %s\n", dest, bak);
         if (!MoveFileExW(dest, bak, MOVEFILE_WRITE_THROUGH))
         {
             e = GetLastError();
-            LOGF(log, L"  ERROR: cannot back up existing file (%lu)\n", e);
+            if (FileExists(bak))
+            {
+                LOGF(log, L"  ERROR: %s exists; it was not there when this change was recorded and is left as it is\n", bak);
+                SetLastMsg(L"Another program created %s during the change; the change was undone.", bak);
+                e = ERROR_FILE_EXISTS;
+            }
+            else
+                LOGF(log, L"  ERROR: cannot back up existing file (%lu)\n", e);
             hr = HRESULT_FROM_WIN32(e);
             goto fail;
         }
+        *placed = TRUE;
     }
-    if (!MoveFileExW(fresh, dest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    if (!MoveFileExW(fresh, dest, (again ? MOVEFILE_REPLACE_EXISTING : 0) | MOVEFILE_WRITE_THROUGH))
     {
         e = GetLastError();
         LOGF(log, L"  ERROR: cannot give the new file its name (%lu)\n", e);
+        if (!again && FileExists(dest)) SetLastMsg(L"Another program created %s during the change; the change was undone.", dest);
         hr = HRESULT_FROM_WIN32(e);
         goto fail;
     }
+    *placed = TRUE;
     return S_OK;
 
 fail:
     /* the copy made here goes here: the rollback of a running change does not delete by the recorded new names */
     if (FileExists(fresh) && !DeleteFileW(fresh)) LOGF(log, L"  warn: cannot delete %s (%lu)\n", fresh, GetLastError());
     return hr;
+}
+
+/* Is dest (cch characters) the destination of a [Payload] line of sect before the line end? */
+static BOOL PlacedBefore(const WCHAR *sect, const WCHAR *end, LPCWSTR dest, size_t cch)
+{
+    WCHAR other[MAX_PATH];
+    const WCHAR *p, *eq, *sep;
+
+    for (p = sect; p < end; p += wcslen(p) + 1)
+    {
+        eq = wcschr(p, L'=');
+        sep = eq ? wcschr(eq + 1, L'|') : NULL;
+        if (!sep || (DestIsWow64(sep + 1) && !FmWow64SidePresent()) || !PayloadDest(sep + 1, other)) continue;
+        if (wcslen(other) == cch && !_wcsnicmp(other, dest, cch)) return TRUE;
+    }
+    return FALSE;
+}
+
+/* The change stops before the line end of sect: take the files that it did not come to out of the record. What has their names is as
+ * it was, or somebody else's, so the undo must neither delete it nor put a "backup" in its place. */
+static void DropUnplaced(HKEY state, const WCHAR *sect, const WCHAR *end, FILE *log)
+{
+    static const LPCWSTR lists[] = { L"Files", L"Backups" };
+    WCHAR *list, *p, *next, *keep;
+    LONG r;
+    size_t i;
+
+    for (i = 0; i < ARRAYSIZE(lists); i++)
+    {
+        list = MultiSzRead(state, lists[i]);
+        if (!list) continue;
+        for (p = keep = list; *p; p = next)
+        {
+            next = p + wcslen(p) + 1;
+            if (!PlacedBefore(sect, end, p, wcscspn(p, L"|"))) continue;
+            MoveMemory(keep, p, (next - p) * sizeof(WCHAR));
+            keep += next - p;
+        }
+        *keep = L'\0';
+        r = keep == list ? RegDeleteValueW(state, lists[i])
+                         : RegSetValueExW(state, lists[i], 0, REG_MULTI_SZ, (const BYTE *)list, (DWORD)((keep - list + 1) * sizeof(WCHAR)));
+        if (r != ERROR_SUCCESS) LOGF(log, L"  warn: cannot shorten the list %s of the record (%ld)\n", lists[i], r);
+        HeapFree(GetProcessHeap(), 0, list);
+    }
 }
 
 /* hex text (two digits per byte, no separators) -> bytes; returns the byte count or -1 */
@@ -4281,9 +4339,9 @@ static HRESULT EnableLocked(LPCWSTR id, FILE *log)
     FM_FEATURE f;
     HKEY state = NULL;
     WCHAR payloadDir[MAX_PATH], now[32];
-    WCHAR *sect, *p, *fetched = NULL, want[72];
+    WCHAR *sect, *p, *fetched = NULL, want[72], dest[MAX_PATH];
     HRESULT hr = S_OK;
-    BOOL hosted, hookRan = FALSE;
+    BOOL hosted, hookRan = FALSE, again, placed;
 
     if (!FmFindFeature(id, &f))
     {
@@ -4452,7 +4510,11 @@ static HRESULT EnableLocked(LPCWSTR id, FILE *log)
     /* the undo lists are empty here: an earlier record was reverted above. The whole list of files goes in first. */
     hosted = HostedPack(&f);
     hr = RecordPayload(&f, state, log);
-    if (FAILED(hr)) goto done;
+    if (FAILED(hr))
+    {
+        DropUnplaced(state, NULL, NULL, log);
+        goto done;
+    }
 
     /* payload files (a hosted pack: each one checked against its pinned hash where it lands) */
     FmOpPhase(FM_PHASE_APPLY);
@@ -4473,6 +4535,7 @@ static HRESULT EnableLocked(LPCWSTR id, FILE *log)
                 LOGF(log, L"error: [Payload] file %s of hosted pack '%s' has no [Download] hash; nothing installed\n", eq + 1, id);
                 SetLastMsg(L"The catalog entry of '%s' lists a file without a pinned checksum, so it is not installed.", id);
                 *sep = L'|';
+                DropUnplaced(state, sect, p, log);
                 hr = E_INVALIDARG;
                 goto done;
             }
@@ -4483,9 +4546,15 @@ static HRESULT EnableLocked(LPCWSTR id, FILE *log)
                 *sep = L'|';
                 continue;
             }
-            hr = ApplyPayloadFile(payloadDir, eq + 1, sep + 1, hosted ? want : NULL, state, log);
+            again = PayloadDest(sep + 1, dest) && PlacedBefore(sect, p, dest, wcslen(dest));
+            placed = again;
+            hr = ApplyPayloadFile(payloadDir, eq + 1, sep + 1, hosted ? want : NULL, again, &placed, state, log);
             *sep = L'|';
-            if (FAILED(hr)) goto done;
+            if (FAILED(hr))
+            {
+                DropUnplaced(state, sect, placed ? p + wcslen(p) + 1 : p, log);
+                goto done;
+            }
         }
         HeapFree(GetProcessHeap(), 0, sect);
         sect = NULL;
