@@ -2000,27 +2000,17 @@ PropSheet_SetCloseCancel(
 #define PM_INSTALL_START    (WM_APP + 1)
 #define PM_INSTALL_DONE     (WM_APP + 2)
 
-/* PrepareRegistryUpdate() gives it for a system that was not shut down cleanly; setuplib.h may not have it yet */
-#ifndef ERROR_UPDATE_HIVE_UNCLEAN
-#define ERROR_UPDATE_HIVE_UNCLEAN   (ERROR_UPDATE_HIVE_DAMAGED_LAST + 3)
-#endif
-
-/* Something that Setup did not put there is under one of its own names in System32\config */
-#ifndef ERROR_UPDATE_HIVE_FOREIGN
-#define ERROR_UPDATE_HIVE_FOREIGN       (ERROR_UPDATE_HIVE_DAMAGED_LAST + 4)
-#define ERROR_UPDATE_HIVE_FOREIGN_LAST  (ERROR_UPDATE_HIVE_FOREIGN + 5)
-#endif
-
 static VOID
 DisplayRegistryError(
     _In_ HWND hWnd,
+    _In_ PSETUPDATA pSetupData,
     _In_ ERROR_NUMBER ErrorNumber,
     _In_ BOOLEAN BeforeCopy)    /* No file has been copied yet */
 {
     /* In the order of the numbers from ERROR_UPDATE_HIVE_DAMAGED on */
     static const PCWSTR HiveNames[] = { L"SYSTEM", L"SOFTWARE", L"DEFAULT", L"SAM", L"SECURITY" };
     /* In the order of the numbers from ERROR_UPDATE_HIVE_FOREIGN on */
-    static const PCWSTR CopyNames[] = { L"upg", L"upg.new", L"upg.ready", L"upg.old", L"upg.del", L"upg.begun" };
+    static const PCWSTR CopyNames[] = { L"upg", L"upg.new", L"upg.ready", L"upg.old", L"upg.del", L"upg.now", L"upg.begun" };
     /* The failures that have a text of their own. A text of a range of numbers is
      * given the name of the number's place in the range. */
     static const struct
@@ -2037,11 +2027,29 @@ DisplayRegistryError(
         { ERROR_UPDATE_HIVE_UNFINISHED, ERROR_UPDATE_HIVE_UNFINISHED, IDS_ERROR_REGISTRY_UNFINISHED, NULL },
         { ERROR_UPDATE_HIVE_UNCLEAN, ERROR_UPDATE_HIVE_UNCLEAN, IDS_ERROR_REGISTRY_UNCLEAN, NULL },
         { ERROR_UPDATE_HIVE_FOREIGN, ERROR_UPDATE_HIVE_FOREIGN_LAST, IDS_ERROR_REGISTRY_FOREIGN, CopyNames },
+        { ERROR_UPDATE_HIVE_ACCESS, ERROR_UPDATE_HIVE_ACCESS_LAST, IDS_ERROR_REGISTRY_ACCESS, HiveNames },
     };
     ULONG Number = (ULONG)ErrorNumber;
     ULONG i;
 
     DPRINT1("The update of the registry failed with error %lu\n", Number);
+
+    /* After the file copy of an update every failure leaves new system files with an
+     * old or partly updated registry, and the message has to say so */
+    if (!BeforeCopy && pSetupData->RepairUpdateFlag)
+    {
+        if (Number == ERROR_UPDATE_HIVE_ENTRIES)
+        {
+            DisplayError(hWnd, 0, IDS_ERROR_REGISTRY_ENTRIES,
+                         pSetupData->USetupData.RegistryFailures,
+                         pSetupData->USetupData.RegistryFirstFailure);
+        }
+        else
+        {
+            DisplayError(hWnd, 0, IDS_ERROR_REGISTRY_INCOMPLETE, Number);
+        }
+        return;
+    }
 
     for (i = 0; i < _countof(Texts); ++i)
     {
@@ -2220,7 +2228,7 @@ PrepareAndDoCopyThread(
         PropSheet_SetCloseCancel(hWndParent, TRUE);
         if (ErrorNumber != ERROR_SUCCESS)
         {
-            DisplayRegistryError(hWndParent, ErrorNumber, TRUE);
+            DisplayRegistryError(hWndParent, pSetupData, ErrorNumber, TRUE);
             Success = FALSE;
             goto Quit;
         }
@@ -2393,7 +2401,7 @@ PrepareAndDoCopyThread(
     if (ErrorNumber != ERROR_SUCCESS)
     {
         /* Stop here: the boot loader is not installed and the installation is not reported as done */
-        DisplayRegistryError(hWndParent, ErrorNumber, FALSE);
+        DisplayRegistryError(hWndParent, pSetupData, ErrorNumber, FALSE);
         Success = FALSE;
         goto Quit;
     }
