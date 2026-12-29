@@ -630,6 +630,46 @@ static void Test_Types(void)
     DestroyWindow(hwnd);
 }
 
+/* Number vectors that nobody has measured on Windows. These answers are what our own code does and no statement about
+ * Windows, so nothing is checked there. */
+static void Test_OwnAnswers(void)
+{
+    static BYTE s_Bytes[MAX_PATH / 3 + 2];
+
+    if (!is_reactos())
+    {
+        skip("These answers were not measured on Windows\n");
+        return;
+    }
+
+    HWND hwnd = MakeWindow(NULL);
+    IPropertyStore *pStore = GetStore(__LINE__, hwnd);
+    PROPVARIANT pvSet, pv;
+
+    if (!pStore)
+    {
+        DestroyWindow(hwnd);
+        return;
+    }
+
+    /* No number is an empty text, which takes the old value away; too many of them and a count alone leave it */
+    PropVariantInit(&pvSet);
+    pvSet.vt = VT_VECTOR | VT_UI1;
+    pvSet.caub.cElems = 0;
+    pvSet.caub.pElems = s_Bytes;
+    SetAndGet(__LINE__, pStore, s_KeyId, pvSet, HRESULT_FROM_WIN32(ERROR_INVALID_NAME), &pv, S_OK, VT_EMPTY);
+    pvSet.caub.cElems = _countof(s_Bytes);
+    SetAndGet(__LINE__, pStore, s_KeyId, pvSet, HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER), &pv, S_OK, VT_LPWSTR);
+    PropVariantClear(&pv);
+    pvSet.caub.cElems = 3;
+    pvSet.caub.pElems = NULL;
+    SetAndGet(__LINE__, pStore, s_KeyId, pvSet, E_INVALIDARG, &pv, S_OK, VT_LPWSTR);
+    PropVariantClear(&pv);
+
+    pStore->Release();
+    DestroyWindow(hwnd);
+}
+
 static void Test_GetAt(void)
 {
     HWND hwnd = MakeWindow(NULL);
@@ -937,6 +977,7 @@ START_TEST(SHGetPropertyStoreForWindow)
         Test_Conversions();
         Test_Lists();
         Test_Types();
+        Test_OwnAnswers();
         Test_GetAt();
         Test_Texts();
         Test_ManyWindows();
