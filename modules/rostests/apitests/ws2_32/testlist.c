@@ -79,6 +79,8 @@ extern void func_sockinherit(void);
 extern void func_lowqueries(void);
 extern void func_inheritedsocket(void);
 extern void func_inheritedsocketchild(void);
+extern void func_duplicateclose(void);
+extern void func_duplicateclosechild(void);
 extern void func_iocpskip(void);
 extern void func_ioctlsocket(void);
 extern void func_killpendingio(void);
@@ -230,6 +232,8 @@ const struct test winetest_testlist[] =
     { "lowqueries", func_lowqueries },
     { "inheritedsocket", func_inheritedsocket },
     { "inheritedsocketchild", func_inheritedsocketchild },
+    { "duplicateclose", func_duplicateclose },
+    { "duplicateclosechild", func_duplicateclosechild },
     { "iocpskip", func_iocpskip },
     { "ioctlsocket", func_ioctlsocket },
     { "killpendingio", func_killpendingio },

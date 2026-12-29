@@ -71,6 +71,7 @@ list(APPEND SOURCE
     sockinherit.c
     lowqueries.c
     inheritedsocket.c
+    duplicateclose.c
     helpers.c
     iocpskip.c
     ioctlsocket.c
