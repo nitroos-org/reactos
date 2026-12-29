@@ -3,6 +3,7 @@
 
 extern void func_AppContainerClient(void);
 extern void func_autolisten(void);
+extern void func_BindingCopy(void);
 extern void func_BindServerBounds(void);
 extern void func_CallAttributes(void);
 extern void func_conn_reuse(void);
@@ -41,6 +42,7 @@ const struct test winetest_testlist[] =
 {
     { "AppContainerClient", func_AppContainerClient },
     { "autolisten", func_autolisten },
+    { "BindingCopy", func_BindingCopy },
     { "BindServerBounds", func_BindServerBounds },
     { "CallAttributes", func_CallAttributes },
     { "conn_reuse", func_conn_reuse },

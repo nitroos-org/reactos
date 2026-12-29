@@ -21,6 +21,7 @@ list(APPEND SOURCE
     AppContainerClient.c
     appcontainer_client_srv.c
     autolisten.c
+    BindingCopy.c
     BindServerBounds.c
     CallAttributes.c
     call_attributes_srv.c
