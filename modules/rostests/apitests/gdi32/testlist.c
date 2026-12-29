@@ -48,6 +48,7 @@ extern void func_D3DKMTCreateDCFromMemory(void);
 extern void func_D3DKMTEnumAdapters2(void);
 extern void func_D3DKMTWow64Thunks(void);
 extern void func_DcAttrPool(void);
+extern void func_DcMiterLimit(void);
 extern void func_DevmodeAllocFailure(void);
 extern void func_DPtoLP(void);
 extern void func_DrawNestedPrimitives(void);
@@ -259,6 +260,7 @@ const struct test winetest_testlist[] =
     { "D3DKMTEnumAdapters2", func_D3DKMTEnumAdapters2 },
     { "D3DKMTWow64Thunks", func_D3DKMTWow64Thunks },
     { "DcAttrPool", func_DcAttrPool },
+    { "DcMiterLimit", func_DcMiterLimit },
     { "DevmodeAllocFailure", func_DevmodeAllocFailure },
     { "DPtoLP", func_DPtoLP },
     { "DrawNestedPrimitives", func_DrawNestedPrimitives },

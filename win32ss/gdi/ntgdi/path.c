@@ -2845,9 +2845,11 @@ end:
 
 #define round(x) ((int)((x)>0?(x)+0.5:(x)-0.5))
 
+/* ulMiterLimit: the bits of a FLOAT, see DC_ulGetMiterLimit */
 PPATH FASTCALL
-IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
+IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, ULONG ulMiterLimit)
 {
+    gxf_long gxfMiterLimit;
     INT i, j, numStrokes, numOldStrokes, penWidthIn, penWidthOut;
     PPATH flat_path, pNewPath = NULL, *pStrokes = NULL, *pOldStrokes, pUpPath, pDownPath;
     BYTE *type;
@@ -2855,6 +2857,7 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
     KFLOATING_SAVE fpsave;
     BOOL bFail = FALSE;
 
+    gxfMiterLimit.l = ulMiterLimit;
     endcap = (PS_ENDCAP_MASK & penStyle);
     joint = (PS_JOIN_MASK & penStyle);
 
@@ -3108,7 +3111,7 @@ IntGdiWidenPath(PPATH pPath, UINT penWidth, UINT penStyle, FLOAT eMiterLimit)
                 alpha = thetaCarry - theta;
                 if (alpha > 0) alpha -= M_PI;
                 else alpha += M_PI;
-                if (_joint == PS_JOIN_MITER && eMiterLimit < fabs(1 / sin(alpha / 2)))
+                if (_joint == PS_JOIN_MITER && gxfMiterLimit.f < fabs(1 / sin(alpha / 2)))
                 {
                     _joint = PS_JOIN_BEVEL;
                 }
@@ -4144,20 +4147,20 @@ PATH_WidenPathScaled(DC *dc, PPATH pPath, UINT penWidth, UINT penStyle)
     KeRestoreFloatingPointState(&fpsave);
 
     if (iKind == PEN_XFORM_NONE)
-        return IntGdiWidenPath(pPath, penWidth, penStyle, dc->dclevel.laPath.eMiterLimit);
+        return IntGdiWidenPath(pPath, penWidth, penStyle, DC_ulGetMiterLimit(dc));
     if (iKind == PEN_XFORM_SCALE)
-        return IntGdiWidenPath(pPath, devWidth, penStyle, dc->dclevel.laPath.eMiterLimit);
+        return IntGdiWidenPath(pPath, devWidth, penStyle, DC_ulGetMiterLimit(dc));
 
     /* The pen space is K times finer: a width that would overflow keeps its device width */
     if (penWidth > (1u << 24))
-        return IntGdiWidenPath(pPath, penWidth, penStyle, dc->dclevel.laPath.eMiterLimit);
+        return IntGdiWidenPath(pPath, penWidth, penStyle, DC_ulGetMiterLimit(dc));
 
     /* An ellipse: widen with a round pen in pen space (the logical space, K times finer) and map the outline to the
        device. Entries are integer points, so K keeps the precision. */
     det = T[0] * T[3] - T[1] * T[2];
     pTmp = PATH_CreatePath(pPath->numEntriesUsed);
     if (!pTmp)
-        return IntGdiWidenPath(pPath, penWidth, penStyle, dc->dclevel.laPath.eMiterLimit);
+        return IntGdiWidenPath(pPath, penWidth, penStyle, DC_ulGetMiterLimit(dc));
 
     bOk = NT_SUCCESS(KeSaveFloatingPointState(&fpsave));
     if (!bOk)
@@ -4192,10 +4195,10 @@ PATH_WidenPathScaled(DC *dc, PPATH pPath, UINT penWidth, UINT penStyle)
         HPATH hTmp = pTmp->BaseObject.hHmgr;
         PATH_UnlockPath(pTmp);
         PATH_Delete(hTmp);
-        return IntGdiWidenPath(pPath, penWidth, penStyle, dc->dclevel.laPath.eMiterLimit);
+        return IntGdiWidenPath(pPath, penWidth, penStyle, DC_ulGetMiterLimit(dc));
     }
 
-    pNew = IntGdiWidenPath(pTmp, penWidth * K, penStyle, dc->dclevel.laPath.eMiterLimit);
+    pNew = IntGdiWidenPath(pTmp, penWidth * K, penStyle, DC_ulGetMiterLimit(dc));
     {
         HPATH hTmp = pTmp->BaseObject.hHmgr;
         PATH_UnlockPath(pTmp);
@@ -4859,7 +4862,7 @@ NtGdiGetMiterLimit(
     _SEH2_TRY
     {
         ProbeForWrite(pdwOut, sizeof(DWORD), 1);
-        *pdwOut = pDc->dclevel.laPath.eMiterLimit;
+        *pdwOut = DC_ulGetMiterLimit(pDc);
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -5060,7 +5063,7 @@ NtGdiSetMiterLimit(
     IN OUT OPTIONAL PDWORD pdwOut)
 {
     DC *pDc;
-    gxf_long worker, worker1;
+    ULONG dwOld;
     BOOL bResult = TRUE;
 
     if (!(pDc = DC_LockDc(hdc)))
@@ -5069,16 +5072,24 @@ NtGdiSetMiterLimit(
         return FALSE;
     }
 
-    worker.l  = dwNew;
-    worker1.f = pDc->dclevel.laPath.eMiterLimit;
-    pDc->dclevel.laPath.eMiterLimit = worker.f;
+    /* A limit below 1.0 is refused and nothing changes; not-a-number is accepted. dwNew holds the bits of a FLOAT:
+       as signed integers, the bits of all negative numbers and of all positive ones below 1.0 are below those of 1.0 */
+    if ((LONG)dwNew < 0x3F800000 && (dwNew & 0x7FFFFFFF) <= 0x7F800000)
+    {
+        DC_UnlockDc(pDc);
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    dwOld = DC_ulGetMiterLimit(pDc);
+    DC_vSetMiterLimit(pDc, dwNew);
 
     if (pdwOut)
     {
         _SEH2_TRY
         {
             ProbeForWrite(pdwOut, sizeof(DWORD), 1);
-            *pdwOut = worker1.l;
+            *pdwOut = dwOld;
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
         {
