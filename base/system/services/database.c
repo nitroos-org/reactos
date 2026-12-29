@@ -2886,6 +2886,39 @@ ScmReleaseImageAfterControl(
 }
 
 
+/*
+ * ScmLogEvent for an event whose first string is the display name of a service; the function sets lpStrings[0]. A new
+ * configuration can replace the display name at any time, so it is copied with the database locked. The caller has a
+ * reference on the service and does not hold the database lock.
+ */
+VOID
+ScmLogServiceEvent(
+    _In_ PSERVICE lpService,
+    _In_ DWORD dwEventId,
+    _In_ WORD wType,
+    _In_ WORD wStrings,
+    _Inout_updates_(wStrings) LPCWSTR *lpStrings)
+{
+    LPWSTR lpDisplayName;
+    SIZE_T cbName;
+
+    ScmLockDatabaseShared();
+    cbName = (wcslen(lpService->lpDisplayName) + 1) * sizeof(WCHAR);
+    lpDisplayName = HeapAlloc(GetProcessHeap(), 0, cbName);
+    if (lpDisplayName != NULL)
+        RtlCopyMemory(lpDisplayName, lpService->lpDisplayName, cbName);
+    ScmUnlockDatabase();
+
+    /* The service name stays the same for the life of the record */
+    lpStrings[0] = (lpDisplayName != NULL) ? lpDisplayName : lpService->lpServiceName;
+    ScmLogEvent(dwEventId, wType, wStrings, lpStrings);
+
+    if (lpDisplayName != NULL)
+        HeapFree(GetProcessHeap(), 0, lpDisplayName);
+}
+
+
+/* The lookups below return a record without a reference: it is valid while the database lock is held */
 PSERVICE
 ScmGetServiceEntryByName(LPCWSTR lpServiceName)
 {
@@ -4063,7 +4096,7 @@ ScmWaitForServiceConnect(PSERVICE Service,
                         2,
                         lpLogStrings);
 #endif
-            DPRINT1("%S did not connect to the control pipe (Error %lu)\n", Service->lpDisplayName, dwError);
+            DPRINT1("%S did not connect to the control pipe (Error %lu)\n", Service->lpServiceName, dwError);
             goto Done;
         }
 
@@ -4108,7 +4141,7 @@ ScmWaitForServiceConnect(PSERVICE Service,
                     1,
                     lpLogStrings);
 #endif
-        DPRINT1("No process id from %S (Error %lu)\n", Service->lpDisplayName, dwError);
+        DPRINT1("No process id from %S (Error %lu)\n", Service->lpServiceName, dwError);
         goto Done;
     }
 
@@ -4131,7 +4164,7 @@ ScmWaitForServiceConnect(PSERVICE Service,
                     lpLogStrings);
 #endif
 
-        DPRINT1("Log EVENT_SERVICE_DIFFERENT_PID_CONNECTED by %S\n", Service->lpDisplayName);
+        DPRINT1("Log EVENT_SERVICE_DIFFERENT_PID_CONNECTED by %S\n", Service->lpServiceName);
     }
 
 Done:
@@ -4750,13 +4783,13 @@ ScmLoadService(PSERVICE Service,
 
         /* Log a successful service start */
         LoadStringW(GetModuleHandle(NULL), IDS_SERVICE_START, szLogBuffer, 80);
-        lpLogStrings[0] = Service->lpDisplayName;
         lpLogStrings[1] = szLogBuffer;
 
-        ScmLogEvent(EVENT_SERVICE_CONTROL_SUCCESS,
-                    EVENTLOG_INFORMATION_TYPE,
-                    2,
-                    lpLogStrings);
+        ScmLogServiceEvent(Service,
+                           EVENT_SERVICE_CONTROL_SUCCESS,
+                           EVENTLOG_INFORMATION_TYPE,
+                           2,
+                           lpLogStrings);
     }
     else
     {
@@ -5108,23 +5141,22 @@ ScmLogDependencyFailure(PSERVICE Service,
         return;
     }
 
-    lpLogStrings[0] = Service->lpDisplayName;
     if (*pszDependency == SC_GROUP_IDENTIFIERW)
     {
         lpLogStrings[1] = pszDependency + 1;
-        ScmLogEvent(EVENT_SERVICE_START_FAILED_GROUP, EVENTLOG_ERROR_TYPE, 2, lpLogStrings);
+        ScmLogServiceEvent(Service, EVENT_SERVICE_START_FAILED_GROUP, EVENTLOG_ERROR_TYPE, 2, lpLogStrings);
     }
     else if (dwError == ERROR_SERVICE_DEPENDENCY_DELETED)
     {
         lpLogStrings[1] = pszDependency;
-        ScmLogEvent(EVENT_SERVICE_START_FAILED_NONE, EVENTLOG_ERROR_TYPE, 2, lpLogStrings);
+        ScmLogServiceEvent(Service, EVENT_SERVICE_START_FAILED_NONE, EVENTLOG_ERROR_TYPE, 2, lpLogStrings);
     }
     else
     {
         StringCchPrintfW(szError, ARRAYSIZE(szError), L"%lu", dwError);
         lpLogStrings[1] = pszDependency;
         lpLogStrings[2] = szError;
-        ScmLogEvent(EVENT_SERVICE_START_FAILED_II, EVENTLOG_ERROR_TYPE, 3, lpLogStrings);
+        ScmLogServiceEvent(Service, EVENT_SERVICE_START_FAILED_II, EVENTLOG_ERROR_TYPE, 3, lpLogStrings);
     }
 }
 
