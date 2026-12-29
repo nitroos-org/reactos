@@ -226,6 +226,7 @@ list(APPEND SOURCE
     MessageLargeHooked.c
     MessageMarshal.c
     MessageMarshalRecords.c
+    MessageRecords.c
     MessageRecordsBitness.c
     MessageStateAnalyzer.c
     MinimizedClientArea.c
