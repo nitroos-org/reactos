@@ -76,6 +76,8 @@ accessories, net-legacy, tests) are features of group "Components" (`featmgr /li
   WinRT class entries, and `Start` of the services tcpsvcs and telnetd; a new component with other places extends the list); and any component whose files include a protected system file (`ProtectedRel`: the
   kernel, hal, ntdll, kernel32, the session and logon programs, `system32\config\`, `system32\drivers\` except `etc`, the feature
   manager itself).
+- `registry.inf` is read whole or not at all (`ReadInfText`): a file above 64 MB, or one that cannot be read, refuses the operation
+  before anything is changed. An add that fails while it copies deletes the files that it made; a file that replaced an older copy stays.
 - An interrupted removal (power cut, killed guest): the record gets `Removing=1` (flushed) and the file
   `<windir>\Featmgr\Removing-<id>.txt` is written and flushed, before the first file is touched; both go when the removal ends (the hive
   is written lazily, the file is flushed with FlushFileBuffers). While it is set the component reports `Disabled` (description says so); `/disable` finishes the removal

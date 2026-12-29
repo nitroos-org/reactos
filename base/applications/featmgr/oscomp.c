@@ -297,6 +297,7 @@ typedef struct _PATLIST
 {
     WCHAR **p;
     int n, cap;
+    BOOL bad;               /* an entry is missing (no memory): the list must not be used to choose or refuse anything */
 } PATLIST;
 
 static void PatAdd(PATLIST *l, LPCWSTR s)
@@ -305,11 +306,12 @@ static void PatAdd(PATLIST *l, LPCWSTR s)
     {
         int nc = l->cap ? l->cap * 2 : 32;
         WCHAR **np = l->p ? HeapReAlloc(GetProcessHeap(), 0, l->p, nc * sizeof(WCHAR *)) : HeapAlloc(GetProcessHeap(), 0, nc * sizeof(WCHAR *));
-        if (!np) return;
+        if (!np) { l->bad = TRUE; return; }
         l->p = np; l->cap = nc;
     }
     l->p[l->n] = StrDupW(s);
     if (l->p[l->n]) l->n++;
+    else l->bad = TRUE;
 }
 
 static void PatFree(PATLIST *l)
@@ -608,6 +610,7 @@ typedef struct _NAMECOUNTS
     WCHAR **name;
     int *count;
     int n, cap;
+    BOOL bad;               /* a name is missing (no memory): the counts are wrong from here on */
 } NAMECOUNTS;
 
 /* the number of earlier members called name; counts this one */
@@ -623,15 +626,15 @@ static int CountName(NAMECOUNTS *t, LPCWSTR name)
         WCHAR **nn = t->name ? HeapReAlloc(GetProcessHeap(), 0, t->name, nc * sizeof(WCHAR *)) : HeapAlloc(GetProcessHeap(), 0, nc * sizeof(WCHAR *));
         int *ncn;
 
-        if (!nn) return 0;
+        if (!nn) { t->bad = TRUE; return 0; }
         t->name = nn;
         ncn = t->count ? HeapReAlloc(GetProcessHeap(), 0, t->count, nc * sizeof(int)) : HeapAlloc(GetProcessHeap(), 0, nc * sizeof(int));
-        if (!ncn) return 0;
+        if (!ncn) { t->bad = TRUE; return 0; }
         t->count = ncn;
         t->cap = nc;
     }
     t->name[t->n] = StrDupW(name);
-    if (!t->name[t->n]) return 0;
+    if (!t->name[t->n]) { t->bad = TRUE; return 0; }
     t->count[t->n] = 1;
     t->n++;
     return 0;
@@ -653,6 +656,8 @@ typedef struct _FILEMAP
     int n, cap;
     ULONGLONG bytes;
     PATLIST installed;      /* full paths that were added, for the Start menu entries */
+    PATLIST created;        /* full paths that did not exist before the add: a failed add deletes them */
+    BOOL bad;               /* an entry is missing (no memory) */
 } FILEMAP;
 
 static void MapAdd(FILEMAP *m, LPCWSTR name, LPCWSTR rel, int cab, int ordinal)
@@ -661,7 +666,7 @@ static void MapAdd(FILEMAP *m, LPCWSTR name, LPCWSTR rel, int cab, int ordinal)
     {
         int nc = m->cap ? m->cap * 2 : 256;
         MAPENTRY *ne = m->e ? HeapReAlloc(GetProcessHeap(), 0, m->e, nc * sizeof(MAPENTRY)) : HeapAlloc(GetProcessHeap(), 0, nc * sizeof(MAPENTRY));
-        if (!ne) return;
+        if (!ne) { m->bad = TRUE; return; }
         m->e = ne; m->cap = nc;
     }
     m->e[m->n].name = StrDupW(name);
@@ -670,6 +675,12 @@ static void MapAdd(FILEMAP *m, LPCWSTR name, LPCWSTR rel, int cab, int ordinal)
     m->e[m->n].cab = cab;
     m->e[m->n].ordinal = ordinal;
     if (m->e[m->n].name && m->e[m->n].rel) m->n++;
+    else
+    {
+        LocalFree(m->e[m->n].name);
+        LocalFree(m->e[m->n].rel);
+        m->bad = TRUE;
+    }
 }
 
 static void MapFree(FILEMAP *m)
@@ -678,6 +689,7 @@ static void MapFree(FILEMAP *m)
     for (i = 0; i < m->n; i++) { LocalFree(m->e[i].name); LocalFree(m->e[i].rel); }
     if (m->e) HeapFree(GetProcessHeap(), 0, m->e);
     PatFree(&m->installed);
+    PatFree(&m->created);
     ZeroMemory(m, sizeof(*m));
 }
 
@@ -754,10 +766,16 @@ static BOOL BuildMap(LPCWSTR medium, const PATLIST *mine, const PATLIST *others,
                     m->bytes += _wcstoui64(sizeText, NULL, 10);
             } while (SetupFindNextLine(&fc, &fc));
         }
+        if (seen.bad) m->bad = TRUE;
         FreeNames(&seen);
         SetupCloseInfFile(inf);
     } while (SetupFindNextLine(&c, &c));
     SetupCloseInfFile(txt);
+    if (m->bad || mine->bad || others->bad)
+    {
+        LOGF(log, L"error: not enough memory for the file list\n");
+        return FALSE;
+    }
     return m->n > 0;
 }
 
@@ -951,6 +969,8 @@ static UINT CALLBACK CabCallback(PVOID ctx, UINT notif, UINT_PTR p1, UINT_PTR p2
                         x->viaTemp = TRUE;
                     }
                 }
+                if (x->viaTemp || GetFileAttributesW(fi->FullTargetName) == INVALID_FILE_ATTRIBUTES)
+                    PatAdd(&x->map->created, fi->FullTargetName);
                 return FILEOP_DOIT;
             }
             return FILEOP_SKIP;
@@ -986,6 +1006,20 @@ static UINT CALLBACK CabCallback(PVOID ctx, UINT notif, UINT_PTR p1, UINT_PTR p2
             return ERROR_FILE_NOT_FOUND;
     }
     return NO_ERROR;
+}
+
+/* An add that failed while it copied: the files that were not there before go again. A file that replaced an older copy stays. */
+static void DeleteCreated(const FILEMAP *m, FILE *log)
+{
+    int i, gone = 0;
+
+    for (i = 0; i < m->created.n; i++)
+    {
+        if (DeleteFileW(m->created.p[i])) gone++;
+        else if (GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND)
+            LOGF(log, L"  warn: cannot delete %s (%lu)\n", m->created.p[i], GetLastError());
+    }
+    LOGF(log, L"the add failed: %d files that it had made were deleted\n", gone);
 }
 
 /* ---- registry lines ------------------------------------------------------ */
@@ -1072,9 +1106,9 @@ static BOOL ApplyRegLineOne(WCHAR **f, int n, FILE *log)
     else if (type == REG_BINARY || type == REG_NONE)
     {
         BYTE *buf = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n + 1);
-        for (cb = 0, i = 4; i < n; i++) if (f[i][0]) buf[cb++] = (BYTE)wcstoul(f[i], NULL, 16);
-        rc = RegSetValueExW(hk, n > 2 ? f[2] : L"", 0, type, buf, cb);
-        HeapFree(GetProcessHeap(), 0, buf);
+        for (cb = 0, i = 4; buf && i < n; i++) if (f[i][0]) buf[cb++] = (BYTE)wcstoul(f[i], NULL, 16);
+        rc = buf ? RegSetValueExW(hk, n > 2 ? f[2] : L"", 0, type, buf, cb) : ERROR_NOT_ENOUGH_MEMORY;
+        if (buf) HeapFree(GetProcessHeap(), 0, buf);
     }
     else if (type == REG_MULTI_SZ)
     {
@@ -1082,9 +1116,9 @@ static BOOL ApplyRegLineOne(WCHAR **f, int n, FILE *log)
         WCHAR *buf, *w;
         for (i = 4; i < n; i++) total += wcslen(f[i]) + 1;
         buf = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (total + 1) * sizeof(WCHAR));
-        for (w = buf, i = 4; i < n; i++) { StringCchCopyW(w, total, f[i]); w += wcslen(f[i]) + 1; }
-        rc = RegSetValueExW(hk, n > 2 ? f[2] : L"", 0, type, (BYTE *)buf, (DWORD)((w - buf + 1) * sizeof(WCHAR)));
-        HeapFree(GetProcessHeap(), 0, buf);
+        for (w = buf, i = 4; buf && i < n; i++) { StringCchCopyW(w, total - (w - buf), f[i]); w += wcslen(f[i]) + 1; }
+        rc = buf ? RegSetValueExW(hk, n > 2 ? f[2] : L"", 0, type, (BYTE *)buf, (DWORD)((w - buf + 1) * sizeof(WCHAR))) : ERROR_NOT_ENOUGH_MEMORY;
+        if (buf) HeapFree(GetProcessHeap(), 0, buf);
     }
     else
     {
@@ -1190,48 +1224,83 @@ static BOOL ApplyRegLine(WCHAR **f, int n, PATLIST *prune, FILE *log)
     return ok;
 }
 
+#define INF_TEXT_MAX (64u << 20)      /* registry.inf of our medium has under 3 MB */
+
+/* The whole text of a file of the medium (UTF-16 with a byte order mark, else UTF-8), ended by a NUL; the caller frees it. A file
+ * above INF_TEXT_MAX is refused, so that no size below can wrap. */
+static DWORD ReadInfText(LPCWSTR path, WCHAR **out)
+{
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    LARGE_INTEGER size;
+    DWORD got = 0, err = ERROR_SUCCESS;
+    BYTE *raw = NULL;
+    WCHAR *text = NULL;
+
+    *out = NULL;
+    if (h == INVALID_HANDLE_VALUE) return GetLastError();
+    if (!GetFileSizeEx(h, &size)) err = GetLastError();
+    else if (size.QuadPart < 0 || size.QuadPart > INF_TEXT_MAX) err = ERROR_FILE_TOO_LARGE;
+    else if (!(raw = HeapAlloc(GetProcessHeap(), 0, size.LowPart + sizeof(WCHAR)))) err = ERROR_NOT_ENOUGH_MEMORY;
+    else if (!ReadFile(h, raw, size.LowPart, &got, NULL)) err = GetLastError();
+    else if (got != size.LowPart) err = ERROR_HANDLE_EOF;
+    CloseHandle(h);
+    if (err == ERROR_SUCCESS)
+    {
+        raw[got] = raw[got + 1] = 0;
+        if (got >= 2 && raw[0] == 0xFF && raw[1] == 0xFE)
+        {
+            /* registry.inf of the medium is UTF-16 (the build converts the hive files) */
+            size_t n = got / sizeof(WCHAR) - 1;
+
+            text = HeapAlloc(GetProcessHeap(), 0, (n + 1) * sizeof(WCHAR));
+            if (text)
+            {
+                CopyMemory(text, raw + sizeof(WCHAR), n * sizeof(WCHAR));
+                text[n] = L'\0';
+            }
+            else err = ERROR_NOT_ENOUGH_MEMORY;
+        }
+        else
+        {
+            const char *src = (const char *)raw + (got >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0);
+            int n = MultiByteToWideChar(CP_UTF8, 0, src, -1, NULL, 0);
+
+            if (n <= 0) err = GetLastError();
+            else if (!(text = HeapAlloc(GetProcessHeap(), 0, (size_t)n * sizeof(WCHAR)))) err = ERROR_NOT_ENOUGH_MEMORY;
+            else if (!MultiByteToWideChar(CP_UTF8, 0, src, -1, text, n)) err = GetLastError();
+        }
+    }
+    if (raw) HeapFree(GetProcessHeap(), 0, raw);
+    if (err != ERROR_SUCCESS && text) HeapFree(GetProcessHeap(), 0, text);
+    else *out = text;
+    return err;
+}
+
 /* The AddReg lines of registry.inf of the medium that a component being added owns (and no left-out one does). With prune
  * (removing a component) the values of the lines that it owns are deleted instead, and the key names go to prune. With check (the
- * id of a component) nothing is changed: the answer is -1 when one of the lines is for a place that RegTargetOk does not allow. */
+ * id of a component) nothing is changed: the answer is -1 when one of the lines is for a place that RegTargetOk does not allow.
+ * It is -1, too, when the file is there and cannot be read whole. */
 static int AddRegistryLines(LPCWSTR medium, const PATLIST *mine, const PATLIST *others, PATLIST *prune, LPCWSTR check, FILE *log)
 {
     WCHAR path[MAX_PATH];
-    HANDLE h;
-    DWORD size, got;
-    char *raw;
     WCHAR *text, *line, *next;
-    int count = 0, wideLen;
+    DWORD err;
+    int count = 0;
 
-    if (!mine->n) return 0;
+    if (!mine->n && !mine->bad) return 0;
     StringCchPrintfW(path, ARRAYSIZE(path), L"%s\\registry.inf", medium);
-    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (h == INVALID_HANDLE_VALUE && check) return 0;
-    if (h == INVALID_HANDLE_VALUE) { LOGF(log, L"warn: no registry.inf on the medium: the registry lines of the component were not added\n"); return 0; }
-    size = GetFileSize(h, NULL);
-    raw = HeapAlloc(GetProcessHeap(), 0, size + 2);
-    if (!raw || !ReadFile(h, raw, size, &got, NULL)) { CloseHandle(h); if (raw) HeapFree(GetProcessHeap(), 0, raw); return 0; }
-    CloseHandle(h);
-    raw[got] = '\0';
-    raw[got + 1] = '\0';
-    if (got >= 2 && (BYTE)raw[0] == 0xFF && (BYTE)raw[1] == 0xFE)
+    err = mine->bad || others->bad ? ERROR_NOT_ENOUGH_MEMORY : ReadInfText(path, &text);
+    if (err == ERROR_FILE_NOT_FOUND)
     {
-        /* registry.inf of the medium is UTF-16 (the build converts the hive files) */
-        wideLen = (int)(got / sizeof(WCHAR));
-        text = HeapAlloc(GetProcessHeap(), 0, (wideLen + 1) * sizeof(WCHAR));
-        if (!text) { HeapFree(GetProcessHeap(), 0, raw); return 0; }
-        CopyMemory(text, raw + 2, (wideLen - 1) * sizeof(WCHAR));
-        text[wideLen - 1] = L'\0';
+        if (!check) LOGF(log, L"warn: no registry.inf on the medium: the registry lines of the component were not added\n");
+        return 0;
     }
-    else
+    if (err != ERROR_SUCCESS)
     {
-        const char *src = raw;
-        if (got >= 3 && (BYTE)raw[0] == 0xEF && (BYTE)raw[1] == 0xBB && (BYTE)raw[2] == 0xBF) src += 3;
-        wideLen = MultiByteToWideChar(CP_UTF8, 0, src, -1, NULL, 0);
-        text = HeapAlloc(GetProcessHeap(), 0, (wideLen + 1) * sizeof(WCHAR));
-        if (!text) { HeapFree(GetProcessHeap(), 0, raw); return 0; }
-        MultiByteToWideChar(CP_UTF8, 0, src, -1, text, wideLen);
+        LOGF(log, L"error: cannot read %s (%lu)%s\n", path, err, check ? L": refused, nothing was changed" : L"");
+        FmSetLastMessage(L"The registry lines on the installation medium cannot be read (error %lu).", err);
+        return -1;
     }
-    HeapFree(GetProcessHeap(), 0, raw);
 
     for (line = text; *line; line = next)
     {
@@ -1833,6 +1902,7 @@ HRESULT FmOsCompEnable(LPCWSTR id, FILE *log)
                 LOGF(log, L"error: cannot read the cabinet %s (%lu)%s%s\n", path, ce, x.last[0] ? L"; stopped at " : L"", x.last);
                 x.error = x.error ? x.error : ce;
             }
+            if (x.seen.bad && !x.error) x.error = ERROR_NOT_ENOUGH_MEMORY;
         } while (SetupFindNextLine(&c, &c));
     }
     FreeNames(&x.seen);
@@ -1842,11 +1912,18 @@ HRESULT FmOsCompEnable(LPCWSTR id, FILE *log)
     {
         FmSetLastMessage(L"Not every file of the component '%s' could be copied (%d of %d). The component was not marked as installed.", id, x.done, map.n);
         hr = HRESULT_FROM_WIN32(x.error ? x.error : ERROR_FILE_CORRUPT);
+        DeleteCreated(&map, log);
         goto done;
     }
 
     FmOpStep(L"Registering the component");
     regLines = AddRegistryLines(medium, &myReg, &otherReg, NULL, NULL, log);
+    if (regLines < 0)
+    {
+        hr = HRESULT_FROM_WIN32(ERROR_READ_FAULT);
+        DeleteCreated(&map, log);
+        goto done;
+    }
     LOGF(log, L"%d registry lines added\n", regLines);
     links = AddShortcuts(&map, FALSE, log);
     RegisterVulkanIcd(&map, log);
