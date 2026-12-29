@@ -292,7 +292,7 @@ static DWORD emfdc_create_brush( struct emf *emf, HBRUSH brush )
             if (!get_brush_bitmap_info( brush, info, NULL, &usage )) break;
             info_size = get_dib_info_size( info, usage );
 
-            emr = HeapAlloc( GetProcessHeap(), 0,
+            emr = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY,
                              sizeof(EMRCREATEDIBPATTERNBRUSHPT) + sizeof(DWORD) +
                              info_size+info->bmiHeader.biSizeImage );
             if(!emr) break;
@@ -321,7 +321,6 @@ static DWORD emfdc_create_brush( struct emf *emf, HBRUSH brush )
                 emr->emr.iType = EMR_CREATEDIBPATTERNBRUSHPT;
                 emr->cbBmi = info_size;
             }
-            emr->ihBrush = index = emfdc_add_handle( emf, brush );
             emr->iUsage = usage;
             emr->offBits = emr->offBmi + emr->cbBmi;
             emr->cbBits = info->bmiHeader.biSizeImage;
@@ -330,7 +329,12 @@ static DWORD emfdc_create_brush( struct emf *emf, HBRUSH brush )
             if (info->bmiHeader.biClrUsed == 1 << info->bmiHeader.biBitCount)
                 info->bmiHeader.biClrUsed = 0;
             memcpy( (BYTE *)emr + emr->offBmi, info, emr->cbBmi );
-            get_brush_bitmap_info( brush, NULL, (char *)emr + emr->offBits, NULL );
+            if (!get_brush_bitmap_info( brush, NULL, (char *)emr + emr->offBits, NULL ))
+            {
+                HeapFree( GetProcessHeap(), 0, emr );
+                break;
+            }
+            emr->ihBrush = index = emfdc_add_handle( emf, brush );
 
             if (!emfdc_record( emf, &emr->emr )) index = 0;
             HeapFree( GetProcessHeap(), 0, emr );

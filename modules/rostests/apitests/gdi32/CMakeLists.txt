@@ -58,6 +58,7 @@ list(APPEND SOURCE
     EngReleaseSemaphore.c
     EmfFontRecord.c
     EmfDrawRecords.c
+    EmfPatternBrush.c
     EmfObjectRecords.c
     EmfPenRecord.c
     EmfRegionRecords.c
