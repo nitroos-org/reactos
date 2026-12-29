@@ -404,6 +404,65 @@ static LPCWSTR RegPatternProblem(LPCWSTR p)
     return NULL;
 }
 
+/* TRUE when key is prefix or lies below it; belowOnly: only below it */
+static BOOL KeyIn(LPCWSTR key, LPCWSTR prefix, BOOL belowOnly)
+{
+    size_t n = wcslen(prefix);
+
+    if (_wcsnicmp(key, prefix, n)) return FALSE;
+    return key[n] == L'\\' || (!key[n] && !belowOnly);
+}
+
+/* What a registry line of a medium may write or delete, whichever file of the medium it stands in (registry.inf, chosen by a
+ * "Registry" entry, or a [<id>.Off] section of components.inf). RegPatternProblem looks at the shape of an entry; this is the list
+ * of places the components of components.inf own: a line for any other place is refused, with the component it belongs to, before
+ * anything is changed. A new component whose lines go somewhere else needs its place here. NULL root names are refused by RootOf. */
+static BOOL RegTargetOk(LPCWSTR root, LPCWSTR key, LPCWSTR value)
+{
+    static const LPCWSTR software[] = {       /* below HKLM\SOFTWARE and HKLM\SOFTWARE\Wow6432Node */
+        L"Classes\\Applications",
+        L"Microsoft\\Windows\\CurrentVersion\\App Paths",
+        L"Microsoft\\Windows NT\\CurrentVersion\\OpenGLDrivers",
+        L"Microsoft\\WindowsRuntime"
+    };
+    static const LPCWSTR classes[] = {        /* HKCR: the file types of the accessories */
+        L".rtf", L"rtffile", L"clpfile", L"fonfile", L"fntfile", L"ttffile", L"ttcfile", L"otffile", L"otcfile", L"SoundRec",
+        L"MIDFile", L"CDAFile", L"AVIFile", L"jpegfile", L"bmpfile", L"pngfile", L"TIFImage.Document"
+    };
+    static const LPCWSTR services[] = { L"tcpsvcs", L"telnetd" };     /* only how they start */
+    static const WCHAR svcRoot[] = L"SYSTEM\\CurrentControlSet\\Services\\";
+    LPCWSTR p;
+    size_t i;
+
+    /* one spelling of a key name: no empty element, no separator at the ends */
+    if (!key[0]) return FALSE;
+    for (p = key; *p; p++)
+        if (*p < L' ' || (*p == L'\\' && (p == key || p[-1] == L'\\' || !p[1]))) return FALSE;
+
+    if (!_wcsicmp(root, L"HKLM"))
+    {
+        if (!_wcsnicmp(key, svcRoot, ARRAYSIZE(svcRoot) - 1))
+        {
+            for (i = 0; i < ARRAYSIZE(services); i++)
+                if (!_wcsicmp(key + ARRAYSIZE(svcRoot) - 1, services[i])) return !_wcsicmp(value, L"Start");
+            return FALSE;
+        }
+        if (KeyIn(key, L"SOFTWARE\\Wow6432Node", TRUE)) p = key + 21;
+        else if (KeyIn(key, L"SOFTWARE", TRUE)) p = key + 9;
+        else return FALSE;
+        for (i = 0; i < ARRAYSIZE(software); i++)
+            if (KeyIn(p, software[i], TRUE)) return TRUE;
+        return FALSE;
+    }
+    if (!_wcsicmp(root, L"HKCR"))
+    {
+        if (KeyIn(key, L"*\\OpenWithList", TRUE) || KeyIn(key, L"SystemFileAssociations", TRUE)) return TRUE;
+        for (i = 0; i < ARRAYSIZE(classes); i++)
+            if (KeyIn(key, classes[i], FALSE)) return TRUE;
+    }
+    return FALSE;
+}
+
 /* Files that a component entry must never be able to remove or replace: what the system needs to start and to log on, and the
  * feature manager itself. components.inf says in its own header that such files are not a component; this is the check that
  * holds even when an entry does choose one. Only the native system folder: SysWOW64 holds the 32-bit copies by design. rel is in
@@ -696,7 +755,18 @@ static BOOL BuildMap(LPCWSTR medium, const PATLIST *mine, const PATLIST *others,
     return m->n > 0;
 }
 
-/* Refuse a component whose entries cannot be its own (see FilesPatternProblem, RegPatternProblem, ProtectedRel) before anything
+static int AddRegistryLines(LPCWSTR medium, const PATLIST *mine, const PATLIST *others, PATLIST *prune, LPCWSTR check, FILE *log);
+static BOOL ApplyOffLines(HINF inf, LPCWSTR id, BOOL check, FILE *log);
+
+/* The message of a registry line that is refused in the check before anything is changed */
+static void RegLineRefused(LPCWSTR id, WCHAR **f, int n, FILE *log)
+{
+    LOGF(log, L"error: a registry line of component '%s' is for a place that no component owns (%s\\%s|%s): refused, nothing was changed\n",
+         id, f[0], f[1], n > 2 ? f[2] : L"");
+    FmSetLastMessage(L"The component list of the medium makes '%s' change a registry key that is not its own (%s\\%s). Nothing was changed.", id, f[0], f[1]);
+}
+
+/* Refuse a component whose entries cannot be its own (see FilesPatternProblem, RegPatternProblem, RegTargetOk, ProtectedRel) before anything
  * is added or removed. The files it chooses are looked up as BuildMap does for the add and the removal. */
 static HRESULT CheckComponent(HINF cinf, LPCWSTR medium, LPCWSTR id, FILE *log)
 {
@@ -748,6 +818,9 @@ static HRESULT CheckComponent(HINF cinf, LPCWSTR medium, LPCWSTR id, FILE *log)
             }
         }
     }
+    /* the registry lines themselves: those the entries choose, and those of the left-out state */
+    if (hr == S_OK && (AddRegistryLines(medium, &reg, &none, NULL, id, log) < 0 || !ApplyOffLines(cinf, id, TRUE, log)))
+        hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
     MapFree(&map);
     PatFree(&files);
     PatFree(&reg);
@@ -1112,8 +1185,9 @@ static BOOL ApplyRegLine(WCHAR **f, int n, PATLIST *prune, FILE *log)
 }
 
 /* The AddReg lines of registry.inf of the medium that a component being added owns (and no left-out one does). With prune
- * (removing a component) the values of the lines that it owns are deleted instead, and the key names go to prune. */
-static int AddRegistryLines(LPCWSTR medium, const PATLIST *mine, const PATLIST *others, PATLIST *prune, FILE *log)
+ * (removing a component) the values of the lines that it owns are deleted instead, and the key names go to prune. With check (the
+ * id of a component) nothing is changed: the answer is -1 when one of the lines is for a place that RegTargetOk does not allow. */
+static int AddRegistryLines(LPCWSTR medium, const PATLIST *mine, const PATLIST *others, PATLIST *prune, LPCWSTR check, FILE *log)
 {
     WCHAR path[MAX_PATH];
     HANDLE h;
@@ -1125,6 +1199,7 @@ static int AddRegistryLines(LPCWSTR medium, const PATLIST *mine, const PATLIST *
     if (!mine->n) return 0;
     StringCchPrintfW(path, ARRAYSIZE(path), L"%s\\registry.inf", medium);
     h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE && check) return 0;
     if (h == INVALID_HANDLE_VALUE) { LOGF(log, L"warn: no registry.inf on the medium: the registry lines of the component were not added\n"); return 0; }
     size = GetFileSize(h, NULL);
     raw = HeapAlloc(GetProcessHeap(), 0, size + 2);
@@ -1184,7 +1259,18 @@ static int AddRegistryLines(LPCWSTR medium, const PATLIST *mine, const PATLIST *
         StringCchPrintfW(valPath, ARRAYSIZE(valPath), L"%s|%s", keyPath, nf > 2 ? fields[2] : L"");
         if (!(PatAny(mine, keyPath) || (nf > 2 && fields[2][0] && PatAny(mine, valPath)))) continue;
         if (PatAny(others, keyPath) || (nf > 2 && fields[2][0] && PatAny(others, valPath))) continue;
-        if (ApplyRegLine(fields, nf, prune, log)) count++;
+        if (!RegTargetOk(fields[0], fields[1], nf > 2 ? fields[2] : L""))
+        {
+            if (check)
+            {
+                RegLineRefused(check, fields, nf, log);
+                count = -1;
+                break;
+            }
+            LOGF(log, L"warn: registry line ignored, no component owns %s\\%s\n", fields[0], fields[1]);
+            continue;
+        }
+        if (check || ApplyRegLine(fields, nf, prune, log)) count++;
     }
     HeapFree(GetProcessHeap(), 0, text);
     return count;
@@ -1754,7 +1840,7 @@ HRESULT FmOsCompEnable(LPCWSTR id, FILE *log)
     }
 
     FmOpStep(L"Registering the component");
-    regLines = AddRegistryLines(medium, &myReg, &otherReg, NULL, log);
+    regLines = AddRegistryLines(medium, &myReg, &otherReg, NULL, NULL, log);
     LOGF(log, L"%d registry lines added\n", regLines);
     links = AddShortcuts(&map, FALSE, log);
     RegisterVulkanIcd(&map, log);
@@ -2086,14 +2172,15 @@ static void UnregisterVulkanIcd(const FILEMAP *m, FILE *log)
     RegCloseKey(hk);
 }
 
-/* The [<id>.Off] lines of components.inf: what setup writes into the registry when the component is left out */
-static void ApplyOffLines(HINF inf, LPCWSTR id, FILE *log)
+/* The [<id>.Off] lines of components.inf: what setup writes into the registry when the component is left out. They pass the same
+ * check as the lines of registry.inf. With check nothing is written: FALSE when one of them is refused. */
+static BOOL ApplyOffLines(HINF inf, LPCWSTR id, BOOL check, FILE *log)
 {
     WCHAR section[80], buf[12][256], *f[12];
     INFCONTEXT c;
 
     StringCchPrintfW(section, ARRAYSIZE(section), L"%s.Off", id);
-    if (!SetupFindFirstLineW(inf, section, NULL, &c)) return;
+    if (!SetupFindFirstLineW(inf, section, NULL, &c)) return TRUE;
     do
     {
         DWORD cnt = SetupGetFieldCount(&c), k;
@@ -2105,9 +2192,20 @@ static void ApplyOffLines(HINF inf, LPCWSTR id, FILE *log)
             f[n] = buf[n];
             n++;
         }
-        if (n >= 2 && ApplyRegLine(f, n, NULL, log))
+        if (n < 2) continue;
+        if (!RegTargetOk(f[0], f[1], n > 2 ? f[2] : L""))
+        {
+            if (check)
+            {
+                RegLineRefused(id, f, n, log);
+                return FALSE;
+            }
+            LOGF(log, L"warn: registry line ignored, no component owns %s\\%s\n", f[0], f[1]);
+        }
+        else if (!check && ApplyRegLine(f, n, NULL, log))
             LOGF(log, L"  registry line of the left-out state written: %s\\%s\n", f[0], f[1]);
     } while (SetupFindNextLine(&c, &c));
+    return TRUE;
 }
 
 /* ---- the files ---- */
@@ -2218,10 +2316,10 @@ static HRESULT RemoveOne(HINF cinf, LPCWSTR medium, LPCWSTR id, FILE *log, int *
     UnregisterVulkanIcd(&map, log);
     lines = AddShortcuts(&map, TRUE, log);
     LOGF(log, L"%d Start menu entries removed\n", lines);
-    AddRegistryLines(medium, &myReg, &none, &prune, log);
+    AddRegistryLines(medium, &myReg, &none, &prune, NULL, log);
     lines = PruneKeys(&prune, log);
     LOGF(log, L"%d registry keys removed\n", lines);
-    ApplyOffLines(cinf, id, log);
+    ApplyOffLines(cinf, id, FALSE, log);
 
     FmOpStep(L"Deleting the files of %s", id);
     for (i = 0; i < map.n; i++)

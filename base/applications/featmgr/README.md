@@ -71,7 +71,9 @@ accessories, net-legacy, tests) are features of group "Components" (`featmgr /li
   component that goes, so before the first one of a `/cascade`), `CheckComponent` refuses, with nothing changed (error 13, one
   message): a `Files` entry with a colon (drive or stream), a rooted path, a `.` or `..` element, an empty element, a trailing
   separator or a first character that is a wildcard; a `Registry` entry that does not start with HKLM, HKCR or HKCU (below HKLM the
-  first two key elements must be spelled out); and any component whose files include a protected system file (`ProtectedRel`: the
+  first two key elements must be spelled out); any component with a registry line (of registry.inf, or of its `[<id>.Off]` section)
+  for a place that is not in the list of `RegTargetOk` (the file types and program entries of the accessories, the OpenGL driver and
+  WinRT class entries, and `Start` of the services tcpsvcs and telnetd; a new component with other places extends the list); and any component whose files include a protected system file (`ProtectedRel`: the
   kernel, hal, ntdll, kernel32, the session and logon programs, `system32\config\`, `system32\drivers\` except `etc`, the feature
   manager itself).
 - An interrupted removal (power cut, killed guest): the record gets `Removing=1` (flushed) and the file
