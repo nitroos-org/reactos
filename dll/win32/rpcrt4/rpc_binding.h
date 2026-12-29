@@ -180,6 +180,10 @@ typedef struct _RpcBinding
   RpcAuthInfo *AuthInfo;
   RpcQualityOfService *QOS;
   LPWSTR CookieAuth;
+
+  /* Endpoint and Assoc of a client binding: calls on several threads may resolve it, and it can be copied meanwhile.
+   * Once there is an endpoint both stay as they are until RpcBindingReset, which must not run during a call. */
+  SRWLOCK resolve_lock;
 } RpcBinding;
 
 void RPCRT4_FreeSecret(void *secret);
@@ -214,6 +218,7 @@ RPC_STATUS RPCRT4_OpenClientConnection(RpcConnection* Connection);
 RPC_STATUS RPCRT4_CloseConnection(RpcConnection* Connection);
 RPC_STATUS RPCRT4_IsServerListening(const char *protseq, const char *endpoint);
 
+BOOL RPCRT4_HasEndpoint(RpcBinding* Binding);
 RPC_STATUS RPCRT4_ResolveBinding(RpcBinding* Binding, LPCSTR Endpoint);
 RPC_STATUS RPCRT4_SetBindingObject(RpcBinding* Binding, const UUID* ObjectUuid);
 RPC_STATUS RPCRT4_MakeBinding(RpcBinding** Binding, RpcConnection* Connection);

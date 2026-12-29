@@ -168,9 +168,11 @@ static RPC_STATUS get_epm_handle_client(RPC_BINDING_HANDLE handle, RPC_BINDING_H
         RpcAuthInfo_Release(epm_bind->AuthInfo);
         epm_bind->AuthInfo = NULL;
     }
-    RPCRT4_ResolveBinding(epm_bind, pszEndpoint);
-    TRACE("RPC_S_OK\n");
-    return RPC_S_OK;
+    /* the copy has an endpoint when another thread has resolved the binding meanwhile */
+    RpcBindingReset(epm_bind);
+    status = RPCRT4_ResolveBinding(epm_bind, pszEndpoint);
+    if (status != RPC_S_OK) RpcBindingFree(epm_handle);
+    return status;
 }
 
 static RPC_STATUS get_epm_handle_server(RPC_BINDING_HANDLE *epm_handle)
@@ -448,7 +450,7 @@ RPC_STATUS WINAPI RpcEpResolveBinding( RPC_BINDING_HANDLE Binding, RPC_IF_HANDLE
   TRACE(" ifid=%s\n", debugstr_guid(&If->InterfaceId.SyntaxGUID));
 
   /* just return for fully bound handles */
-  if (bind->Endpoint && (bind->Endpoint[0] != '\0'))
+  if (RPCRT4_HasEndpoint(bind))
     return RPC_S_OK;
 
   status = get_epm_handle_client(Binding, &handle);
@@ -508,9 +510,9 @@ RPC_STATUS WINAPI RpcEpResolveBinding( RPC_BINDING_HANDLE Binding, RPC_IF_HANDLE
 
   if (resolved_endpoint)
   {
-    RPCRT4_ResolveBinding(Binding, resolved_endpoint);
+    status = RPCRT4_ResolveBinding(Binding, resolved_endpoint);
     I_RpcFree(resolved_endpoint);
-    return RPC_S_OK;
+    return status;
   }
 
   WARN("couldn't find an endpoint\n");

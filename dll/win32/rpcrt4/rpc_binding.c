@@ -121,6 +121,7 @@ static RPC_STATUS RPCRT4_AllocBinding(RpcBinding** Binding, BOOL server)
   NewBinding = calloc(1, sizeof(RpcBinding));
   NewBinding->refs = 1;
   NewBinding->server = server;
+  InitializeSRWLock(&NewBinding->resolve_lock);
 
   *Binding = NewBinding;
 
@@ -211,23 +212,52 @@ static RPC_STATUS RPCRT4_CompleteBindingW(RpcBinding* Binding, LPCWSTR NetworkAd
   return RPC_S_OK;
 }
 
+/* TRUE: the binding has an endpoint, and its association with it */
+BOOL RPCRT4_HasEndpoint(RpcBinding* Binding)
+{
+  BOOL ret;
+
+  AcquireSRWLockShared(&Binding->resolve_lock);
+  ret = Binding->Endpoint && Binding->Endpoint[0];
+  ReleaseSRWLockShared(&Binding->resolve_lock);
+  return ret;
+}
+
+/* Gives a binding without an endpoint this one and the association for it, both together. A binding that got one
+ * meanwhile (from the first call of another thread) keeps it. */
 RPC_STATUS RPCRT4_ResolveBinding(RpcBinding* Binding, LPCSTR Endpoint)
 {
   RPC_STATUS status;
+  RpcAssoc *assoc, *old_assoc;
+  LPSTR endpoint, old_endpoint;
 
   TRACE("(RpcBinding == ^%p, EndPoint == \"%s\"\n", Binding, Endpoint);
 
-  free(Binding->Endpoint);
-  Binding->Endpoint = strdup(Endpoint);
-
-  if (Binding->Assoc) RpcAssoc_Release(Binding->Assoc);
-  Binding->Assoc = NULL;
-  status = RPCRT4_GetAssociation(Binding->Protseq, Binding->NetworkAddr,
-                                 Binding->Endpoint, Binding->NetworkOptions,
-                                 &Binding->Assoc);
+  if (!(endpoint = strdup(Endpoint))) return RPC_S_OUT_OF_MEMORY;
+  status = RPCRT4_GetAssociation(Binding->Protseq, Binding->NetworkAddr, endpoint, Binding->NetworkOptions, &assoc);
   if (status != RPC_S_OK)
-      return status;
+  {
+    free(endpoint);
+    return status;
+  }
 
+  AcquireSRWLockExclusive(&Binding->resolve_lock);
+  if (Binding->Endpoint && Binding->Endpoint[0])
+  {
+    old_endpoint = endpoint;
+    old_assoc = assoc;
+  }
+  else
+  {
+    old_endpoint = Binding->Endpoint;
+    old_assoc = Binding->Assoc;
+    Binding->Endpoint = endpoint;
+    Binding->Assoc = assoc;
+  }
+  ReleaseSRWLockExclusive(&Binding->resolve_lock);
+
+  free(old_endpoint);
+  if (old_assoc) RpcAssoc_Release(old_assoc);
   return RPC_S_OK;
 }
 
@@ -968,8 +998,10 @@ RPC_STATUS WINAPI RpcBindingToStringBindingA( RPC_BINDING_HANDLE Binding, RPC_CS
     if (ret != RPC_S_OK) return ret;
   }
 
+  AcquireSRWLockShared(&bind->resolve_lock);
   ret = RpcStringBindingComposeA(ObjectUuid, (unsigned char*)bind->Protseq, (unsigned char*) bind->NetworkAddr,
                                  (unsigned char*) bind->Endpoint, NULL, StringBinding);
+  ReleaseSRWLockShared(&bind->resolve_lock);
 
   RpcStringFreeA(&ObjectUuid);
 
@@ -1038,11 +1070,13 @@ RPC_STATUS RPC_ENTRY RpcBindingCopy(
   DestBinding->BlockingFn = SrcBinding->BlockingFn;
   DestBinding->Protseq = strdup(SrcBinding->Protseq);
   DestBinding->NetworkAddr = strdup(SrcBinding->NetworkAddr);
-  DestBinding->Endpoint = strdup(SrcBinding->Endpoint);
   DestBinding->NetworkOptions = wcsdup(SrcBinding->NetworkOptions);
   DestBinding->CookieAuth = wcsdup(SrcBinding->CookieAuth);
+  AcquireSRWLockShared(&SrcBinding->resolve_lock);
+  DestBinding->Endpoint = strdup(SrcBinding->Endpoint);
   if (SrcBinding->Assoc) RpcAssoc_AddRef(SrcBinding->Assoc);
   DestBinding->Assoc = SrcBinding->Assoc;
+  ReleaseSRWLockShared(&SrcBinding->resolve_lock);
 
   if (SrcBinding->AuthInfo) RpcAuthInfo_AddRef(SrcBinding->AuthInfo);
   DestBinding->AuthInfo = SrcBinding->AuthInfo;
