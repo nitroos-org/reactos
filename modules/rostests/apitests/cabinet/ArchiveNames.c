@@ -149,7 +149,12 @@ static void test_names(void)
         { L".\\a", FALSE }, { L"\\a", FALSE }, { L"//srv/share/a", FALSE }, { L"a b\\. \\c", FALSE }, { L"", FALSE },
         { L"..", TRUE }, { L"..\\a", TRUE }, { L"../a", TRUE }, { L"a\\..", TRUE }, { L"a/../b", TRUE },
         { L"a\\...\\b", TRUE }, { L".. \\a", TRUE }, { L".. . .", TRUE }, { L"\\..\\a", TRUE },
-        { L"C:\\a", TRUE }, { L"c:a", TRUE }
+        { L"C:\\a", TRUE }, { L"c:a", TRUE },
+        /* a drive behind separators, which a caller removes before it joins */
+        { L"\\C:\\a", TRUE }, { L"/C:\\a", TRUE }, { L"/c:a", TRUE }, { L"\\\\C:\\a", TRUE }, { L"//C:/a", TRUE },
+        { L"\\/\\C:\\a", TRUE }, { L"/1:a", TRUE },
+        /* not at the front after the separators */
+        { L"//?/C:/a", FALSE }, { L"sub/C:a", FALSE }, { L"/a", FALSE }
     };
     UINT i;
 

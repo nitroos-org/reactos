@@ -10,13 +10,17 @@
 /*
  * Whether a stored name, joined to a folder, can name something outside of it: a drive prefix, or a
  * component that path normalisation takes as the parent (two dots, with nothing but dots and spaces
- * after them). Leading separators are the caller's to remove or to keep under the folder.
+ * after them). Leading separators are the caller's to remove or to keep under the folder; a drive
+ * behind them counts, because it is at the front once they are removed.
  */
 static __inline BOOL ArchiveNameLeavesFolder(const WCHAR *Name)
 {
     const WCHAR *p = Name;
 
-    if (Name[0] && Name[1] == L':')
+    while (*p == L'\\' || *p == L'/')
+        p++;
+
+    if (p[0] && p[1] == L':')
         return TRUE;
 
     while (*p)
