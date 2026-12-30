@@ -332,7 +332,7 @@ IntGetNCUpdateRgn(PWND Window, BOOL Validate)
             Window->state &= ~WNDS_UPDATEDIRTY;
             Window->hrgnUpdate = NULL;
             if (!(Window->state & WNDS_INTERNALPAINT))
-               MsqDecPaintCountQueue(Window->head.pti);
+               IntUncountDirtyWindow(Window);
          }
       }
 
@@ -575,7 +575,7 @@ co_IntUpdateWindows(PWND Wnd, ULONG Flags, BOOL Recurse)
           Wnd->state &= ~WNDS_INTERNALPAINT;
 
           if (Wnd->hrgnUpdate == NULL)
-             MsqDecPaintCountQueue(Wnd->head.pti);
+             IntUncountDirtyWindow(Wnd);
       }
 
       Wnd->state |= WNDS_PAINTNOTPROCESSED;
@@ -1228,6 +1228,32 @@ IntIsWindowDirty(PWND Wnd)
    return ( Wnd->style & WS_VISIBLE &&
            ( Wnd->hrgnUpdate != NULL ||
              Wnd->state & WNDS_INTERNALPAINT ) );
+}
+
+/*
+ * A thread counts its dirty windows (IntIsWindowDirty): it looks for a WM_PAINT only while the count is not zero.
+ * A hidden window is not counted, but keeps its update region and is dirty again when it is shown.
+ */
+
+/* The update region or the internal paint of the window is gone */
+VOID FASTCALL
+IntUncountDirtyWindow(PWND Wnd)
+{
+   if (Wnd->style & WS_VISIBLE)
+      MsqDecPaintCountQueue(Wnd->head.pti);
+}
+
+/* WS_VISIBLE of the window has changed */
+VOID FASTCALL
+IntRecountDirtyWindow(PWND Wnd)
+{
+   if (Wnd->hrgnUpdate == NULL && !(Wnd->state & WNDS_INTERNALPAINT))
+      return;
+
+   if (Wnd->style & WS_VISIBLE)
+      MsqIncPaintCountQueue(Wnd->head.pti);
+   else
+      MsqDecPaintCountQueue(Wnd->head.pti);
 }
 
 /*
@@ -2047,7 +2073,7 @@ IntBeginPaint(PWND Window, PPAINTSTRUCT Ps)
 
    if (Window->hrgnUpdate != NULL)
    {
-      MsqDecPaintCountQueue(Window->head.pti);
+      IntUncountDirtyWindow(Window);
       IntGdiSetRegionOwner(Window->hrgnUpdate, GDI_OBJ_HMGR_POWNED);
       /* The region is part of the dc now and belongs to the process! */
       Window->hrgnUpdate = NULL;
@@ -2055,7 +2081,7 @@ IntBeginPaint(PWND Window, PPAINTSTRUCT Ps)
    else
    {
       if (Window->state & WNDS_INTERNALPAINT)
-         MsqDecPaintCountQueue(Window->head.pti);
+         IntUncountDirtyWindow(Window);
    }
 
    type = GdiGetClipBox(Ps->hdc, &Ps->rcPaint);

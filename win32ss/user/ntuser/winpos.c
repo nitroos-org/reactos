@@ -2813,8 +2813,11 @@ co_WinPosSetWindowPosEx(
 
       /* Counted only if the window is still visible: a callback since the flags were fixed may have hidden it */
       if (Window->style & WS_VISIBLE)
+      {
          Window->head.pti->cVisWindows--;
-      Window->style &= ~WS_VISIBLE; //IntSetStyle( Window, 0, WS_VISIBLE );
+         Window->style &= ~WS_VISIBLE; //IntSetStyle( Window, 0, WS_VISIBLE );
+         IntRecountDirtyWindow(Window);
+      }
       Window->Painted = FALSE;
       /* A parent-clip DC of the window has an empty visible region until the window is shown again */
       Window->state2 |= WNDS2_HIDDENBYSWP;
@@ -2859,8 +2862,11 @@ co_WinPosSetWindowPosEx(
 
       /* Counted only if the window is not visible yet: a callback since the flags were fixed may have shown it */
       if (!(Window->style & WS_VISIBLE))
+      {
          Window->head.pti->cVisWindows++;
-      Window->style |= WS_VISIBLE; //IntSetStyle( Window, WS_VISIBLE, 0 );
+         Window->style |= WS_VISIBLE; //IntSetStyle( Window, WS_VISIBLE, 0 );
+         IntRecountDirtyWindow(Window);
+      }
       Window->MaxMovedHidden = 0;
       Window->state2 &= ~WNDS2_HIDDENBYSWP;
 

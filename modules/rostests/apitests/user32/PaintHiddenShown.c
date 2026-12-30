@@ -1,0 +1,186 @@
+/*
+ * PROJECT:     ReactOS API Tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     A window that is hidden and shown again with something left to paint gets its WM_PAINT
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ *
+ * Whether the update region outlives the hiding is not tested: GetUpdateRect tells it. What a visible window has
+ * left to paint must be given out as WM_PAINT, and another window of the thread must still get its own.
+ */
+
+#include "precomp.h"
+
+static HWND g_hWnd, g_hOther;
+static UINT g_cPaint, g_cPaintOther;
+
+typedef enum { HIDE_REDRAW, HIDE_SHOWWINDOW, HIDE_STYLE, HIDE_WINDOWPOS, HIDE_MAX } HOWHIDDEN;
+typedef enum { DIRTY_REGION, DIRTY_INTERNAL, DIRTY_REGION_THREAD, DIRTY_INTERNAL_THREAD, DIRTY_MAX } HOWDIRTY;
+typedef enum { DO_PEEK, DO_NOTHING, DO_PAINT, DO_VALIDATE, DO_INVALIDATE, DO_MOVE, DO_MAX } WHILEHIDDEN;
+
+static LRESULT CALLBACK WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    PAINTSTRUCT ps;
+
+    if (uMsg != WM_PAINT)
+        return DefWindowProcW(hWnd, uMsg, wParam, lParam);
+
+    BeginPaint(hWnd, &ps);
+    EndPaint(hWnd, &ps);
+    if (hWnd == g_hWnd)
+        g_cPaint++;
+    else if (hWnd == g_hOther)
+        g_cPaintOther++;
+    return 0;
+}
+
+static VOID Pump(UINT uFilter)
+{
+    MSG Msg;
+    UINT i;
+
+    for (i = 0; i < 200 && PeekMessageW(&Msg, NULL, uFilter, uFilter, PM_REMOVE); i++)
+        DispatchMessageW(&Msg);
+}
+
+static DWORD WINAPI DirtyThread(LPVOID Param)
+{
+    if (PtrToUlong(Param) == DIRTY_REGION_THREAD)
+        InvalidateRect(g_hWnd, NULL, TRUE);
+    else
+        RedrawWindow(g_hWnd, NULL, NULL, RDW_INTERNALPAINT);
+    return 0;
+}
+
+static VOID MakeDirty(HOWDIRTY How)
+{
+    HANDLE hThread;
+    MSG Msg;
+
+    if (How == DIRTY_REGION)
+    {
+        InvalidateRect(g_hWnd, NULL, TRUE);
+    }
+    else if (How == DIRTY_INTERNAL)
+    {
+        RedrawWindow(g_hWnd, NULL, NULL, RDW_INTERNALPAINT);
+    }
+    else
+    {
+        hThread = CreateThread(NULL, 0, DirtyThread, UlongToPtr(How), 0, NULL);
+        ok(hThread != NULL, "no thread, error %lu\n", GetLastError());
+        if (!hThread)
+            return;
+        while (MsgWaitForMultipleObjects(1, &hThread, FALSE, 10000, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1)
+            PeekMessageW(&Msg, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        CloseHandle(hThread);
+    }
+}
+
+static VOID SetVisible(HOWHIDDEN How, BOOL Visible)
+{
+    LONG Style;
+
+    switch (How)
+    {
+        case HIDE_REDRAW:
+            SendMessageW(g_hWnd, WM_SETREDRAW, Visible, 0);
+            break;
+        case HIDE_SHOWWINDOW:
+            ShowWindow(g_hWnd, Visible ? SW_SHOWNA : SW_HIDE);
+            break;
+        case HIDE_STYLE:
+            Style = GetWindowLongW(g_hWnd, GWL_STYLE);
+            SetWindowLongW(g_hWnd, GWL_STYLE, Visible ? Style | WS_VISIBLE : Style & ~WS_VISIBLE);
+            break;
+        default:
+            SetWindowPos(g_hWnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                         SWP_NOREDRAW | (Visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+            break;
+    }
+}
+
+static VOID TestOne(BOOL Child, HOWHIDDEN Hide, HOWDIRTY Dirty, WHILEHIDDEN Do)
+{
+    HWND hTop;
+    PAINTSTRUCT ps;
+    BOOL Before, After;
+    RECT rc;
+
+    hTop = CreateWindowExW(WS_EX_TOPMOST, L"PaintHiddenShown", L"", WS_POPUP | WS_VISIBLE, 10, 10, 300, 200,
+                           NULL, NULL, NULL, NULL);
+    if (Child)
+        g_hWnd = CreateWindowExW(0, L"PaintHiddenShown", L"", WS_CHILD | WS_VISIBLE, 10, 10, 100, 100,
+                                 hTop, NULL, NULL, NULL);
+    else
+        g_hWnd = CreateWindowExW(WS_EX_TOPMOST, L"PaintHiddenShown", L"", WS_POPUP | WS_VISIBLE, 320, 10, 100, 100,
+                                 NULL, NULL, NULL, NULL);
+    g_hOther = CreateWindowExW(0, L"PaintHiddenShown", L"", WS_CHILD | WS_VISIBLE, 150, 10, 100, 100,
+                               hTop, NULL, NULL, NULL);
+    ok(hTop && g_hWnd && g_hOther, "no windows\n");
+    UpdateWindow(hTop);
+    UpdateWindow(g_hWnd);
+    UpdateWindow(g_hOther);
+    Pump(0);
+
+    MakeDirty(Dirty);
+    SetVisible(Hide, FALSE);
+    switch (Do)
+    {
+        case DO_PAINT:
+            BeginPaint(g_hWnd, &ps);
+            EndPaint(g_hWnd, &ps);
+            break;
+        case DO_VALIDATE:
+            ValidateRect(g_hWnd, NULL);
+            break;
+        case DO_INVALIDATE:
+            InvalidateRect(g_hWnd, NULL, TRUE);
+            Pump(0);
+            break;
+        case DO_MOVE:
+            MoveWindow(g_hWnd, 30, 20, 110, 90, TRUE);
+            Pump(0);
+            break;
+        case DO_PEEK:
+            Pump(0);
+            break;
+        default:
+            break;
+    }
+    SetVisible(Hide, TRUE);
+
+    Before = GetUpdateRect(g_hWnd, &rc, FALSE);
+    InvalidateRect(g_hOther, NULL, TRUE);
+    g_cPaint = g_cPaintOther = 0;
+    Pump(WM_PAINT);
+    After = GetUpdateRect(g_hWnd, &rc, FALSE);
+
+    if (Before)
+        ok(g_cPaint != 0, "%d %d %d %d: something to paint, but no WM_PAINT\n", Child, Hide, Dirty, Do);
+    ok(!After, "%d %d %d %d: still something to paint\n", Child, Hide, Dirty, Do);
+    ok(g_cPaintOther == 1, "%d %d %d %d: %u WM_PAINT for the other window\n", Child, Hide, Dirty, Do, g_cPaintOther);
+
+    DestroyWindow(g_hWnd);
+    DestroyWindow(hTop);
+    Pump(0);
+}
+
+START_TEST(PaintHiddenShown)
+{
+    WNDCLASSW wc = { 0 };
+    UINT Child, Hide, Dirty, Do;
+
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.lpszClassName = L"PaintHiddenShown";
+    ok(RegisterClassW(&wc) != 0, "RegisterClass failed, error %lu\n", GetLastError());
+
+    for (Child = 0; Child < 2; Child++)
+        for (Hide = 0; Hide < HIDE_MAX; Hide++)
+            for (Dirty = 0; Dirty < DIRTY_MAX; Dirty++)
+                for (Do = 0; Do < DO_MAX; Do++)
+                    TestOne(Child, Hide, Dirty, Do);
+
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+}

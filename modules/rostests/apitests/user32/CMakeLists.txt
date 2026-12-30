@@ -249,6 +249,7 @@ list(APPEND SOURCE
     NextDlgItem.c
     OwnDcDestroy.c
     PaintDesktopSwitch.c
+    PaintHiddenShown.c
     ExtractIconAni.c
     PrivateExtractIcons.c
     ProcessConnectTerminate.c
