@@ -143,6 +143,7 @@ list(APPEND SOURCE
     HookChainUnhookUaf.c
     ForegroundIdleHook.c
     HookFamilies.c
+    DebugHookType.c
     HookChainRecords.c
     KernelProcWindowText.c
     GlobalHookModule.c
