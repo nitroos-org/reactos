@@ -631,7 +631,9 @@ typedef ptrdiff_t  FT_PtrDist;
   }
 
 
-#ifndef FT_INT64
+#if !defined( FT_INT64 ) || ( defined( __REACTOS__ ) && defined( __GNUC__ ) )
+  /* 2.10.4 had no 64-bit integers when it was built with GCC: this is the */
+  /* code that drew our text, the other one is off by one gray level.      */
 
   /**************************************************************************
    *
@@ -1005,7 +1007,7 @@ typedef ptrdiff_t  FT_PtrDist;
    *    https://gitlab.freedesktop.org/freetype/freetype/-/issues/1071.
    */
 
-#ifdef FT_INT64
+#if defined( FT_INT64 ) && !defined( __REACTOS__ ) /* DDA gives other gray levels */
 
 #define LEFT_SHIFT( a, b )  (FT_Int64)( (FT_UInt64)(a) << (b) )
 

@@ -276,6 +276,8 @@
   }
 
 
+#ifndef __REACTOS__
+
   /* This function applies a horizontal filter in direct rendering mode */
   static void
   ft_smooth_lcd_spans( int             y,
@@ -302,6 +304,66 @@
       }
   }
 
+#else /* __REACTOS__ */
+
+  /* add a value shifted down by 8 bits, clamped to a byte */
+#define FT_SHIFTCLAMP( x )  ( x >>= 8, (FT_Byte)( x > 255 ? 255 : x ) )
+
+  /* This function applies the horizontal filter to the whole bitmap.      */
+  /* Filtering span by span rounds every span and gives other gray levels. */
+  static void
+  ft_smooth_lcd_filter( FT_Bitmap*      bitmap,
+                        const FT_Byte*  weights )
+  {
+    FT_UInt   width  = (FT_UInt)bitmap->width;
+    FT_UInt   height = (FT_UInt)bitmap->rows;
+    FT_Int    pitch  = bitmap->pitch;
+    FT_Byte*  line   = bitmap->buffer;
+
+
+    if ( width < 2 )
+      return;
+
+    /* all rows are filtered alike: the direction of the pitch does not matter */
+    if ( pitch < 0 )
+      pitch = -pitch;
+
+    for ( ; height > 0; height--, line += pitch )
+    {
+      FT_UInt  fir[5];
+      FT_UInt  val, xx;
+
+
+      val    = line[0];
+      fir[2] = weights[2] * val;
+      fir[3] = weights[3] * val;
+      fir[4] = weights[4] * val;
+
+      val    = line[1];
+      fir[1] = fir[2] + weights[1] * val;
+      fir[2] = fir[3] + weights[2] * val;
+      fir[3] = fir[4] + weights[3] * val;
+      fir[4] =          weights[4] * val;
+
+      for ( xx = 2; xx < width; xx++ )
+      {
+        val    = line[xx];
+        fir[0] = fir[1] + weights[0] * val;
+        fir[1] = fir[2] + weights[1] * val;
+        fir[2] = fir[3] + weights[2] * val;
+        fir[3] = fir[4] + weights[3] * val;
+        fir[4] =          weights[4] * val;
+
+        line[xx - 2] = FT_SHIFTCLAMP( fir[0] );
+      }
+
+      line[xx - 2] = FT_SHIFTCLAMP( fir[1] );
+      line[xx - 1] = FT_SHIFTCLAMP( fir[2] );
+    }
+  }
+
+#endif /* __REACTOS__ */
+
 
   static FT_Error
   ft_smooth_raster_lcd( FT_Renderer  render,
@@ -314,6 +376,7 @@
     FT_Vector*  vec;
 
     FT_Raster_Params  params;
+#ifndef __REACTOS__
     TOrigin           target;
 
 
@@ -350,6 +413,7 @@
       target.wght[4] = render->root.library->lcd_weights[4];
     }
     else
+#endif
     {
       params.target = bitmap;
       params.source = outline;
@@ -362,6 +426,11 @@
 
     /* render outline into the bitmap */
     error = render->raster_render( render->raster, &params );
+
+#ifdef __REACTOS__
+    if ( !error && render->root.library->lcd_weights[2] )
+      ft_smooth_lcd_filter( bitmap, render->root.library->lcd_weights );
+#endif
 
     /* deflate outline */
     for ( vec = points; vec < points_end; vec++ )

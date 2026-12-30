@@ -1161,6 +1161,10 @@
              IS_HINTED( loader->load_flags )    )
         {
 #ifdef TT_SUPPORT_SUBPIXEL_HINTING_MINIMAL
+#ifdef __REACTOS__
+          /* The offsets stay unrounded only in backward compatibility mode */
+          if ( !loader->exec->backward_compatibility )
+#else
           TT_Driver  driver =
                        (TT_Driver)FT_FACE_DRIVER( (FT_Face)loader->face );
 
@@ -1170,6 +1174,7 @@
           if ( driver->interpreter_version != TT_INTERPRETER_VERSION_40 ||
                loader->exec->mode == FT_RENDER_MODE_MONO                ||
                FT_IS_TRICKY( (FT_Face)loader->face )                    )
+#endif
 #endif
             x = FT_PIX_ROUND( x );
 

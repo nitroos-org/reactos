@@ -911,6 +911,12 @@
       }
     }
 
+#ifdef __REACTOS__
+    /* Every font is rendered symmetric and grid-fitted, whatever its `gasp' table says */
+    symmetric = TRUE;
+    fit       = TRUE;
+#endif
+
     if ( symmetric_smoothing )
       *symmetric_smoothing = symmetric;
 
@@ -1031,7 +1037,12 @@
       /* Unscaled CVT values are already stored in 26.6 format.            */
       /* Note that this scaling operation is very sensitive to rounding;   */
       /* the integer division by 64 must be applied to the first argument. */
+#ifdef __REACTOS__
+      /* We divide the scale: stems and heights stay where they are today  */
+      exec->cvt[i] = FT_MulFix( face->cvt[i], size->ttmetrics.scale >> 6 );
+#else
       exec->cvt[i] = FT_MulFix( face->cvt[i] / 64, size->ttmetrics.scale );
+#endif
       FT_TRACE6(( "  %3u: %f (%f)\n",
                   i, (double)face->cvt[i] / 64, (double)exec->cvt[i] / 64 ));
     }

@@ -1503,6 +1503,13 @@
    *   are aligned along the axes, the moves are handled by simplified
    *   versions of this function; more complex moves are handled here.
    */
+#ifdef __REACTOS__
+  /* Divide the product: a freedom vector that is divided first is rounded twice */
+#define PROJECTED_MOVE( d, v )  FT_MulDiv( d, v, exc->F_dot_P )
+#else
+#define PROJECTED_MOVE( d, v )  FT_MulFix( d, v )
+#endif
+
   static void
   Direct_Move( TT_ExecContext  exc,
                TT_GlyphZone    zone,
@@ -1518,11 +1525,15 @@
 #ifdef TT_SUPPORT_SUBPIXEL_HINTING_MINIMAL
       /* See `ttinterp.h' for details on backward compatibility mode.   */
       /* Exception for horizontal projection is made for Comic Sans MS. */
+#ifdef __REACTOS__ /* no exception for horizontal projection */
+      if ( !exc->backward_compatibility )
+#else
       if ( !exc->backward_compatibility ||
            exc->GS.projVector.y == 0    )
 #endif
+#endif
         zone->cur[point].x = ADD_LONG( zone->cur[point].x,
-                                       FT_MulFix( distance, v ) );
+                                       PROJECTED_MOVE( distance, v ) );
 
       zone->tags[point] |= FT_CURVE_TAG_TOUCH_X;
     }
@@ -1533,11 +1544,15 @@
 #ifdef TT_SUPPORT_SUBPIXEL_HINTING_MINIMAL
       /* See `ttinterp.h' for details on backward compatibility mode.   */
       /* Exception for horizontal projection is made for Comic Sans MS. */
+#ifdef __REACTOS__ /* no exception for horizontal projection */
+      if ( exc->backward_compatibility != 0x7 )
+#else
       if ( exc->backward_compatibility != 0x7 ||
            exc->GS.projVector.y == 0          )
 #endif
+#endif
         zone->cur[point].y = ADD_LONG( zone->cur[point].y,
-                                       FT_MulFix( distance, v ) );
+                                       PROJECTED_MOVE( distance, v ) );
 
       zone->tags[point] |= FT_CURVE_TAG_TOUCH_Y;
     }
@@ -1577,13 +1592,13 @@
 
     if ( v != 0 )
       zone->org[point].x = ADD_LONG( zone->org[point].x,
-                                     FT_MulFix( distance, v ) );
+                                     PROJECTED_MOVE( distance, v ) );
 
     v = exc->moveVector.y;
 
     if ( v != 0 )
       zone->org[point].y = ADD_LONG( zone->org[point].y,
-                                     FT_MulFix( distance, v ) );
+                                     PROJECTED_MOVE( distance, v ) );
   }
 
 
@@ -1672,6 +1687,10 @@
   {
     /* `backward_compatibility' is also zero in v35, the CVT program, */
     /* monochrome rendering, and tricky-font execution.               */
+#ifdef __REACTOS__
+    /* Native ClearType fonts keep the whole pixel grid along the x axis */
+    exc->native_cleartype_x = FALSE;
+#else
     exc->native_cleartype_x = FT_BOOL(
       !exc->backward_compatibility        &&
       exc->GS.projVector.y == 0           &&
@@ -1680,6 +1699,7 @@
       exc->iniRange == tt_coderange_glyph &&
       exc->mode != FT_RENDER_MODE_MONO    &&
       !FT_IS_TRICKY( (FT_Face)exc->face ) );
+#endif
   }
 
 #endif /* TT_SUPPORT_SUBPIXEL_HINTING_MINIMAL */
@@ -2263,6 +2283,29 @@
   static void
   Compute_Funcs( TT_ExecContext  exc )
   {
+#ifdef __REACTOS__
+    FT_Long  F_dot_P;
+
+
+    if ( exc->GS.freeVector.x == 0x4000 )
+      F_dot_P = exc->GS.projVector.x;
+    else if ( exc->GS.freeVector.y == 0x4000 )
+      F_dot_P = exc->GS.projVector.y;
+    else
+      F_dot_P = ( (FT_Long)exc->GS.projVector.x * exc->GS.freeVector.x +
+                  (FT_Long)exc->GS.projVector.y * exc->GS.freeVector.y ) >> 14;
+
+    exc->moveVector.x = exc->GS.freeVector.x;
+    exc->moveVector.y = exc->GS.freeVector.y;
+
+    /* at small sizes, F_dot_P can become too small, resulting   */
+    /* in overflows and `spikes' in a number of glyphs like `w'. */
+    exc->F_dot_P = FT_ABS( F_dot_P ) < 0x400L ? 0x4000L : F_dot_P;
+
+    /* only vectors that are exactly alike get the simple functions */
+    if ( F_dot_P != 0x4000L )
+      F_dot_P = 0;
+#else
     FT_Long  F_dot_P =
              ( (FT_Long)exc->GS.projVector.x * exc->GS.freeVector.x +
                (FT_Long)exc->GS.projVector.y * exc->GS.freeVector.y +
@@ -2289,6 +2332,7 @@
       exc->moveVector.x = exc->GS.freeVector.x * 0x10000L / F_dot_P;
       exc->moveVector.y = exc->GS.freeVector.y * 0x10000L / F_dot_P;
     }
+#endif
 
     if ( F_dot_P >= 0x3FFEL && exc->GS.freeVector.x == 0x4000 )
     {
@@ -5013,8 +5057,8 @@
 
     d = PROJECT( zp->cur + p, zp->org + p );
 
-    *x = FT_MulFix( d, exc->moveVector.x );
-    *y = FT_MulFix( d, exc->moveVector.y );
+    *x = PROJECTED_MOVE( d, exc->moveVector.x );
+    *y = PROJECTED_MOVE( d, exc->moveVector.y );
 
     return SUCCESS;
   }

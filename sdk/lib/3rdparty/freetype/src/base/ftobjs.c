@@ -792,7 +792,14 @@
 
     internal->transform_flags = 0;
 
+#ifdef __REACTOS__
+    /* Upstream drops a transform that is not `well-behaved', for instance */
+    /* one that stretches much more in one direction; the text would then  */
+    /* be drawn at its original size.                                      */
+    if ( !matrix )
+#else
     if ( !matrix || !FT_Matrix_Check( matrix ) )
+#endif
     {
       internal->transform_matrix.xx = 0x10000L;
       internal->transform_matrix.xy = 0;
@@ -1015,8 +1022,16 @@
                  !is_light_type1                    ) )         ||
              ( FT_IS_SFNT( face )                             &&
                ttface->num_locations                          &&
+#ifdef __REACTOS__
+               /* The choice of 2.10.4: a font that has glyph programs */
+               /* but no `fpgm' and `prep' tables keeps its own hints  */
+               ttface->max_profile.maxSizeOfInstructions == 0 &&
+               ttface->font_program_size == 0                 &&
+               ttface->cvt_program_size == 0                  ) )
+#else
                ttface->font_program_size == 0                 &&
                ttface->cvt_program_size <= 7                  ) )
+#endif
           autohint = TRUE;
       }
     }

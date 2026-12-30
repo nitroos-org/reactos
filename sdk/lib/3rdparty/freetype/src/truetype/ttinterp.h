@@ -250,6 +250,10 @@ FT_BEGIN_HEADER
     TT_Round_Func      func_round;     /* current rounding function   */
 
     FT_Vector          moveVector;     /* "projected" freedom vector  */
+#ifdef __REACTOS__
+    FT_Long            F_dot_P;        /* dot product of freedom and projection */
+                                       /* vectors; `moveVector' is not divided  */
+#endif
 
     TT_Project_Func    func_project,   /* current projection function */
                        func_dualproj,  /* current dual proj. function */

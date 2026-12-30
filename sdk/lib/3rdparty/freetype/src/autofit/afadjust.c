@@ -1289,6 +1289,12 @@
     FT_Offset  i;
 
 
+#ifdef __REACTOS__
+    /* Accents and tildes are not moved: nobody needs the map */
+    *map = NULL;
+    return FT_Err_Ok;
+#endif
+
     FT_TRACE4(( "af_reverse_character_map_new:"
                 " building reverse character map (style `%s')\n",
                 af_style_names[metrics->style_class->style] ));

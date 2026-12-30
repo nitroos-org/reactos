@@ -32,6 +32,24 @@
                   FT_GlyphSlot    slot,
                   FT_Render_Mode  mode )
   {
+#ifdef __REACTOS__
+    /* Only as wide as the filter in use needs it: the light filter has three taps */
+    FT_Byte*  lcd_weights = slot->library->lcd_weights;
+    FT_Pos    before      = lcd_weights[0] ? 43 : lcd_weights[1] ? 22 : 0;
+    FT_Pos    after       = lcd_weights[4] ? 43 : lcd_weights[3] ? 22 : 0;
+
+
+    if ( mode == FT_RENDER_MODE_LCD )
+    {
+      cbox->xMin -= before;
+      cbox->xMax += after;
+    }
+    else if ( mode == FT_RENDER_MODE_LCD_V )
+    {
+      cbox->yMin -= before;
+      cbox->yMax += after;
+    }
+#else
     FT_UNUSED( slot );
 
     if ( mode == FT_RENDER_MODE_LCD )
@@ -44,6 +62,7 @@
       cbox->yMin -= 43;
       cbox->yMax += 43;
     }
+#endif
   }
 
 

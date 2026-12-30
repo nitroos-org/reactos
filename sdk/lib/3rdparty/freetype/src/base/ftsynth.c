@@ -127,6 +127,15 @@
     xstr = (FT_Pos)size->metrics.x_ppem * xdelta / 1024;
     ystr = (FT_Pos)size->metrics.y_ppem * ydelta / 1024;
 
+#ifdef __REACTOS__
+    /* The weight of FT_GlyphSlot_Embolden: 1/24 em from the exact scale, both ways */
+    if ( xdelta == 0x0AAA && ydelta == 0x0AAA )
+    {
+      xstr = FT_MulFix( slot->face->units_per_EM, size->metrics.y_scale ) / 24;
+      ystr = xstr;
+    }
+#endif
+
     if ( slot->format == FT_GLYPH_FORMAT_OUTLINE )
       FT_Outline_EmboldenXY( &slot->outline, xstr, ystr );
 

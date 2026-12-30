@@ -3624,7 +3624,9 @@
     if ( dim != AF_DIMENSION_VERT )
       return;
 
-    val = ft_hash_num_lookup( (FT_Int)glyph_index, reverse_charmap );
+    val = reverse_charmap
+            ? ft_hash_num_lookup( (FT_Int)glyph_index, reverse_charmap )
+            : NULL;
     if ( val )
     {
       FT_UInt  codepoint = *val;
@@ -4698,7 +4700,11 @@
             bottom = edge;
           }
 
+#ifdef __REACTOS__ /* every serif counts as a real one */
+          if ( FALSE )
+#else
           if ( delta < 64 + 32 )
+#endif
           {
             /* take care of outline orientation while computing extrema */
             min_pos = FT_MIN( FT_MIN( FT_MIN( top->first->first->v,
@@ -4928,8 +4934,10 @@
       FT_Pos  y_offset;
 
 
-      val = ft_hash_num_lookup( (FT_Int)glyph_index,
-                                metrics->root.reverse_charmap );
+      val = metrics->root.reverse_charmap
+              ? ft_hash_num_lookup( (FT_Int)glyph_index,
+                                    metrics->root.reverse_charmap )
+              : NULL;
       if ( val )
       {
         FT_UInt    codepoint = *val;

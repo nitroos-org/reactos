@@ -15,6 +15,11 @@ ReactOS FreeType is a slightly hacked version of FreeType. See also the original
   (ftmodule.h); no SVG hooks, cmap format 15, avar 2, VARC or COLR v1 (ftoption.h); the uppercase tables
   for more than 65535 glyphs (GLYF, LOCA, HMTX, VMTX, HHEA, VHEA, MAXP, DMAP) are not used.
 - The black and the gray rasterizer always take their pool from the heap: upstream puts up to 16 KB on the stack.
+- The glyph images are held at the ones of 2.10.4. Upstream's new code stays in the source, next
+  to ours: ftgrays.c (conic curves), ftsmooth.c and ftlcdfil.c (LCD filter and padding), ftsynth.c (bold),
+  ttobjs.c (`gasp' policy, scaling of the control values), ttinterp.c and ttgload.c (moves along the x axis,
+  offsets of components), aflatin.c (serifs, accents), ftraster.c (points, spans and drop-outs), ftobjs.c (which
+  fonts are hinted automatically, the check of the matrix in FT_Set_Transform).
 
 ## ReactOS FreeType 2.10.4
 

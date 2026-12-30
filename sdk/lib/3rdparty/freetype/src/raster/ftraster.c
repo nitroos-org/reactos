@@ -320,6 +320,9 @@
 #define Overshoot_Top     0x10U
 #define Overshoot_Bottom  0x20U
 #define Dropout           0x40U
+#ifdef __REACTOS__
+#define Open_End          0x80U /* the contour ended with an empty profile */
+#endif
 
 
   /* States of each line, arc, and profile */
@@ -469,6 +472,9 @@
     PProfile    fProfile;           /* head of linked list of profiles     */
     PProfile    gProfile;           /* contour's first profile in case     */
                                     /* of impact                           */
+#ifdef __REACTOS__
+    PProfile    lProfile;           /* last profile that was completed     */
+#endif
 
     TStates     state;              /* rendering state                     */
 
@@ -546,7 +552,11 @@
      *
      */
 
+#ifdef __REACTOS__ /* also for a large bitmap */
+    if ( High )
+#else
     if ( High && ras.bTop + ras.bRight < 256 )
+#endif
     {
       ras.precision_bits   = 12;
       ras.precision_step   = 256;
@@ -766,6 +776,9 @@
       p->next = ras.gProfile;
       p->link = (PProfile)ras.top;
 
+#ifdef __REACTOS__
+      ras.lProfile = p;
+#endif
       ras.num_Profs++;
     }
 
@@ -795,11 +808,22 @@
       q = p->link;
 
       /* fix the contour loop */
+#ifdef __REACTOS__
+      /* As in 2.10.4, a contour that ended with an empty profile is not */
+      /* closed: this decides which stubs are drawn                      */
+      if ( q->next == p->next || ( p->flags & Open_End ) )
+#else
       if ( q->next == p->next )
+#endif
         p->next = q;
 
       p = q;
     }
+
+#ifdef __REACTOS__
+    if ( p->flags & Open_End )
+      p->next = NULL;
+#endif
 
     /* null-terminate */
     p->link = NULL;
@@ -946,7 +970,16 @@
     e  = y1 < miny ? miny : CEILING( y1 );
 
     if ( y1 == e )
+#ifdef __REACTOS__
+    {
+      /* a horizontal part right on the scanline counts with its last point */
+      if ( ras.top > ras.cProfile->x )
+        ras.top[-1] = x1;
       e += ras.precision;
+    }
+#else
+      e += ras.precision;
+#endif
 
     if ( e2 < e )  /* nothing to do */
       return SUCCESS;
@@ -971,6 +1004,40 @@
       goto Fin;
     }
 
+#ifdef __REACTOS__
+    /* The first point is rounded, the steps from there are cut off */
+    if ( y1 < e - ras.precision || FRAC( y1 ) || y1 < miny )
+    {
+      x1    += FT_MulDiv( Dx, e - y1, Dy );
+      *top++ = x1;
+      size--;
+    }
+
+    if ( Dx > 0 )
+    {
+      Ix = SMulDiv( ras.precision, Dx, Dy );
+      Rx = ( ras.precision * Dx ) % Dy;
+      Dx = 1;
+    }
+    else
+    {
+      Ix = -SMulDiv( ras.precision, -Dx, Dy );
+      Rx = ( ras.precision * -Dx ) % Dy;
+      Dx = -1;
+    }
+
+    for ( Ax = -Dy; size > 0; size-- )
+    {
+      x1 += Ix;
+      Ax += Rx;
+      if ( Ax >= 0 )
+      {
+        Ax -= Dy;
+        x1 += Dx;
+      }
+      *top++ = x1;
+    }
+#else
     Ix     = SMulDiv( e - y1, Dx, Dy );
     x1    += Ix;
     *top++ = x1;
@@ -1002,6 +1069,7 @@
       }
       while ( --size );
     }
+#endif
 
   Fin:
     ras.top = top;
@@ -1104,7 +1172,16 @@
     e  = y1 < miny ? miny : CEILING( y1 );
 
     if ( y1 == e )
+#ifdef __REACTOS__
+    {
+      /* a horizontal part right on the scanline counts with its last point */
+      if ( ras.top > ras.cProfile->x )
+        ras.top[-1] = arc[degree].x;
       e += ras.precision;
+    }
+#else
+      e += ras.precision;
+#endif
 
     if ( e2 < e )  /* nothing to do */
       return SUCCESS;
@@ -1127,17 +1204,25 @@
         dy = y2 - arc[degree].y;
         dx = x2 - arc[degree].x;
 
+#ifdef __REACTOS__ /* the height alone decides, the point is taken from the lower end */
+        if ( dy >= ras.precision_step )
+#else
         /* split condition should be invariant of direction */
         if (  dy > ras.precision_step ||
               dx > ras.precision_step ||
              -dx > ras.precision_step )
+#endif
         {
           splitter( arc );
           arc += degree;
         }
         else
         {
+#ifdef __REACTOS__
+          *top++ = arc[degree].x + FMulDiv( dx, e - arc[degree].y, dy );
+#else
           *top++ = x2 - FMulDiv( y2 - e, dx, dy );
+#endif
           e     += ras.precision;
           arc -= degree;
         }
@@ -1346,7 +1431,11 @@
         ymax = y1;
       }
 
+#ifdef __REACTOS__ /* a small bulge is split, too */
+      if ( y2 < ymin || y2 > ymax )
+#else
       if ( y2 < FLOOR( ymin ) || y2 > CEILING( ymax ) )
+#endif
       {
         /* this arc has no given direction, split it! */
         Split_Conic( arc );
@@ -1488,7 +1577,11 @@
         ymax2 = y2;
       }
 
+#ifdef __REACTOS__ /* a small bulge is split, too */
+      if ( ymin2 < ymin1 || ymax2 > ymax1 )
+#else
       if ( ymin2 < FLOOR( ymin1 ) || ymax2 > CEILING( ymax1 ) )
+#endif
       {
         /* this arc has no given direction, split it! */
         Split_Cubic( arc );
@@ -1864,6 +1957,11 @@
                ( ras.cProfile->flags & Flow_Up ) )
           ras.top--;
 
+#ifdef __REACTOS__
+      if ( ras.top == ras.cProfile->x )
+        ras.lProfile->flags |= Open_End;
+#endif
+
       if ( End_Profile( RAS_VAR ) )
         return FAILURE;
 
@@ -1905,7 +2003,15 @@
     current = *old;
     x       = profile->X;
 
+#ifdef __REACTOS__
+    /* As in 2.10.4, profiles that begin on this scanline at the same */
+    /* point stay in the order of the contours                        */
+    while ( current && ( current->X < x                      ||
+                         ( current->X == x                 &&
+                           current->start == profile->start ) ) )
+#else
     while ( current && current->X < x )
+#endif
     {
       old     = &current->link;
       current = *old;
@@ -2321,7 +2427,22 @@
           }
 
           if ( CEILING( x1 ) <= FLOOR( x2 ) )
+#ifdef __REACTOS__
+          {
+            /* As in 2.10.4, a stem that is wider than a pixel only by the */
+            /* error of the curves does not switch on a second pixel       */
+            if ( ras.Proc_Sweep_Span == Vertical_Sweep_Span      &&
+                 x2 - x1 - ras.precision <=
+                   ( ras.precision_bits == 12 ? 30 : 2 )         &&
+                 ( P_Left->flags & 7 ) != 2                      &&
+                 CEILING( x1 ) != x1 && FLOOR( x2 ) != x2        )
+              x2 = CEILING( x1 );
+
             ras.Proc_Sweep_Span( RAS_VARS y, x1, x2 );
+          }
+#else
+            ras.Proc_Sweep_Span( RAS_VARS y, x1, x2 );
+#endif
 
           /* otherwise, bottom ceiling > top floor, it is a drop-out */
           else
@@ -2548,6 +2669,11 @@
     if ( !( ras.outline.flags & FT_OUTLINE_INCLUDE_STUBS ) )
       ras.dropOutControl |= 1;
 
+#ifdef __REACTOS__
+    if ( ras.outline.flags & FT_OUTLINE_IGNORE_DROPOUTS )
+      ras.dropOutControl = 2;
+#endif
+
     FT_TRACE6(( "BW Raster: precision 1/%d, dropout mode %d\n",
                 ras.precision, ras.dropOutControl ));
 
@@ -2562,7 +2688,12 @@
       return error;
 
     /* Horizontal Sweep */
+#ifdef __REACTOS__ /* it only looks for drop-outs */
+    if ( !( ras.outline.flags & FT_OUTLINE_SINGLE_PASS ) &&
+         ras.dropOutControl != 2                         )
+#else
     if ( !( ras.outline.flags & FT_OUTLINE_SINGLE_PASS ) )
+#endif
     {
       ras.Proc_Sweep_Init = Horizontal_Sweep_Init;
       ras.Proc_Sweep_Span = Horizontal_Sweep_Span;
