@@ -1145,14 +1145,14 @@ static BOOL check_buffer(parse_buffer * buf, ULONG size)
   return TRUE;
 }
 
-static BOOL parse_object_parts(parse_buffer * buf, BOOL allow_optional);
-static BOOL parse_object_members_list(parse_buffer * buf)
+/* members has room for all members of the template of this level. A member that is a template itself
+ * has members of its own: they are only needed for the sizes of its arrays. */
+static BOOL parse_object_members_list(parse_buffer * buf, xobject_member *members)
 {
   DWORD token;
   ULONG i;
   xtemplate* pt = buf->pxt[buf->level];
-
-  buf->pxo->nb_members = pt->nb_members;
+  xobject_member *inner_members = NULL;
 
   for (i = 0; i < pt->nb_members; i++)
   {
@@ -1160,8 +1160,8 @@ static BOOL parse_object_members_list(parse_buffer * buf)
     ULONG nb_elems = 1;
     BOOL basic_type = TRUE;
 
-    buf->pxo->members[i].name = pt->members[i].name;
-    buf->pxo->members[i].start = buf->cur_pos_data;
+    members[i].name = pt->members[i].name;
+    members[i].start = buf->cur_pos_data;
 
     for (k = 0; k < pt->members[i].nb_dims; k++)
     {
@@ -1169,7 +1169,7 @@ static BOOL parse_object_members_list(parse_buffer * buf)
         nb_elems *= pt->members[i].dim_value[k];
       else
       {
-        ULONG start = buf->pxo->members[pt->members[i].dim_value[k]].start;
+        ULONG start = members[pt->members[i].dim_value[k]].start;
 
         if (buf->cur_pos_data < sizeof(DWORD) || start > buf->cur_pos_data - sizeof(DWORD))
           return FALSE;
@@ -1209,8 +1209,11 @@ static BOOL parse_object_members_list(parse_buffer * buf)
           return FALSE;
         }
         TRACE("Enter %s\n", buf->pdxf->xtemplates[pt->members[i].idx_template].name);
-        if (!parse_object_parts(buf, FALSE))
+        if (!k)
+          inner_members = malloc((buf->pxt[buf->level]->nb_members + 1) * sizeof(*inner_members));
+        if (!inner_members || !parse_object_members_list(buf, inner_members))
         {
+          free(inner_members);
           buf->level--;
           return FALSE;
         }
@@ -1305,88 +1308,88 @@ static BOOL parse_object_members_list(parse_buffer * buf)
       }
     }
 
-    buf->pxo->members[i].size = buf->cur_pos_data - buf->pxo->members[i].start;
+    free(inner_members);
+    inner_members = NULL;
+    members[i].size = buf->cur_pos_data - members[i].start;
   }
 
   return TRUE;
 }
 
-static BOOL parse_object_parts(parse_buffer * buf, BOOL allow_optional)
+static BOOL parse_object_parts(parse_buffer * buf)
 {
   buf->pxo->nb_children = 0;
+  buf->pxo->nb_members = buf->pxt[buf->level]->nb_members;
 
-  if (!parse_object_members_list(buf))
+  if (!parse_object_members_list(buf, buf->pxo->members))
     return FALSE;
 
-  if (allow_optional)
+  buf->pxo->size = buf->cur_pos_data - buf->pxo->pos_data;
+
+  while (1)
   {
-    buf->pxo->size = buf->cur_pos_data - buf->pxo->pos_data;
-
-    while (1)
+    if (check_TOKEN(buf) == TOKEN_OBRACE)
     {
-      if (check_TOKEN(buf) == TOKEN_OBRACE)
+      ULONG i, j;
+      get_TOKEN(buf);
+      if (get_TOKEN(buf) != TOKEN_NAME)
+        return FALSE;
+      if (get_TOKEN(buf) != TOKEN_CBRACE)
+        return FALSE;
+      TRACE("Found optional reference %s\n", (char*)buf->value);
+      for (i = 0; i < (buf->nb_pxo_globals+1); i++)
       {
-        ULONG i, j;
-        get_TOKEN(buf);
-        if (get_TOKEN(buf) != TOKEN_NAME)
-          return FALSE;
-        if (get_TOKEN(buf) != TOKEN_CBRACE)
-          return FALSE;
-        TRACE("Found optional reference %s\n", (char*)buf->value);
-        for (i = 0; i < (buf->nb_pxo_globals+1); i++)
+        for (j = 0; j < (buf->pxo_globals[i])[0].nb_subobjects; j++)
         {
-          for (j = 0; j < (buf->pxo_globals[i])[0].nb_subobjects; j++)
-          {
-            /* References have no name */
-            if (!(buf->pxo_globals[i])[j].ptarget && !strcmp((buf->pxo_globals[i])[j].name, (char*)buf->value))
-              goto _exit;
-          }
+          /* References have no name */
+          if (!(buf->pxo_globals[i])[j].ptarget && !strcmp((buf->pxo_globals[i])[j].name, (char*)buf->value))
+            goto _exit;
         }
+      }
 _exit:
-        if (i == (buf->nb_pxo_globals+1))
-        {
-          ERR("Reference to unknown object %s\n", (char*)buf->value);
-          return FALSE;
-        }
-
-        if (buf->pxo->root->nb_subobjects >= MAX_SUBOBJECTS || buf->pxo->nb_children >= MAX_CHILDREN)
-        {
-            FIXME("Too many sub-objects or children\n");
-            return FALSE;
-        }
-
-        buf->pxo->children[buf->pxo->nb_children] = &buf->pxo_tab[buf->pxo->root->nb_subobjects++];
-        buf->pxo->children[buf->pxo->nb_children]->ptarget = &(buf->pxo_globals[i])[j];
-        buf->pxo->children[buf->pxo->nb_children]->binary = FALSE;
-        buf->pxo->nb_children++;
-      }
-      else if (check_TOKEN(buf) == TOKEN_NAME)
+      if (i == (buf->nb_pxo_globals+1))
       {
-        xobject* pxo = buf->pxo;
-
-        if (buf->pxo->root->nb_subobjects >= MAX_SUBOBJECTS || buf->pxo->nb_children >= MAX_CHILDREN)
-        {
-            FIXME("Too many sub-objects or children\n");
-            return FALSE;
-        }
-
-        buf->pxo = buf->pxo->children[buf->pxo->nb_children] = &buf->pxo_tab[buf->pxo->root->nb_subobjects];
-        pxo->root->nb_subobjects++;
-
-        TRACE("Enter optional %s\n", (char*)buf->value);
-        buf->level++;
-        if (!parse_object(buf))
-        {
-          buf->level--;
-          return FALSE;
-        }
-        buf->level--;
-        buf->pxo = pxo;
-        buf->pxo->nb_children++;
+        ERR("Reference to unknown object %s\n", (char*)buf->value);
+        return FALSE;
       }
-      else
-        break;
+
+      if (buf->pxo->root->nb_subobjects >= MAX_SUBOBJECTS || buf->pxo->nb_children >= MAX_CHILDREN)
+      {
+          FIXME("Too many sub-objects or children\n");
+          return FALSE;
+      }
+
+      buf->pxo->children[buf->pxo->nb_children] = &buf->pxo_tab[buf->pxo->root->nb_subobjects++];
+      buf->pxo->children[buf->pxo->nb_children]->ptarget = &(buf->pxo_globals[i])[j];
+      buf->pxo->children[buf->pxo->nb_children]->binary = FALSE;
+      buf->pxo->nb_children++;
     }
+    else if (check_TOKEN(buf) == TOKEN_NAME)
+    {
+      xobject* pxo = buf->pxo;
+
+      if (buf->pxo->root->nb_subobjects >= MAX_SUBOBJECTS || buf->pxo->nb_children >= MAX_CHILDREN)
+      {
+          FIXME("Too many sub-objects or children\n");
+          return FALSE;
+      }
+
+      buf->pxo = buf->pxo->children[buf->pxo->nb_children] = &buf->pxo_tab[buf->pxo->root->nb_subobjects];
+      pxo->root->nb_subobjects++;
+
+      TRACE("Enter optional %s\n", (char*)buf->value);
+      buf->level++;
+      if (!parse_object(buf))
+      {
+        buf->level--;
+        return FALSE;
+      }
+      buf->level--;
+      buf->pxo = pxo;
+      buf->pxo->nb_children++;
+    }
+    else
+      break;
   }
 
   return TRUE;
@@ -1438,7 +1441,7 @@ BOOL parse_object(parse_buffer * buf)
   else
     memset(&buf->pxo->class_id, 0, 16);
 
-  if (!parse_object_parts(buf, TRUE))
+  if (!parse_object_parts(buf))
     return FALSE;
   if (get_TOKEN(buf) != TOKEN_CBRACE)
     return FALSE;
