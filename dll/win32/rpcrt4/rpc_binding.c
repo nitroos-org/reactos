@@ -1041,7 +1041,7 @@ RPC_STATUS RPC_ENTRY RpcBindingCopy(
   DestBinding->Endpoint = strdup(SrcBinding->Endpoint);
   DestBinding->NetworkOptions = wcsdup(SrcBinding->NetworkOptions);
   DestBinding->CookieAuth = wcsdup(SrcBinding->CookieAuth);
-  if (SrcBinding->Assoc) SrcBinding->Assoc->refs++;
+  if (SrcBinding->Assoc) RpcAssoc_AddRef(SrcBinding->Assoc);
   DestBinding->Assoc = SrcBinding->Assoc;
 
   if (SrcBinding->AuthInfo) RpcAuthInfo_AddRef(SrcBinding->AuthInfo);

@@ -307,6 +307,14 @@ void RpcAssoc_FlushIdle(void)
     LeaveCriticalSection(&assoc_list_cs);
 }
 
+/* Another reference for a caller that holds one already. The count is only changed under assoc_list_cs. */
+void RpcAssoc_AddRef(RpcAssoc *assoc)
+{
+    EnterCriticalSection(&assoc_list_cs);
+    assoc->refs++;
+    LeaveCriticalSection(&assoc_list_cs);
+}
+
 ULONG RpcAssoc_Release(RpcAssoc *assoc)
 {
     ULONG refs;
