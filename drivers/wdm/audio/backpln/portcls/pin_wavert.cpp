@@ -49,6 +49,8 @@ protected:
     MEMORY_CACHING_TYPE m_CacheType;
     PMDL m_Mdl;
 
+    KMUTEX m_ControlLock;
+
     NTSTATUS NTAPI HandleKsProperty(IN PIRP Irp);
     NTSTATUS NTAPI HandleKsStream(IN PIRP Irp);
     VOID NTAPI SetStreamState(IN KSSTATE State);
@@ -143,6 +145,8 @@ PinWaveRTState(
         return STATUS_BUFFER_TOO_SMALL;
     }
 
+    CPinControlLock Lock(&Pin->m_ControlLock);
+
     if (Request->Flags & KSPROPERTY_TYPE_SET)
     {
         Irp->IoStatus.Information = 0;
@@ -177,6 +181,7 @@ PinWaveRTDataFormat(
     PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
     PKSDATAFORMAT DataFormat = (PKSDATAFORMAT)Data;
     PKSDATAFORMAT NewDataFormat;
+    CPinControlLock Lock(&Pin->m_ControlLock);
 
     Irp->IoStatus.Information = 0;
 
@@ -564,6 +569,8 @@ CPortPinWaveRT::Init(
     PKSDATAFORMAT DataFormat;
     BOOLEAN Capture;
     KSRTAUDIO_HWLATENCY Latency;
+
+    KeInitializeMutex(&m_ControlLock, 0);
 
     Port->AddRef();
     Filter->AddRef();
