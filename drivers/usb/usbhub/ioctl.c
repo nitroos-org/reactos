@@ -1195,7 +1195,8 @@ USBH_DeviceControl(IN PUSBHUB_FDO_EXTENSION HubExtension,
 
         case IOCTL_USB_HUB_CYCLE_PORT:
             DPRINT1("USBH_DeviceControl: IOCTL_USB_HUB_CYCLE_PORT UNIMPLEMENTED. FIXME\n");
-            DbgBreakPoint();
+            Status = STATUS_NOT_SUPPORTED;
+            USBH_CompleteIrp(Irp, Status);
             break;
 
         case IOCTL_USB_GET_NODE_INFORMATION:
@@ -1361,13 +1362,11 @@ USBH_PdoInternalControl(IN PUSBHUB_PORT_PDO_EXTENSION PortExtension,
             return USBH_PdoIoctlResetPort(PortExtension, Irp);
 
         case IOCTL_INTERNAL_USB_ENABLE_PORT:
-            DPRINT1("USBH_PdoInternalControl: IOCTL_INTERNAL_USB_ENABLE_PORT\n");
-            DbgBreakPoint();
+            DPRINT1("USBH_PdoInternalControl: IOCTL_INTERNAL_USB_ENABLE_PORT UNIMPLEMENTED. FIXME\n");
             break;
 
         case IOCTL_INTERNAL_USB_CYCLE_PORT:
-            DPRINT1("USBH_PdoInternalControl: IOCTL_INTERNAL_USB_CYCLE_PORT\n");
-            DbgBreakPoint();
+            DPRINT1("USBH_PdoInternalControl: IOCTL_INTERNAL_USB_CYCLE_PORT UNIMPLEMENTED. FIXME\n");
             break;
 
         case IOCTL_INTERNAL_USB_GET_DEVICE_HANDLE:
@@ -1402,12 +1401,9 @@ USBH_PdoInternalControl(IN PUSBHUB_PORT_PDO_EXTENSION PortExtension,
 
             if (!(PortExtension->PortPdoFlags & USBHUB_PDO_FLAG_HUB_DEVICE))
             {
-                DbgBreakPoint();
-                Status = STATUS_SUCCESS;
-
+                /* Completed once, below the switch */
                 *(PVOID *)IoStack->Parameters.Others.Argument1 = NULL;
-
-                USBH_CompleteIrp(Irp, Status);
+                Status = STATUS_SUCCESS;
                 break;
             }
 
@@ -1415,23 +1411,19 @@ USBH_PdoInternalControl(IN PUSBHUB_PORT_PDO_EXTENSION PortExtension,
             return USBH_PassIrp(HubExtension->RootHubPdo, Irp);
 
         case IOCTL_INTERNAL_USB_GET_HUB_NAME:
-            DPRINT1("USBH_PdoInternalControl: IOCTL_INTERNAL_USB_GET_HUB_NAME\n");
-            DbgBreakPoint();
+            DPRINT1("USBH_PdoInternalControl: IOCTL_INTERNAL_USB_GET_HUB_NAME UNIMPLEMENTED. FIXME\n");
             break;
 
         case IOCTL_GET_HCD_DRIVERKEY_NAME:
-            DPRINT1("USBH_PdoInternalControl: IOCTL_GET_HCD_DRIVERKEY_NAME\n");
-            DbgBreakPoint();
+            DPRINT1("USBH_PdoInternalControl: IOCTL_GET_HCD_DRIVERKEY_NAME UNIMPLEMENTED. FIXME\n");
             break;
 
         case IOCTL_INTERNAL_USB_GET_BUS_INFO:
-            DPRINT1("USBH_PdoInternalControl: IOCTL_INTERNAL_USB_GET_BUS_INFO\n");
-            DbgBreakPoint();
+            DPRINT1("USBH_PdoInternalControl: IOCTL_INTERNAL_USB_GET_BUS_INFO UNIMPLEMENTED. FIXME\n");
             break;
 
         case IOCTL_INTERNAL_USB_GET_PARENT_HUB_INFO:
-            DPRINT1("USBH_PdoInternalControl: IOCTL_INTERNAL_USB_GET_PARENT_HUB_INFO\n");
-            DbgBreakPoint();
+            DPRINT1("USBH_PdoInternalControl: IOCTL_INTERNAL_USB_GET_PARENT_HUB_INFO UNIMPLEMENTED. FIXME\n");
             break;
 
         default:

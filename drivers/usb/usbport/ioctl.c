@@ -310,8 +310,13 @@ NTAPI
 USBPORT_PdoDeviceControl(IN PDEVICE_OBJECT PdoDevice,
                          IN PIRP Irp)
 {
-    DPRINT1("USBPORT_PdoDeviceControl: UNIMPLEMENTED. FIXME. \n");
-    return 0;
+    DPRINT1("USBPORT_PdoDeviceControl: IoControlCode %lx is not supported\n",
+            IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.IoControlCode);
+
+    Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_INVALID_DEVICE_REQUEST;
 }
 
 NTSTATUS
@@ -456,6 +461,11 @@ NTAPI
 USBPORT_FdoInternalDeviceControl(IN PDEVICE_OBJECT FdoDevice,
                                  IN PIRP Irp)
 {
-    DPRINT1("USBPORT_FdoInternalDeviceControl: UNIMPLEMENTED. FIXME. \n");
-    return 0;
+    DPRINT1("USBPORT_FdoInternalDeviceControl: IoControlCode %lx is not supported\n",
+            IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.IoControlCode);
+
+    Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_INVALID_DEVICE_REQUEST;
 }

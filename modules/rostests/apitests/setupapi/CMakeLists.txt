@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     UsbDiskRequests.c
+    UsbHubControl.c
     CM_Is_Dock_Station_Present.c
     CM_Get_DevNode_Property.c
     CM_MapCrToErr.c
@@ -34,3 +35,4 @@ set_module_type(setupapi_apitest win32cui)
 add_importlibs(setupapi_apitest advapi32 comctl32 netapi32 setupapi shlwapi user32 msvcrt kernel32)
 add_dependencies(setupapi_apitest fakemps fakebus)
 add_rostests_file(TARGET setupapi_apitest)
+add_importlibs(setupapi_apitest ntdll)
