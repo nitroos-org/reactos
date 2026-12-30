@@ -2870,6 +2870,8 @@ static void xslt_refused_document_function(xmlXPathParserContextPtr ctxt, int na
     transform->state = XSLT_STATE_STOPPED;
 }
 
+static xmlXPathFunction xslt_lookup_object_function(xsltTransformContextPtr transform, const xmlChar *name, const xmlChar *uri);
+
 static xmlXPathFunction xslt_function_lookup(void *_ctxt, const xmlChar *name, const xmlChar *uri)
 {
     xsltTransformContextPtr transform = _ctxt;
@@ -2882,6 +2884,9 @@ static xmlXPathFunction xslt_function_lookup(void *_ctxt, const xmlChar *name, c
             return xslt_refused_document_function;
         return NULL;
     }
+
+    if ((function = xslt_lookup_object_function(transform, name, uri)))
+        return function;
 
     function = xsltXPathFunctionLookup(transform->xpathCtxt, name, uri);
     if (!function && xmlStrEqual(uri, BAD_CAST "urn:schemas-microsoft-com:xslt"))
@@ -3170,6 +3175,19 @@ struct xsl_scripts
     } *entries;
     size_t count;
     size_t capacity;
+
+    const struct xslprocessor_params *params;
+    xmlDocPtr input;
+    /* Trees of nodes that an object returned. The node keeps its document, that the tree refers to */
+    struct
+    {
+        xmlDocPtr doc;
+        IXMLDOMNode *node;
+    } *returned;
+    size_t returned_count;
+    size_t returned_capacity;
+    xmlNodePtr last_found;
+    bool missing_function;
 };
 
 static IActiveScript *xpath_msxsl_script_get_script(xmlXPathParserContextPtr ctxt, const xmlChar *uri)
@@ -3233,41 +3251,169 @@ static void xslt_restrict_documents(xmlNodeSetPtr set, DWORD options)
     }
 }
 
-static void xpath_msxsl_script_function(xmlXPathParserContextPtr ctxt, int nargs)
+static xmlNodePtr xslt_match_node(xmlNodePtr node, const struct domnode *domnode)
+{
+    xmlAttrPtr attr;
+
+    if (node->_private2 == domnode)
+        return node;
+
+    if (node->type == XML_ELEMENT_NODE)
+    {
+        for (attr = node->properties; attr; attr = attr->next)
+        {
+            if (attr->_private2 == domnode)
+                return (xmlNodePtr)attr;
+        }
+    }
+
+    return NULL;
+}
+
+/* Nodes mostly come in document order, so the search goes on behind the last one */
+static xmlNodePtr xslt_find_node(struct xsl_scripts *scripts, xmlDocPtr doc, const struct domnode *domnode)
+{
+    xmlNodePtr node, found, start = NULL;
+
+    if (doc->_private2 == domnode)
+        return (xmlNodePtr)doc;
+
+    if (scripts->last_found && scripts->last_found->doc == doc)
+        start = scripts->last_found;
+
+    for (node = start; node; node = xslt_next_node(node))
+    {
+        if ((found = xslt_match_node(node, domnode)))
+            goto done;
+    }
+
+    for (node = doc->children; node && node != start; node = xslt_next_node(node))
+    {
+        if ((found = xslt_match_node(node, domnode)))
+            goto done;
+    }
+
+    return NULL;
+
+done:
+    scripts->last_found = node;
+    return found;
+}
+
+static HRESULT xslt_add_returned_node(struct xsl_scripts *scripts, xmlNodeSetPtr set, IUnknown *unk)
+{
+    struct domnode *domnode, *doc;
+    xmlNodePtr node = NULL;
+    IXMLDOMNode *iface;
+    HRESULT hr;
+
+    if (FAILED(hr = IUnknown_QueryInterface(unk, &IID_IXMLDOMNode, (void **)&iface)))
+        return hr;
+
+    if (!(domnode = get_node_obj(iface)))
+    {
+        IXMLDOMNode_Release(iface);
+        return E_FAIL;
+    }
+
+    doc = node_get_doc(domnode);
+    if (scripts->input->_private2 == doc)
+        node = xslt_find_node(scripts, scripts->input, domnode);
+    for (size_t i = 0; !node && i < scripts->returned_count; ++i)
+    {
+        if (scripts->returned[i].doc->_private2 == doc)
+            node = xslt_find_node(scripts, scripts->returned[i].doc, domnode);
+    }
+
+    if (!node)
+    {
+        if (!array_reserve((void **)&scripts->returned, &scripts->returned_capacity,
+                scripts->returned_count + 1, sizeof(*scripts->returned)))
+        {
+            IXMLDOMNode_Release(iface);
+            return E_OUTOFMEMORY;
+        }
+
+        scripts->returned[scripts->returned_count].doc = create_xmldoc_from_domdoc(domnode, &node);
+        scripts->returned[scripts->returned_count].node = iface;
+        IXMLDOMNode_AddRef(iface);
+        ++scripts->returned_count;
+    }
+    IXMLDOMNode_Release(iface);
+
+    if (!node)
+        return E_FAIL;
+
+    return xmlXPathNodeSetAdd(set, node) < 0 ? E_OUTOFMEMORY : S_OK;
+}
+
+static HRESULT xslt_return_nodes(xmlXPathParserContextPtr ctxt, IUnknown *unk)
+{
+    struct xsl_scripts *scripts = xsltXPathGetTransformContext(ctxt)->userData;
+    IXMLDOMNodeList *list;
+    IXMLDOMNode *node;
+    xmlNodeSetPtr set;
+    HRESULT hr;
+
+    if (!unk)
+        return E_FAIL;
+
+    if (!(set = xmlXPathNodeSetCreate(NULL)))
+        return E_OUTOFMEMORY;
+
+    if (SUCCEEDED(IUnknown_QueryInterface(unk, &IID_IXMLDOMNodeList, (void **)&list)))
+    {
+        LONG length = 0;
+
+        hr = IXMLDOMNodeList_get_length(list, &length);
+        for (LONG i = 0; SUCCEEDED(hr) && i < length; ++i)
+        {
+            if ((hr = IXMLDOMNodeList_get_item(list, i, &node)) != S_OK)
+                break;
+            hr = xslt_add_returned_node(scripts, set, (IUnknown *)node);
+            IXMLDOMNode_Release(node);
+        }
+        IXMLDOMNodeList_Release(list);
+    }
+    else
+    {
+        hr = xslt_add_returned_node(scripts, set, unk);
+    }
+
+    if (FAILED(hr))
+        xmlXPathFreeNodeSet(set);
+    else
+        valuePush(ctxt, xmlXPathWrapNodeSet(set));
+
+    return hr;
+}
+
+static HRESULT xslt_get_dispid(IDispatch *disp, const xmlChar *function, DISPID *dispid)
+{
+    HRESULT hr;
+    BSTR name;
+
+    name = bstr_from_xmlChar(function);
+    hr = IDispatch_GetIDsOfNames(disp, &IID_NULL, &name, 1, 0, dispid);
+    SysFreeString(name);
+    if (FAILED(hr))
+        WARN("Couldn't find %s function.\n", debugstr_a((const char *)function));
+
+    return hr;
+}
+
+/* Calls with the arguments that are on the stack */
+static HRESULT xslt_invoke(xmlXPathParserContextPtr ctxt, int nargs, IDispatch *disp, DISPID dispid,
+        WORD flags, VARIANT *result)
 {
     xsltTransformContextPtr xslt_ctxt = xsltXPathGetTransformContext(ctxt);
     xmlXPathContextPtr xpath = ((struct _xsltTransformContext *)xslt_ctxt)->xpathCtxt;
     const struct xslt_policy *policy = xslt_ctxt->_private;
     DISPPARAMS params = { 0 };
-    IActiveScript *script;
     VARIANT *args = NULL;
-    IDispatch *disp;
-    VARIANT result;
-    DISPID dispid;
     HRESULT hr;
-    BSTR name;
 
-    TRACE("%s:%s\n", xpath->functionURI, xpath->function);
-
-    script = xpath_msxsl_script_get_script(ctxt, xpath->functionURI);
-    if (!script)
-    {
-        WARN("Couldn't find a script for %s.\n", xpath->functionURI);
-        return;
-    }
-
-    if (FAILED(IActiveScript_GetScriptDispatch(script, NULL, &disp)))
-        return;
-
-    name = bstr_from_xmlChar(xpath->function);
-    hr = IDispatch_GetIDsOfNames(disp, &IID_NULL, &name, 1, 0, &dispid);
-    SysFreeString(name);
-    if (FAILED(hr))
-    {
-        WARN("Couldn't find %s function.\n", xpath->function);
-        IDispatch_Release(disp);
-        return;
-    }
+    VariantInit(result);
 
     if (nargs)
     {
@@ -3318,7 +3464,7 @@ static void xpath_msxsl_script_function(xmlXPathParserContextPtr ctxt, int nargs
                     break;
                 default:
                     FIXME("Unexpected XPath (%s) value type %d.\n", xpath->function, obj->type);
-                    return;
+                    return E_NOTIMPL;
             }
         }
 
@@ -3326,10 +3472,9 @@ static void xpath_msxsl_script_function(xmlXPathParserContextPtr ctxt, int nargs
         params.cArgs = nargs;
     }
 
-    VariantInit(&result);
-    hr = IDispatch_Invoke(disp, dispid, &IID_NULL, 0, DISPATCH_METHOD, &params, &result, NULL, NULL);
+    hr = IDispatch_Invoke(disp, dispid, &IID_NULL, 0, flags, &params, result, NULL, NULL);
     if (FAILED(hr))
-        WARN("User script Invoke() failed %#lx, function %s.\n", hr, xpath->function);
+        WARN("Invoke() failed %#lx, function %s.\n", hr, xpath->function);
 
     if (args)
     {
@@ -3338,16 +3483,21 @@ static void xpath_msxsl_script_function(xmlXPathParserContextPtr ctxt, int nargs
         free(args);
     }
 
-    switch (V_VT(&result))
+    return hr;
+}
+
+static bool xslt_return_value(xmlXPathParserContextPtr ctxt, VARIANT *result)
+{
+    switch (V_VT(result))
     {
         case VT_BSTR:
         {
-            xmlChar *s = xmlchar_from_wcharn(V_BSTR(&result), -1, TRUE);
+            xmlChar *s = xmlchar_from_wcharn(V_BSTR(result), -1, TRUE);
             xmlXPathReturnString(ctxt, s);
             break;
         }
         case VT_BOOL:
-            xmlXPathReturnBoolean(ctxt, !!V_BOOL(&result));
+            xmlXPathReturnBoolean(ctxt, !!V_BOOL(result));
             break;
         case VT_INT:
         case VT_I1:
@@ -3358,19 +3508,154 @@ static void xpath_msxsl_script_function(xmlXPathParserContextPtr ctxt, int nargs
         case VT_UI4:
         case VT_R4:
         case VT_R8:
-            VariantChangeType(&result, &result, 0, VT_R8);
-            xmlXPathReturnNumber(ctxt, V_R8(&result));
-            break;
-        case VT_EMPTY:
-            xmlXPathReturnEmptyString(ctxt);
+            VariantChangeType(result, result, 0, VT_R8);
+            xmlXPathReturnNumber(ctxt, V_R8(result));
             break;
         default:
-            FIXME("Unexpected return value %s.\n", debugstr_variant(&result));
-            xmlXPathReturnEmptyString(ctxt);
+            return false;
     }
 
+    return true;
+}
+
+static void xpath_msxsl_script_function(xmlXPathParserContextPtr ctxt, int nargs)
+{
+    xsltTransformContextPtr xslt_ctxt = xsltXPathGetTransformContext(ctxt);
+    xmlXPathContextPtr xpath = ((struct _xsltTransformContext *)xslt_ctxt)->xpathCtxt;
+    IActiveScript *script;
+    IDispatch *disp;
+    VARIANT result;
+    DISPID dispid;
+
+    TRACE("%s:%s\n", xpath->functionURI, xpath->function);
+
+    script = xpath_msxsl_script_get_script(ctxt, xpath->functionURI);
+    if (!script)
+    {
+        WARN("Couldn't find a script for %s.\n", xpath->functionURI);
+        return;
+    }
+
+    if (FAILED(IActiveScript_GetScriptDispatch(script, NULL, &disp)))
+        return;
+    if (FAILED(xslt_get_dispid(disp, xpath->function, &dispid)))
+    {
+        IDispatch_Release(disp);
+        return;
+    }
+    xslt_invoke(ctxt, nargs, disp, dispid, DISPATCH_METHOD, &result);
     IDispatch_Release(disp);
+
+    if (!xslt_return_value(ctxt, &result))
+    {
+        if (V_VT(&result) != VT_EMPTY)
+            FIXME("Unexpected return value %s.\n", debugstr_variant(&result));
+        xmlXPathReturnEmptyString(ctxt);
+    }
+
     VariantClear(&result);
+}
+
+static struct xslprocessor_object *xslt_get_object(const struct xsl_scripts *scripts, const xmlChar *uri)
+{
+    struct xslprocessor_object *object;
+
+    if (!scripts || !scripts->params)
+        return NULL;
+
+    LIST_FOR_EACH_ENTRY(object, &scripts->params->objects, struct xslprocessor_object, entry)
+    {
+        if (xmlStrEqual(object->uri, uri))
+            return object;
+    }
+
+    return NULL;
+}
+
+/* get-NAME() reads the property NAME, everything else is a method */
+static const xmlChar *xslt_get_member(const xmlChar *function, WORD *flags)
+{
+    if (!xmlStrncmp(function, BAD_CAST "get-", 4))
+    {
+        *flags = DISPATCH_PROPERTYGET;
+        return function + 4;
+    }
+
+    *flags = DISPATCH_METHOD;
+    return function;
+}
+
+/* A function of an object that was given to the processor */
+static void xslt_object_function(xmlXPathParserContextPtr ctxt, int nargs)
+{
+    xsltTransformContextPtr transform = xsltXPathGetTransformContext(ctxt);
+    struct xsl_scripts *scripts = transform->userData;
+    struct xslprocessor_object *object;
+    const xmlChar *member;
+    IDispatch *disp;
+    VARIANT result;
+    DISPID dispid;
+    HRESULT hr;
+    WORD flags;
+
+    TRACE("%s:%s\n", transform->xpathCtxt->functionURI, transform->xpathCtxt->function);
+
+    if ((object = xslt_get_object(scripts, transform->xpathCtxt->functionURI)))
+    {
+        member = xslt_get_member(transform->xpathCtxt->function, &flags);
+
+        /* The function may take the object from the processor */
+        disp = object->disp;
+        IDispatch_AddRef(disp);
+        VariantInit(&result);
+        if (SUCCEEDED(hr = xslt_get_dispid(disp, member, &dispid)))
+            hr = xslt_invoke(ctxt, nargs, disp, dispid, flags, &result);
+        IDispatch_Release(disp);
+
+        if (SUCCEEDED(hr) && !xslt_return_value(ctxt, &result))
+        {
+            if (V_VT(&result) == VT_DISPATCH || V_VT(&result) == VT_UNKNOWN)
+                hr = xslt_return_nodes(ctxt, V_UNKNOWN(&result));
+            else
+                hr = E_FAIL;
+        }
+        VariantClear(&result);
+    }
+    else
+    {
+        hr = E_FAIL;
+    }
+
+    if (FAILED(hr))
+    {
+        WARN("Function %s failed, hr %#lx.\n", transform->xpathCtxt->function, hr);
+        xslt_policy_fail(transform->_private, E_FAIL);
+        transform->state = XSLT_STATE_STOPPED;
+        ctxt->error = XPATH_EXPR_ERROR;
+    }
+}
+
+static xmlXPathFunction xslt_lookup_object_function(xsltTransformContextPtr transform, const xmlChar *name, const xmlChar *uri)
+{
+    struct xsl_scripts *scripts = transform->userData;
+    struct xslprocessor_object *object;
+    IDispatch *disp;
+    DISPID dispid;
+    HRESULT hr;
+    WORD flags;
+
+    if (!(object = xslt_get_object(scripts, uri)))
+        return NULL;
+
+    disp = object->disp;
+    IDispatch_AddRef(disp);
+    hr = xslt_get_dispid(disp, xslt_get_member(name, &flags), &dispid);
+    IDispatch_Release(disp);
+    if (SUCCEEDED(hr))
+        return xslt_object_function;
+
+    scripts->missing_function = true;
+    return NULL;
 }
 
 struct msxsl_script_site
@@ -3813,6 +4098,8 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
             hr = E_OUTOFMEMORY;
         else
             node_transform_bind_scripts(ctxt, owner_doc, sheet_doc, &policy, &scripts);
+        scripts.params = params;
+        scripts.input = node_doc;
         ctxt->userData = &scripts;
         xmlXPathRegisterFuncLookup(ctxt->xpathCtxt, xslt_function_lookup, ctxt);
 
@@ -3848,6 +4135,10 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
         if (!policy.function_gap && ctxt->xpathCtxt->lastError.code == XML_XPATH_UNKNOWN_FUNC_ERROR)
             xslt_policy_fail(&policy, E_FAIL);
 
+        /* A call of a function that the object does not have ends the transform */
+        if (scripts.missing_function && ctxt->state != XSLT_STATE_OK)
+            xslt_policy_fail(&policy, E_FAIL);
+
         ctxt->userData = NULL;
         ctxt->_private = NULL;
         xsltFreeTransformContext(ctxt);
@@ -3866,6 +4157,13 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
         }
         if (result)
             xmlFreeDoc(result);
+
+        for (size_t i = 0; i < scripts.returned_count; ++i)
+        {
+            xmlFreeDoc(scripts.returned[i].doc);
+            IXMLDOMNode_Release(scripts.returned[i].node);
+        }
+        free(scripts.returned);
 
         xsltFreeStylesheet(xsltSS);
     }
