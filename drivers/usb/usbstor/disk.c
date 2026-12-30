@@ -442,6 +442,12 @@ USBSTOR_HandleDeviceControl(
     PSCSI_INQUIRY_DATA ScsiInquiryData;
     PINQUIRYDATA InquiryData;
 
+    // these are requests to a disk: the USB device below the disks serves none of them
+    if (((PUSBSTOR_COMMON_DEVICE_EXTENSION)DeviceObject->DeviceExtension)->IsFDO)
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
     IoStack = IoGetCurrentIrpStackLocation(Irp);
 
     switch (IoStack->Parameters.DeviceIoControl.IoControlCode)
