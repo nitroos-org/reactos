@@ -30,7 +30,6 @@ list(APPEND SOURCE
     parserInternals.c
     pattern.c
     relaxng.c
-    SAX.c
     SAX2.c
     threads.c
     tree.c
@@ -44,7 +43,6 @@ list(APPEND SOURCE
     xmlsave.c
     xmlschemas.c
     xmlschemastypes.c
-    xmlunicode.c
     xpath.c
     xpointer.c
     xmlstring.c

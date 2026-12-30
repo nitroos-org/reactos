@@ -47,7 +47,7 @@ endif()
 
 set_module_type(libxslt win32dll)
 target_link_libraries(libxslt libxml2 iconv-static zlib)
-add_importlibs(libxslt msvcrt ws2_32 kernel32)
+add_importlibs(libxslt bcrypt msvcrt ws2_32 kernel32)
 if(MSVC)
     add_importlibs(libxslt ntdll)
 endif()

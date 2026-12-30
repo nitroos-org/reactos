@@ -101,7 +101,7 @@ if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
     target_compile_options(msxml3 PRIVATE -Wno-incompatible-function-pointer-types)
 endif()
 
-add_importlibs(msxml3 libxslt urlmon ws2_32 shlwapi oleaut32 ole32 user32 msvcrt kernel32 ntdll)
+add_importlibs(msxml3 libxslt urlmon ws2_32 shlwapi oleaut32 ole32 user32 bcrypt msvcrt kernel32 ntdll)
 add_dependencies(msxml3 xmlparser_idlheader saxreader_extensions_idlheader msxml3_msg stdole2) # msxml3_v1.tlb needs stdole2.tlb
 add_cd_file(TARGET msxml3 DESTINATION reactos/system32 FOR all)
 set_wine_module_FIXME(msxml3) # CORE-5743: No ARRAY_SIZE and CONST_VTABLE
