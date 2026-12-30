@@ -538,6 +538,13 @@ ScsiPortDeviceControl(
         {
             DPRINT("  IOCTL_SCSI_GET_DUMP_POINTERS\n");
 
+            /* The answer holds kernel addresses, for the crash dump code only */
+            if (Irp->RequestorMode != KernelMode)
+            {
+                status = STATUS_INVALID_DEVICE_REQUEST;
+                break;
+            }
+
             if (!comExt->IsFDO)
             {
                 IoSkipCurrentIrpStackLocation(Irp);
