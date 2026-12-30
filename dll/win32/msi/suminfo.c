@@ -238,11 +238,18 @@ static void read_properties_from_data( PROPVARIANT *prop, LPBYTE data, DWORD sz 
             property.iVal = propdata->u.i2;
         else if( propdata->type == VT_I4 )
             property.lVal = propdata->u.i4;
+        else
+            continue; /* no value of this type is read: the property stays empty */
 
         /* check the type is the same as we expect */
         if( type != propdata->type )
         {
-            propvar_changetype(&changed, &property, type);
+            memset( &changed, 0, sizeof(changed) );
+            if( propvar_changetype(&changed, &property, type) != ERROR_SUCCESS )
+            {
+                if( propdata->type == VT_LPSTR ) free( property.pszVal );
+                continue;
+            }
             ptr = &changed;
         }
         else
@@ -261,6 +268,7 @@ static UINT load_summary_info( MSISUMMARYINFO *si, IStream *stm )
     LARGE_INTEGER ofs;
     ULONG count, sz;
     HRESULT r;
+    STATSTG stat;
 
     TRACE("%p %p\n", si, stm);
 
@@ -302,6 +310,19 @@ static UINT load_summary_info( MSISUMMARYINFO *si, IStream *stm )
         ERR( "too many properties %lu\n", section_hdr.cProperties );
         return ERROR_FUNCTION_FAILED;
     }
+
+    /* the section holds its own header and lies inside the stream */
+    r = IStream_Stat( stm, &stat, STATFLAG_NONAME );
+    if( FAILED(r) || section_hdr.cbSection < SECT_HDR_SIZE || format_hdr.dwOffset > stat.cbSize.QuadPart ||
+        section_hdr.cbSection > stat.cbSize.QuadPart - format_hdr.dwOffset )
+    {
+        ERR( "bad section size %lu\n", section_hdr.cbSection );
+        return ERROR_FUNCTION_FAILED;
+    }
+
+    /* only as many entries of the property table as the section has room for */
+    if( section_hdr.cProperties > (section_hdr.cbSection - SECT_HDR_SIZE) / sizeof(struct property_id_offset) )
+        section_hdr.cProperties = (section_hdr.cbSection - SECT_HDR_SIZE) / sizeof(struct property_id_offset);
 
     data = malloc( section_hdr.cbSection );
     if( !data )

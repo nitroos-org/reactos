@@ -40,6 +40,7 @@ extern void func_RollbackRedirect(void);
 extern void func_RollbackUserProbe(void);
 extern void func_StringTableCounts(void);
 extern void func_StringTableTime(void);
+extern void func_SummarySection(void);
 extern void func_SxsBeforeDeferred(void);
 extern void func_SxsRollbackFresh(void);
 extern void func_SxsRollbackUninstall(void);
@@ -82,6 +83,7 @@ const struct test winetest_testlist[] =
     { "RollbackUserProbe", func_RollbackUserProbe },
     { "StringTableCounts", func_StringTableCounts },
     { "StringTableTime", func_StringTableTime },
+    { "SummarySection", func_SummarySection },
     { "SxsBeforeDeferred", func_SxsBeforeDeferred },
     { "SxsRollbackFresh", func_SxsRollbackFresh },
     { "SxsRollbackUninstall", func_SxsRollbackUninstall },
