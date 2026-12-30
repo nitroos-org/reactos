@@ -1208,8 +1208,8 @@ PrnDcFillCaps(
     RtlZeroMemory(pCaps, sizeof(*pCaps));
     pCaps->ulVersion = 0x0400;
     pCaps->ulTechnology = DT_RASPRINTER;
-    pCaps->ulHorzSizeM = ulWidth / 10;
-    pCaps->ulVertSizeM = ulHeight / 10;
+    pCaps->ulHorzSizeM = (ulWidth + 5) / 10;
+    pCaps->ulVertSizeM = (ulHeight + 5) / 10;
     pCaps->ulHorzSize = pCaps->ulHorzSizeM;
     pCaps->ulVertSize = pCaps->ulVertSizeM;
     pCaps->ulHorzRes = cx;
