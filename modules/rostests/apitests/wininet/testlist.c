@@ -8,6 +8,7 @@ extern void func_CookieSecure(void);
 extern void func_HttpGzip(void);
 extern void func_InternetOpen(void);
 extern void func_ProxyBypass(void);
+extern void func_RedirectCredentials(void);
 
 const struct test winetest_testlist[] =
 {
@@ -17,6 +18,7 @@ const struct test winetest_testlist[] =
     { "HttpGzip", func_HttpGzip },
     { "InternetOpen", func_InternetOpen },
     { "ProxyBypass", func_ProxyBypass },
+    { "RedirectCredentials", func_RedirectCredentials },
 
     { 0, 0 }
 };
