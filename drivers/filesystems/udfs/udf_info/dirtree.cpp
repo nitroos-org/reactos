@@ -522,6 +522,7 @@ UDFIndexDirectory(
     uint16 PartNum;
     SIZE_T ReadBytes;
     uint16 valueCRC;
+    BOOLEAN Repack = FALSE;
 
     if(!FileInfo) return STATUS_INVALID_PARAMETER;
     ValidateFileInfo(FileInfo);
@@ -580,7 +581,7 @@ UDFIndexDirectory(
             DirPrint(("  badly aligned\n", Offset));
             if(Vcb->Modified) {
                 DirPrint(("  queue repack request\n"));
-                FileInfo->Dloc->DirIndex->DelCount = Vcb->PackDirThreshold+1;
+                Repack = TRUE;
             }
         }
 //        prevOffset = Offset;
@@ -610,6 +611,8 @@ UDFIndexDirectory(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
+    if(Repack)
+        hDirNdx->DelCount = Vcb->PackDirThreshold+1;
     MaxCount = Count;
     Offset = Count = 0;
     hDirNdx->DIFlags |= (ExtInfo->Offset ? UDF_DI_FLAG_INIT_IN_ICB : 0);
