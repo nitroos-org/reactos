@@ -3,6 +3,7 @@ list(APPEND SOURCE
     AttributeEntities.c
     BoundsCheck.c
     DOMDocument.c
+    DOMSelection.c
     ExternalEntity.c
     NodeInterface.c
     PersistMoniker.c
