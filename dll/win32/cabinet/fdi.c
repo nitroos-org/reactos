@@ -1092,7 +1092,11 @@ static cab_LONG fdi_Zipinflate_codes(const struct Ziphuft *tl, const struct Ziph
       } while ((e = (t = t->v.t + (b & Zipmask[e]))->e) > 16);
     ZIPDUMPBITS(t->b)
     if (e == 16)                /* then it's a literal */
+    {
+      if (w >= ZIPWSIZE)
+        return 1;               /* more than a block holds */
       CAB(outbuf)[w++] = (cab_UBYTE)t->v.n;
+    }
     else                        /* it's an EOB or a length */
     {
       /* exit if end of block */
@@ -1103,6 +1107,8 @@ static cab_LONG fdi_Zipinflate_codes(const struct Ziphuft *tl, const struct Ziph
       ZIPNEEDBITS(e)
       n = t->v.n + (b & Zipmask[e]);
       ZIPDUMPBITS(e);
+      if (n > ZIPWSIZE - w || !td)
+        return 1;               /* more than a block holds, or no distance codes */
 
       /* decode distance of block to copy */
       ZIPNEEDBITS((cab_ULONG)bd)
@@ -1169,6 +1175,8 @@ static cab_LONG fdi_Zipinflate_stored(fdi_decomp_state *decomp_state)
   if (n != ((~b) & 0xffff))
     return 1;                   /* error in compressed data */
   ZIPDUMPBITS(16)
+  if (n > ZIPWSIZE - w)
+    return 1;                   /* more than a block holds */
 
   /* read and output the compressed data */
   while(n--)
@@ -1287,6 +1295,8 @@ static cab_LONG fdi_Zipinflate_dynamic(fdi_decomp_state *decomp_state)
       fdi_Ziphuft_free(CAB(fdi), tl);
     return i;                   /* incomplete code set */
   }
+  if(!tl)
+    return 1;                   /* no codes at all */
 
   /* read in literal and distance code lengths */
   n = nl + nd;
@@ -1349,8 +1359,14 @@ static cab_LONG fdi_Zipinflate_dynamic(fdi_decomp_state *decomp_state)
       fdi_Ziphuft_free(CAB(fdi), tl);
     return i;                   /* incomplete code set */
   }
+  if(!tl)
+    return 1;                   /* no codes at all */
   bd = ZIPDBITS;
-  fdi_Ziphuft_build(ll + nl, nd, 0, Zipcpdist, Zipcpdext, &td, &bd, decomp_state);
+  if((i = fdi_Ziphuft_build(ll + nl, nd, 0, Zipcpdist, Zipcpdext, &td, &bd, decomp_state)) > 1)
+  {
+    fdi_Ziphuft_free(CAB(fdi), tl);
+    return i;                   /* there is no table */
+  }
 
   /* decompress until an end-of-block code */
   if(fdi_Zipinflate_codes(tl, td, bl, bd, decomp_state))
@@ -1456,6 +1472,9 @@ static int QTMfdi_decomp(int inlen, int outlen, fdi_decomp_state *decomp_state)
 
   TRACE("(inlen == %d, outlen == %d)\n", inlen, outlen);
 
+  if (outlen > CAB_BLOCKMAX)
+    return DECR_DATAFORMAT;
+
   /* read initial value of C */
   Q_INIT_BITSTREAM;
   Q_READ_BITS(C, 16);
@@ -1517,6 +1536,10 @@ static int QTMfdi_decomp(int inlen, int outlen, fdi_decomp_state *decomp_state)
 
     /* if this is a match */
     if (selector >= 4) {
+      /* it ends within the run, and its source is within the window */
+      if (match_length > togo || match_offset > window_size)
+        return DECR_ILLEGALDATA;
+
       rundest = window + window_posn;
       togo -= match_length;
 
@@ -1625,6 +1648,10 @@ static int LZXfdi_decomp(int inlen, int outlen, fdi_decomp_state *decomp_state) 
   int match_length, copy_length, length_footer, extra, verbatim_bits;
 
   TRACE("(inlen == %d, outlen == %d)\n", inlen, outlen);
+
+  /* the output is copied from the window in one piece */
+  if (outlen > CAB_BLOCKMAX || (window_posn & (window_size - 1)) + outlen > window_size)
+    return DECR_DATAFORMAT;
 
   INIT_BITSTREAM;
 
@@ -1755,6 +1782,10 @@ static int LZXfdi_decomp(int inlen, int outlen, fdi_decomp_state *decomp_state) 
               R2 = R0; R0 = match_offset;
             }
 
+            /* it ends within the run, and its source is within the window */
+            if (match_length > this_run || match_offset > window_size)
+              return DECR_ILLEGALDATA;
+
             rundest = window + window_posn;
             this_run -= match_length;
 
@@ -1843,6 +1874,10 @@ static int LZXfdi_decomp(int inlen, int outlen, fdi_decomp_state *decomp_state) 
               match_offset = R2;
               R2 = R0; R0 = match_offset;
             }
+
+            /* it ends within the run, and its source is within the window */
+            if (match_length > this_run || match_offset > window_size)
+              return DECR_ILLEGALDATA;
 
             rundest = window + window_posn;
             this_run -= match_length;
@@ -1975,13 +2010,13 @@ static int fdi_decomp(const struct fdi_file *fi, int savemode, fdi_decomp_state 
       /* we shouldn't get blocks over CAB_INPUTMAX in size */
       data = CAB(inbuf) + inlen;
       len = EndGetI16(buf+cfdata_CompressedSize);
+      if (len > CAB_INPUTMAX - inlen) return DECR_INPUT;
       inlen += len;
-      if (inlen > CAB_INPUTMAX) return DECR_INPUT;
       if (CAB(fdi)->read(cab->cabhf, data, len) != len)
         return DECR_INPUT;
 
       /* clear two bytes after read-in data */
-      data[len+1] = data[len+2] = 0;
+      data[len] = data[len+1] = 0;
 
       /* perform checksum test on the block (if one is stored) */
       cksum = EndGetI32(buf+cfdata_CheckSum);
