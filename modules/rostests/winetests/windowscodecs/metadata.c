@@ -1365,6 +1365,86 @@ static void test_ifd_content(IWICMetadataReader *reader)
     PropVariantClear(&value);
 }
 
+static HRESULT load_one_tag(SHORT type, ULONG count, ULONG value, UINT *items)
+{
+#include "pshpack2.h"
+    struct
+    {
+        USHORT number_of_entries;
+        struct IFD_entry entry;
+        ULONG next_IFD;
+        BYTE data[64];
+    } file;
+#include "poppack.h"
+    IWICMetadataReader *reader;
+    IWICPersistStream *persist;
+    IStream *stream;
+    HRESULT hr;
+    int i;
+
+    memset(&file, 0, sizeof(file));
+    file.number_of_entries = 1;
+    file.entry.id = 0x10e; /* IMAGEDESCRIPTION */
+    file.entry.type = type;
+    file.entry.count = count;
+    file.entry.value = value;
+    for (i = 0; i < sizeof(file.data) - 1; i++) file.data[i] = 'a';
+
+    *items = 0;
+    hr = CoCreateInstance(&CLSID_WICIfdMetadataReader, NULL, CLSCTX_INPROC_SERVER,
+            &IID_IWICMetadataReader, (void **)&reader);
+    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
+    IWICMetadataReader_QueryInterface(reader, &IID_IWICPersistStream, (void **)&persist);
+    stream = create_stream((const char *)&file, sizeof(file));
+    hr = IWICPersistStream_LoadEx(persist, stream, NULL, WICPersistOptionDefault);
+    if (hr == S_OK) IWICMetadataReader_GetCount(reader, items);
+    IStream_Release(stream);
+    IWICPersistStream_Release(persist);
+    IWICMetadataReader_Release(reader);
+    return hr;
+}
+
+/* The element count of a tag against the size of the data it names */
+static void test_metadata_Ifd_count(void)
+{
+    static const struct
+    {
+        SHORT type;
+        ULONG count;
+        BOOL loads;
+    }
+    tests[] =
+    {
+        { IFD_ASCII, 16, TRUE },
+        { IFD_SHORT, 8, TRUE },
+        { IFD_LONG, 4, TRUE },
+        { IFD_RATIONAL, 2, TRUE },
+        { IFD_BYTE, 32, TRUE },
+        { IFD_ASCII, 0xffffffff, FALSE },
+        { IFD_ASCII, 0x40000000, FALSE },
+        { IFD_SHORT, 0x80000001, FALSE },
+        { IFD_LONG, 0x40000001, FALSE },
+        { IFD_RATIONAL, 0x20000001, FALSE },
+        { IFD_DOUBLE, 0x20000001, FALSE },
+        { IFD_BYTE, 0xffffffff, FALSE },
+        { IFD_UNDEFINED, 0xffffffff, FALSE },
+    };
+    UINT i, items;
+    HRESULT hr;
+
+    for (i = 0; i < ARRAY_SIZE(tests); i++)
+    {
+        winetest_push_context("type %d count %#lx", tests[i].type, tests[i].count);
+        hr = load_one_tag(tests[i].type, tests[i].count, sizeof(USHORT) + sizeof(struct IFD_entry) + sizeof(ULONG),
+                &items);
+        if (tests[i].loads)
+            ok(hr == S_OK && items == 1, "Unexpected hr %#lx, %u items.\n", hr, items);
+        else
+            ok(FAILED(hr), "Unexpected hr %#lx.\n", hr);
+        winetest_pop_context();
+    }
+}
+
 static void test_metadata_Ifd(void)
 {
     IWICMetadataReader *reader;
@@ -4485,6 +4565,7 @@ START_TEST(metadata)
     test_metadata_hIST();
     test_metadata_tIME();
     test_metadata_Ifd();
+    test_metadata_Ifd_count();
     test_metadata_Exif();
     test_metadata_Gps();
     test_create_reader_from_container();

@@ -792,10 +792,22 @@ static int tag_to_vt(SHORT tag)
     return (tag > 0 && tag <= 13) ? tag2vt[tag] : VT_BLOB;
 }
 
+/* TRUE when size bytes at offset can be a tag's data: the block for them, with a
+   terminator, has a 32-bit size, and a large one lies inside the stream */
+static BOOL ifd_data_fits(IStream *input, ULONG offset, ULONGLONG size)
+{
+    STATSTG stat;
+
+    if (size >= MAXDWORD) return FALSE;
+    if (size <= 0x100000) return TRUE;
+    if (FAILED(IStream_Stat(input, &stat, STATFLAG_NONAME))) return TRUE;
+    return offset <= stat.cbSize.QuadPart && size <= stat.cbSize.QuadPart - offset;
+}
+
 static HRESULT load_IFD_entry(IStream *input, const struct IFD_entry *entry,
                               MetadataItem *item, BOOL native_byte_order)
 {
-    ULONG count, value, i, bytesread;
+    ULONG count, value, i, bytesread, element;
     SHORT type;
     LARGE_INTEGER pos;
     HRESULT hr;
@@ -812,6 +824,34 @@ static HRESULT load_IFD_entry(IStream *input, const struct IFD_entry *entry,
     item->value.vt = tag_to_vt(type);
     value = entry->value;
     SWAP_ULONG(value);
+
+    switch (type)
+    {
+    case IFD_SHORT:
+    case IFD_SSHORT:
+        element = 2;
+        break;
+    case IFD_LONG:
+    case IFD_SLONG:
+    case IFD_FLOAT:
+        element = 4;
+        break;
+    case IFD_RATIONAL:
+    case IFD_SRATIONAL:
+    case IFD_DOUBLE:
+        element = 8;
+        break;
+    case IFD_BYTE:
+    case IFD_SBYTE:
+    case IFD_ASCII:
+    case IFD_UNDEFINED:
+        element = 1;
+        break;
+    default:
+        element = 0; /* no data is read */
+        break;
+    }
+    if (!ifd_data_fits(input, value, (ULONGLONG)count * element)) return E_FAIL;
 
     switch (type)
     {
