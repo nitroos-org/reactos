@@ -23,12 +23,12 @@ static const CLSID s_Template60 = { 0x88D96A08, 0xF192, 0x11D4, { 0xA6, 0x5F, 0x
 static const PCWSTR s_Names[] =
 {
     L"text", L"number", L"int", L"yes", L"nothing", L"null", L"first", L"same", L"args", L"fail", L"prop",
-    L"get-prop", L"node", L"date", L"money"
+    L"get-prop", L"node", L"date", L"money", L"parameters", L"output", L"input", L"nested"
 };
 enum
 {
     F_TEXT = 1, F_NUMBER, F_INT, F_YES, F_NOTHING, F_NULL, F_FIRST, F_SAME, F_ARGS, F_FAIL, F_PROP,
-    F_GETPROP, F_NODE, F_DATE, F_MONEY
+    F_GETPROP, F_NODE, F_DATE, F_MONEY, F_PARAMETERS, F_OUTPUT, F_INPUT, F_NESTED
 };
 
 /* What the object was asked last */
@@ -42,6 +42,8 @@ typedef struct
     LONG Refs;
     PCWSTR Text;
     IXMLDOMNode *Node;
+    IXSLProcessor *Processor;   /* that calls the object */
+    IUnknown *Other;            /* what the processor gets */
 } OBJECT;
 
 static HRESULT WINAPI Object_QueryInterface(IDispatch *This, REFIID Iid, void **Out)
@@ -90,6 +92,49 @@ static HRESULT WINAPI Object_GetIDsOfNames(IDispatch *This, REFIID Iid, LPOLESTR
         }
     }
     return DISP_E_UNKNOWNNAME;
+}
+
+/* Calls into the processor while its transform runs */
+static void CallBack(OBJECT *Object, DISPID Id)
+{
+    VARIANT_BOOL Done;
+    WCHAR Name[10];
+    VARIANT Value;
+    HRESULT hr = E_FAIL;
+    BSTR Text;
+    UINT i;
+
+    switch (Id)
+    {
+        case F_PARAMETERS:
+            V_VT(&Value) = VT_BSTR;
+            V_BSTR(&Value) = SysAllocString(L"1");
+            for (i = 0; i < 50; i++)
+            {
+                swprintf(Name, _countof(Name), L"n%u", i);
+                Text = SysAllocString(Name);
+                hr = IXSLProcessor_addParameter(Object->Processor, Text, Value, NULL);
+                SysFreeString(Text);
+            }
+            VariantClear(&Value);
+            break;
+        case F_OUTPUT:
+        case F_INPUT:
+            V_VT(&Value) = VT_UNKNOWN;
+            V_UNKNOWN(&Value) = Object->Other;
+            if (Id == F_OUTPUT)
+                hr = IXSLProcessor_put_output(Object->Processor, Value);
+            else
+                hr = IXSLProcessor_put_input(Object->Processor, Value);
+            break;
+        case F_NESTED:
+            if (!Object->Node)
+                return;
+            Object->Node = NULL;
+            hr = IXSLProcessor_transform(Object->Processor, &Done);
+            break;
+    }
+    ok(hr == S_OK, "Call %ld: 0x%lx\n", Id, hr);
 }
 
 static HRESULT WINAPI Object_Invoke(IDispatch *This, DISPID Id, REFIID Iid, LCID Lcid, WORD Flags, DISPPARAMS *Params,
@@ -166,6 +211,14 @@ static HRESULT WINAPI Object_Invoke(IDispatch *This, DISPID Id, REFIID Iid, LCID
         case F_MONEY:
             V_VT(Result) = VT_CY;
             V_CY(Result).int64 = 15000;
+            break;
+        case F_PARAMETERS:
+        case F_OUTPUT:
+        case F_INPUT:
+        case F_NESTED:
+            CallBack(Object, Id);
+            V_VT(Result) = VT_BSTR;
+            V_BSTR(Result) = SysAllocString(L"done");
             break;
     }
     return S_OK;
@@ -270,6 +323,133 @@ static void Transform(PCSTR What, IXSLProcessor *Processor, PCWSTR Text)
     ok(hr == (Text ? S_OK : E_FAIL), "%s: transform 0x%lx\n", What, hr);
     ok(Done == VARIANT_TRUE, "%s: done %d\n", What, Done);
     CheckState(What, Processor, READYSTATE_COMPLETE, Text ? Text : L"");
+}
+
+/* An output that can only be written */
+typedef struct
+{
+    ISequentialStream ISequentialStream_iface;
+    LONG Refs;
+    ULONG Written;
+} WRITER;
+
+static HRESULT WINAPI Writer_QueryInterface(ISequentialStream *This, REFIID Iid, void **Out)
+{
+    *Out = NULL;
+    if (!IsEqualIID(Iid, &IID_IUnknown) && !IsEqualIID(Iid, &IID_ISequentialStream))
+        return E_NOINTERFACE;
+    *Out = This;
+    ISequentialStream_AddRef(This);
+    return S_OK;
+}
+
+static ULONG WINAPI Writer_AddRef(ISequentialStream *This)
+{
+    return InterlockedIncrement(&((WRITER *)This)->Refs);
+}
+
+static ULONG WINAPI Writer_Release(ISequentialStream *This)
+{
+    return InterlockedDecrement(&((WRITER *)This)->Refs);
+}
+
+static HRESULT WINAPI Writer_Read(ISequentialStream *This, void *Data, ULONG Size, ULONG *Done)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI Writer_Write(ISequentialStream *This, const void *Data, ULONG Size, ULONG *Done)
+{
+    ((WRITER *)This)->Written += Size;
+    if (Done)
+        *Done = Size;
+    return S_OK;
+}
+
+static ISequentialStreamVtbl s_WriterVtbl =
+{
+    Writer_QueryInterface, Writer_AddRef, Writer_Release, Writer_Read, Writer_Write
+};
+
+/* A method of the object calls the processor: the transform goes on with what it started with */
+static void Test_CallBack(BOOL Six)
+{
+    WRITER Writer = { { &s_WriterVtbl }, 1 };
+    IXMLDOMDocument2 *Other = NewDocument(Six, L"<q/>");
+    OBJECT Object = { { &s_ObjectVtbl }, 1, L"one", (IXMLDOMNode *)Other };
+    IXSLProcessor *Processor;
+    VARIANT_BOOL Done;
+    VARIANT Value;
+    HRESULT hr;
+    BSTR Name;
+
+    if (!Other)
+        return;
+    Object.Other = (IUnknown *)Other;
+
+    if ((Object.Processor = Processor = NewProcessor(Six, L"concat(o:parameters(), $p)")))
+    {
+        AddObject(Processor, &Object, L"urn:mine");
+        Name = SysAllocString(L"p");
+        V_VT(&Value) = VT_BSTR;
+        V_BSTR(&Value) = SysAllocString(L"given");
+        hr = IXSLProcessor_addParameter(Processor, Name, Value, NULL);
+        ok_hex(hr, S_OK);
+        VariantClear(&Value);
+        SysFreeString(Name);
+        Transform("parameters", Processor, L"donegiven");
+        IXSLProcessor_Release(Processor);
+    }
+
+    if ((Object.Processor = Processor = NewProcessor(Six, L"concat(o:input(), count(o:same(/r/b)), o:first(/r/b))")))
+    {
+        AddObject(Processor, &Object, L"urn:mine");
+        Transform("input", Processor, L"done22");
+        IXSLProcessor_Release(Processor);
+    }
+
+    if ((Object.Processor = Processor = NewProcessor(Six, L"concat(o:nested(), $p)")))
+    {
+        AddObject(Processor, &Object, L"urn:mine");
+        Transform("nested", Processor, L"donedefault");
+        IXSLProcessor_Release(Processor);
+    }
+
+    /* The output that is set meanwhile is a document, which is loaded and not written to */
+    if ((Object.Processor = Processor = NewProcessor(Six, L"concat(o:output(), $p)")))
+    {
+        AddObject(Processor, &Object, L"urn:mine");
+        hr = IXSLProcessor_transform(Processor, &Done);
+        ok_hex(hr, S_OK);
+        IXSLProcessor_Release(Processor);
+    }
+
+    if ((Object.Processor = Processor = NewProcessor(Six, L"concat(o:output(), $p)")))
+    {
+        AddObject(Processor, &Object, L"urn:mine");
+        V_VT(&Value) = VT_UNKNOWN;
+        V_UNKNOWN(&Value) = (IUnknown *)&Writer.ISequentialStream_iface;
+        hr = IXSLProcessor_put_output(Processor, Value);
+        ok_hex(hr, S_OK);
+        hr = IXSLProcessor_transform(Processor, &Done);
+        ok_hex(hr, S_OK);
+        ok(Writer.Written != 0, "Nothing is written\n");
+        IXSLProcessor_Release(Processor);
+        ok(Writer.Refs == 1, "%ld references of the output are left\n", Writer.Refs);
+    }
+
+    /* A stylesheet that asks for a function and then ends the transform */
+    if ((Processor = NewProcessor(Six, L"function-available('o:missing')\"/><xsl:message terminate='yes'>m</xsl:message>"
+                                       L"<xsl:value-of select=\"1")))
+    {
+        AddObject(Processor, &Object, L"urn:mine");
+        hr = IXSLProcessor_transform(Processor, &Done);
+        ok_hex(hr, S_OK);
+        IXSLProcessor_Release(Processor);
+    }
+
+    ok(Object.Refs == 1, "%ld references of the object are left\n", Object.Refs);
+    IXMLDOMDocument2_Release(Other);
 }
 
 static const struct
@@ -440,5 +620,7 @@ START_TEST(XsltProcessor)
     Test_Expressions(TRUE);
     Test_Processor(FALSE);
     Test_Processor(TRUE);
+    Test_CallBack(FALSE);
+    Test_CallBack(TRUE);
     CoUninitialize();
 }
