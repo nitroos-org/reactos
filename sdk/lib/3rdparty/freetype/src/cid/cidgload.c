@@ -460,7 +460,16 @@
   {
     CID_GlyphSlot  glyph = (CID_GlyphSlot)cidglyph;
     FT_Error       error;
+#ifdef __REACTOS__
+    T1_DecoderRec *decoder_allocated = malloc(sizeof(*decoder_allocated));
+    if (!decoder_allocated)
+      return FT_THROW( Out_Of_Memory );
+/* Ugly but it allows us to reduce the diff */
+#define decoder (*decoder_allocated)
+    {
+#else
     T1_DecoderRec  decoder;
+#endif
     CID_Face       face = (CID_Face)cidglyph->face;
     FT_Bool        hinting;
     FT_Bool        scaled;
@@ -636,6 +645,11 @@
     if ( must_finish_decoder )
       psaux->t1_decoder_funcs->done( &decoder );
 
+#ifdef __REACTOS__
+    free(decoder_allocated);
+#undef decoder
+    }
+#endif
     return error;
   }
 

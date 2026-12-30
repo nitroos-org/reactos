@@ -780,10 +780,15 @@
 
       /* we don't support Multiple Master CFFs yet;          */
       /* note that 'GLYF', 'glyf', or 'CFF2' have precedence */
-      if ( face->goto_table( face, TTAG_GLYF, stream, 0 ) &&
+      if (
+#ifndef __REACTOS__
+           face->goto_table( face, TTAG_GLYF, stream, 0 ) &&
+#endif
            face->goto_table( face, TTAG_glyf, stream, 0 ) &&
            face->goto_table( face, TTAG_CFF2, stream, 0 ) &&
+#ifndef __REACTOS__
            face->goto_table( face, TTAG_hvgl, stream, 0 ) &&
+#endif
            !face->goto_table( face, TTAG_CFF, stream, 0 ) )
         num_instances = 0;
 
@@ -923,8 +928,13 @@
 
     /* do we have outlines in there? */
 #ifdef FT_CONFIG_OPTION_INCREMENTAL
+#ifdef __REACTOS__
+    /* The tables for more than 65535 glyphs are not part of OpenType: not used */
+    face->is_extended_glyf = FALSE;
+#else
     face->is_extended_glyf =
       FT_BOOL( tt_face_lookup_table( face, TTAG_GLYF ) );
+#endif
 
     has_outline = FT_BOOL( face->root.internal->incremental_interface ||
                            face->is_extended_glyf                     ||
@@ -932,8 +942,12 @@
                            tt_face_lookup_table( face, TTAG_CFF )     ||
                            tt_face_lookup_table( face, TTAG_CFF2 )    );
 #else
+#ifdef __REACTOS__
+    face->is_extended_glyf = FALSE;
+#else
     face->is_extended_glyf =
       FT_BOOL( tt_face_lookup_table( face, TTAG_GLYF ) );
+#endif
 
     has_outline = FT_BOOL( face->is_extended_glyf                  ||
                            tt_face_lookup_table( face, TTAG_glyf ) ||

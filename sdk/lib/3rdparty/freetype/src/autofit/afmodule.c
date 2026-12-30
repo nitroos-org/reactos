@@ -486,8 +486,19 @@
 
 #else /* !FT_DEBUG_AUTOFIT */
 
+#ifdef __REACTOS__
+    AF_GlyphHintsRec  *hints  = malloc( sizeof( *hints ) );
+    AF_LoaderRec      *loader = malloc( sizeof( *loader ) );
+
+    if ( !hints || !loader )
+    {
+      error = FT_THROW( Out_Of_Memory );
+      goto Exit; /* frees whichever of the two was allocated */
+    }
+#else
     AF_GlyphHintsRec  hints[1];
     AF_LoaderRec      loader[1];
+#endif
 
     FT_UNUSED( size );
 
@@ -501,6 +512,11 @@
     af_loader_done( loader );
     af_glyph_hints_done( hints );
 
+#ifdef __REACTOS__
+  Exit:
+    free( hints );
+    free( loader );
+#endif
     return error;
 
 #endif /* !FT_DEBUG_AUTOFIT */

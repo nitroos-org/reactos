@@ -789,11 +789,16 @@
 
     face->maxp_num_glyphs = 0;
 
+#ifdef __REACTOS__
+    /* The tables for more than 65535 glyphs are not part of OpenType: not used */
+    error = face->goto_table( face, TTAG_maxp, stream, 0 );
+#else
     error = face->goto_table( face, TTAG_MAXP, stream, 0 );
     if ( !error )
       is_extended = TRUE;
     else if ( FT_ERR_EQ( error, Table_Missing ) )
       error = face->goto_table( face, TTAG_maxp, stream, 0 );
+#endif
 
     if ( error )
       goto Exit;
@@ -1168,6 +1173,10 @@
     if ( error )
       goto Exit;
 
+#ifdef __REACTOS__
+    /* The tables for more than 65535 glyphs are not part of OpenType: not used */
+    face->dmap_size = 0;
+#else
     error = face->goto_table( face, TTAG_DMAP, stream, &face->dmap_size );
     if ( error )
     {
@@ -1179,6 +1188,7 @@
 
     if ( FT_FRAME_EXTRACT( face->dmap_size, face->dmap_table ) )
       face->dmap_size = 0;
+#endif
 
   Exit:
     return error;

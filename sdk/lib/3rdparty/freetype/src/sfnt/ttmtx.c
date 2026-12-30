@@ -199,12 +199,14 @@
     else
     {
       error = face->goto_table( face, lower_tag, stream, 0 );
+#ifndef __REACTOS__ /* The tables for more than 65535 glyphs are not part of OpenType: not used */
       if ( FT_ERR_EQ( error, Table_Missing ) )
       {
         error = face->goto_table( face, upper_tag, stream, 0 );
         if ( !error )
           *is_extended = TRUE;
       }
+#endif
       if ( error )
         goto Fail;
     }

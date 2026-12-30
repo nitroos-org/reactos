@@ -93,8 +93,10 @@
 
 #ifdef FT_DEBUG_LEVEL_ERROR
 
+#ifndef __REACTOS__
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 
 
 #ifdef _WIN32_WCE
@@ -125,6 +127,7 @@
 #endif /* _WIN32_WCE */
 
 
+#ifndef __REACTOS__ /* win32ss/drivers/font/ftfd/rosglue.c defines both */
   /* documentation is in ftdebug.h */
 
   FT_BASE_DEF( void )
@@ -177,6 +180,7 @@
 
     exit( EXIT_FAILURE );
   }
+#endif /* __REACTOS__ */
 
 
   /* documentation is in ftdebug.h */

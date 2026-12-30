@@ -109,7 +109,9 @@ FT_BEGIN_HEADER
    * ```
    *
    */
+#ifndef __REACTOS__
 #define FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES
+#endif
 
 
   /**************************************************************************
@@ -123,7 +125,11 @@ FT_BEGIN_HEADER
    * When this macro is not defined, FreeType offers alternative LCD
    * rendering technology that produces excellent output.
    */
+#ifdef __REACTOS__
+#define FT_CONFIG_OPTION_SUBPIXEL_RENDERING
+#else
 /* #define FT_CONFIG_OPTION_SUBPIXEL_RENDERING */
+#endif
 
 
   /**************************************************************************
@@ -473,7 +479,11 @@ FT_BEGIN_HEADER
    *   Do not `#undef` these macros here since the build system might define
    *   them for certain configurations only.
    */
+#if defined(__REACTOS__) && DBG && !defined(NDEBUG)
+#define FT_DEBUG_LEVEL_ERROR
+#else
 /* #define FT_DEBUG_LEVEL_ERROR */
+#endif
 /* #define FT_DEBUG_LEVEL_TRACE */
 
 
@@ -581,7 +591,9 @@ FT_BEGIN_HEADER
    *
    *   More details on the hooks can be found in file `otsvg.h`.
    */
+#ifndef __REACTOS__
 #define FT_CONFIG_OPTION_SVG
+#endif
 
 
   /**************************************************************************
@@ -669,7 +681,9 @@ FT_BEGIN_HEADER
 #define TT_CONFIG_CMAP_FORMAT_12
 #define TT_CONFIG_CMAP_FORMAT_13
 #define TT_CONFIG_CMAP_FORMAT_14
+#ifndef __REACTOS__
 #define TT_CONFIG_CMAP_FORMAT_15
+#endif
 
 
   /*************************************************************************/
@@ -772,7 +786,11 @@ FT_BEGIN_HEADER
    * the near future, since it is assumed that eventually those features are
    * added to the OpenType standard.
    */
+#ifdef __REACTOS__
+#define TT_CONFIG_OPTION_NO_BORING_EXPANSION
+#else
 /* #define TT_CONFIG_OPTION_NO_BORING_EXPANSION */
+#endif
 
 
   /**************************************************************************
@@ -787,7 +805,9 @@ FT_BEGIN_HEADER
    * by allowing glyphs to be composed from other glyphs with variable
    * transformations and axis value overrides.
    */
+#ifndef __REACTOS__
 #define TT_CONFIG_OPTION_VARC
+#endif
 
 
   /**************************************************************************
@@ -1053,7 +1073,7 @@ FT_BEGIN_HEADER
    * feature is in a FreeType release version and version macros can be used
    * to test for availability.
    */
-#ifdef TT_CONFIG_OPTION_COLOR_LAYERS
+#if defined(TT_CONFIG_OPTION_COLOR_LAYERS) && !defined(__REACTOS__)
 #define  TT_SUPPORT_COLRV1
 #endif
 

@@ -2729,7 +2729,13 @@
     /* allocate memory based on empirical estimate from CJK fonts */
     estimate = ( ras.bTop + ras.bRight ) * 8UL +
                80UL * sizeof ( TProfile ) / sizeof ( Long );
+#ifdef __REACTOS__
+    /* Kernel stacks are small: the pool always comes from the heap */
+    if ( estimate < FT_MAX_BLACK_POOL )
+      estimate = FT_MAX_BLACK_POOL;
+#else
     if ( estimate > FT_MAX_BLACK_POOL )
+#endif
     {
       FT_Error   error;
       FT_Memory  memory = (FT_Memory)((black_PRaster)raster)->memory;
@@ -2744,6 +2750,7 @@
         FT_FREE( ras.buff );
       }
     }
+#ifndef __REACTOS__
     else
     {
       Long  buffer[FT_MAX_BLACK_POOL];  /* stack allocation */
@@ -2754,6 +2761,7 @@
 
       ret = Render_Glyph( RAS_VAR );
     }
+#endif
 
     return ret;
   }

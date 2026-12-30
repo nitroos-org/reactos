@@ -7,6 +7,15 @@ ReactOS FreeType is a slightly hacked version of FreeType. See also the original
 - https://freetype.org/
 - https://sourceforge.net/projects/freetype/files/freetype2/
 
+## ReactOS FreeType 2.15.0
+
+- Left out of the source: the build systems, docs, tests and subprojects, src/dlg, src/gxvalid, src/hvf,
+  src/otvalid, src/sdf, src/svg.
+- The set of modules and of font formats is the one we had with 2.10.4: no SDF, SVG or HVF module
+  (ftmodule.h); no SVG hooks, cmap format 15, avar 2, VARC or COLR v1 (ftoption.h); the uppercase tables
+  for more than 65535 glyphs (GLYF, LOCA, HMTX, VMTX, HHEA, VHEA, MAXP, DMAP) are not used.
+- The black and the gray rasterizer always take their pool from the heap: upstream puts up to 16 KB on the stack.
+
 ## ReactOS FreeType 2.10.4
 
 - Now woff/woff2 formats are supported (not handled yet).
