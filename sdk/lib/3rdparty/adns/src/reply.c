@@ -41,6 +41,7 @@ void adns__procdgram(adns_state ads, const byte *dgram, int dglen,
   int rrtype, rrclass, rdlength, rdstart;
   int anstart, nsstart, arstart;
   int ownermatched, l, nrrs;
+  int cname_rri; /* ReactOS: the answer record that made the query's owner the alias target */
   unsigned long ttl, soattl;
   const typeinfo *typei;
   adns_query qu, nqu;
@@ -163,6 +164,7 @@ void adns__procdgram(adns_state ads, const byte *dgram, int dglen,
    * If it has any CNAMEs we stuff them in the answer.
    */
   wantedrrs= 0;
+  cname_rri= -1;
   cbyte= anstart;
   for (rri= 0; rri<ancount; rri++) {
     rrstart= cbyte;
@@ -217,7 +219,9 @@ void adns__procdgram(adns_state ads, const byte *dgram, int dglen,
 	if (!qu->answer->cname) { adns__query_fail(qu,adns_s_nomemory); return; }
 
 	qu->cname_dgram= adns__alloc_mine(qu, (size_t) dglen);
+	if (!qu->cname_dgram) { adns__query_fail(qu,adns_s_nomemory); return; }
 	memcpy(qu->cname_dgram,dgram,(size_t) dglen);
+	cname_rri= rri;
 
 	memcpy(qu->answer->cname,qu->vb.buf, (size_t) l);
 	cname_here= 1;
@@ -326,18 +330,25 @@ void adns__procdgram(adns_state ads, const byte *dgram, int dglen,
     st= adns__findrr(qu,serv, dgram,dglen,&cbyte,
 		     &rrtype,&rrclass,&ttl, &rdlength,&rdstart,
 		     &ownermatched);
-    assert(!st); assert(rrtype != -1);
+    /* ReactOS: real checks, not assertions: a release build has none */
+    if (st) { adns__query_fail(qu,st); return; }
+    if (rrtype == -1) { adns__query_fail(qu,adns_s_invalidresponse); return; }
+    /* The owner rule of the first pass: a record before the alias was compared with the name asked
+     * for, not with the target, and was not counted */
+    if (rri <= cname_rri) continue;
     if (rrclass != DNS_CLASS_IN ||
 	rrtype != ((INT)qu->typei->type & (INT)adns__rrt_typemask) ||
 	!ownermatched)
       continue;
+    /* ReactOS: the array has room for what the first pass counted and no more */
+    if (nrrs >= wantedrrs) { adns__query_fail(qu,adns_s_invalidresponse); return; }
     adns__update_expires(qu,ttl,now);
     st= typei->parse(&pai, rdstart,rdstart+rdlength, rrsdata+nrrs*typei->rrsz);
     if (st) { adns__query_fail(qu,st); return; }
     if (rdstart==-1) goto x_truncated;
     nrrs++;
   }
-  assert(nrrs==wantedrrs);
+  if (nrrs != wantedrrs) { adns__query_fail(qu,adns_s_invalidresponse); return; }
   qu->answer->nrrs= nrrs;
 
   /* This may have generated some child queries ... */
@@ -370,6 +381,17 @@ void adns__procdgram(adns_state ads, const byte *dgram, int dglen,
   if (!viatcp && serv >= 0 && serv < ads->nservers &&
       ads->tcpstate == server_disconnected && !ads->tcpw.head)
     ads->tcpserver= serv;
+
+  /* ReactOS: the query asked again over TCP is a new query with a new transaction id (one made
+   * anew from the alias below gets its own) */
+  if (!qu->cname_dgram) {
+    unsigned short rid;
+
+    if (!adns__random(&rid,sizeof(rid))) { adns__query_fail(qu,adns_s_systemfail); return; }
+    qu->id= rid;
+    qu->query_dgram[0]= (rid>>8)&0x0ff;
+    qu->query_dgram[1]= rid&0x0ff;
+  }
 
  x_restartquery:
   if (qu->cname_dgram) {

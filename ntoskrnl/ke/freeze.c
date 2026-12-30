@@ -124,7 +124,7 @@ KeThawExecution(IN BOOLEAN Enable)
        the grace window, and dropped as belonging to the freeze: counted by
        the NMI handler, which cannot print, and said here at the next thaw */
     if ((GraceDropped != 0) && (KeGetCurrentIrql() < HIGH_LEVEL))
-        DbgPrint("KE: %lu NMI(s) held across a debugger thaw were dropped in the post-thaw grace window\n", GraceDropped);
+        DbgPrint("KE: %lu NMI(s) held across a debugger thaw were dropped after it\n", GraceDropped);
 }
 
 /* EOF */

@@ -312,6 +312,21 @@ static SAFEARRAY* SAFEARRAY_CreateVector(VARTYPE vt, LONG lLbound, ULONG cElemen
 }
 
 /* Free data items in an array */
+/* The lock count of an array has two parts. The low word counts SafeArrayLock. Above it are the holds
+   of this module while it runs code that may reach the array again: the array is locked for everybody,
+   and a SafeArrayUnlock without a lock of its own does not take a hold away */
+#define SAFEARRAY_HOLD 0x10000
+
+static void SAFEARRAY_Hold(SAFEARRAY *psa)
+{
+  InterlockedExchangeAdd((LONG*)&psa->cLocks, SAFEARRAY_HOLD);
+}
+
+static void SAFEARRAY_Unhold(SAFEARRAY *psa)
+{
+  InterlockedExchangeAdd((LONG*)&psa->cLocks, -SAFEARRAY_HOLD);
+}
+
 static HRESULT SAFEARRAY_DestroyData(SAFEARRAY *psa, ULONG ulStartCell)
 {
   if (psa->pvData && !(psa->fFeatures & FADF_DATADELETED))
@@ -328,9 +343,9 @@ static HRESULT SAFEARRAY_DestroyData(SAFEARRAY *psa, ULONG ulStartCell)
 
     ulCellCount -= ulStartCell;
 
-    /* Releasing a cell runs code that may reach this array again. The lock
+    /* Releasing a cell runs code that may reach this array again. The hold
        keeps that code from freeing the data or the descriptor under the loop */
-    InterlockedIncrement((LONG*)&psa->cLocks);
+    SAFEARRAY_Hold(psa);
 
     if (psa->fFeatures & (FADF_UNKNOWN|FADF_DISPATCH))
     {
@@ -351,7 +366,7 @@ static HRESULT SAFEARRAY_DestroyData(SAFEARRAY *psa, ULONG ulStartCell)
     {
       IRecordInfo *lpRecInfo;
 
-      if (SUCCEEDED(SafeArrayGetRecordInfo(psa, &lpRecInfo)))
+      if (SUCCEEDED(SafeArrayGetRecordInfo(psa, &lpRecInfo)) && lpRecInfo)
       {
         PBYTE pRecordData = psa->pvData;
         while(ulCellCount--)
@@ -385,7 +400,7 @@ static HRESULT SAFEARRAY_DestroyData(SAFEARRAY *psa, ULONG ulStartCell)
       }
     }
 
-    InterlockedDecrement((LONG*)&psa->cLocks);
+    SAFEARRAY_Unhold(psa);
   }
   return S_OK;
 }
@@ -818,12 +833,17 @@ HRESULT WINAPI SafeArrayDestroyDescriptor(SAFEARRAY *psa)
     if (psa->cLocks)
       return DISP_E_ARRAYISLOCKED; /* Can't destroy a locked array */
 
-    if (psa->fFeatures & FADF_RECORD)
-      SafeArraySetRecordInfo(psa, NULL);
-
+    /* the cells of a record vector are cleared with the record info, so before it goes */
     if (psa->fFeatures & FADF_CREATEVECTOR &&
         !(psa->fFeatures & FADF_DATADELETED))
         SAFEARRAY_DestroyData(psa, 0); /* Data not previously deleted */
+
+    if (psa->fFeatures & FADF_RECORD)
+    {
+      SAFEARRAY_Hold(psa);
+      SafeArraySetRecordInfo(psa, NULL);
+      SAFEARRAY_Unhold(psa);
+    }
 
     SAFEARRAY_Free(lpv);
   }
@@ -858,7 +878,7 @@ HRESULT WINAPI SafeArrayLock(SAFEARRAY *psa)
 
   ulLocks = InterlockedIncrement( (LONG*) &psa->cLocks);
 
-  if (ulLocks > 0xffff) /* Maximum of 16384 locks at a time */
+  if (!LOWORD(ulLocks)) /* Maximum of 65535 locks at a time */
   {
     WARN("Out of locks!\n");
     InterlockedDecrement( (LONG*) &psa->cLocks);
@@ -890,7 +910,7 @@ HRESULT WINAPI SafeArrayUnlock(SAFEARRAY *psa)
   if (!psa)
     return E_INVALIDARG;
 
-  if (InterlockedDecrement( (LONG*) &psa->cLocks) < 0)
+  if (LOWORD(InterlockedDecrement( (LONG*) &psa->cLocks)) == 0xffff)
   {
     WARN("Unlocked but no lock held!\n");
     InterlockedIncrement( (LONG*) &psa->cLocks);
@@ -1391,11 +1411,11 @@ HRESULT WINAPI SafeArrayCopyData(SAFEARRAY *psaSource, SAFEARRAY *psaTarget)
 
   /* Releasing the old target cells runs code that may reach either array
      again; neither may be freed while the cells are being copied */
-  InterlockedIncrement((LONG*)&psaSource->cLocks);
-  InterlockedIncrement((LONG*)&psaTarget->cLocks);
+  SAFEARRAY_Hold(psaSource);
+  SAFEARRAY_Hold(psaTarget);
   hr = SAFEARRAY_CopyData(psaSource, psaTarget);
-  InterlockedDecrement((LONG*)&psaTarget->cLocks);
-  InterlockedDecrement((LONG*)&psaSource->cLocks);
+  SAFEARRAY_Unhold(psaTarget);
+  SAFEARRAY_Unhold(psaSource);
   return hr;
 }
 
@@ -1662,6 +1682,7 @@ HRESULT WINAPI SafeArrayGetVartype(SAFEARRAY* psa, VARTYPE* pvt)
 HRESULT WINAPI SafeArraySetRecordInfo(SAFEARRAY *psa, IRecordInfo *pRinfo)
 {
   IRecordInfo** dest = (IRecordInfo**)psa;
+  IRecordInfo* old;
 
   TRACE("(%p,%p)\n", psa, pRinfo);
   
@@ -1671,10 +1692,11 @@ HRESULT WINAPI SafeArraySetRecordInfo(SAFEARRAY *psa, IRecordInfo *pRinfo)
   if (pRinfo)
     IRecordInfo_AddRef(pRinfo);
 
-  if (dest[-1])
-    IRecordInfo_Release(dest[-1]);
-
+  /* the array lets go of the old record info before the release, which may reach the array again */
+  old = dest[-1];
   dest[-1] = pRinfo;
+  if (old)
+    IRecordInfo_Release(old);
   return S_OK;
 }
 

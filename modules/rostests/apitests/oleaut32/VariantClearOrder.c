@@ -428,6 +428,135 @@ static void test_put_element(void)
     ok(third.refs == 1, "got %ld references\n", third.refs);
 }
 
+/* A release that unlocks the array it is released from, without a lock of its own */
+static HRESULT unlock_hr;
+
+static ULONG WINAPI unlocking_Release(IUnknown *iface)
+{
+    CELL_OBJECT *object = CONTAINING_RECORD(iface, CELL_OBJECT, IUnknown_iface);
+    ULONG refs = --object->refs;
+    HRESULT hr;
+
+    if (++object->releases == 1 && reached)
+    {
+        unlock_hr = SafeArrayUnlock(reached);
+        hr = SafeArrayDestroy(reached);
+        ok(hr == DISP_E_ARRAYISLOCKED, "SafeArrayDestroy after the unlock: got %#lx\n", hr);
+    }
+    return refs;
+}
+
+static IUnknownVtbl unlocking_vtbl = { object_QueryInterface, cell_AddRef, unlocking_Release };
+
+static void test_surplus_unlock(void)
+{
+    CELL_OBJECT object = { { &unlocking_vtbl }, 1, 0 };
+    SAFEARRAY *array;
+    IUnknown **data;
+    HRESULT hr;
+    ULONG i;
+
+    array = SafeArrayCreateVector(VT_UNKNOWN, 0, 2);
+    ok(array != NULL, "no array\n");
+    if (!array)
+        return;
+    SafeArrayAccessData(array, (void **)&data);
+    data[0] = &object.IUnknown_iface;
+    SafeArrayUnaccessData(array);
+
+    reached = array;
+    unlock_hr = E_FAIL;
+    hr = SafeArrayDestroyData(array);
+    reached = NULL;
+    ok(hr == S_OK, "got %#lx\n", hr);
+    ok(object.releases == 1, "released %lu times\n", object.releases);
+    ok(unlock_hr == E_UNEXPECTED, "SafeArrayUnlock: got %#lx\n", unlock_hr);
+    ok(array->cLocks == 0, "got %lu locks\n", array->cLocks);
+
+    hr = SafeArrayUnlock(array);
+    ok(hr == E_UNEXPECTED, "got %#lx\n", hr);
+    ok(array->cLocks == 0, "got %lu locks\n", array->cLocks);
+
+    /* the most locks an array takes */
+    for (i = 0; i < 0xffff; i++)
+    {
+        if (SafeArrayLock(array) != S_OK)
+            break;
+    }
+    ok(i == 0xffff, "got %lu locks\n", i);
+    hr = SafeArrayLock(array);
+    ok(hr == E_UNEXPECTED, "got %#lx\n", hr);
+    ok(array->cLocks == 0xffff, "got %lu locks\n", array->cLocks);
+    while (i--)
+        SafeArrayUnlock(array);
+    ok(array->cLocks == 0, "got %lu locks\n", array->cLocks);
+
+    SafeArrayDestroy(array);
+}
+
+/* A record info whose release reaches the descriptor that is being destroyed */
+static ULONG record_clears;
+static BOOL record_destroying;
+
+static HRESULT WINAPI reaching_QueryInterface(IRecordInfo *iface, REFIID riid, void **out)
+{
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI reaching_AddRef(IRecordInfo *iface) { return 2; }
+
+static ULONG WINAPI reaching_Release(IRecordInfo *iface)
+{
+    HRESULT hr;
+
+    if (record_destroying && reached)
+    {
+        record_destroying = FALSE;
+        hr = SafeArrayDestroyDescriptor(reached);
+        ok(hr == DISP_E_ARRAYISLOCKED, "SafeArrayDestroyDescriptor: got %#lx\n", hr);
+    }
+    return 1;
+}
+
+static HRESULT WINAPI reaching_RecordClear(IRecordInfo *iface, void *data)
+{
+    record_clears++;
+    return S_OK;
+}
+
+static HRESULT WINAPI reaching_GetSize(IRecordInfo *iface, ULONG *size)
+{
+    *size = 8;
+    return S_OK;
+}
+
+static IRecordInfoVtbl reaching_vtbl;
+
+static void test_destroy_descriptor(BOOL vector)
+{
+    IRecordInfo info = { &reaching_vtbl };
+    SAFEARRAYBOUND bound = { 3, 0 };
+    SAFEARRAY *array;
+    HRESULT hr;
+
+    array = vector ? SafeArrayCreateVectorEx(VT_RECORD, 0, 3, &info)
+                   : SafeArrayCreateEx(VT_RECORD, 1, &bound, &info);
+    ok(array != NULL, "no array\n");
+    if (!array)
+        return;
+    if (!vector)
+        SafeArrayDestroyData(array);
+
+    record_clears = 0;
+    record_destroying = TRUE;
+    reached = array;
+    hr = SafeArrayDestroyDescriptor(array);
+    reached = NULL;
+    ok(hr == S_OK, "got %#lx\n", hr);
+    ok(record_clears == (vector ? 3 : 0), "%lu records cleared\n", record_clears);
+}
+
 START_TEST(VariantClearOrder)
 {
     static const ULONG counts[] = { 3, 8 };
@@ -441,6 +570,15 @@ START_TEST(VariantClearOrder)
     test_variant_array();
     test_destroy_data();
     test_put_element();
+    test_surplus_unlock();
+
+    reaching_vtbl.QueryInterface = reaching_QueryInterface;
+    reaching_vtbl.AddRef = reaching_AddRef;
+    reaching_vtbl.Release = reaching_Release;
+    reaching_vtbl.RecordClear = reaching_RecordClear;
+    reaching_vtbl.GetSize = reaching_GetSize;
+    test_destroy_descriptor(FALSE);
+    test_destroy_descriptor(TRUE);
 
     for (i = 0; i < ARRAYSIZE(counts); i++)
     {

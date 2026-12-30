@@ -317,8 +317,11 @@ USBSTOR_HandleQueryProperty(
         if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < TotalLength)
         {
             // buffer too small
+            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(STORAGE_DESCRIPTOR_HEADER))
+            {
+                return STATUS_BUFFER_TOO_SMALL;
+            }
             DescriptorHeader = (PSTORAGE_DESCRIPTOR_HEADER)Irp->AssociatedIrp.SystemBuffer;
-            ASSERT(IoStack->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(STORAGE_DESCRIPTOR_HEADER));
 
             // return required size
             DescriptorHeader->Version = TotalLength;
@@ -366,10 +369,14 @@ USBSTOR_HandleQueryProperty(
 
             AnsiString.Buffer = (PCHAR)Buffer;
             AnsiString.Length = 0;
-            AnsiString.MaximumLength = FieldLengthSerialNumber * sizeof(WCHAR);
+            AnsiString.MaximumLength = (USHORT)(FieldLengthSerialNumber + 1);
 
+            // a character can take two bytes: the number is cut to its place in the descriptor
             Status = RtlUnicodeStringToAnsiString(&AnsiString, &SerialNumber, FALSE);
-            ASSERT(Status == STATUS_SUCCESS);
+            if (!NT_SUCCESS(Status))
+            {
+                DPRINT1("Serial number is cut, Status %x\n", Status);
+            }
         }
 
         DPRINT("Vendor %s\n", (LPCSTR)((ULONG_PTR)DeviceDescriptor + DeviceDescriptor->VendorIdOffset));
@@ -389,8 +396,11 @@ USBSTOR_HandleQueryProperty(
         if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(STORAGE_ADAPTER_DESCRIPTOR_WIN8))
         {
             // buffer too small
+            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(STORAGE_DESCRIPTOR_HEADER))
+            {
+                return STATUS_BUFFER_TOO_SMALL;
+            }
             DescriptorHeader = (PSTORAGE_DESCRIPTOR_HEADER)Irp->AssociatedIrp.SystemBuffer;
-            ASSERT(IoStack->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(STORAGE_DESCRIPTOR_HEADER));
 
             // return required size
             DescriptorHeader->Version = sizeof(STORAGE_ADAPTER_DESCRIPTOR_WIN8);
@@ -436,6 +446,12 @@ USBSTOR_HandleDeviceControl(
     PSCSI_INQUIRY_DATA ScsiInquiryData;
     PINQUIRYDATA InquiryData;
 
+    // these are requests to a disk: the USB device below the disks serves none of them
+    if (((PUSBSTOR_COMMON_DEVICE_EXTENSION)DeviceObject->DeviceExtension)->IsFDO)
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
+
     IoStack = IoGetCurrentIrpStackLocation(Irp);
 
     switch (IoStack->Parameters.DeviceIoControl.IoControlCode)
@@ -473,43 +489,25 @@ USBSTOR_HandleDeviceControl(
         {
             PIO_SCSI_CAPABILITIES Capabilities;
 
-            // Legacy port capability query
-            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength == sizeof(PVOID))
-            {
-                Capabilities = *((PVOID *)Irp->AssociatedIrp.SystemBuffer) = ExAllocatePoolWithTag(NonPagedPool,
-                                                                                                   sizeof(IO_SCSI_CAPABILITIES),
-                                                                                                   USB_STOR_TAG);
-                Irp->IoStatus.Information = sizeof(PVOID);
-            }
-            else if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(IO_SCSI_CAPABILITIES))
+            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(IO_SCSI_CAPABILITIES))
             {
                 Status = STATUS_BUFFER_TOO_SMALL;
                 break;
             }
-            else
-            {
-                Capabilities = Irp->AssociatedIrp.SystemBuffer;
-                Irp->IoStatus.Information = sizeof(IO_SCSI_CAPABILITIES);
-            }
 
-            if (Capabilities)
-            {
-                RtlZeroMemory(Capabilities, sizeof(IO_SCSI_CAPABILITIES));
-                Capabilities->Length = sizeof(IO_SCSI_CAPABILITIES);
-                Capabilities->MaximumTransferLength = USBSTOR_DEFAULT_MAX_TRANSFER_LENGTH;
-                Capabilities->MaximumPhysicalPages = USBSTOR_DEFAULT_MAX_PHYS_PAGES;
-                Capabilities->SupportedAsynchronousEvents = 0;
-                Capabilities->AlignmentMask = 0;
-                Capabilities->TaggedQueuing = FALSE;
-                Capabilities->AdapterScansDown = FALSE;
-                Capabilities->AdapterUsesPio = FALSE;
-                Status = STATUS_SUCCESS;
-            }
-            else
-            {
-                Status = STATUS_INSUFFICIENT_RESOURCES;
-            }
+            Capabilities = Irp->AssociatedIrp.SystemBuffer;
+            RtlZeroMemory(Capabilities, sizeof(IO_SCSI_CAPABILITIES));
+            Capabilities->Length = sizeof(IO_SCSI_CAPABILITIES);
+            Capabilities->MaximumTransferLength = USBSTOR_DEFAULT_MAX_TRANSFER_LENGTH;
+            Capabilities->MaximumPhysicalPages = USBSTOR_DEFAULT_MAX_PHYS_PAGES;
+            Capabilities->SupportedAsynchronousEvents = 0;
+            Capabilities->AlignmentMask = 0;
+            Capabilities->TaggedQueuing = FALSE;
+            Capabilities->AdapterScansDown = FALSE;
+            Capabilities->AdapterUsesPio = FALSE;
 
+            Irp->IoStatus.Information = sizeof(IO_SCSI_CAPABILITIES);
+            Status = STATUS_SUCCESS;
             break;
         }
         case IOCTL_SCSI_GET_INQUIRY_DATA:

@@ -465,7 +465,7 @@ KiTrap02Handler(VOID)
     KIRQL OldIrql;
     BOOLEAN Frozen;
     USHORT PreviousTask;
-    BOOLEAN Served;
+    BOOLEAN Served, Nested;
 
     /*
      * In some sort of strange recursion case, we might end up here with the IF
@@ -535,6 +535,7 @@ KiTrap02Handler(VOID)
 
     /* Freeze requests from other processors come as NMIs and save the
        processor state themselves; saving twice would record DR7 cleared */
+    Nested = KiEnterNmi();
     Frozen = KiProcessorFreezeHandler(&TrapFrame, NULL);
     if (Frozen)
         goto Handled;
@@ -576,7 +577,7 @@ KiTrap02Handler(VOID)
             {
                 while (TRUE)
                 {
-                    if (KiProcessorFreezeHandler(&TrapFrame, NULL))
+                    if (KiPollFreezeRequest(&TrapFrame, NULL))
                         KeGetCurrentPrcb()->IpiFrozen = IPI_FROZEN_STATE_RUNNING;
 
                     YieldProcessor();
@@ -616,7 +617,7 @@ Handled:
      */
     do
     {
-        Served = KiProcessorFreezeHandler(&TrapFrame, NULL);
+        Served = KiPollFreezeRequest(&TrapFrame, NULL);
         if (Served)
             Frozen = TRUE;
 
@@ -631,6 +632,9 @@ Handled:
             NmiTss->Backlink = PreviousTask;
         }
     } while (Served);
+
+    /* The NMIs of the requests served by polling come after the return */
+    KiLeaveNmi(Nested);
 
     /* Restore original TSS */
     KeGetPcr()->TSS = Tss;

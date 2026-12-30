@@ -124,7 +124,7 @@ KiNmiInterruptHandler(
     _In_ PKTRAP_FRAME TrapFrame,
     _In_ PKEXCEPTION_FRAME ExceptionFrame)
 {
-    BOOLEAN ManualSwapGs = FALSE, Frozen;
+    BOOLEAN ManualSwapGs = FALSE, Frozen, Nested;
 
     /* Check if the NMI came from kernel mode */
     if ((TrapFrame->SegCs & MODE_MASK) == 0)
@@ -139,6 +139,8 @@ KiNmiInterruptHandler(
             ManualSwapGs = TRUE;
         }
     }
+
+    Nested = KiEnterNmi();
 
     /* Check if this is a freeze */
     if (KiProcessorFreezeHandler(TrapFrame, ExceptionFrame))
@@ -181,7 +183,7 @@ KiNmiInterruptHandler(
         {
             while (TRUE)
             {
-                KiProcessorFreezeHandler(TrapFrame, ExceptionFrame);
+                KiPollFreezeRequest(TrapFrame, ExceptionFrame);
                 YieldProcessor();
             }
         }
@@ -190,6 +192,8 @@ KiNmiInterruptHandler(
     }
 
 Exit:
+    KiLeaveNmi(Nested);
+
     /* Check if we need to swap GS back */
     if (ManualSwapGs)
     {

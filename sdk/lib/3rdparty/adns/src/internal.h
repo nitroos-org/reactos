@@ -294,7 +294,6 @@ struct adns__state {
   int configerrno;
   struct query_queue udpw, tcpw, childw, output;
   adns_query forallnext;
-  int nextid;
   ADNS_SOCKET udpsocket, tcpsocket;
   ADNS_SOCKET udpsocket6; /* ReactOS: made with the first IPv6 server, else -1 */
   vbuf tcpsend, tcprecv;
@@ -329,6 +328,10 @@ struct adns__state {
 /* From setup.c: */
 
 int adns__setnonblock(adns_state ads, ADNS_SOCKET fd); /* => errno value */
+
+/* ReactOS: bytes from the system's random generator, for what a forger of replies must not be
+ * able to guess; 0 if there are none */
+int adns__random(void *buf, unsigned long len);
 
 /* From general.c: */
 
