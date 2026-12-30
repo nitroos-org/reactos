@@ -1016,6 +1016,113 @@ static void TestEncoding(void)
     }
 }
 
+/* HTML output with a head has a line with the encoding: added, or changed if it is there already */
+static void TestHead(UINT Version)
+{
+#define LINE(Encoding) L"<meta http-equiv=\"Content-Type\" content=\"text/html; charset=" Encoding L"\">"
+    static const struct
+    {
+        PCWSTR Output, Body, Expected;
+    } Tests[] =
+    {
+        { L"", L"<html><head><title>t</title></head><body>b</body></html>",
+          L"<html>\n<head>\n" LINE(L"UTF-16") L"\n<title>t</title>\n</head>\n<body>b</body>\n</html>" },
+        { L"indent='no'", L"<html><head><title>t</title></head><body>b</body></html>",
+          L"<html><head>" LINE(L"UTF-16") L"<title>t</title></head><body>b</body></html>" },
+        { L"indent='no'", L"<HTML><HEAD></HEAD></HTML>",
+          L"<HTML><HEAD>" LINE(L"UTF-16") L"</HEAD></HTML>" },
+        { L"indent='no'", L"<head><title>t</title></head>",
+          L"<head>" LINE(L"UTF-16") L"<title>t</title></head>" },
+        { L"indent='no'", L"<html><body>b</body></html>",
+          L"<html><body>b</body></html>" },
+        /* The sheet has lines of its own */
+        { L"indent='no'", L"<html><head><meta http-equiv='content-type' content='text/html; charset=utf-8'/><title>t</title></head></html>",
+          L"<html><head><meta http-equiv=\"content-type\" content=\"text/html; charset=UTF-16\"><title>t</title></head></html>" },
+        { L"indent='no'", L"<html><head><meta http-equiv='Content-Type' content='text/xhtml; charset=utf-16; x'/></head></html>",
+          L"<html><head><meta http-equiv=\"Content-Type\" content=\"text/xhtml; charset=utf-16; x\"></head></html>" },
+        { L"indent='no'", L"<html><head><meta name='a' content='c'/></head></html>",
+          L"<html><head>" LINE(L"UTF-16") L"<meta name=\"a\" content=\"c\"></head></html>" },
+        { L"indent='no'", L"<html><head><meta http-equiv='refresh' content='5'/></head></html>",
+          L"<html><head>" LINE(L"UTF-16") L"<meta http-equiv=\"refresh\" content=\"5\"></head></html>" },
+        { L"indent='no'", L"<html><head><meta charset='utf-8'/></head></html>",
+          L"<html><head>" LINE(L"UTF-16") L"<meta charset=\"utf-8\"></head></html>" },
+        { L"indent='no'", L"<html><meta name='a' content='c'/></html>",
+          L"<html>" LINE(L"UTF-16") L"<meta name=\"a\" content=\"c\"></html>" },
+    };
+#undef LINE
+    IXMLDOMDocument2 *Doc, *Sheet;
+    WCHAR Text[1024], Wide[1024];
+    LARGE_INTEGER Zero;
+    CHAR Buffer[1024];
+    IStream *Stream;
+    PWSTR Encoding;
+    VARIANT Var;
+    ULONG Size;
+    BSTR Out;
+    HRESULT hr;
+    UINT i, k;
+
+    Zero.QuadPart = 0;
+    Doc = NewDocument(ClsidOf(Version), L"<r/>");
+    for (i = 0; i < _countof(Tests); i++)
+    {
+        winetest_push_context("%u.0, %u", Version, i);
+        /* As text, and to a stream without and with a named encoding */
+        for (k = 0; k < 3; k++)
+        {
+            wsprintfW(Text, L"<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>"
+                            L"<xsl:output method='html' %s %s/><xsl:template match='/'>%s</xsl:template></xsl:stylesheet>",
+                      Tests[i].Output, k == 2 ? L"encoding='UTF-8'" : L"", Tests[i].Body);
+            Sheet = NewDocument(ClsidOf(Version), Text);
+            if (k == 0)
+            {
+                Out = NULL;
+                hr = IXMLDOMDocument2_transformNode(Doc, (IXMLDOMNode *)Sheet, &Out);
+                ok(hr == S_OK, "transformNode returned 0x%lx\n", hr);
+                ok(Out && !wcscmp(Out, Tests[i].Expected), "%S\n", Out ? Out : L"no text");
+                SysFreeString(Out);
+                IXMLDOMDocument2_Release(Sheet);
+                continue;
+            }
+
+            hr = CreateStreamOnHGlobal(NULL, TRUE, &Stream);
+            ok(hr == S_OK, "CreateStreamOnHGlobal returned 0x%lx\n", hr);
+            V_VT(&Var) = VT_UNKNOWN;
+            V_UNKNOWN(&Var) = (IUnknown *)Stream;
+            hr = IXMLDOMDocument2_transformNodeToObject(Doc, (IXMLDOMNode *)Sheet, Var);
+            ok(hr == S_OK, "transformNodeToObject returned 0x%lx\n", hr);
+            IStream_Seek(Stream, Zero, STREAM_SEEK_SET, NULL);
+            Size = 0;
+            memset(Buffer, 0, sizeof(Buffer));
+            IStream_Read(Stream, Buffer, sizeof(Buffer) - 2, &Size);
+            wcscpy(Text, Tests[i].Expected);
+            if (k == 1)
+            {
+                /* It starts with a mark */
+                ok(*(PWCHAR)Buffer == 0xFEFF, "0x%x\n", *(PWCHAR)Buffer);
+                wcscpy(Wide, (PWCHAR)Buffer + 1);
+            }
+            else
+            {
+                MultiByteToWideChar(CP_UTF8, 0, Buffer, -1, Wide, _countof(Wide));
+                if ((Encoding = wcsstr(Text, L"charset=UTF-16")))
+                    memmove(Encoding + 12, Encoding + 13, (wcslen(Encoding + 13) + 1) * sizeof(WCHAR)), Encoding[12] = L'8';
+                /* The third word is not UTF-8 */
+                if (wcsstr(Text, L"text/xhtml"))
+                    wcscpy(Text, L"<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\"></head></html>");
+                /* The line says it already, in small letters */
+                if (wcsstr(Text, L"\"content-type\""))
+                    wcscpy(Text, L"<html><head><meta http-equiv=\"content-type\" content=\"text/html; charset=utf-8\"><title>t</title></head></html>");
+            }
+            ok(!wcscmp(Wide, Text), "to a stream, %u: %S\n", k, Wide);
+            IStream_Release(Stream);
+            IXMLDOMDocument2_Release(Sheet);
+        }
+        winetest_pop_context();
+    }
+    IXMLDOMDocument2_Release(Doc);
+}
+
 START_TEST(XsltPolicy)
 {
     WCHAR Temp[MAX_PATH];
@@ -1061,6 +1168,10 @@ START_TEST(XsltPolicy)
     TestDefaults();
     TestView();
     TestEncoding();
+    TestHead(3);
+    if (s_Has40)
+        TestHead(4);
+    TestHead(6);
 
     ok(CountEntries() == 0, "%d entries in the directory\n", CountEntries());
     ok(RemoveDirectoryW(s_Dir), "RemoveDirectoryW failed %lu\n", GetLastError());
