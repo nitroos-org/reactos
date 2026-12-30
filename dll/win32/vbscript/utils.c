@@ -27,6 +27,7 @@ typedef struct {
 
     LONG ref;
 
+    script_ctx_t *ctx;
     SAFEARRAY *sa;
     BOOL owned;
     ULONG i, size;
@@ -77,7 +78,7 @@ static ULONG WINAPI safearray_iter_IEnumVARIANT_Release(IEnumVARIANT *iface)
 
     if(!ref) {
         if(This->sa) {
-            SafeArrayUnlock(This->sa);
+            unlock_array(This->ctx, This->sa);
             if(This->owned)
                 SafeArrayDestroy(This->sa);
 	}
@@ -164,7 +165,7 @@ static ULONG get_safearray_size(SAFEARRAY *sa)
     return ret;
 }
 
-HRESULT create_safearray_iter(SAFEARRAY *sa, BOOL owned, IEnumVARIANT **ev)
+HRESULT create_safearray_iter(script_ctx_t *ctx, SAFEARRAY *sa, BOOL owned, IEnumVARIANT **ev)
 {
     safearray_iter *iter;
     HRESULT hres;
@@ -188,6 +189,7 @@ HRESULT create_safearray_iter(SAFEARRAY *sa, BOOL owned, IEnumVARIANT **ev)
 
     iter->IEnumVARIANT_iface.lpVtbl = &safearray_iter_EnumVARIANTVtbl;
     iter->ref = 1;
+    iter->ctx = ctx;
     iter->sa = sa;
     iter->owned = owned;
     iter->i = 0;
