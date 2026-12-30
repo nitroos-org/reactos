@@ -57,6 +57,13 @@ struct column_info
     struct column_hash_entry **hash_table;
 };
 
+enum row_order
+{
+    ROW_ORDER_UNKNOWN,
+    ROW_ORDER_SORTED,   /* by the stored values of the key columns, each key once */
+    ROW_ORDER_NONE,
+};
+
 struct tagMSITABLE
 {
     BYTE **data;
@@ -66,6 +73,7 @@ struct tagMSITABLE
     struct column_info *colinfo;
     UINT col_count;
     MSICONDITION persistent;
+    enum row_order order;
     LONG ref_count;
     WCHAR name[1];
 };
@@ -598,6 +606,7 @@ static UINT get_table( MSIDATABASE *db, LPCWSTR name, MSITABLE **table_ret )
     table->colinfo = NULL;
     table->col_count = 0;
     table->persistent = MSICONDITION_TRUE;
+    table->order = ROW_ORDER_UNKNOWN;
     lstrcpyW( table->name, name );
 
     if (!wcscmp( name, L"_Tables" ) || !wcscmp( name, L"_Columns" ))
@@ -628,6 +637,35 @@ static UINT read_table_int( BYTE *const *data, UINT row, UINT col, UINT bytes )
         ret += data[row][col + i] << i * 8;
 
     return ret;
+}
+
+static BOOL is_string_column( const struct column_info *col )
+{
+    return (col->type & MSITYPE_STRING) && !MSITYPE_IS_BINARY(col->type);
+}
+
+/* Finds the string in the second column of a loaded table by the string in the first one, without a query.
+   A table in which one of the two columns holds something else is not read. */
+UINT msi_table_find_string( MSIDATABASE *db, const WCHAR *name, const WCHAR *key, const WCHAR **value, int *len )
+{
+    const MSITABLE *table = find_cached_table( db, name );
+    UINT row, id;
+
+    if (!table || table->col_count < 2 ||
+        !is_string_column( &table->colinfo[0] ) || !is_string_column( &table->colinfo[1] ))
+        return ERROR_INVALID_TABLE;
+    if (msi_string2id( db->strings, key, -1, &id ) != ERROR_SUCCESS)
+        return ERROR_NOT_FOUND;
+
+    for (row = 0; row < table->row_count; row++)
+    {
+        if (read_table_int( table->data, row, 0, LONG_STR_BYTES ) != id) continue;
+
+        id = read_table_int( table->data, row, table->colinfo[1].offset, LONG_STR_BYTES );
+        *value = msi_string_lookup( db->strings, id, len );
+        return *value ? ERROR_SUCCESS : ERROR_NOT_FOUND;
+    }
+    return ERROR_NOT_FOUND;
 }
 
 static UINT get_tablecolumns( MSIDATABASE *db, const WCHAR *szTableName, struct column_info *colinfo, UINT *sz )
@@ -734,6 +772,7 @@ UINT msi_create_table( MSIDATABASE *db, LPCWSTR name, column_info *col_info,
     table->colinfo = NULL;
     table->col_count = 0;
     table->persistent = persistent;
+    table->order = ROW_ORDER_UNKNOWN;
     lstrcpyW( table->name, name );
 
     if( hold )
@@ -945,6 +984,7 @@ static void update_table_columns( MSIDATABASE *db, const WCHAR *name )
     free_colinfo( table->colinfo, table->col_count );
     free( table->colinfo );
     table->colinfo = NULL;
+    table->order = ROW_ORDER_UNKNOWN;
 
     table_get_column_info( db, name, &table->colinfo, &table->col_count );
     if (!table->col_count) return;
@@ -1190,6 +1230,8 @@ static UINT table_set_bytes( struct table_view *tv, UINT row, UINT col, UINT val
     }
 
     offset = tv->columns[col-1].offset;
+    if ( (tv->columns[col-1].type & MSITYPE_KEY) && read_table_int( tv->table->data, row, offset, n ) != val )
+        tv->table->order = ROW_ORDER_UNKNOWN;
     for ( i = 0; i < n; i++ )
         tv->table->data[row][offset + i] = (val >> i * 8) & 0xff;
 
@@ -1713,6 +1755,59 @@ static int compare_record( struct table_view *tv, UINT row, MSIRECORD *rec )
     return 1;
 }
 
+/* compares the stored key of a row with the key values of record_to_row */
+static int compare_key( const struct table_view *tv, UINT row, const UINT *data )
+{
+    UINT i, val;
+
+    for (i = 0; i < tv->num_cols; i++)
+    {
+        if (!(tv->columns[i].type & MSITYPE_KEY)) continue;
+
+        val = read_table_int( tv->table->data, row, tv->columns[i].offset,
+                              bytes_per_column( tv->db, &tv->columns[i], LONG_STR_BYTES ) );
+        if (val != data[i]) return val < data[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+/* compares the stored keys of two rows */
+static int compare_rows( const struct table_view *tv, UINT row1, UINT row2 )
+{
+    UINT i, val1, val2, bytes;
+
+    for (i = 0; i < tv->num_cols; i++)
+    {
+        if (!(tv->columns[i].type & MSITYPE_KEY)) continue;
+
+        bytes = bytes_per_column( tv->db, &tv->columns[i], LONG_STR_BYTES );
+        val1 = read_table_int( tv->table->data, row1, tv->columns[i].offset, bytes );
+        val2 = read_table_int( tv->table->data, row2, tv->columns[i].offset, bytes );
+        if (val1 != val2) return val1 < val2 ? -1 : 1;
+    }
+    return 0;
+}
+
+/* TRUE if a key can be looked up by halving the table */
+static BOOL table_is_sorted( struct table_view *tv )
+{
+    if (tv->table->order == ROW_ORDER_UNKNOWN)
+    {
+        UINT i;
+
+        tv->table->order = ROW_ORDER_SORTED;
+        for (i = 1; i < tv->table->row_count; i++)
+        {
+            if (compare_rows( tv, i - 1, i ) >= 0)
+            {
+                tv->table->order = ROW_ORDER_NONE;
+                break;
+            }
+        }
+    }
+    return tv->table->order == ROW_ORDER_SORTED;
+}
+
 static int find_insert_index( struct table_view *tv, MSIRECORD *rec, BOOL temporary )
 {
     int idx, c, low = 0, high = tv->table->row_count - 1;
@@ -1758,7 +1853,9 @@ static int find_insert_index( struct table_view *tv, MSIRECORD *rec, BOOL tempor
 static UINT TABLE_insert_row( struct tagMSIVIEW *view, MSIRECORD *rec, UINT row, BOOL temporary )
 {
     struct table_view *tv = (struct table_view *)view;
-    UINT i, r;
+    enum row_order order;
+    BYTE *new_row;
+    UINT r, count;
 
     TRACE("%p %p %s\n", tv, rec, temporary ? "TRUE" : "FALSE" );
 
@@ -1774,28 +1871,41 @@ static UINT TABLE_insert_row( struct tagMSIVIEW *view, MSIRECORD *rec, UINT row,
     if (row == -1)
         row = find_insert_index( tv, rec, temporary );
 
+    order = tv->table->order;
     r = table_create_new_row( view, &row, temporary );
     TRACE("insert_row returned %08x\n", r);
     if( r != ERROR_SUCCESS )
         return r;
 
     /* shift the rows to make room for the new row */
-    for (i = tv->table->row_count - 1; i > row; i--)
-    {
-        memmove(&(tv->table->data[i][0]),
-                &(tv->table->data[i - 1][0]), tv->row_size);
-        tv->table->data_persistent[i] = tv->table->data_persistent[i - 1];
-    }
+    count = tv->table->row_count - 1 - row;
+    new_row = tv->table->data[tv->table->row_count - 1];
+    memmove( &tv->table->data[row + 1], &tv->table->data[row], count * sizeof(*tv->table->data) );
+    memmove( &tv->table->data_persistent[row + 1], &tv->table->data_persistent[row],
+             count * sizeof(*tv->table->data_persistent) );
+    tv->table->data[row] = new_row;
 
     /* Re-set the persistence flag */
     tv->table->data_persistent[row] = !temporary;
-    return TABLE_set_row( view, row, rec, (1<<tv->num_cols) - 1 );
+    tv->table->order = ROW_ORDER_UNKNOWN;
+    r = TABLE_set_row( view, row, rec, (1<<tv->num_cols) - 1 );
+    if (r != ERROR_SUCCESS)
+        return r;
+
+    /* the order of the other rows has not changed */
+    if (order == ROW_ORDER_SORTED &&
+        ((row && compare_rows( tv, row - 1, row ) >= 0) ||
+         (row + 1 < tv->table->row_count && compare_rows( tv, row, row + 1 ) >= 0)))
+        order = ROW_ORDER_NONE;
+    tv->table->order = order;
+    return ERROR_SUCCESS;
 }
 
 static UINT TABLE_delete_row( struct tagMSIVIEW *view, UINT row )
 {
     struct table_view *tv = (struct table_view *)view;
     UINT r, num_rows, num_cols, i;
+    BYTE *old_row;
 
     TRACE("%p %d\n", tv, row);
 
@@ -1819,13 +1929,13 @@ static UINT TABLE_delete_row( struct tagMSIVIEW *view, UINT row )
         tv->columns[i].hash_table = NULL;
     }
 
-    for (i = row + 1; i < num_rows; i++)
-    {
-        memcpy(tv->table->data[i - 1], tv->table->data[i], tv->row_size);
-        tv->table->data_persistent[i - 1] = tv->table->data_persistent[i];
-    }
+    old_row = tv->table->data[row];
+    memmove( &tv->table->data[row], &tv->table->data[row + 1], (num_rows - 1 - row) * sizeof(*tv->table->data) );
+    memmove( &tv->table->data_persistent[row], &tv->table->data_persistent[row + 1],
+             (num_rows - 1 - row) * sizeof(*tv->table->data_persistent) );
+    if (tv->table->order == ROW_ORDER_NONE) tv->table->order = ROW_ORDER_UNKNOWN;
 
-    free(tv->table->data[num_rows - 1]);
+    free( old_row );
 
     return ERROR_SUCCESS;
 }
@@ -2006,6 +2116,7 @@ static UINT TABLE_remove_column(struct tagMSIVIEW *view, UINT number)
 
         for (row = 0; row < tv->table->row_count; row++)
             tv->table->data[row] = realloc(tv->table->data[row], size);
+        tv->table->order = ROW_ORDER_UNKNOWN;
         return ERROR_SUCCESS;
     }
 
@@ -3207,6 +3318,27 @@ static UINT table_find_row( struct table_view *tv, MSIRECORD *rec, UINT *row, UI
     data = record_to_row( tv, rec );
     if( !data )
         return r;
+    if (table_is_sorted( tv ))
+    {
+        UINT low = 0, high = tv->table->row_count;
+
+        while (low < high)
+        {
+            int c;
+
+            i = low + (high - low) / 2;
+            if (!(c = compare_key( tv, i, data )))
+            {
+                r = row_matches( tv, i, data, column );
+                if (r == ERROR_SUCCESS) *row = i;
+                break;
+            }
+            if (c < 0) low = i + 1;
+            else high = i;
+        }
+        free( data );
+        return r;
+    }
     for( i = 0; i < tv->table->row_count; i++ )
     {
         r = row_matches( tv, i, data, column );

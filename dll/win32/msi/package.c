@@ -2744,9 +2744,8 @@ UINT WINAPI MsiSetPropertyW( MSIHANDLE hInstall, LPCWSTR szName, LPCWSTR szValue
 
 static MSIRECORD *get_property_row( MSIDATABASE *db, const WCHAR *name )
 {
-    MSIRECORD *rec, *row = NULL;
-    MSIQUERY *view;
-    UINT r;
+    MSIRECORD *row = NULL;
+    const WCHAR *value;
     WCHAR *buffer;
     int length;
 
@@ -2790,21 +2789,11 @@ static MSIRECORD *get_property_row( MSIDATABASE *db, const WCHAR *name )
         return row;
     }
 
-    rec = MSI_CreateRecord(1);
-    if (!rec)
+    if (msi_table_find_string( db, L"_Property", name, &value, &length ) != ERROR_SUCCESS)
         return NULL;
-
-    MSI_RecordSetStringW(rec, 1, name);
-
-    r = MSI_DatabaseOpenViewW(db, L"SELECT `Value` FROM `_Property` WHERE `_Property`=?", &view);
-    if (r == ERROR_SUCCESS)
-    {
-        MSI_ViewExecute(view, rec);
-        MSI_ViewFetch(view, &row);
-        MSI_ViewClose(view);
-        msiobj_release(&view->hdr);
-    }
-    msiobj_release(&rec->hdr);
+    row = MSI_CreateRecord(1);
+    if (row)
+        msi_record_set_string(row, 1, value, length);
     return row;
 }
 
