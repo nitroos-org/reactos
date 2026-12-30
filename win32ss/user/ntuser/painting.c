@@ -885,6 +885,12 @@ IntInvalidateWindows(PWND Wnd, PREGION Rgn, ULONG Flags)
          }
       }
 
+      /* No WM_PAINT comes that would clear the mark of the other thread, and the next validation would be refused */
+      if (Wnd->hrgnUpdate == NULL && !(Wnd->state & WNDS_INTERNALPAINT))
+      {
+         Wnd->state &= ~WNDS_UPDATEDIRTY;
+      }
+
       if (HadPaintMessage && !IntIsWindowDirty(Wnd))
       {
          MsqDecPaintCountQueue(Wnd->head.pti);
