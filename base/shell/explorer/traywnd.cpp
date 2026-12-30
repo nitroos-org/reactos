@@ -820,7 +820,8 @@ public:
 
     VOID HideStartMenu()
     {
-        m_StartMenuPopup->OnSelect(MPOS_CANCELLEVEL);
+        if (m_StartMenuPopup)
+            m_StartMenuPopup->OnSelect(MPOS_CANCELLEVEL);
     }
 
     VOID ShowFolder(INT csidl, BOOL bExplore)
