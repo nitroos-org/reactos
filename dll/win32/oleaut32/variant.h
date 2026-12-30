@@ -81,6 +81,8 @@
 #define  VAR_BOOLYESNO 0x0800 /* Convert bool to "Yes"/"No" */
 #define  VAR_NEGATIVE  0x1000 /* Number is negative */
 
+BOOL SAFEARRAY_GetCellCount(const SAFEARRAY *, ULONG *);
+BOOL SAFEARRAY_GetDataSize(const SAFEARRAY *, ULONG *);
 unsigned int get_type_size(ULONG*, VARTYPE);
 HRESULT VARIANT_ClearInd(VARIANTARG *);
 BOOL get_date_format(LCID, DWORD, const SYSTEMTIME *,

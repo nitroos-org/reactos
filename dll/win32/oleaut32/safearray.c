@@ -171,7 +171,7 @@ static BOOL SAFEARRAY_Multiply(ULONG a, ULONG b, ULONG *result)
 }
 
 /* Get the number of cells in a SafeArray; FALSE if it does not fit in a ULONG */
-static BOOL SAFEARRAY_GetCellCount(const SAFEARRAY *psa, ULONG *count)
+BOOL SAFEARRAY_GetCellCount(const SAFEARRAY *psa, ULONG *count)
 {
   const SAFEARRAYBOUND* psab = psa->rgsabound;
   USHORT cCount = psa->cDims;
@@ -195,7 +195,7 @@ static BOOL SAFEARRAY_GetCellCount(const SAFEARRAY *psa, ULONG *count)
 }
 
 /* Get the size of the data of a SafeArray; FALSE if it does not fit in a ULONG */
-static BOOL SAFEARRAY_GetDataSize(const SAFEARRAY *psa, ULONG *size)
+BOOL SAFEARRAY_GetDataSize(const SAFEARRAY *psa, ULONG *size)
 {
   ULONG count;
 
