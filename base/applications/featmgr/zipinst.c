@@ -330,6 +330,8 @@ static int ZipInstall(LPCWSTR id, LPCWSTR archive)
         found++;
     }
     unzClose(hz);
+    if (found != nwant && zerr != UNZ_END_OF_LIST_OF_FILE)
+        return Fail(L"the archive is damaged, not all of its files can be listed", ERROR_BAD_FORMAT);
     if (found != nwant)
     {
         for (i = 0; i < nwant; i++)
