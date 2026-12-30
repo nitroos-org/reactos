@@ -2936,6 +2936,44 @@ cleanup:
     DeleteFileA(file2_nameA);
 }
 
+static void test_read_past_end(void)
+{
+    static const WCHAR name[] = {'P','A','S','T',0};
+    static const ULONG sizes[] = { 10, 5000 };
+    static BYTE data[5000], buffer[9000];
+    LARGE_INTEGER pos;
+    IStorage *stg;
+    IStream *stm;
+    ULONG count, i, j;
+    HRESULT r;
+
+    for (i = 0; i < ARRAY_SIZE(sizes); i++)
+    {
+        DeleteFileA(filenameA);
+        r = StgCreateDocfile(filename, STGM_CREATE | STGM_SHARE_EXCLUSIVE | STGM_READWRITE, 0, &stg);
+        ok(r == S_OK, "StgCreateDocfile failed, hr=%08lx\n", r);
+        r = IStorage_CreateStream(stg, name, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &stm);
+        ok(r == S_OK, "CreateStream failed, hr=%08lx\n", r);
+        r = IStream_Write(stm, data, sizes[i], &count);
+        ok(r == S_OK && count == sizes[i], "Write failed, hr=%08lx count=%lu\n", r, count);
+
+        pos.QuadPart = sizes[i] + 100;
+        r = IStream_Seek(stm, pos, STREAM_SEEK_SET, NULL);
+        ok(r == S_OK, "Seek failed, hr=%08lx\n", r);
+        memset(buffer, 0xcc, sizeof(buffer));
+        count = 0xdead;
+        r = IStream_Read(stm, buffer, 16, &count);
+        ok(r == S_OK, "%lu: Read failed, hr=%08lx\n", sizes[i], r);
+        ok(!count, "%lu: read %lu bytes\n", sizes[i], count);
+        for (j = 0; j < sizeof(buffer) && buffer[j] == 0xcc; j++) ;
+        ok(j == sizeof(buffer), "%lu: buffer written at %lu\n", sizes[i], j);
+
+        IStream_Release(stm);
+        IStorage_Release(stg);
+    }
+    DeleteFileA(filenameA);
+}
+
 static void test_rename(void)
 {
     IStorage *stg, *stg2;
@@ -3960,6 +3998,7 @@ START_TEST(storage32)
     test_copyto_iidexclusions_storage();
     test_copyto_iidexclusions_stream();
     test_rename();
+    test_read_past_end();
     test_toplevel_stat();
     test_substorage_enum();
     test_copyto_locking();
