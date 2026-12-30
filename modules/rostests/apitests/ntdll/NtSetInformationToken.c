@@ -210,6 +210,84 @@ SetTokenSessionIdTests(
     ok_ntstatus(Status, STATUS_PRIVILEGE_NOT_HELD);
 }
 
+/* Layout of the TokenAuditPolicy class: a count and that many of these */
+typedef struct _AUDIT_POLICY_ENTRY
+{
+    ULONG Category;
+    UCHAR Value;
+} AUDIT_POLICY_ENTRY;
+
+/* The count of the entries has to fit the length of the buffer, and nothing outside of the buffer is read */
+static
+VOID
+SetTokenAuditPolicyTests(
+    _In_ HANDLE Token)
+{
+    static const struct { ULONG Length, Count; NTSTATUS Status; } Cases[] =
+    {
+        { 0, 0, STATUS_INFO_LENGTH_MISMATCH },
+        { 1, 0, STATUS_INFO_LENGTH_MISMATCH },
+        { 3, 0, STATUS_INFO_LENGTH_MISMATCH },
+        { 4, 0, STATUS_SUCCESS },
+        { 4, 1, STATUS_INFO_LENGTH_MISMATCH },
+        { 11, 1, STATUS_INFO_LENGTH_MISMATCH },
+        { 12, 1, STATUS_SUCCESS },
+        { 12, 2, STATUS_INFO_LENGTH_MISMATCH },
+        { 12, 0x20000000, STATUS_INFO_LENGTH_MISMATCH },
+        { 12, 0x20000001, STATUS_INFO_LENGTH_MISMATCH },
+        { 12, 0xFFFFFFFF, STATUS_INFO_LENGTH_MISMATCH },
+        { 4 + 9 * sizeof(AUDIT_POLICY_ENTRY), 9, STATUS_SUCCESS },
+        { 4 + 9 * sizeof(AUDIT_POLICY_ENTRY), 10, STATUS_INFO_LENGTH_MISMATCH },
+    };
+    NTSTATUS Status, Expected;
+    BOOLEAN Enabled, HasTcb;
+    PUCHAR Pages, Buffer;
+    AUDIT_POLICY_ENTRY *Entry;
+    ULONG i, j, Old;
+
+    C_ASSERT(sizeof(AUDIT_POLICY_ENTRY) == 8);
+    HasTcb = NT_SUCCESS(RtlAdjustPrivilege(SE_TCB_PRIVILEGE, TRUE, FALSE, &Enabled));
+
+    Pages = VirtualAlloc(NULL, 0x2000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    ok(Pages != NULL, "error %lu\n", GetLastError());
+    if (!Pages)
+        return;
+    VirtualProtect(Pages + 0x1000, 0x1000, PAGE_NOACCESS, &Old);
+
+    for (i = 0; i < _countof(Cases); i++)
+    {
+        /* The buffer ends at the page without access, if its length is aligned */
+        FillMemory(Pages, 0x1000, 0);
+        Buffer = Pages + 0x1000 - ((max(Cases[i].Length, 4) + 3) & ~3);
+        *(PULONG)Buffer = Cases[i].Count;
+        for (j = 0; Cases[i].Status == STATUS_SUCCESS && j < Cases[i].Count; j++)
+        {
+            Entry = (AUDIT_POLICY_ENTRY *)(Buffer + 4) + j;
+            Entry->Category = j;
+        }
+        Expected = Cases[i].Status;
+        if (Expected == STATUS_SUCCESS && !HasTcb)
+            Expected = STATUS_PRIVILEGE_NOT_HELD;
+        Status = NtSetInformationToken(Token, TokenAuditPolicy, Buffer, Cases[i].Length);
+        ok(Status == Expected, "length %lu, count 0x%lx: 0x%lx, expected 0x%lx\n", Cases[i].Length, Cases[i].Count, Status, Expected);
+    }
+
+    /* No buffer, and buffers that cannot be read */
+    Status = NtSetInformationToken(Token, TokenAuditPolicy, NULL, 0);
+    ok(Status == STATUS_INFO_LENGTH_MISMATCH, "0x%lx\n", Status);
+    Status = NtSetInformationToken(Token, TokenAuditPolicy, Pages + 0x1000, 0);
+    ok(Status == STATUS_INFO_LENGTH_MISMATCH, "0x%lx\n", Status);
+    Status = NtSetInformationToken(Token, TokenAuditPolicy, Pages + 0x1000, 12);
+    ok(Status == STATUS_ACCESS_VIOLATION, "0x%lx\n", Status);
+    *(PULONG)(Pages + 0xFFC) = 1;
+    Status = NtSetInformationToken(Token, TokenAuditPolicy, Pages + 0xFFC, 12);
+    ok(Status == STATUS_ACCESS_VIOLATION, "0x%lx\n", Status);
+
+    VirtualFree(Pages, 0, MEM_RELEASE);
+    if (HasTcb && !Enabled)
+        RtlAdjustPrivilege(SE_TCB_PRIVILEGE, FALSE, FALSE, &Enabled);
+}
+
 START_TEST(NtSetInformationToken)
 {
     NTSTATUS Status;
@@ -242,6 +320,7 @@ START_TEST(NtSetInformationToken)
     /* Now perform tests for each class */
     SetTokenDefaultDaclTests(Token);
     SetTokenSessionIdTests(Token);
+    SetTokenAuditPolicyTests(Token);
 
     CloseHandle(Token);
 }
