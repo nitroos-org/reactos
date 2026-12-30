@@ -9,6 +9,8 @@
 #ifndef __LIBXSLT_WIN32_CONFIG__
 #define __LIBXSLT_WIN32_CONFIG__
 
+#define MODULE_EXTENSION ".dll"
+
 /* snprintf emulation taken from http://stackoverflow.com/a/8712996/1956010 */
 #if defined(_MSC_VER) && _MSC_VER < 1900
 
@@ -45,7 +47,7 @@ __inline int c99_snprintf(char *outBuf, size_t size, const char *format, ...)
 #endif /* defined(_MSC_VER) && _MSC_VER < 1900 */
 
 #define HAVE_SYS_STAT_H
-#define HAVE_STAT
+#define HAVE__STAT
 
 #endif /* __LIBXSLT_WIN32_CONFIG__ */
 

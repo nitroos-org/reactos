@@ -82,9 +82,9 @@ Modifications: added .spec file
 
 Title: Libxslt
 Path: dll/3rdparty/libxslt
-Used Version: 1.1.37
+Used Version: 1.1.45
 License: MIT (https://spdx.org/licenses/MIT.html)
-URL: http://xmlsoft.org
+URL: https://gitlab.gnome.org/GNOME/libxslt
 
 Title: mbed TLS
 Path: dll/3rdparty/mbedtls
