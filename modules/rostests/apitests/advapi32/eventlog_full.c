@@ -114,6 +114,7 @@ static NTSTATUS NTAPI mem_flush(PEVTLOGFILE file, PLARGE_INTEGER offset, ULONG l
 }
 
 #define RECORD_DATA 1000
+#define RECORD_NAMES (2 * sizeof(WCHAR))
 
 static NTSTATUS write_record(EVTLOGFILE *file, ULONG now)
 {
@@ -129,9 +130,10 @@ static NTSTATUS write_record(EVTLOGFILE *file, ULONG now)
     rec->EventType = EVENTLOG_INFORMATION_TYPE;
     rec->StringOffset = sizeof(EVENTLOGRECORD);
     rec->UserSidOffset = sizeof(EVENTLOGRECORD);
-    rec->DataLength = RECORD_DATA;
-    rec->DataOffset = sizeof(EVENTLOGRECORD);
-    memset(buffer + sizeof(EVENTLOGRECORD), 0x5a, RECORD_DATA);
+    /* The names of the source and of the computer come first, here two empty ones */
+    rec->DataLength = RECORD_DATA - RECORD_NAMES;
+    rec->DataOffset = sizeof(EVENTLOGRECORD) + RECORD_NAMES;
+    memset(buffer + rec->DataOffset, 0x5a, rec->DataLength);
     *(ULONG *)(buffer + sizeof(buffer) - sizeof(ULONG)) = sizeof(buffer);
     return ElfWriteRecord(file, rec, sizeof(buffer));
 }
@@ -215,7 +217,7 @@ static ULONG count_good_records(EVTLOGFILE *file, ULONG oldest, ULONG current)
         memset(buffer, 0, sizeof(buffer));
         if (ElfReadRecord(file, num, rec, sizeof(buffer), &read, NULL)) break;
         if (rec->RecordNumber != num || rec->Length != RECORD_SIZE ||
-            buffer[sizeof(EVENTLOGRECORD)] != 0x5a || buffer[sizeof(EVENTLOGRECORD) + RECORD_DATA - 1] != 0x5a) break;
+            buffer[sizeof(EVENTLOGRECORD) + RECORD_NAMES] != 0x5a || buffer[sizeof(EVENTLOGRECORD) + RECORD_DATA - 1] != 0x5a) break;
         good++;
     }
     return good;
@@ -361,9 +363,52 @@ static void test_existing_log(void)
     HeapFree(GetProcessHeap(), 0, file_buffer);
 }
 
+/* A record is checked each time it is read, not only when the log is opened: here the file changes in between */
+static void test_changed_record(void)
+{
+    static const ULONG first_record = sizeof(EVENTLOGHEADER);
+    BYTE buffer[RECORD_SIZE];
+    EVTLOGFILE file;
+    EVENTLOGRECORD *rec;
+    NTSTATUS status;
+    SIZE_T read;
+    ULONG oldest, current;
+
+    file_buffer = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, LOG_FILE_SIZE);
+    ok(file_buffer != NULL, "no memory\n");
+    if (!file_buffer) return;
+
+    fill_log(0, 3, &status, &oldest, &current);
+    ok(status == STATUS_SUCCESS, "writing the log returned %#lx\n", status);
+    status = open_log(&file, LOG_MAX_SIZE, 0);
+    ok(status == STATUS_SUCCESS, "ElfCreateFile returned %#lx\n", status);
+    if (status) goto done;
+
+    status = ElfReadRecord(&file, 1, (EVENTLOGRECORD *)buffer, sizeof(buffer), &read, NULL);
+    ok(status == STATUS_SUCCESS && read == RECORD_SIZE, "record 1: %#lx\n", status);
+
+    rec = (EVENTLOGRECORD *)(file_buffer + first_record);
+    ok(rec->RecordNumber == 1, "record %lu at the start of the log\n", rec->RecordNumber);
+    rec->DataLength = 2 * RECORD_SIZE;
+    status = ElfReadRecord(&file, 1, (EVENTLOGRECORD *)buffer, sizeof(buffer), &read, NULL);
+    ok(status == STATUS_EVENTLOG_FILE_CORRUPT, "record 1 with too much data: %#lx\n", status);
+    rec->DataLength = RECORD_DATA - RECORD_NAMES;
+
+    /* The other records and, put right, this one are read as before */
+    status = ElfReadRecord(&file, 2, (EVENTLOGRECORD *)buffer, sizeof(buffer), &read, NULL);
+    ok(status == STATUS_SUCCESS, "record 2: %#lx\n", status);
+    status = ElfReadRecord(&file, 1, (EVENTLOGRECORD *)buffer, sizeof(buffer), &read, NULL);
+    ok(status == STATUS_SUCCESS, "record 1 again: %#lx\n", status);
+    ElfCloseFile(&file);
+
+done:
+    HeapFree(GetProcessHeap(), 0, file_buffer);
+}
+
 START_TEST(eventlog_full)
 {
     test_default_settings();
     test_full_log();
     test_existing_log();
+    test_changed_record();
 }
