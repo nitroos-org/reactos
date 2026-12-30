@@ -53,48 +53,151 @@ static struct
     PKEXCEPTION_FRAME ExceptionFrame;
 } volatile KiNmiReport[MAXIMUM_PROCESSORS];
 
-#ifndef _M_IX86
 /*
  * An NMI that arrives while a processor is frozen is held until the processor
  * returns from its NMI handler, and is taken right after that, when the freeze
  * is over. It belongs to the freeze. A processor that leaves its freeze notes
  * the time up to which the NMI that follows is still dropped. The window is
- * about a millisecond of TSC ticks, from the processor's frequency, so that a
- * virtual processor that loses the host for a while still finds it open.
+ * about a millisecond of TSC ticks, from the processor's frequency.
+ *
+ * It is longer when an NMI is known to be on its way (see KiNmiOwed): a virtual
+ * processor can lose the host for a while before it takes the NMI, and the
+ * system would halt on it. The window ends there, too: an NMI that never comes
+ * must not cost another one much later.
  */
 #define KI_NMI_GRACE_US         1000ULL
+#define KI_NMI_OWED_GRACE_US    100000ULL
 #define KI_NMI_GRACE_FALLBACK_MHZ 1000ULL
 static volatile ULONG64 KiNmiGraceEnd[MAXIMUM_PROCESSORS];
 
-/* Number of NMIs dropped inside that window, after the freeze: reported
-   separately, at the next thaw, which is the next place that can print */
+/* The window waits for an NMI that is known to be on its way */
+static volatile BOOLEAN KiNmiGraceOwed[MAXIMUM_PROCESSORS];
+
+/* Number of NMIs dropped after the freeze they belong to: reported separately,
+   at the next thaw, which is the next place that can print */
 static volatile LONG KiNmiGraceDropped;
-#endif
 
 /* Number of NMIs dropped because a freeze was in progress */
 static volatile LONG KiNmiDropped;
 
+/* The processor runs its NMI handler: the next NMI is held until it returns */
+static volatile BOOLEAN KiNmiActive[MAXIMUM_PROCESSORS];
+
+/* A processor that serves a freeze request without the NMI of that request, by
+   polling, still gets that NMI: at once if it can take it, or else when its NMI
+   handler has returned. However many requests it has served, one NMI is held.
+   KiLeaveNmi turns the mark into a grace window. */
+static volatile BOOLEAN KiNmiOwed[MAXIMUM_PROCESSORS];
+
 /* FUNCTIONS *****************************************************************/
 
+/* Tells whether the hardware reports a reason (parity error, IOCHK) for an NMI */
+static
 BOOLEAN
-KiProcessorFreezeHandler(
-    _In_ PKTRAP_FRAME TrapFrame,
-    _In_ PKEXCEPTION_FRAME ExceptionFrame)
+KiIsNmiReasonSet(
+    VOID)
+{
+#if !defined(SARCH_PC98) && !defined(SARCH_XBOX)
+    return (READ_PORT_UCHAR((PUCHAR)0x61) & 0xC0) != 0;
+#else
+    return FALSE;
+#endif
+}
+
+/* The NMI that comes within the window is taken for one of a freeze */
+static
+VOID
+KiOpenNmiGrace(
+    _In_ PKPRCB Prcb,
+    _In_ BOOLEAN Owed)
+{
+    ULONG64 Microseconds = Owed ? KI_NMI_OWED_GRACE_US : KI_NMI_GRACE_US;
+
+#ifdef _M_IX86
+    if (!(KeFeatureBits & KF_RDTSC))
+        return;
+#endif
+    KiNmiGraceEnd[Prcb->Number] = __rdtsc() +
+        Microseconds * (Prcb->MHz ? Prcb->MHz : KI_NMI_GRACE_FALLBACK_MHZ);
+    KiNmiGraceOwed[Prcb->Number] = Owed;
+}
+
+/* Tells whether the window is open */
+static
+BOOLEAN
+KiIsNmiGraceOpen(
+    _In_ PKPRCB Prcb)
+{
+    ULONG64 End = KiNmiGraceEnd[Prcb->Number];
+
+    return (End != 0) && (__rdtsc() < End);
+}
+
+/* Called first in the NMI handler; KiLeaveNmi gets the result */
+BOOLEAN
+KiEnterNmi(
+    VOID)
+{
+    ULONG Number = KeGetCurrentPrcb()->Number;
+    BOOLEAN Nested = KiNmiActive[Number];
+
+    KiNmiActive[Number] = TRUE;
+    return Nested;
+}
+
+/* Called last in the NMI handler: a held NMI comes right after the return */
+VOID
+KiLeaveNmi(
+    _In_ BOOLEAN Nested)
+{
+    PKPRCB Prcb = KeGetCurrentPrcb();
+
+    if (Nested)
+        return;
+
+    if (KiNmiOwed[Prcb->Number])
+    {
+        KiOpenNmiGrace(Prcb, TRUE);
+        KiNmiOwed[Prcb->Number] = FALSE;
+    }
+    KiNmiActive[Prcb->Number] = FALSE;
+}
+
+/*
+ * Takes and serves a freeze request. Without a trap frame, the processor freezes
+ * itself in a call: the state of the caller is saved, and the call returns to it
+ * after the thaw. A debugger that switches to such a processor sees the loop that
+ * waits, and changes that it makes to the registers are not carried back.
+ */
+static
+BOOLEAN
+KiServeFreezeRequest(
+    _In_opt_ PKTRAP_FRAME TrapFrame,
+    _In_opt_ PKEXCEPTION_FRAME ExceptionFrame)
 {
     PKPRCB CurrentPrcb = KeGetCurrentPrcb();
 
-    /* Make sure this is a freeze request */
-    if (CurrentPrcb->IpiFrozen != IPI_FROZEN_STATE_TARGET_FREEZE)
+    /* Make sure this is a freeze request, and take it: we are frozen then. An
+       NMI can interrupt a processor that freezes itself right here, and serve
+       the request first */
+    if (InterlockedCompareExchange((PLONG)&CurrentPrcb->IpiFrozen,
+                                   IPI_FROZEN_STATE_FROZEN,
+                                   IPI_FROZEN_STATE_TARGET_FREEZE) != IPI_FROZEN_STATE_TARGET_FREEZE)
     {
         /* Not a freeze request, return FALSE to signal it is unhandled */
         return FALSE;
     }
 
-    /* We are frozen now */
-    CurrentPrcb->IpiFrozen = IPI_FROZEN_STATE_FROZEN;
-
     /* Save the processor state */
-    KiSaveProcessorState(TrapFrame, ExceptionFrame);
+    if (TrapFrame != NULL)
+    {
+        KiSaveProcessorState(TrapFrame, ExceptionFrame);
+    }
+    else
+    {
+        RtlCaptureContext(&CurrentPrcb->ProcessorState.ContextFrame);
+        KiSaveProcessorControlState(&CurrentPrcb->ProcessorState);
+    }
 
     /* Wait for the freeze owner to release us */
     while (CurrentPrcb->IpiFrozen != IPI_FROZEN_STATE_THAW)
@@ -123,21 +226,81 @@ KiProcessorFreezeHandler(
     }
 
     /* Restore the processor state */
-    KiRestoreProcessorState(TrapFrame, ExceptionFrame);
+    if (TrapFrame != NULL)
+        KiRestoreProcessorState(TrapFrame, ExceptionFrame);
+    else
+        KiRestoreProcessorControlState(&CurrentPrcb->ProcessorState);
 
     /* Flush the TLB on this processor */
     KxFlushEntireCurrentTb();
 
 #ifndef _M_IX86
-    /* We are running again now */
+    /* We are running again now (i386: the caller says so) */
     CurrentPrcb->IpiFrozen = IPI_FROZEN_STATE_RUNNING;
-
-    /* An NMI that was held meanwhile comes right after the return */
-    KiNmiGraceEnd[CurrentPrcb->Number] = __rdtsc() +
-        KI_NMI_GRACE_US * (CurrentPrcb->MHz ? CurrentPrcb->MHz : KI_NMI_GRACE_FALLBACK_MHZ);
 #endif
 
+    /* An NMI that was held meanwhile comes right after the return */
+    KiOpenNmiGrace(CurrentPrcb, FALSE);
+
     /* Return TRUE to signal that we handled the freeze */
+    return TRUE;
+}
+
+/* Called once for each NMI that arrives, before anything else looks at it */
+BOOLEAN
+KiProcessorFreezeHandler(
+    _In_ PKTRAP_FRAME TrapFrame,
+    _In_opt_ PKEXCEPTION_FRAME ExceptionFrame)
+{
+    PKPRCB Prcb = KeGetCurrentPrcb();
+    BOOLEAN Expected = KiNmiOwed[Prcb->Number] ||
+                       (KiNmiGraceOwed[Prcb->Number] && KiIsNmiGraceOpen(Prcb));
+
+    if (!KiServeFreezeRequest(TrapFrame, ExceptionFrame))
+        return FALSE;
+
+    /* This can have been the late NMI of an earlier request: the one of this
+       request is still to come then */
+    if (Expected)
+    {
+        if (KiNmiActive[Prcb->Number])
+            KiNmiOwed[Prcb->Number] = TRUE;
+        else
+            KiOpenNmiGrace(Prcb, TRUE);
+    }
+
+    return TRUE;
+}
+
+/* Serves a pending freeze request whose NMI has not arrived */
+BOOLEAN
+KiPollFreezeRequest(
+    _In_opt_ PKTRAP_FRAME TrapFrame,
+    _In_opt_ PKEXCEPTION_FRAME ExceptionFrame)
+{
+    PKPRCB Prcb = KeGetCurrentPrcb();
+    BOOLEAN WasOwed;
+
+    if (Prcb->IpiFrozen != IPI_FROZEN_STATE_TARGET_FREEZE)
+        return FALSE;
+
+    /* The NMI can come from now on */
+    WasOwed = KiNmiOwed[Prcb->Number];
+    KiNmiOwed[Prcb->Number] = TRUE;
+    if (!KiServeFreezeRequest(TrapFrame, ExceptionFrame))
+    {
+        /* It came just now and served the request */
+        KiNmiOwed[Prcb->Number] = WasOwed;
+        return FALSE;
+    }
+
+    /* Outside of the NMI handler it has come by now, or comes soon */
+    if (!KiNmiActive[Prcb->Number] && KiNmiOwed[Prcb->Number])
+    {
+        KiOpenNmiGrace(Prcb, TRUE);
+        KiNmiOwed[Prcb->Number] = FALSE;
+    }
+
     return TRUE;
 }
 
@@ -162,27 +325,34 @@ KiHandleNmiDuringFreeze(
         return TRUE;
     }
 
-#ifndef _M_IX86
+    /* The NMI of a freeze request that this processor served without it */
+    if (KiNmiOwed[CurrentPrcb->Number])
+    {
+        KiNmiOwed[CurrentPrcb->Number] = FALSE;
+        if (!KiIsNmiReasonSet())
+        {
+            /* Outside a freeze it could be another NMI: count it, the next
+               thaw reports it */
+            if (CurrentPrcb->IpiFrozen == IPI_FROZEN_STATE_RUNNING)
+                InterlockedIncrement(&KiNmiGraceDropped);
+            return TRUE;
+        }
+    }
+
     /* The NMI that was held while this processor was frozen, unless the
        hardware reports a reason for it */
     if (KiNmiGraceEnd[CurrentPrcb->Number] != 0)
     {
-        BOOLEAN Grace = __rdtsc() < KiNmiGraceEnd[CurrentPrcb->Number];
-        BOOLEAN Reason = FALSE;
+        BOOLEAN Grace = KiIsNmiGraceOpen(CurrentPrcb);
 
         KiNmiGraceEnd[CurrentPrcb->Number] = 0;
-#if !defined(SARCH_PC98) && !defined(SARCH_XBOX)
-        if (Grace)
-            Reason = (READ_PORT_UCHAR((PUCHAR)0x61) & 0xC0) != 0;
-#endif
-        if (Grace && !Reason)
+        if (Grace && !KiIsNmiReasonSet())
         {
             /* Not part of the freeze count: it came after the thaw */
             InterlockedIncrement(&KiNmiGraceDropped);
             return TRUE;
         }
     }
-#endif
 
     /*
      * An NMI that is not a freeze request reaches a processor that already is
@@ -213,7 +383,7 @@ KiHandleNmiDuringFreeze(
     {
         while (KiFreezeOwner != NULL)
         {
-            if (KiProcessorFreezeHandler(TrapFrame, ExceptionFrame))
+            if (KiPollFreezeRequest(TrapFrame, ExceptionFrame))
             {
                 *Frozen = TRUE;
                 break;
@@ -243,13 +413,8 @@ KiCheckDroppedNmi(
     if (Count == 0)
         return 0;
 
-#if !defined(SARCH_PC98) && !defined(SARCH_XBOX)
-    if ((READ_PORT_UCHAR((PUCHAR)0x61) & 0xC0) == 0)
-        return Count;
-
-    if (!KiHandleNmi())
+    if (KiIsNmiReasonSet() && !KiHandleNmi())
         HalHandleNMI(NULL);
-#endif
 
     return Count;
 }
@@ -258,11 +423,7 @@ ULONG
 KiCheckGraceDroppedNmi(
     VOID)
 {
-#ifndef _M_IX86
     return InterlockedExchange(&KiNmiGraceDropped, 0);
-#else
-    return 0;
-#endif
 }
 
 VOID
@@ -298,6 +459,31 @@ KiHandleLostNmi(
     KeLowerIrql(OldIrql);
 }
 
+/*
+ * Serves a pending freeze request of the current processor, which spins until
+ * the debugger is free on another one. The NMI that carries the request may
+ * not get through: it is blocked inside an NMI handler, and a hypervisor can
+ * deliver it as another exception, whose report leads here. The owner waits for
+ * this processor either way.
+ */
+static
+VOID
+KiFreezeSelf(
+    _In_ PKPRCB Prcb)
+{
+    PKTRAP_FRAME TrapFrame = KiNmiReport[Prcb->Number].TrapFrame;
+    PKEXCEPTION_FRAME ExceptionFrame = (TrapFrame != NULL) ? KiNmiReport[Prcb->Number].ExceptionFrame : NULL;
+
+    if (!KiPollFreezeRequest(TrapFrame, ExceptionFrame))
+        return;
+
+#ifdef _M_IX86
+    /* On amd64 the handler did this; a second write there could wipe out the
+       request of the next owner */
+    Prcb->IpiFrozen = IPI_FROZEN_STATE_RUNNING;
+#endif
+}
+
 BOOLEAN
 NTAPI
 KxFreezeExecution(
@@ -316,20 +502,12 @@ KxFreezeExecution(
     /* Try to acquire the freeze owner */
     while (InterlockedCompareExchangePointer((PVOID*)&KiFreezeOwner, CurrentPrcb, NULL))
     {
-        /* Someone else was faster. We expect an NMI to freeze any time.
-           Spin here until the freeze owner is available. A processor in its
-           NMI handler (an NMI report enters the debugger there) gets no NMI,
-           and the owner waits for it: it serves the freeze request itself. */
+        /* Someone else was faster, and asks this processor to freeze any time.
+           Spin here until the freeze owner is available, and serve the
+           request without waiting for its NMI. */
         while (KiFreezeOwner != NULL)
         {
-            PKTRAP_FRAME ReportFrame = KiNmiReport[CurrentPrcb->Number].TrapFrame;
-
-            if (ReportFrame != NULL &&
-                CurrentPrcb->IpiFrozen == IPI_FROZEN_STATE_TARGET_FREEZE &&
-                KiProcessorFreezeHandler(ReportFrame, KiNmiReport[CurrentPrcb->Number].ExceptionFrame))
-            {
-                CurrentPrcb->IpiFrozen = IPI_FROZEN_STATE_RUNNING;
-            }
+            KiFreezeSelf(CurrentPrcb);
 
             YieldProcessor();
             KeMemoryBarrier();
