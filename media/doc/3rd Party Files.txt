@@ -75,7 +75,7 @@ Modifications: built as libsmb2.dll; SSPI authentication backend, bcrypt random 
 
 Title: libtiff
 Path: dll/3rdparty/libtiff
-Used Version: 4.7.1
+Used Version: 4.7.2
 License: libtiff (https://spdx.org/licenses/libtiff.html)
 URL: http://www.simplesystems.org/libtiff/
 Modifications: added .spec file
