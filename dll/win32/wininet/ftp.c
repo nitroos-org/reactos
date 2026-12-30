@@ -3642,6 +3642,7 @@ static BOOL FTP_ParseNextFile(INT nSocket, LPCWSTR lpszSearchFile, LPFILEPROPERT
             return FALSE;
     
         pszToken = strtok(pszLine, szSpace);
+        if(!pszToken) continue; /* an empty line */
         /* ls format
          * <Permissions> <NoLinks> <owner>   <group> <size> <date>  <time or year> <filename>
          *
