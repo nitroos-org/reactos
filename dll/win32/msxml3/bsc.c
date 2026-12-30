@@ -358,7 +358,8 @@ HRESULT bind_url(IMoniker *mon, HRESULT (*onDataAvailable)(void*,char*,DWORD),
     {
         IStream *stream = NULL;
         hr = IMoniker_BindToStorage(mon, pbc, NULL, &IID_IStream, (LPVOID*)&stream);
-        /* A moniker of the caller can return its stream without any call of the callback */
+        /* A moniker of the caller can return its stream without any call of the callback. Only
+           IPersistMoniker::Load passes such a moniker, all others are URL monikers */
         if(hr == S_OK && stream && !bsc->memstream)
             hr = load_stream(bsc, stream);
         if(stream)
