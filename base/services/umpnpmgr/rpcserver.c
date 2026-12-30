@@ -2255,6 +2255,36 @@ PNP_GetDepth(
 }
 
 
+/*
+ * Reads a value into the buffer of a reply. pulLength is the size of the buffer, then the size of the value.
+ * There is no buffer when its size is 0, and RegQueryValueExW takes that for a question about the size and
+ * succeeds. The value did not fit all the same, so that is ERROR_MORE_DATA, as with every other size that is too small.
+ */
+static
+LONG
+QueryValueForReply(
+    _In_ HKEY hKey,
+    _In_ LPCWSTR lpValueName,
+    _Out_ DWORD *pulRegDataType,
+    _Out_opt_ BYTE *Buffer,
+    _Inout_ DWORD *pulLength)
+{
+    DWORD ulBufferLength = *pulLength;
+    LONG lError;
+
+    lError = RegQueryValueExW(hKey,
+                              lpValueName,
+                              NULL,
+                              pulRegDataType,
+                              Buffer,
+                              pulLength);
+    if (lError == ERROR_SUCCESS && *pulLength > ulBufferLength)
+        lError = ERROR_MORE_DATA;
+
+    return lError;
+}
+
+
 /* Function 13 */
 DWORD
 WINAPI
@@ -2478,12 +2508,11 @@ PNP_GetDeviceRegProp(
             goto done;
         }
 
-        lError = RegQueryValueExW(hKey,
-                                  lpValueName,
-                                  NULL,
-                                  pulRegDataType,
-                                  Buffer,
-                                  pulLength);
+        lError = QueryValueForReply(hKey,
+                                    lpValueName,
+                                    pulRegDataType,
+                                    Buffer,
+                                    pulLength);
         if (lError != ERROR_SUCCESS)
         {
             if (lError == ERROR_MORE_DATA)
@@ -3408,12 +3437,11 @@ PNP_GetClassRegProp(
         goto done;
     }
 
-    lError = RegQueryValueExW(hPropKey,
-                              lpValueName,
-                              NULL,
-                              pulRegDataType,
-                              Buffer,
-                              pulLength);
+    lError = QueryValueForReply(hPropKey,
+                                lpValueName,
+                                pulRegDataType,
+                                Buffer,
+                                pulLength);
     if (lError != ERROR_SUCCESS)
     {
         if (lError == ERROR_MORE_DATA)
@@ -6134,12 +6162,11 @@ PNP_GetCustomDevProp(
         goto done;
     }
 
-    lError = RegQueryValueExW(hParamKey,
-                              CustomPropName,
-                              NULL,
-                              pulRegDataType,
-                              Buffer,
-                              pulLength);
+    lError = QueryValueForReply(hParamKey,
+                                CustomPropName,
+                                pulRegDataType,
+                                Buffer,
+                                pulLength);
     if (lError != ERROR_SUCCESS)
     {
         if (lError == ERROR_MORE_DATA)
