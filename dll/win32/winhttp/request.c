@@ -1403,6 +1403,12 @@ static BOOL do_authorization( struct request *request, DWORD target, DWORD schem
     return ret;
 }
 
+/* The proxy reads the CONNECT request in plain text, so the cookies and the logon of the server are not in it */
+static BOOL is_connect_header( const struct header *header )
+{
+    return header->is_request && wcsicmp( header->field, L"Cookie" ) && wcsicmp( header->field, L"Authorization" );
+}
+
 static WCHAR *build_proxy_connect_string( struct request *request )
 {
     WCHAR *ret, *host, *name;
@@ -1420,7 +1426,7 @@ static WCHAR *build_proxy_connect_string( struct request *request )
 
     for (i = 0; i < request->num_headers; i++)
     {
-        if (request->headers[i].is_request)
+        if (is_connect_header( &request->headers[i] ))
             len += lstrlenW( request->headers[i].field ) + lstrlenW( request->headers[i].value ) + 4; /* '\r\n: ' */
     }
     len += 4; /* '\r\n\r\n' */
@@ -1435,7 +1441,7 @@ static WCHAR *build_proxy_connect_string( struct request *request )
 
         for (i = 0; i < request->num_headers; i++)
         {
-            if (request->headers[i].is_request)
+            if (is_connect_header( &request->headers[i] ))
             {
                 lstrcatW( ret, L"\r\n" );
                 lstrcatW( ret, request->headers[i].field );
