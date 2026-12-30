@@ -919,8 +919,6 @@ CPortPinWaveCyclic::DeviceIoControl(
     IN PIRP Irp)
 {
     PIO_STACK_LOCATION IoStack;
-    PKSPROPERTY Property;
-    UNICODE_STRING GuidString;
     NTSTATUS Status = STATUS_NOT_SUPPORTED;
     ULONG Data = 0;
     KSRESET ResetValue;
@@ -935,11 +933,8 @@ CPortPinWaveCyclic::DeviceIoControl(
 
         if (Status == STATUS_NOT_FOUND)
         {
-            Property = (PKSPROPERTY)IoStack->Parameters.DeviceIoControl.Type3InputBuffer;
-
-            RtlStringFromGUID(Property->Set, &GuidString);
-            DPRINT("Unhandled property Set |%S| Id %u Flags %x\n", GuidString.Buffer, Property->Id, Property->Flags);
-            RtlFreeUnicodeString(&GuidString);
+            // the request stays with the caller, only the property handler has a copy of it
+            DPRINT("Unhandled property\n");
         }
     }
     else if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_ENABLE_EVENT)
