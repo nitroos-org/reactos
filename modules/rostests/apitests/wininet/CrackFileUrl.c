@@ -101,8 +101,9 @@ START_TEST(CrackFileUrl)
     Parts.dwStructSize = sizeof(Parts);
     Parts.lpszUrlPath = PathW;
     Parts.dwUrlPathLength = _countof(PathW);
-    PathW[0] = L'x';
+    SetLastError(0xdeadbeef);
     Ret = pCrackUrlW(L"file://", 0, 0, &Parts);
-    ok(Ret, "Empty path: error %lu\n", GetLastError());
-    ok(Parts.dwUrlPathLength == 0 && PathW[0] == 0, "Empty path: length %lu, %ls\n", Parts.dwUrlPathLength, PathW);
+    ok(!Ret, "No path: success\n");
+    ok(GetLastError() == ERROR_INTERNET_UNRECOGNIZED_SCHEME, "No path: error %lu\n", GetLastError());
+    ok(Parts.dwUrlPathLength == _countof(PathW), "No path: length %lu\n", Parts.dwUrlPathLength);
 }

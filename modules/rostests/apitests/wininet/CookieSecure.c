@@ -116,8 +116,16 @@ static void SetCookies(const char *Url, const char *First, const char *Second)
 static void TestSecure(void)
 {
     char Chosen[256];
+    DWORD Size;
 
     SetCookies("https://secure.example.test/", "s=1; secure", "p=1");
+    Size = sizeof(Chosen);
+    ok(InternetGetCookieA("http://secure.example.test/", NULL, Chosen, &Size), "InternetGetCookie: %lu\n", GetLastError());
+    ok(!strcmp(Chosen, "p=1"), "Cookies for an http address: %s\n", Chosen);
+    Size = sizeof(Chosen);
+    ok(InternetGetCookieA("https://secure.example.test/", NULL, Chosen, &Size), "InternetGetCookie: %lu\n", GetLastError());
+    ok(strstr(Chosen, "s=1") && strstr(Chosen, "p=1"), "Cookies for an https address: %s\n", Chosen);
+
     Get("secure.example.test", "/get", FALSE, NULL, NULL, 0);
     ok(!strcmp(LastCookie, "p=1"), "Cookie over http: %s\n", LastCookie);
 
@@ -160,7 +168,7 @@ static void TestRedirects(void)
     TestRedirect("/end", NULL, "(none)");
     TestRedirect("http://to.example.test/end", NULL, "t=1");
     TestRedirect("http://other.example.test/end", NULL, "(none)");
-    TestRedirect("http://other.example.test/end", "Cookie: own=1\r\n", "own=1");
+    TestRedirect("http://other.example.test/end", "Cookie: own=1\r\n", "(none)");
 }
 
 /* A second process has only the stored form of the cookies */

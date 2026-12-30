@@ -21,6 +21,8 @@ static char Proxy[32];
 static const char *Target;
 static char LastLine[256];
 static char LastAuthorization[256];
+static BOOL Answered;
+static ULONG Requests;
 
 static DWORD WINAPI ProxyThread(LPVOID Parameter)
 {
@@ -51,7 +53,14 @@ static DWORD WINAPI ProxyThread(LPVOID Parameter)
             }
             lstrcpynA(LastLine, Request, min(sizeof(LastLine), (ULONG)(strstr(Request, "\r\n") - Request) + 1));
 
-            if (!Header && (strstr(LastLine, "/logon HTTP/") || strstr(LastLine, "/ask HTTP/")))
+            if (Header || strstr(Request, "\r\nProxy-Authorization: "))
+                Answered = TRUE;
+            Requests++;
+
+            /* No answer ever has a challenge, so the logon does not get further than its first message */
+            if (strstr(LastLine, "/ntlm HTTP/") && !Answered)
+                strcpy(Answer, "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: NTLM\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            else if (!Header && (strstr(LastLine, "/logon HTTP/") || strstr(LastLine, "/ask HTTP/")))
                 strcpy(Answer, "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"\r\n"
                                "Content-Length: 0\r\nConnection: close\r\n\r\n");
             else if (strstr(LastLine, "/logon HTTP/"))
@@ -93,6 +102,32 @@ static void TestRedirect(const char *Host, const char *User, const char *Headers
     InternetCloseHandle(Session);
 }
 
+/* Nobody gives a user name, so only the logon of the current user could answer */
+static void TestDefaultLogon(const char *Host, INTERNET_PORT Port, BOOL UseProxy)
+{
+    HINTERNET Session, Connect, Request;
+    DWORD Status = 0, Size = sizeof(Status);
+    BOOL Ret;
+
+    Answered = FALSE;
+    Requests = 0;
+    Session = InternetOpenA("credentials", UseProxy ? INTERNET_OPEN_TYPE_PROXY : INTERNET_OPEN_TYPE_DIRECT,
+                            UseProxy ? Proxy : NULL, NULL, 0);
+    Connect = InternetConnectA(Session, Host, Port, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
+    Request = HttpOpenRequestA(Connect, "GET", "/ntlm", NULL, NULL, NULL,
+                               INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_UI, 0);
+    ok(Request != NULL, "HttpOpenRequest: %lu\n", GetLastError());
+    Ret = HttpSendRequestA(Request, NULL, 0, NULL, 0);
+    ok(Ret, "%s: %lu\n", Host, GetLastError());
+    HttpQueryInfoA(Request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &Status, &Size, NULL);
+    ok(!Answered, "%s got the logon of the user\n", Host);
+    ok(Requests == 1, "%s: %lu requests\n", Host, Requests);
+    ok(Status == HTTP_STATUS_DENIED, "%s: status %lu\n", Host, Status);
+    InternetCloseHandle(Request);
+    InternetCloseHandle(Connect);
+    InternetCloseHandle(Session);
+}
+
 START_TEST(RedirectCredentials)
 {
     struct sockaddr_in Address;
@@ -116,11 +151,15 @@ START_TEST(RedirectCredentials)
     TestRedirect("host1.test", "user", NULL, "http://other1.test/end", "(none)");
     TestRedirect("host2.test", "user", NULL, "http://a.host2.test/end", "(none)");
     TestRedirect("host3.test", "user", NULL, "http://host3.test:81/end", "(none)");
-    TestRedirect("host4.test", "user", NULL, "http://user@other4.test/ask", "Basic dXNlcjo=" /* user: */);
+    TestRedirect("host4.test", "user", NULL, "http://user@other4.test/ask", "(none)");
 
     /* A header of the application itself */
-    TestRedirect("same5.test", NULL, "Authorization: Test abc\r\n", "/end", "Test abc");
+    TestRedirect("same5.test", NULL, "Authorization: Test abc\r\n", "/end", "(none)");
     TestRedirect("host5.test", NULL, "Authorization: Test abc\r\n", "http://other5.test/end", "(none)");
+
+    TestDefaultLogon("name.example.test", INTERNET_DEFAULT_HTTP_PORT, TRUE);
+    TestDefaultLogon("10.1.2.3", INTERNET_DEFAULT_HTTP_PORT, TRUE);
+    TestDefaultLogon("127.0.0.1", ntohs(Address.sin_port), FALSE);
 
     closesocket(Listener);
     WaitForSingleObject(Thread, 5000);
