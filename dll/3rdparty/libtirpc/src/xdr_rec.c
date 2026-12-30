@@ -123,6 +123,9 @@ static const struct  xdr_ops xdrrec_ops = {
 
 #define LAST_FRAG ((u_int32_t)(1 << 31))
 
+/* how long the rest of a record may stay away once its first byte is here (ms) */
+#define REST_OF_RECORD_TIMEOUT 20000
+
 typedef struct rec_strm {
 	char *tcp_handle;
 	/*
@@ -155,6 +158,7 @@ typedef struct rec_strm {
 	u_int in_reclen;
 	u_int in_received;
 	u_int in_maxrec;
+	bool_t in_dead;		/* the input cannot be read any more */
 } RECSTREAM;
 
 static u_int	fix_buf_size(u_int);
@@ -235,6 +239,7 @@ xdrrec_create(xdrs, sendsize, recvsize, tcp_handle, readit, writeit)
 	rstrm->nonblock = FALSE;
 	rstrm->in_reclen = 0;
 	rstrm->in_received = 0;
+	rstrm->in_dead = FALSE;
 }
 
 
@@ -586,77 +591,97 @@ __xdrrec_getrec(xdrs, statp, expectdata)
 	RECSTREAM *rstrm = (RECSTREAM *)(xdrs->x_private);
 	int n;
 	u_int fraglen;
+	DWORD last;	/* when the last byte came */
 
-	if (!rstrm->in_haveheader) {
+	if (rstrm->in_dead) {
+		*statp = XPRT_DIED;
+		return FALSE;
+	}
+	last = GetTickCount();
+
+next_fragment:
+	while (!rstrm->in_haveheader) {
 		n = rstrm->readit(rstrm->tcp_handle, rstrm->in_hdrp,
 		    (int)sizeof (rstrm->in_header) - rstrm->in_hdrlen);
 		if (n == 0) {
 			*statp = expectdata ? XPRT_DIED : XPRT_IDLE;
 			return FALSE;
 		}
+		/* -1: nothing there yet; between two records that can stay so */
+		if (n == -1 && (rstrm->in_hdrlen > 0 || rstrm->in_reclen > 0)) {
+			if (GetTickCount() - last >= REST_OF_RECORD_TIMEOUT)
+				goto dead;
+			Sleep(1);
+			continue;
+		}
 		if (n < 0) {
 			*statp = XPRT_DIED;
 			return FALSE;
 		}
+		last = GetTickCount();
 		rstrm->in_hdrp += n;
 		rstrm->in_hdrlen += n;
-		if (rstrm->in_hdrlen < sizeof (rstrm->in_header)) {
-			*statp = XPRT_MOREREQS;
-			return FALSE;
-		}
+		if (rstrm->in_hdrlen < sizeof (rstrm->in_header))
+			continue;
 		rstrm->in_header = ntohl(rstrm->in_header);
 		fraglen = (int)(rstrm->in_header & ~LAST_FRAG);
 		if (fraglen == 0 || fraglen > rstrm->in_maxrec ||
-		    (rstrm->in_reclen + fraglen) > rstrm->in_maxrec) {
-			*statp = XPRT_DIED;
-			return FALSE;
-		}
-        rstrm->fbtbc = rstrm->in_header & (~LAST_FRAG);
+		    (rstrm->in_reclen + fraglen) > rstrm->in_maxrec)
+			goto dead;
 		rstrm->in_reclen += fraglen;
-		if (rstrm->in_reclen > rstrm->recvsize)
-			realloc_stream(rstrm, rstrm->in_reclen);
-		if (rstrm->in_header & LAST_FRAG) {
-			rstrm->in_header &= ~LAST_FRAG;
-			rstrm->last_frag = TRUE;
-		}
+		if (rstrm->in_reclen > rstrm->recvsize &&
+		    !realloc_stream(rstrm, rstrm->in_reclen))
+			goto dead;
+		rstrm->last_frag = (rstrm->in_header & LAST_FRAG) != 0;
+		rstrm->in_header &= ~LAST_FRAG;
+		rstrm->in_haveheader = TRUE;
 	}
 
-    do {
-	    n =  rstrm->readit(rstrm->tcp_handle,
-	        rstrm->in_base + rstrm->in_received,
-	        (rstrm->in_reclen - rstrm->in_received));
+	while (rstrm->in_received < rstrm->in_reclen) {
+		n = rstrm->readit(rstrm->tcp_handle,
+		    rstrm->in_base + rstrm->in_received,
+		    (rstrm->in_reclen - rstrm->in_received));
+		if (n == -1) {
+			if (GetTickCount() - last >= REST_OF_RECORD_TIMEOUT)
+				goto dead;
+			Sleep(1);
+			continue;
+		}
+		if (n < 0)
+			goto dead;
+		if (n == 0) {
+			*statp = expectdata ? XPRT_DIED : XPRT_IDLE;
+			return FALSE;
+		}
+		last = GetTickCount();
+		rstrm->in_received += n;
+	}
 
-        /* this case is needed for non-block as socket returns TIMEDOUT and -1
-         * -2 is an error case and covered by the next if() statement */
-        if (n == -1) continue;
-
-	    if (n < 0) {
-		    *statp = XPRT_DIED;
-		    return FALSE;
-	    }
-
-	    if (n == 0) {
-		    *statp = expectdata ? XPRT_DIED : XPRT_IDLE;
-		    return FALSE;
-	    }
-
-	    rstrm->in_received += n;
-	    if (rstrm->in_received == rstrm->in_reclen) {
-		    rstrm->in_haveheader = FALSE;
-		    rstrm->in_hdrp = (char *)(void *)&rstrm->in_header;
-		    rstrm->in_hdrlen = 0;
-		    if (rstrm->last_frag) {
-			    rstrm->in_boundry = rstrm->in_base + rstrm->in_reclen;
-			    rstrm->in_finger = rstrm->in_base;
-			    rstrm->in_reclen = rstrm->in_received = 0;
-			    *statp = XPRT_MOREREQS;
-			    return TRUE;
-		    }
-        } 
-    } while (1);
-
+	rstrm->in_haveheader = FALSE;
+	rstrm->in_hdrp = (char *)(void *)&rstrm->in_header;
+	rstrm->in_hdrlen = 0;
+	if (!rstrm->last_frag)
+		goto next_fragment;
+	rstrm->in_boundry = rstrm->in_base + rstrm->in_reclen;
+	rstrm->in_finger = rstrm->in_base;
+	rstrm->fbtbc = rstrm->in_reclen;
+	rstrm->in_reclen = rstrm->in_received = 0;
 	*statp = XPRT_MOREREQS;
+	return TRUE;
+
+dead:
+	/* what comes next is not the start of a record */
+	rstrm->in_dead = TRUE;
+	*statp = XPRT_DIED;
 	return FALSE;
+}
+
+/* TRUE when a record was cut or cannot be read: the connection is of no use any more */
+bool_t
+__xdrrec_dead(xdrs)
+	XDR *xdrs;
+{
+	return ((RECSTREAM *)(xdrs->x_private))->in_dead;
 }
 
 bool_t
@@ -720,7 +745,7 @@ fill_input_buf(rstrm)
 	i = (u_int32_t)(PtrToUlong(rstrm->in_boundry) % BYTES_PER_XDR_UNIT);
 	where += i;
 	len = (u_int32_t)(rstrm->in_size - i);
-	if ((len = (*(rstrm->readit))(rstrm->tcp_handle, where, len)) == -1)
+	if ((len = (*(rstrm->readit))(rstrm->tcp_handle, where, len)) < 0)
 		return (FALSE);
 	rstrm->in_finger = where;
 	where += len;
