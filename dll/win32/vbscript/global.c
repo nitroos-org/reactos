@@ -3621,7 +3621,8 @@ done:
 static HRESULT Global_Join(BuiltinDisp *This, VARIANT *args, unsigned args_cnt, VARIANT *res)
 {
     BSTR free_delimiter = NULL, output = NULL, str = NULL, *str_array = NULL;
-    UINT total_len = 0, delimiter_len = 1, str_len;
+    UINT delimiter_len = 1, str_len;
+    ULONGLONG total_len = 0;
     const WCHAR *delimiter = L" ";
     LONG lbound, ubound, count;
     WCHAR *output_ptr;
@@ -3680,10 +3681,10 @@ static HRESULT Global_Join(BuiltinDisp *This, VARIANT *args, unsigned args_cnt, 
     if (FAILED(hres))
         goto cleanup;
 
-    str_array = calloc(count, sizeof(BSTR));
+    str_array = count < 0 ? NULL : calloc(count, sizeof(BSTR));
     if (!str_array) {
         hres = E_OUTOFMEMORY;
-        goto cleanup_data;
+        goto cleanup_access;
     }
     for (i = 0; i < count; i++) {
         if (V_VT(&data[i]) != VT_BSTR) {
@@ -3698,6 +3699,11 @@ static HRESULT Global_Join(BuiltinDisp *This, VARIANT *args, unsigned args_cnt, 
         total_len += SysStringLen(str);
         if (i)
             total_len += delimiter_len;
+        /* keep the size of the result, with the BSTR header and rounding, within 32 bits */
+        if (total_len > 0x7ffffff0) {
+            hres = E_OUTOFMEMORY;
+            goto cleanup_data;
+        }
     }
 
     output = SysAllocStringLen(NULL, total_len);
@@ -3727,6 +3733,7 @@ cleanup_data:
         if (V_VT(&data[i]) != VT_BSTR)
             SysFreeString(str_array[i]);
     }
+cleanup_access:
     SafeArrayUnaccessData(sa);
 cleanup:
     SysFreeString(free_delimiter);
