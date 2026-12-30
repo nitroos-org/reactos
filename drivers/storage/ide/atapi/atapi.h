@@ -10,6 +10,7 @@
 #include <ntddk.h>
 #include <ntstrsafe.h>
 #include <ntintsafe.h>
+#include <wdmsec.h>
 
 #include <wmilib.h>
 #include <initguid.h>

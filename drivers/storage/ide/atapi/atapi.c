@@ -584,6 +584,52 @@ AtaPnpInitializeCommonExtension(
     IoInitializeRemoveLock(&CommonExt->RemoveLock, ATAPORT_TAG, 0, 0);
 }
 
+NTKERNELAPI
+NTSTATUS
+NTAPI
+ObSetSecurityObjectByPointer(
+    _In_ PVOID Object,
+    _In_ SECURITY_INFORMATION SecurityInformation,
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor);
+
+NTKERNELAPI
+NTSTATUS
+NTAPI
+ObGetObjectSecurity(
+    _In_ PVOID Object,
+    _Out_ PSECURITY_DESCRIPTOR *SecurityDescriptor,
+    _Out_ PBOOLEAN MemoryAllocated);
+
+NTKERNELAPI
+VOID
+NTAPI
+ObReleaseObjectSecurity(
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor,
+    _In_ BOOLEAN MemoryAllocated);
+
+/*
+ * An open of the device below ends at the top of the stack, here. It takes the descriptor of our own
+ * device object, too: the whole stack has the one IoCreateDeviceSecure() has set.
+ */
+CODE_SEG("PAGE")
+static
+NTSTATUS
+AtaProtectDeviceStack(
+    _In_ PDEVICE_OBJECT Fdo)
+{
+    PSECURITY_DESCRIPTOR SecurityDescriptor = NULL;
+    BOOLEAN MemoryAllocated;
+    NTSTATUS Status;
+
+    Status = ObGetObjectSecurity(Fdo, &SecurityDescriptor, &MemoryAllocated);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = ObSetSecurityObjectByPointer(Fdo, DACL_SECURITY_INFORMATION, SecurityDescriptor);
+    ObReleaseObjectSecurity(SecurityDescriptor, MemoryAllocated);
+    return Status;
+}
+
 CODE_SEG("PAGE")
 NTSTATUS
 NTAPI
@@ -597,6 +643,7 @@ AtaAddChannel(
     PATAPORT_CHANNEL_EXTENSION ChanExt;
     WCHAR DeviceNameBuffer[sizeof("\\Device\\Ide\\IdePort99999")];
     DECLARE_PAGED_WSTRING(FdoFormat, L"\\Device\\Ide\\IdePort%lu");
+    DECLARE_CONST_UNICODE_STRING(SddlString, SDDL_DEVOBJ_SYS_ALL_ADM_ALL);
     static ULONG AtapFdoNumber = 0;
 
     PAGED_CODE();
@@ -610,13 +657,16 @@ AtaAddChannel(
 
     INFO("%s(%p, %p) '%wZ'\n", __FUNCTION__, DriverObject, PhysicalDeviceObject, &DeviceName);
 
-    Status = IoCreateDevice(DriverObject,
-                            sizeof(*ChanExt),
-                            &DeviceName,
-                            FILE_DEVICE_CONTROLLER,
-                            FILE_DEVICE_SECURE_OPEN,
-                            FALSE,
-                            &Fdo);
+    /* A handle to this device sends commands to the drives: the system and administrators only */
+    Status = IoCreateDeviceSecure(DriverObject,
+                                  sizeof(*ChanExt),
+                                  &DeviceName,
+                                  FILE_DEVICE_CONTROLLER,
+                                  FILE_DEVICE_SECURE_OPEN,
+                                  FALSE,
+                                  &SddlString,
+                                  NULL,
+                                  &Fdo);
     if (!NT_SUCCESS(Status))
     {
         ERR("Failed to create the FDO with status 0x%lx\n", Status);
@@ -633,6 +683,12 @@ AtaAddChannel(
     {
         ERR("Failed to attach the FDO\n");
         Status = STATUS_DEVICE_REMOVED;
+        goto Failure;
+    }
+    Status = AtaProtectDeviceStack(Fdo);
+    if (!NT_SUCCESS(Status))
+    {
+        ERR("Failed to set the security of the device stack with status 0x%lx\n", Status);
         goto Failure;
     }
     ChanExt->DeviceObjectNumber = AtapFdoNumber++;

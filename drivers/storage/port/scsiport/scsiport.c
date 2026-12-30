@@ -805,6 +805,36 @@ ScsiPortGetVirtualAddress(IN PVOID HwDeviceExtension,
     return (PVOID)((ULONG_PTR)DeviceExtension->SrbExtensionBuffer + Offset);
 }
 
+NTKERNELAPI
+NTSTATUS
+NTAPI
+ObSetSecurityObjectByPointer(
+    _In_ PVOID Object,
+    _In_ SECURITY_INFORMATION SecurityInformation,
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor);
+
+/*
+ * An open of the device below ends at the top of the stack, here. It takes the descriptor of our own
+ * device object, too: the whole stack has the one IoCreateDeviceSecure() has set.
+ */
+static
+NTSTATUS
+SpiProtectDeviceStack(
+    _In_ PDEVICE_OBJECT PortDeviceObject)
+{
+    PSECURITY_DESCRIPTOR SecurityDescriptor = NULL;
+    BOOLEAN MemoryAllocated;
+    NTSTATUS Status;
+
+    Status = ObGetObjectSecurity(PortDeviceObject, &SecurityDescriptor, &MemoryAllocated);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = ObSetSecurityObjectByPointer(PortDeviceObject, DACL_SECURITY_INFORMATION, SecurityDescriptor);
+    ObReleaseObjectSecurity(SecurityDescriptor, MemoryAllocated);
+    return Status;
+}
+
 /**********************************************************************
  * NAME                         EXPORTED
  *  ScsiPortInitialize
@@ -965,14 +995,17 @@ ScsiPortInitialize(
 
         DPRINT("Creating device: %wZ\n", &DeviceName);
 
-        /* Create the port device */
-        Status = IoCreateDevice(DriverObject,
-                                DeviceExtensionSize,
-                                &DeviceName,
-                                FILE_DEVICE_CONTROLLER,
-                                FILE_DEVICE_SECURE_OPEN,
-                                FALSE,
-                                &PortDeviceObject);
+        /* Create the port device. A handle to it sends commands to the drives: the system and administrators only */
+        DECLARE_CONST_UNICODE_STRING(SddlString, SDDL_DEVOBJ_SYS_ALL_ADM_ALL);
+        Status = IoCreateDeviceSecure(DriverObject,
+                                      DeviceExtensionSize,
+                                      &DeviceName,
+                                      FILE_DEVICE_CONTROLLER,
+                                      FILE_DEVICE_SECURE_OPEN,
+                                      FALSE,
+                                      &SddlString,
+                                      NULL,
+                                      &PortDeviceObject);
 
         if (!NT_SUCCESS(Status))
         {
@@ -1194,6 +1227,13 @@ CreatePortConfig:
         DeviceExtension->Common.LowerDevice = IoAttachDeviceToDeviceStack(PortDeviceObject, LowerPDO);
 
         ASSERT(DeviceExtension->Common.LowerDevice);
+
+        Status = SpiProtectDeviceStack(PortDeviceObject);
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("Setting the security of the device stack failed. Status: 0x%x\n", Status);
+            break;
+        }
 
         PortDeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
 
