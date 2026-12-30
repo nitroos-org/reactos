@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_BtrfsRequests(void);
 extern void func_DriverAccess(void);
 extern void func_OpenValidation(void);
 extern void func_DamagedIso(void);
@@ -19,6 +20,7 @@ extern void func_DeviceChangeStuckWindow(void);
 
 const struct test winetest_testlist[] =
 {
+    { "BtrfsRequests", func_BtrfsRequests },
     { "DriverAccess", func_DriverAccess },
     { "OpenValidation", func_OpenValidation },
     { "DamagedIso", func_DamagedIso },
