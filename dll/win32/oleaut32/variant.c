@@ -634,33 +634,38 @@ HRESULT WINAPI DECLSPEC_HOTPATCH VariantClear(VARIANTARG* pVarg)
 
   if (SUCCEEDED(hres))
   {
-    if (!V_ISBYREF(pVarg))
+    /* Mark the variant empty before anything is released: the code that runs
+       on a release may look at the same variant again */
+    VARIANTARG old = *pVarg;
+
+    V_VT(pVarg) = VT_EMPTY;
+
+    if (!V_ISBYREF(&old))
     {
-      if (V_ISARRAY(pVarg) || V_VT(pVarg) == VT_SAFEARRAY)
+      if (V_ISARRAY(&old) || V_VT(&old) == VT_SAFEARRAY)
       {
-        hres = SafeArrayDestroy(V_ARRAY(pVarg));
+        hres = SafeArrayDestroy(V_ARRAY(&old));
       }
-      else if (V_VT(pVarg) == VT_BSTR)
+      else if (V_VT(&old) == VT_BSTR)
       {
-        SysFreeString(V_BSTR(pVarg));
+        SysFreeString(V_BSTR(&old));
       }
-      else if (V_VT(pVarg) == VT_RECORD)
+      else if (V_VT(&old) == VT_RECORD)
       {
-        IRecordInfo *rec_info = V_RECORDINFO(pVarg);
+        IRecordInfo *rec_info = V_RECORDINFO(&old);
         if (rec_info)
         {
-          IRecordInfo_RecordClear(rec_info, V_RECORD(pVarg));
+          IRecordInfo_RecordClear(rec_info, V_RECORD(&old));
           IRecordInfo_Release(rec_info);
         }
       }
-      else if (V_VT(pVarg) == VT_DISPATCH ||
-               V_VT(pVarg) == VT_UNKNOWN)
+      else if (V_VT(&old) == VT_DISPATCH ||
+               V_VT(&old) == VT_UNKNOWN)
       {
-        if (V_UNKNOWN(pVarg))
-          IUnknown_Release(V_UNKNOWN(pVarg));
+        if (V_UNKNOWN(&old))
+          IUnknown_Release(V_UNKNOWN(&old));
       }
     }
-    V_VT(pVarg) = VT_EMPTY;
   }
   return hres;
 }

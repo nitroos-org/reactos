@@ -3,20 +3,28 @@
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
  * PURPOSE:     MSXML3 schema cache: adding a loaded schema document whose XML declaration names
  *              a different encoding than the in-memory text (Click-to-Run/App-V does this with an
- *              encoding="utf-16" schema resource) must succeed.
+ *              encoding="utf-16" schema resource) must succeed. A schema that imports a namespace
+ *              without a schemaLocation, or uses it without an import, takes its types from the schema in
+ *              the collection. While validateOnLoad is off, added schemas wait for a validation.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
+#define COBJMACROS
 #include <apitest.h>
 #include <windef.h>
 #include <winbase.h>
 #include <ole2.h>
 #include <oleauto.h>
+#include <msxml2.h>
 
 #define DEFINE_CLSID(name, a, b, c, d0, d1, d2, d3, d4, d5, d6, d7)     static const CLSID name = { a, b, c, { d0, d1, d2, d3, d4, d5, d6, d7 } }
 
 DEFINE_CLSID(TEST_DOMDocument30, 0xF5078F32, 0xC551, 0x11D3, 0x89, 0xB9, 0x00, 0x00, 0xF8, 0x1F, 0xE2, 0x21);
 DEFINE_CLSID(TEST_XMLSchemaCache30, 0xF5078F34, 0xC551, 0x11D3, 0x89, 0xB9, 0x00, 0x00, 0xF8, 0x1F, 0xE2, 0x21);
+
+DEFINE_CLSID(TEST_DOMDocument60, 0x88D96A05, 0xF192, 0x11D4, 0xA6, 0x5F, 0x00, 0x40, 0x96, 0x32, 0x51, 0xE5);
+DEFINE_CLSID(TEST_XMLSchemaCache60, 0x88D96A07, 0xF192, 0x11D4, 0xA6, 0x5F, 0x00, 0x40, 0x96, 0x32, 0x51, 0xE5);
+DEFINE_CLSID(TEST_IXMLDOMSchemaCollection2, 0x50EA08B0, 0xDD1B, 0x4664, 0x9A, 0x50, 0xC2, 0xF4, 0x0F, 0x4B, 0xD7, 0x9A);
 
 static HRESULT Invoke(IDispatch *Disp, PCWSTR Name, WORD Flags, VARIANT *Args, UINT ArgCount, VARIANT *Result)
 {
@@ -88,9 +96,178 @@ done:
         Cache->lpVtbl->Release(Cache);
 }
 
+#define SCHEMA(ns, body) \
+    L"<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:a=\"urn:test:a\" xmlns:c=\"http://test.invalid/c?d=1%20e#f\" " \
+    L"targetNamespace=\"" ns L"\" elementFormDefault=\"qualified\">" body L"</xs:schema>"
+#define IMPORT(ns) L"<xs:import namespace=\"" ns L"\"/>"
+#define ROOT(type) \
+    L"<xs:element name=\"root\"><xs:complexType><xs:attribute name=\"v\" type=\"" type L"\"/></xs:complexType></xs:element>"
+
+/* the pattern is one that only MSXML writes like this: \x79 is y */
+static const WCHAR SchemaA[] =
+    SCHEMA(L"urn:test:a", L"<xs:simpleType name=\"yesno\"><xs:restriction base=\"xs:string\">"
+                          L"<xs:pattern value=\"\\x79es|no\"/></xs:restriction></xs:simpleType>");
+static const WCHAR SchemaB[] = SCHEMA(L"urn:test:b", IMPORT(L"urn:test:a") ROOT(L"a:yesno"));
+static const WCHAR SchemaBNoImport[] = SCHEMA(L"urn:test:b", ROOT(L"a:yesno"));
+static const WCHAR SchemaBNoType[] = SCHEMA(L"urn:test:b", IMPORT(L"urn:test:a") ROOT(L"a:missing"));
+/* one more step: b uses c, c uses a */
+static const WCHAR SchemaC[] =
+    SCHEMA(L"http://test.invalid/c?d=1%20e#f", IMPORT(L"urn:test:a") L"<xs:simpleType name=\"short\"><xs:restriction base=\"a:yesno\">"
+                                 L"<xs:maxLength value=\"3\"/></xs:restriction></xs:simpleType>");
+static const WCHAR SchemaB2[] = SCHEMA(L"urn:test:b", IMPORT(L"http://test.invalid/c?d=1%20e#f") ROOT(L"c:short"));
+
+static IDispatch *LoadText(PCWSTR Text)
+{
+    IDispatch *Doc = NULL;
+    VARIANT Arg, Result;
+    HRESULT hr;
+
+    hr = CoCreateInstance(&TEST_DOMDocument60, NULL, CLSCTX_INPROC_SERVER, &IID_IDispatch, (void **)&Doc);
+    ok(hr == S_OK, "CoCreateInstance(DOMDocument60) returned 0x%lx\n", hr);
+    if (!Doc)
+        return NULL;
+    VariantInit(&Result);
+    V_VT(&Arg) = VT_BSTR;
+    V_BSTR(&Arg) = SysAllocString(Text);
+    hr = Invoke(Doc, L"loadXML", DISPATCH_METHOD, &Arg, 1, &Result);
+    ok(hr == S_OK && V_VT(&Result) == VT_BOOL && V_BOOL(&Result) == VARIANT_TRUE, "loadXML returned 0x%lx\n", hr);
+    SysFreeString(V_BSTR(&Arg));
+    return Doc;
+}
+
+static void AddSchema(IXMLDOMSchemaCollection2 *Cache, PCWSTR Name, PCWSTR Namespace, PCWSTR Text, HRESULT Expected)
+{
+    IDispatch *Doc = LoadText(Text);
+    BSTR Uri = SysAllocString(Namespace);
+    VARIANT Var;
+    HRESULT hr;
+
+    if (Doc)
+    {
+        V_VT(&Var) = VT_DISPATCH;
+        V_DISPATCH(&Var) = Doc;
+        hr = IXMLDOMSchemaCollection2_add(Cache, Uri, Var);
+        ok(hr == Expected, "%S: add(%S) returned 0x%lx, expected 0x%lx\n", Name, Namespace, hr, Expected);
+        Doc->lpVtbl->Release(Doc);
+    }
+    SysFreeString(Uri);
+}
+
+/* The error code of validate() for a document with the schemas of the collection */
+static LONG ValidateDocument(IXMLDOMSchemaCollection2 *Cache, PCWSTR Name, PCWSTR Text)
+{
+    IDispatch *Doc = LoadText(Text);
+    DISPID Id, Put = DISPID_PROPERTYPUT;
+    WCHAR SchemasName[] = L"schemas";
+    PWSTR Names[1] = { SchemasName };
+    VARIANT Arg, Result;
+    DISPPARAMS Params = { &Arg, &Put, 1, 1 };
+    LONG Code = -1;
+    HRESULT hr;
+
+    if (!Doc)
+        return Code;
+    V_VT(&Arg) = VT_DISPATCH;
+    V_DISPATCH(&Arg) = (IDispatch *)Cache;
+    hr = Doc->lpVtbl->GetIDsOfNames(Doc, &IID_NULL, Names, 1, LOCALE_USER_DEFAULT, &Id);
+    if (SUCCEEDED(hr))
+        hr = Doc->lpVtbl->Invoke(Doc, Id, &IID_NULL, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYPUTREF, &Params, NULL, NULL, NULL);
+    ok(hr == S_OK, "%S: schemas returned 0x%lx\n", Name, hr);
+
+    VariantInit(&Result);
+    hr = Invoke(Doc, L"validate", DISPATCH_METHOD, NULL, 0, &Result);
+    ok(SUCCEEDED(hr) && V_VT(&Result) == VT_DISPATCH, "%S: validate returned 0x%lx, vt=%u\n", Name, hr, V_VT(&Result));
+    if (SUCCEEDED(hr) && V_VT(&Result) == VT_DISPATCH && V_DISPATCH(&Result))
+    {
+        VARIANT Error;
+
+        VariantInit(&Error);
+        hr = Invoke(V_DISPATCH(&Result), L"errorCode", DISPATCH_PROPERTYGET, NULL, 0, &Error);
+        ok(hr == S_OK && V_VT(&Error) == VT_I4, "%S: errorCode returned 0x%lx, vt=%u\n", Name, hr, V_VT(&Error));
+        if (hr == S_OK && V_VT(&Error) == VT_I4)
+            Code = V_I4(&Error);
+    }
+    VariantClear(&Result);
+    Doc->lpVtbl->Release(Doc);
+    return Code;
+}
+
+#define NOT_SET 2
+
+static const struct
+{
+    PCWSTR Name;
+    struct { PCWSTR Namespace, Text; HRESULT hr; } Add[3];
+    int OnLoad;
+    LONG Length;
+    HRESULT hrValidate;
+    BOOL Valid; /* a document with a right value is valid */
+} ImportTests[] =
+{
+#define A(hr) { L"urn:test:a", SchemaA, hr }
+#define B(text, hr) { L"urn:test:b", text, hr }
+#define C(hr) { L"http://test.invalid/c?d=1%20e#f", SchemaC, hr }
+    { L"import", { A(S_OK), B(SchemaB, S_OK) }, NOT_SET, 2, S_OK, TRUE },
+    { L"import, on load", { A(S_OK), B(SchemaB, S_OK) }, VARIANT_TRUE, 2, S_OK, TRUE },
+    { L"import, not on load", { A(S_OK), B(SchemaB, S_OK) }, VARIANT_FALSE, 0, S_OK, TRUE },
+    { L"import before", { B(SchemaB, E_FAIL), A(S_OK) }, NOT_SET, 1, S_OK, FALSE },
+    { L"import before, not on load", { B(SchemaB, S_OK), A(S_OK) }, VARIANT_FALSE, 0, S_OK, TRUE },
+    { L"import of nothing", { B(SchemaB, E_FAIL) }, NOT_SET, 0, S_OK, FALSE },
+    { L"import of nothing, not on load", { B(SchemaB, S_OK) }, VARIANT_FALSE, 0, E_FAIL, FALSE },
+    { L"no import", { A(S_OK), B(SchemaBNoImport, S_OK) }, NOT_SET, 2, S_OK, TRUE },
+    { L"no import, not on load", { A(S_OK), B(SchemaBNoImport, S_OK) }, VARIANT_FALSE, 0, S_OK, TRUE },
+    { L"no such type", { A(S_OK), B(SchemaBNoType, E_FAIL) }, NOT_SET, 1, S_OK, FALSE },
+    { L"no such type, not on load", { A(S_OK), B(SchemaBNoType, S_OK) }, VARIANT_FALSE, 0, E_FAIL, FALSE },
+    { L"import of an importing schema", { A(S_OK), C(S_OK), B(SchemaB2, S_OK) }, NOT_SET, 3, S_OK, TRUE },
+#undef A
+#undef B
+#undef C
+};
+
+/* Validate: call validate of the collection, or leave it to the documents */
+static void TestImport(UINT i, BOOL Validate)
+{
+    PCWSTR Name = ImportTests[i].Name;
+    IXMLDOMSchemaCollection2 *Cache = NULL;
+    LONG Code, Length = -1;
+    HRESULT hr;
+    UINT k;
+
+    hr = CoCreateInstance(&TEST_XMLSchemaCache60, NULL, CLSCTX_INPROC_SERVER, &TEST_IXMLDOMSchemaCollection2, (void **)&Cache);
+    ok(hr == S_OK, "%S: CoCreateInstance(XMLSchemaCache60) returned 0x%lx\n", Name, hr);
+    if (!Cache)
+        return;
+
+    if (ImportTests[i].OnLoad != NOT_SET)
+    {
+        hr = IXMLDOMSchemaCollection2_put_validateOnLoad(Cache, (VARIANT_BOOL)ImportTests[i].OnLoad);
+        ok(hr == S_OK, "%S: put_validateOnLoad returned 0x%lx\n", Name, hr);
+    }
+    for (k = 0; k < _countof(ImportTests[i].Add) && ImportTests[i].Add[k].Text; k++)
+        AddSchema(Cache, Name, ImportTests[i].Add[k].Namespace, ImportTests[i].Add[k].Text, ImportTests[i].Add[k].hr);
+
+    hr = IXMLDOMSchemaCollection2_get_length(Cache, &Length);
+    ok(hr == S_OK && Length == ImportTests[i].Length, "%S: length returned 0x%lx, %ld\n", Name, hr, Length);
+    if (Validate)
+    {
+        hr = IXMLDOMSchemaCollection2_validate(Cache);
+        ok(hr == ImportTests[i].hrValidate, "%S: validate returned 0x%lx\n", Name, hr);
+    }
+
+    Code = ValidateDocument(Cache, Name, L"<root xmlns=\"urn:test:b\" v=\"yes\"/>");
+    if (ImportTests[i].Valid)
+        ok(Code == 0, "%S: a right value gave error 0x%lx\n", Name, Code);
+    else
+        ok(Code == (LONG)0xc00ce224, "%S: a document without a schema gave error 0x%lx\n", Name, Code);
+    Code = ValidateDocument(Cache, Name, L"<root xmlns=\"urn:test:b\" v=\"maybe\"/>");
+    ok(Code != 0 && Code != -1, "%S: a wrong value gave error 0x%lx\n", Name, Code);
+    IXMLDOMSchemaCollection2_Release(Cache);
+}
+
 START_TEST(SchemaCache)
 {
     HRESULT hr;
+    UINT i;
 
     hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     ok(SUCCEEDED(hr), "CoInitializeEx returned 0x%lx\n", hr);
@@ -99,6 +276,12 @@ START_TEST(SchemaCache)
     TestAdd(L"utf-8", L"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     TestAdd(L"utf-16", L"<?xml version=\"1.0\" encoding=\"utf-16\"?>\n");
     TestAdd(L"UTF-16 + comment", L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<!-- schema resource -->\n");
+
+    for (i = 0; i < _countof(ImportTests); i++)
+    {
+        TestImport(i, TRUE);
+        TestImport(i, FALSE);
+    }
 
     CoUninitialize();
 }

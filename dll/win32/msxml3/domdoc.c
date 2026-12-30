@@ -122,6 +122,7 @@ struct domdoc
 
     /* IPersistMoniker */
     IMoniker *moniker;
+    bool parsed; /* a moniker gave a text that was parsed */
     bool free_threaded;
 
     /* IObjectSafety */
@@ -1216,7 +1217,10 @@ static HRESULT domdoc_onDataAvailable(void *obj, char *ptr, DWORD len)
     ISequentialStream_Release(stream);
 
     if (hr == S_OK)
+    {
         attach_doc_node(doc, node);
+        doc->parsed = true;
+    }
 
     return hr;
 }
@@ -1306,7 +1310,11 @@ static HRESULT WINAPI PersistMoniker_Load(IPersistMoniker *iface, BOOL available
         if (FAILED(CreateUri(url, Uri_CREATE_ALLOW_RELATIVE | Uri_CREATE_ALLOW_IMPLICIT_FILE_SCHEME, 0, &uri)))
             uri = NULL;
         CoTaskMemFree(url);
+        doc->parsed = false;
         hr = domdoc_load_moniker(doc, mon);
+        /* Nothing was parsed: no stream, one that comes later, or a binding that was not finished */
+        if (hr == S_OK && !doc->parsed)
+            hr = INET_E_DATA_NOT_AVAILABLE;
     }
 
     if (hr == S_OK)
