@@ -177,6 +177,7 @@ list(APPEND SOURCE
     PathPolyBezierTo.c
     RealizePalette.c
     RemoveFontResourceEx.c
+    ScaleExtents.c
     SelectBitmapOwner.c
     SelectClipRgnWindow.c
     SelectObject.c
