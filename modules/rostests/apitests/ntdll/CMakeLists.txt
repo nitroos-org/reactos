@@ -371,6 +371,7 @@ list(APPEND SOURCE
     UserModeException.c
     VectoredHandlerChurn.c
     ModuleRangeTable.c
+    RamdiskAccess.c
     ZwQuerySystemInformationEx.c
     ZeroedPageList.c
     Timer.c
