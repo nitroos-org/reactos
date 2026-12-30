@@ -55,6 +55,7 @@ typedef struct _LOCALMON_PORT
     PWSTR pwszPortName;             /** The name of this port including the trailing colon. Empty for virtual file ports. */
     PLOCALMON_HANDLE pLocalmon;     /** Pointer to the parent LOCALMON_HANDLE structure. */
     DWORD Sig;
+    LONG lOpen;                     /** Number of handles returned by LocalmonOpenPort. The port isn't removed while there is one. Changed under Section. */
     enum {
         PortType_Other = 0,         /** Any port that doesn't belong into the other categories (default). */
         PortType_FILE,              /** A port created when a document is printed on FILE: and the user entered a file name. */
@@ -91,6 +92,8 @@ extern PCWSTR pwszLocalPort;
 void WINAPI LocalmonShutdown(HANDLE hMonitor);
 
 // ports.c
+DWORD AddRegistryPort(PLOCALMON_HANDLE pLocalmon, PCWSTR pwszPortName);
+DWORD RemoveRegistryPort(PLOCALMON_HANDLE pLocalmon, PCWSTR pwszPortName);
 BOOL WINAPI LocalmonClosePort(HANDLE hPort);
 BOOL WINAPI LocalmonEndDocPort(HANDLE hPort);
 BOOL WINAPI LocalmonEnumPorts(HANDLE hMonitor, PWSTR pName, DWORD Level, PBYTE pPorts, DWORD cbBuf, PDWORD pcbNeeded, PDWORD pcReturned);

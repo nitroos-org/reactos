@@ -24,13 +24,21 @@ static DWORD dwMonitorInfo2Offsets[] = {
 };
 
 
-PLOCAL_PRINT_MONITOR
-FindPrintMonitor(PCWSTR pwszName)
+/**
+ * Protects the lists of the Print Monitors and of their Ports, and who refers to them.
+ * It is taken inside PrinterDeletionSection, never the other way round. The Print Monitors are not called with it held,
+ * except to enumerate their ports.
+ */
+CRITICAL_SECTION PortMonitorSection;
+
+// Finds a Print Monitor in the list. The caller holds PortMonitorSection.
+static PLOCAL_PRINT_MONITOR
+_FindPrintMonitor(PCWSTR pwszName)
 {
     PLIST_ENTRY pEntry;
     PLOCAL_PRINT_MONITOR pPrintMonitor;
 
-    TRACE("FindPrintMonitor(%S)\n", pwszName);
+    TRACE("_FindPrintMonitor(%S)\n", pwszName);
 
     if (!pwszName)
         return NULL;
@@ -44,6 +52,70 @@ FindPrintMonitor(PCWSTR pwszName)
     }
 
     return NULL;
+}
+
+/**
+ * @name AcquirePrintMonitor
+ *
+ * Finds an installed Print Monitor by its name.
+ *
+ * @return
+ * The Print Monitor with a reference the caller has to give back using ReleasePrintMonitor, or NULL.
+ */
+PLOCAL_PRINT_MONITOR
+AcquirePrintMonitor(PCWSTR pwszName)
+{
+    PLOCAL_PRINT_MONITOR pPrintMonitor;
+
+    EnterCriticalSection(&PortMonitorSection);
+    pPrintMonitor = _FindPrintMonitor(pwszName);
+    if (pPrintMonitor)
+        pPrintMonitor->lReferences++;
+    LeaveCriticalSection(&PortMonitorSection);
+
+    return pPrintMonitor;
+}
+
+// Adds a reference to a Print Monitor that the caller already has one to.
+void
+ReferencePrintMonitor(PLOCAL_PRINT_MONITOR pPrintMonitor)
+{
+    EnterCriticalSection(&PortMonitorSection);
+    pPrintMonitor->lReferences++;
+    LeaveCriticalSection(&PortMonitorSection);
+}
+
+// Shuts a Print Monitor down (as far as it was initialized), unloads its DLL and frees it. Nothing refers to it.
+static void
+_UnloadPrintMonitor(PLOCAL_PRINT_MONITOR pPrintMonitor)
+{
+    if (pPrintMonitor->bIsLevel2 && pPrintMonitor->pMonitor && ((PMONITOR2)pPrintMonitor->pMonitor)->pfnShutdown)
+        ((PMONITOR2)pPrintMonitor->pMonitor)->pfnShutdown(pPrintMonitor->hMonitor);
+
+    if (pPrintMonitor->hModule)
+        FreeLibrary(pPrintMonitor->hModule);
+
+    if (pPrintMonitor->pwszFileName)
+        DllFreeSplMem(pPrintMonitor->pwszFileName);
+
+    if (pPrintMonitor->pwszName)
+        DllFreeSplMem(pPrintMonitor->pwszName);
+
+    DllFreeSplMem(pPrintMonitor);
+}
+
+// Gives back a reference. The last one unloads the Print Monitor, which has left the list by then.
+void
+ReleasePrintMonitor(PLOCAL_PRINT_MONITOR pPrintMonitor)
+{
+    LONG lReferences;
+
+    EnterCriticalSection(&PortMonitorSection);
+    lReferences = --pPrintMonitor->lReferences;
+    LeaveCriticalSection(&PortMonitorSection);
+
+    if (lReferences == 0)
+        _UnloadPrintMonitor(pPrintMonitor);
 }
 
 static LONG WINAPI CreateKey(HANDLE hcKey, LPCWSTR pszSubKey, DWORD dwOptions, REGSAM samDesired, PSECURITY_ATTRIBUTES pSecurityAttributes, PHANDLE phckResult, PDWORD pdwDisposition, HANDLE hSpooler)
@@ -145,6 +217,7 @@ InitializePrintMonitorList(void)
     TRACE("InitializePrintMonitorList()\n");
 
     // Initialize an empty list for our Print Monitors.
+    InitializeCriticalSection(&PortMonitorSection);
     InitializeListHead(&PrintMonitorList);
 
     // Open the key containing Print Monitors.
@@ -302,7 +375,7 @@ InitializePrintMonitorList(void)
         // Add this Print Monitor to the list.
         InsertTailList(&PrintMonitorList, &pPrintMonitor->Entry);
         FIXME("InitializePrintMonitorList Handle %p\n",pPrintMonitor->hMonitor);
-        pPrintMonitor->refcount++;
+        pPrintMonitor->lReferences = 1;
 
         // Don't let the cleanup routine free this.
         pPrintMonitor = NULL;
@@ -413,6 +486,9 @@ LocalEnumMonitors(PWSTR pName, DWORD Level, PBYTE pMonitors, DWORD cbBuf, PDWORD
     *pcbNeeded = 0;
     *pcReturned = 0;
 
+    // The list may not change between counting the monitors and copying them.
+    EnterCriticalSection(&PortMonitorSection);
+
     // Count the required buffer size and the number of monitors.
     for (pEntry = PrintMonitorList.Flink; pEntry != &PrintMonitorList; pEntry = pEntry->Flink)
     {
@@ -427,6 +503,7 @@ LocalEnumMonitors(PWSTR pName, DWORD Level, PBYTE pMonitors, DWORD cbBuf, PDWORD
     // Check if the supplied buffer is large enough.
     if (cbBuf < *pcbNeeded)
     {
+        LeaveCriticalSection(&PortMonitorSection);
         dwErrorCode = ERROR_INSUFFICIENT_BUFFER;
         goto Cleanup;
     }
@@ -446,6 +523,7 @@ LocalEnumMonitors(PWSTR pName, DWORD Level, PBYTE pMonitors, DWORD cbBuf, PDWORD
         (*pcReturned)++;
     }
 
+    LeaveCriticalSection(&PortMonitorSection);
     dwErrorCode = ERROR_SUCCESS;
 
 Cleanup:
@@ -599,10 +677,17 @@ AddPrintMonitorList( LPCWSTR pName, LPWSTR DllName )
         }
     }
     // Add this Print Monitor to the list.
-    InsertTailList(&PrintMonitorList, &pPrintMonitor->Entry);
     FIXME("AddPrintMonitorList Handle %p\n",pPrintMonitor->hMonitor);
-
-    pPrintMonitor->refcount++;
+    EnterCriticalSection(&PortMonitorSection);
+    if (_FindPrintMonitor(pName))
+    {
+        LeaveCriticalSection(&PortMonitorSection);
+        dwErrorCode = ERROR_PRINT_MONITOR_ALREADY_INSTALLED;
+        goto Cleanup;
+    }
+    pPrintMonitor->lReferences = 1;
+    InsertTailList(&PrintMonitorList, &pPrintMonitor->Entry);
+    LeaveCriticalSection(&PortMonitorSection);
 
     // Don't let the cleanup routine free this.
     pPrintMonitor = NULL;
@@ -614,15 +699,7 @@ Cleanup:
         DllFreeSplMem(pwszRegistryPath);
 
     if (pPrintMonitor)
-    {
-        if (pPrintMonitor->pwszFileName)
-            DllFreeSplMem(pPrintMonitor->pwszFileName);
-
-        if (pPrintMonitor->pwszName)
-            DllFreeSplMem(pPrintMonitor->pwszName);
-
-        DllFreeSplMem(pPrintMonitor);
-    }
+        _UnloadPrintMonitor(pPrintMonitor);
 
     // Outside the loop
     if (hKey)
@@ -645,12 +722,32 @@ LocalAddMonitor(PWSTR pName, DWORD Level, PBYTE pMonitors)
 
     mi2w = (LPMONITOR_INFO_2W) pMonitors;
 
+    // Only MONITOR_INFO_2 names the DLL.
+    if (Level != 2)
+    {
+        SetLastError(ERROR_INVALID_LEVEL);
+        return FALSE;
+    }
+
+    if (!mi2w)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
     FIXME("LocalAddMonitor(%s, %d, %p): %s %s %s\n", debugstr_w(pName), Level, pMonitors,
         debugstr_w(mi2w->pName), debugstr_w(mi2w->pEnvironment), debugstr_w(mi2w->pDLLName));
 
     if (copy_servername_from_name(pName, NULL))
     {
         FIXME("server %s not supported\n", debugstr_w(pName));
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+
+    // The DLL is loaded into the spooler.
+    if (CheckServerAccess(SERVER_ACCESS_ADMINISTER) != ERROR_SUCCESS)
+    {
         SetLastError(ERROR_ACCESS_DENIED);
         return FALSE;
     }
@@ -726,7 +823,7 @@ LocalDeleteMonitor(PWSTR pName, PWSTR pEnvironment, PWSTR pMonitorName)
     HKEY hroot = NULL;
     LONG lres;
     PLOCAL_PRINT_MONITOR pPrintMonitor;
-    const WCHAR wszMonitorsPath[] = L"SYSTEM\\CurrentControlSet\\Control\\Print\\Monitors\\";
+    const WCHAR wszMonitorsPath[] = L"SYSTEM\\CurrentControlSet\\Control\\Print\\Monitors";
 
     FIXME("LocalDeleteMonitor(%s, %s, %s)\n",debugstr_w(pName),debugstr_w(pEnvironment),
            debugstr_w(pMonitorName));
@@ -747,59 +844,62 @@ LocalDeleteMonitor(PWSTR pName, PWSTR pEnvironment, PWSTR pMonitorName)
         return FALSE;
     }
 
-    pPrintMonitor = FindPrintMonitor( pMonitorName );
-    if ( pPrintMonitor )
+    // Nothing is changed for a caller who may not administer the Print Server.
+    lres = CheckServerAccess(SERVER_ACCESS_ADMINISTER);
+    if (lres != ERROR_SUCCESS)
     {
-       if ( pPrintMonitor->refcount ) pPrintMonitor->refcount--;
-
-       if ( pPrintMonitor->refcount == 0 )
-       {       /* Unload the monitor if it's loaded */
-       RemoveEntryList(&pPrintMonitor->Entry);
-
-       if ( pPrintMonitor->bIsLevel2 )
-       {
-           PMONITOR2 pm2 = pPrintMonitor->pMonitor;
-           if ( pm2 && pm2->pfnShutdown )
-           {
-               pm2->pfnShutdown(pPrintMonitor->hMonitor);
-           }
-       }
-
-       if ( pPrintMonitor->hModule )
-           FreeLibrary(pPrintMonitor->hModule);
-
-       if (pPrintMonitor->pwszFileName)
-           DllFreeSplStr(pPrintMonitor->pwszFileName);
-
-       if (pPrintMonitor->pwszName)
-           DllFreeSplStr(pPrintMonitor->pwszName);
-
-       DllFreeSplMem(pPrintMonitor);
-       pPrintMonitor = NULL;
-       }
-    }
-    else
-    {
-       FIXME("Could not find %s\n", debugstr_w(pMonitorName));
-    }
-
-    if (RegCreateKeyW(HKEY_LOCAL_MACHINE, wszMonitorsPath, &hroot) != ERROR_SUCCESS)
-    {
-        ERR("unable to create key %s\n", debugstr_w(wszMonitorsPath));
+        SetLastError(lres);
         return FALSE;
     }
 
-    if (RegDeleteTreeW(hroot, pMonitorName) == ERROR_SUCCESS)
+    lres = RegOpenKeyW(HKEY_LOCAL_MACHINE, wszMonitorsPath, &hroot);
+    if (lres != ERROR_SUCCESS)
     {
-        FIXME("%s deleted\n", debugstr_w(pMonitorName));
-        RegCloseKey(hroot);
-        return TRUE;
+        ERR("unable to open key %s\n", debugstr_w(wszMonitorsPath));
+        SetLastError(lres);
+        return FALSE;
     }
 
-    FIXME("%s does not exist\n", debugstr_w(pMonitorName));
+    // No port of the monitor gets another user until the monitor is gone from the registry and from the lists.
+    EnterCriticalSection(&PortMonitorSection);
+
+    pPrintMonitor = _FindPrintMonitor( pMonitorName );
+    if (pPrintMonitor && !RemoveMonitorPorts(pPrintMonitor, FALSE))
+    {
+        // A printer, an open handle or a job needs one of its ports.
+        lres = ERROR_PRINT_MONITOR_IN_USE;
+    }
+    else
+    {
+        lres = RegDeleteTreeW(hroot, pMonitorName);
+
+        /* NT: ERROR_UNKNOWN_PRINT_MONITOR (3000), 9x: ERROR_INVALID_PARAMETER (87) */
+        if (lres == ERROR_FILE_NOT_FOUND)
+            lres = ERROR_UNKNOWN_PRINT_MONITOR;
+
+        // The list keeps the monitor as long as the registry has it.
+        if (lres == ERROR_SUCCESS && pPrintMonitor)
+        {
+            RemoveMonitorPorts(pPrintMonitor, TRUE);
+            RemoveEntryList(&pPrintMonitor->Entry);
+        }
+    }
+
+    LeaveCriticalSection(&PortMonitorSection);
     RegCloseKey(hroot);
 
-    /* NT: ERROR_UNKNOWN_PRINT_MONITOR (3000), 9x: ERROR_INVALID_PARAMETER (87) */
-    SetLastError(ERROR_UNKNOWN_PRINT_MONITOR);
-    return FALSE;
+    if (lres != ERROR_SUCCESS)
+    {
+        FIXME("%s is not deleted, error %lu\n", debugstr_w(pMonitorName), lres);
+        SetLastError(lres);
+        return FALSE;
+    }
+
+    // Unload it, or leave that to whoever refers to it last (an Xcv handle).
+    if (pPrintMonitor)
+        ReleasePrintMonitor(pPrintMonitor);
+
+    FIXME("%s deleted\n", debugstr_w(pMonitorName));
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
 }

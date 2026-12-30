@@ -11,13 +11,14 @@
 static LIST_ENTRY _PortList;
 
 
-PLOCAL_PORT
-FindPort(PCWSTR pwszName)
+// Finds a port in the list. The caller holds PortMonitorSection.
+static PLOCAL_PORT
+_FindPort(PCWSTR pwszName)
 {
     PLIST_ENTRY pEntry;
     PLOCAL_PORT pPort;
 
-    TRACE("FindPort(%S)\n", pwszName);
+    TRACE("_FindPort(%S)\n", pwszName);
 
     if (!pwszName)
         return NULL;
@@ -31,6 +32,186 @@ FindPort(PCWSTR pwszName)
     }
 
     return NULL;
+}
+
+/**
+ * @name AcquirePort
+ *
+ * Finds a port by its name for a new user of it.
+ *
+ * @return
+ * The port, which is not deleted until the caller gives it back using ReleasePort, or NULL if there is none.
+ */
+PLOCAL_PORT
+AcquirePort(PCWSTR pwszName)
+{
+    PLOCAL_PORT pPort;
+
+    EnterCriticalSection(&PortMonitorSection);
+    pPort = _FindPort(pwszName);
+    if (pPort && pPort->bDeleting)
+        pPort = NULL;
+
+    if (pPort)
+    {
+        pPort->lReferences++;
+        pPort->lUsers++;
+    }
+    LeaveCriticalSection(&PortMonitorSection);
+
+    return pPort;
+}
+
+// Adds a user to a port the caller already uses.
+void
+AddPortUser(PLOCAL_PORT pPort)
+{
+    EnterCriticalSection(&PortMonitorSection);
+    pPort->lReferences++;
+    pPort->lUsers++;
+    LeaveCriticalSection(&PortMonitorSection);
+}
+
+// Ends the use of a port by somebody who keeps the pointer to it (a deleted printer): it may be deleted, but its memory stays.
+void
+EndPortUse(PLOCAL_PORT pPort)
+{
+    EnterCriticalSection(&PortMonitorSection);
+    pPort->lUsers--;
+    LeaveCriticalSection(&PortMonitorSection);
+}
+
+// Gives back a reference; the last one frees the port, which has left the list by then.
+static void
+_DereferencePort(PLOCAL_PORT pPort)
+{
+    LONG lReferences;
+
+    EnterCriticalSection(&PortMonitorSection);
+    lReferences = --pPort->lReferences;
+    LeaveCriticalSection(&PortMonitorSection);
+
+    if (lReferences != 0)
+        return;
+
+    ReleasePrintMonitor(pPort->pPrintMonitor);
+    DeleteCriticalSection(&pPort->PrintingSection);
+    DllFreeSplMem(pPort);
+}
+
+// Ends the use of a port and forgets it.
+void
+ReleasePort(PLOCAL_PORT pPort)
+{
+    EndPortUse(pPort);
+    _DereferencePort(pPort);
+}
+
+BOOL
+PortExists(PCWSTR pwszName)
+{
+    BOOL bExists;
+
+    EnterCriticalSection(&PortMonitorSection);
+    bExists = (_FindPort(pwszName) != NULL);
+    LeaveCriticalSection(&PortMonitorSection);
+
+    return bExists;
+}
+
+/**
+ * @name BeginDeletePort
+ *
+ * Takes a port away from everybody before its Print Monitor is asked to delete it: while a printer, an open handle or a
+ * job uses the port, it is not deleted.
+ *
+ * @param ppPort
+ * Receives the port. EndDeletePort has to be called with it.
+ *
+ * @return
+ * ERROR_SUCCESS, ERROR_UNKNOWN_PORT or ERROR_BUSY.
+ */
+DWORD
+BeginDeletePort(PCWSTR pwszName, PLOCAL_PORT* ppPort)
+{
+    DWORD dwErrorCode = ERROR_SUCCESS;
+    PLOCAL_PORT pPort;
+
+    EnterCriticalSection(&PortMonitorSection);
+    pPort = _FindPort(pwszName);
+    if (!pPort)
+    {
+        dwErrorCode = ERROR_UNKNOWN_PORT;
+    }
+    else if (pPort->bDeleting || pPort->lUsers)
+    {
+        dwErrorCode = ERROR_BUSY;
+    }
+    else
+    {
+        pPort->bDeleting = TRUE;
+        pPort->lReferences++;
+        *ppPort = pPort;
+    }
+    LeaveCriticalSection(&PortMonitorSection);
+
+    return dwErrorCode;
+}
+
+// Removes the port once the Print Monitor has deleted it, or lets it be used again.
+void
+EndDeletePort(PLOCAL_PORT pPort, BOOL bDeleted)
+{
+    EnterCriticalSection(&PortMonitorSection);
+    if (bDeleted)
+        RemoveEntryList(&pPort->Entry);
+    else
+        pPort->bDeleting = FALSE;
+    LeaveCriticalSection(&PortMonitorSection);
+
+    // The reference of the list.
+    if (bDeleted)
+        _DereferencePort(pPort);
+
+    // The reference of BeginDeletePort.
+    _DereferencePort(pPort);
+}
+
+/**
+ * @name RemoveMonitorPorts
+ *
+ * Checks whether a Print Monitor has a port that is in use, or removes its ports (none is in use then).
+ * The caller holds PortMonitorSection and has a reference to the Print Monitor.
+ *
+ * @return
+ * FALSE if a port is in use.
+ */
+BOOL
+RemoveMonitorPorts(PLOCAL_PRINT_MONITOR pPrintMonitor, BOOL bRemove)
+{
+    PLIST_ENTRY pEntry;
+    PLOCAL_PORT pPort;
+
+    pEntry = _PortList.Flink;
+    while (pEntry != &_PortList)
+    {
+        pPort = CONTAINING_RECORD(pEntry, LOCAL_PORT, Entry);
+        pEntry = pEntry->Flink;
+
+        if (pPort->pPrintMonitor != pPrintMonitor)
+            continue;
+
+        if (pPort->bDeleting || pPort->lUsers)
+            return FALSE;
+
+        if (bRemove)
+        {
+            RemoveEntryList(&pPort->Entry);
+            _DereferencePort(pPort);
+        }
+    }
+
+    return TRUE;
 }
 
 BOOL
@@ -47,12 +228,16 @@ CreatePortEntry( PCWSTR pwszName, PLOCAL_PRINT_MONITOR pPrintMonitor )
         return FALSE;
     }
 
+    ReferencePrintMonitor(pPrintMonitor);
     pPort->pPrintMonitor = pPrintMonitor;
     pPort->pwszName = wcscpy( (PWSTR)(pPort+1), pwszName );
+    pPort->lReferences = 1;
     InitializeCriticalSection(&pPort->PrintingSection);
 
     // Insert it into the list and advance to the next port.
+    EnterCriticalSection(&PortMonitorSection);
     InsertTailList(&_PortList, &pPort->Entry);
+    LeaveCriticalSection(&PortMonitorSection);
 
     return TRUE;
 }
@@ -62,11 +247,9 @@ InitializePortList(void)
 {
     BOOL bReturnValue;
     DWORD cbNeeded;
-    DWORD cbPortName;
     DWORD dwErrorCode;
     DWORD dwReturned;
     DWORD i;
-    PLOCAL_PORT pPort;
     PLOCAL_PRINT_MONITOR pPrintMonitor;
     PLIST_ENTRY pEntry;
     PPORT_INFO_1W p;
@@ -129,24 +312,13 @@ InitializePortList(void)
 
         for (i = 0; i < dwReturned; i++)
         {
-            cbPortName = (wcslen(p->pName) + 1) * sizeof(WCHAR);
-
-            // Create a new LOCAL_PORT structure for it.
-            pPort = DllAllocSplMem(sizeof(LOCAL_PORT) + cbPortName);
-            if (!pPort)
+            // Create a new LOCAL_PORT structure for it and advance to the next port.
+            if (!CreatePortEntry(p->pName, pPrintMonitor))
             {
                 dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
-                ERR("DllAllocSplMem failed!\n");
+                ERR("CreatePortEntry failed!\n");
                 goto Cleanup;
             }
-
-            pPort->pPrintMonitor = pPrintMonitor;
-            pPort->pwszName = (PWSTR)((PBYTE)pPort + sizeof(LOCAL_PORT));
-            CopyMemory(pPort->pwszName, p->pName, cbPortName);
-            InitializeCriticalSection(&pPort->PrintingSection);
-
-            // Insert it into the list and advance to the next port.
-            InsertTailList(&_PortList, &pPort->Entry);
             p++;
         }
     }
@@ -183,6 +355,9 @@ LocalEnumPorts(PWSTR pName, DWORD Level, PBYTE pPorts, DWORD cbBuf, PDWORD pcbNe
     cbCallBuffer = cbBuf;
     pCallBuffer = pPorts;
 
+    // No Print Monitor is unloaded meanwhile.
+    EnterCriticalSection(&PortMonitorSection);
+
     // Loop through all Print Monitors.
     for (pEntry = PrintMonitorList.Flink; pEntry != &PrintMonitorList; pEntry = pEntry->Flink)
     {
@@ -212,6 +387,7 @@ LocalEnumPorts(PWSTR pName, DWORD Level, PBYTE pPorts, DWORD cbBuf, PDWORD pcbNe
             pCallBuffer += cbNeeded;
     }
 
+    LeaveCriticalSection(&PortMonitorSection);
     return bReturnValue;
 }
 
@@ -220,7 +396,6 @@ LocalAddPortEx(PWSTR pName, DWORD Level, PBYTE lpBuffer, PWSTR lpMonitorName)
 {
     DWORD lres;
     BOOL res = FALSE;
-    PLOCAL_PORT pPort;
     PLOCAL_PRINT_MONITOR pPrintMonitor;
     PORT_INFO_1W * pi = (PORT_INFO_1W *) lpBuffer;
 
@@ -240,22 +415,30 @@ LocalAddPortEx(PWSTR pName, DWORD Level, PBYTE lpBuffer, PWSTR lpMonitorName)
         return FALSE;
     }
 
-    if ((!pi) || (!lpMonitorName) || (!lpMonitorName[0]))
+    // Only who administers the Print Server may add a port: its name may be a file the spooler writes to.
+    lres = CheckServerAccess(SERVER_ACCESS_ADMINISTER);
+    if (lres != ERROR_SUCCESS)
+    {
+        SetLastError(lres);
+        return FALSE;
+    }
+
+    if ((!pi) || (!pi->pName) || (!lpMonitorName) || (!lpMonitorName[0]))
     {
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
 
-    pPrintMonitor = FindPrintMonitor( lpMonitorName );
+    pPrintMonitor = AcquirePrintMonitor( lpMonitorName );
     if (!pPrintMonitor )
     {
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
 
-    pPort = FindPort( pi->pName );
-    if ( pPort )
+    if ( PortExists( pi->pName ) )
     {
+        ReleasePrintMonitor( pPrintMonitor );
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
@@ -278,6 +461,9 @@ LocalAddPortEx(PWSTR pName, DWORD Level, PBYTE lpBuffer, PWSTR lpMonitorName)
         res = CreatePortEntry( pi->pName, pPrintMonitor );
     }
 
+    lres = GetLastError();
+    ReleasePrintMonitor( pPrintMonitor );
+    SetLastError(lres);
     return res;
 }
 
@@ -301,6 +487,13 @@ LocalAddPort(LPWSTR pName, HWND hWnd, LPWSTR pMonitorName)
         return FALSE;
     }
 
+    lres = CheckServerAccess(SERVER_ACCESS_ADMINISTER);
+    if (lres != ERROR_SUCCESS)
+    {
+        SetLastError(lres);
+        return FALSE;
+    }
+
     /* an empty Monitorname is Invalid */
     if (!pMonitorName[0])
     {
@@ -308,7 +501,7 @@ LocalAddPort(LPWSTR pName, HWND hWnd, LPWSTR pMonitorName)
         return FALSE;
     }
 
-    pPrintMonitor = FindPrintMonitor( pMonitorName );
+    pPrintMonitor = AcquirePrintMonitor( pMonitorName );
     if (!pPrintMonitor )
     {
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -345,7 +538,7 @@ LocalAddPort(LPWSTR pName, HWND hWnd, LPWSTR pMonitorName)
                 {
                     for ( i = 0; i < cReturned; i++ )
                     {
-                        if ( !FindPort( pPorts[i].pName ) )
+                        if ( !PortExists( pPorts[i].pName ) )
                         {
                             CreatePortEntry( pPorts[i].pName, pPrintMonitor );
                         }
@@ -356,6 +549,9 @@ LocalAddPort(LPWSTR pName, HWND hWnd, LPWSTR pMonitorName)
         }
     }
 
+    lres = GetLastError();
+    ReleasePrintMonitor( pPrintMonitor );
+    SetLastError(lres);
     return res;
 }
 
@@ -363,7 +559,7 @@ BOOL WINAPI
 LocalConfigurePort(PWSTR pName, HWND hWnd, PWSTR pPortName)
 {
     LONG lres;
-    DWORD res;
+    DWORD res = FALSE;
     PLOCAL_PORT pPrintPort;
     PLOCAL_PRINT_MONITOR pPrintMonitor;
 
@@ -377,6 +573,13 @@ LocalConfigurePort(PWSTR pName, HWND hWnd, PWSTR pPortName)
         return FALSE;
     }
 
+    lres = CheckServerAccess(SERVER_ACCESS_ADMINISTER);
+    if (lres != ERROR_SUCCESS)
+    {
+        SetLastError(lres);
+        return FALSE;
+    }
+
     /* an empty Portname is Invalid, but can popup a Dialog */
     if (!pPortName[0])
     {
@@ -384,7 +587,7 @@ LocalConfigurePort(PWSTR pName, HWND hWnd, PWSTR pPortName)
         return FALSE;
     }
 
-    pPrintPort = FindPort(pPortName);
+    pPrintPort = AcquirePort(pPortName);
     if (!pPrintPort )
     {
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -406,6 +609,9 @@ LocalConfigurePort(PWSTR pName, HWND hWnd, PWSTR pPortName)
         SetLastError(ERROR_INVALID_PARAMETER);
     }
 
+    lres = GetLastError();
+    ReleasePort(pPrintPort);
+    SetLastError(lres);
     return res;
 }
 
@@ -427,47 +633,43 @@ LocalDeletePort(PWSTR pName, HWND hWnd, PWSTR pPortName)
         return FALSE;
     }
 
+    // Nothing is changed for a caller who may not administer the Print Server.
+    lres = CheckServerAccess(SERVER_ACCESS_ADMINISTER);
+    if (lres != ERROR_SUCCESS)
+    {
+        SetLastError(lres);
+        return FALSE;
+    }
+
     if (!pPortName[0])
     {
         SetLastError(ERROR_NOT_SUPPORTED);
         return FALSE;
     }
 
-    pPrintPort = FindPort(pPortName);
-    if (!pPrintPort )
+    lres = BeginDeletePort(pPortName, &pPrintPort);
+    if (lres != ERROR_SUCCESS)
     {
-        SetLastError(ERROR_INVALID_PARAMETER);
+        SetLastError(lres == ERROR_UNKNOWN_PORT ? ERROR_INVALID_PARAMETER : lres);
         return FALSE;
     }
 
     pPrintMonitor = pPrintPort->pPrintMonitor;
+    SetLastError(ERROR_INVALID_PARAMETER);
 
     if ( pPrintMonitor->bIsLevel2 && ((PMONITOR2)pPrintMonitor->pMonitor)->pfnDeletePort )
     {
-        res = ((PMONITOR2)pPrintMonitor->pMonitor)->pfnDeletePort(pPrintMonitor->hMonitor, pName, hWnd, pPortName);
+        res = ((PMONITOR2)pPrintMonitor->pMonitor)->pfnDeletePort(pPrintMonitor->hMonitor, pName, hWnd, pPrintPort->pwszName);
     }
     else if ( !pPrintMonitor->bIsLevel2 && ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnDeletePort )
     {
-        res = ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnDeletePort(pName, hWnd, pPortName);
+        res = ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnDeletePort(pName, hWnd, pPrintPort->pwszName);
     }
 
-    // The monitor still owns the port if its delete failed; do not free it.
-    if (res)
-    {
-        // Refuse while the printing thread holds PrintingSection (a job is active); taking it
-        // here guarantees that thread is not mid-write on the port we are about to free.
-        if (!TryEnterCriticalSection(&pPrintPort->PrintingSection))
-        {
-            SetLastError(ERROR_BUSY);
-            return FALSE;
-        }
-
-        RemoveEntryList(&pPrintPort->Entry);
-        LeaveCriticalSection(&pPrintPort->PrintingSection);
-        DeleteCriticalSection(&pPrintPort->PrintingSection);
-        DllFreeSplMem(pPrintPort);
-    }
-
+    // The monitor still owns the port if its delete failed; the port stays then.
+    lres = res ? ERROR_SUCCESS : GetLastError();
+    EndDeletePort(pPrintPort, res);
+    SetLastError(lres);
     return res;
 }
 
@@ -477,7 +679,6 @@ LocalSetPort(PWSTR pName, PWSTR pPortName, DWORD dwLevel, PBYTE pPortInfo)
     LONG lres;
     DWORD res = 0;
     PPORT_INFO_3W ppi3w = (PPORT_INFO_3W)pPortInfo;
-    PLOCAL_PORT pPrintPort;
 
     TRACE("LocalSetPort(%S, %S, %lu, %p)\n", pName, pPortName, dwLevel, pPortInfo);
 
@@ -501,8 +702,7 @@ LocalSetPort(PWSTR pName, PWSTR pPortName, DWORD dwLevel, PBYTE pPortInfo)
         return FALSE;
     }
 
-    pPrintPort = FindPort(pPortName);
-    if ( !pPrintPort )
+    if ( !PortExists(pPortName) )
     {
         SetLastError(ERROR_UNKNOWN_PORT);
         return FALSE;

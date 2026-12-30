@@ -186,6 +186,10 @@ _InitializeLocalSpooler(void)
     DWORD dwErrorCode;
     HKEY hKey = NULL;
 
+    // Without this nobody could be checked.
+    if (!InitializeServerSecurity())
+        goto Cleanup;
+
     // On startup, always create a volatile symbolic link in the registry if it doesn't exist yet.
     //   "SYSTEM\CurrentControlSet\Control\Print\Printers" -> "SOFTWARE\Microsoft\Windows NT\CurrentVersion\Print\Printers"
     //

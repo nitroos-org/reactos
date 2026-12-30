@@ -114,7 +114,6 @@ LocalmonShutdown(HANDLE hMonitor)
     PLOCALMON_HANDLE pLocalmon;
     PLOCALMON_PORT pPort;
     PLOCALMON_XCV pXcv;
-    PLIST_ENTRY pEntry;
 
     TRACE("LocalmonShutdown(%p)\n", hMonitor);
 
@@ -126,36 +125,27 @@ LocalmonShutdown(HANDLE hMonitor)
         return;
     }
 
-    // Close all virtual file ports.
-    if (!IsListEmpty(&pLocalmon->FilePorts))
+    // Close all virtual file ports. This removes them from the list and frees them.
+    while (!IsListEmpty(&pLocalmon->FilePorts))
     {
-        for (pEntry = pLocalmon->FilePorts.Flink; pEntry != &pLocalmon->FilePorts; pEntry = pEntry->Flink)
-        {
-           pPort = CONTAINING_RECORD(&pLocalmon->FilePorts.Flink, LOCALMON_PORT, Entry);
-           LocalmonClosePort((HANDLE)pPort);
-        }
+        pPort = CONTAINING_RECORD(pLocalmon->FilePorts.Flink, LOCALMON_PORT, Entry);
+        LocalmonClosePort((HANDLE)pPort);
     }
 
     // Do the same for the open Xcv ports.
-    if (!IsListEmpty(&pLocalmon->XcvHandles))
+    while (!IsListEmpty(&pLocalmon->XcvHandles))
     {
-        for (pEntry = pLocalmon->XcvHandles.Flink; pEntry != &pLocalmon->XcvHandles; pEntry = pEntry->Flink)
-        {
-            pXcv = CONTAINING_RECORD(pEntry, LOCALMON_XCV, Entry);
-            LocalmonXcvClosePort((HANDLE)pXcv);
-        }
+        pXcv = CONTAINING_RECORD(pLocalmon->XcvHandles.Flink, LOCALMON_XCV, Entry);
+        LocalmonXcvClosePort((HANDLE)pXcv);
     }
 
     // Now close all registry ports, remove them from the list and free their memory.
-    if (!IsListEmpty(&pLocalmon->RegistryPorts))
+    while (!IsListEmpty(&pLocalmon->RegistryPorts))
     {
-        for (pEntry = pLocalmon->RegistryPorts.Flink; pEntry != &pLocalmon->RegistryPorts; pEntry = pEntry->Flink)
-        {
-            pPort = CONTAINING_RECORD(pEntry, LOCALMON_PORT, Entry);
-            if ( LocalmonClosePort((HANDLE)pPort) ) continue;
-            RemoveEntryList(&pPort->Entry);
-            DllFreeSplMem(pPort);
-        }
+        pPort = CONTAINING_RECORD(pLocalmon->RegistryPorts.Flink, LOCALMON_PORT, Entry);
+        LocalmonClosePort((HANDLE)pPort);
+        RemoveEntryList(&pPort->Entry);
+        DllFreeSplMem(pPort);
     }
 
     // Finally clean the LOCALMON_HANDLE structure itself.
