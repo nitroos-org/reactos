@@ -580,12 +580,13 @@ NtUserCallTwoParam(
         }
 
         case TWOPARAM_ROUTINE_SETGUITHRDHANDLE:
-        {
-            PTHREADINFO pti = (PTHREADINFO)PsGetCurrentThreadWin32Thread();
-            ASSERT(pti->MessageQueue);
-            Ret = (DWORD_PTR)MsqSetStateWindow(pti, (ULONG)Param1, (HWND)Param2);
+            /* The capture, active, focus, menu owner, move/size and caret windows of a queue are set by the
+               window manager alone (SetCapture, SetFocus, SetActiveWindow, the menu and move/size loops, the
+               caret calls), each with its own checks. Nothing in the system uses this request: it is
+               refused and changes nothing. */
+            EngSetLastError(ERROR_ACCESS_DENIED);
+            Ret = 0;
             break;
-        }
 
         case TWOPARAM_ROUTINE_ENABLEWINDOW:
             Ret = IntEnableWindow((HWND)Param1, (BOOL)Param2);
