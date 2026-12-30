@@ -444,7 +444,17 @@ NtSetDefaultLocale(IN BOOLEAN UserProfile,
     NTSTATUS Status;
     UCHAR KeyValueBuffer[256];
     PKEY_VALUE_PARTIAL_INFORMATION KeyValueInformation;
+    ULONG SetAttributes = OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE;
     PAGED_CODE();
+
+    /* The locale of the machine is changed with the caller's own access to the key of the machine: the key is
+     * opened for the change with the access check forced for a user-mode caller, so its security descriptor
+     * decides who may, as for any other write to the registry. The key of the caller's own profile is opened
+     * as before. */
+    if (!UserProfile && ExGetPreviousMode() != KernelMode)
+    {
+        SetAttributes |= OBJ_FORCE_ACCESS_CHECK;
+    }
 
     /* Check that the passed locale ID is not bogus */
     if (DefaultLocaleId & BOGUS_LOCALE_ID)
@@ -538,7 +548,8 @@ NtSetDefaultLocale(IN BOOLEAN UserProfile,
         Status = ExpValidateNlsLocaleId(DefaultLocaleId);
         if (NT_SUCCESS(Status))
         {
-            /* Open the key now */
+            /* Open the key now, for the change */
+            ObjectAttributes.Attributes = SetAttributes;
             Status = ZwOpenKey(&KeyHandle, KEY_SET_VALUE, &ObjectAttributes);
             if (NT_SUCCESS(Status))
             {
