@@ -1205,11 +1205,9 @@ static HRESULT interp_push_block_scope(script_ctx_t *ctx)
     return scope_init_locals(ctx);
 }
 
-/* ECMA-262 3rd Edition    12.10 */
-static HRESULT interp_pop_scope(script_ctx_t *ctx)
+/* Leaves the innermost scope of the current frame. Variables that a closure still uses move from the stack to the scope. */
+static void leave_scope(script_ctx_t *ctx)
 {
-    TRACE("\n");
-
     if(ctx->call_ctx->scope->dispex.ref > 1) {
         HRESULT hres = detach_variable_object(ctx, ctx->call_ctx, FALSE);
         if(FAILED(hres))
@@ -1217,6 +1215,14 @@ static HRESULT interp_pop_scope(script_ctx_t *ctx)
     }
 
     scope_pop(&ctx->call_ctx->scope);
+}
+
+/* ECMA-262 3rd Edition    12.10 */
+static HRESULT interp_pop_scope(script_ctx_t *ctx)
+{
+    TRACE("\n");
+
+    leave_scope(ctx);
     return S_OK;
 }
 
@@ -3255,7 +3261,7 @@ static HRESULT unwind_exception(script_ctx_t *ctx, HRESULT exception_hres)
         DWORD flags;
 
         while(frame->scope != frame->base_scope)
-            scope_pop(&frame->scope);
+            leave_scope(ctx);
 
         stack_popn(ctx, ctx->stack_top-frame->stack_base);
 
@@ -3273,7 +3279,7 @@ static HRESULT unwind_exception(script_ctx_t *ctx, HRESULT exception_hres)
     stack_popn(ctx, ctx->stack_top - except_frame->stack_top);
 
     while(except_frame->scope != frame->scope)
-        scope_pop(&frame->scope);
+        leave_scope(ctx);
 
     frame->ip = catch_off ? catch_off : except_frame->finally_off;
     assert(!catch_off || frame->bytecode->instrs[frame->ip].op == OP_enter_catch);
