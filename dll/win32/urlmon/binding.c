@@ -1188,6 +1188,10 @@ static HRESULT WINAPI InternetProtocolSink_ReportResult(IInternetProtocolSink *i
 
     TRACE("(%p)->(%08lx %ld %s)\n", This, hrResult, dwError, debugstr_w(szResult));
 
+    /* A redirection that the protocol follows itself still gets its answer after an Abort */
+    if(hrResult == S_OK && (This->state & BINDING_ABORTED))
+        hrResult = E_ABORT;
+
     stop_binding(This, hrResult, szResult);
 
     IInternetProtocolEx_Terminate(&This->protocol->IInternetProtocolEx_iface, 0);
