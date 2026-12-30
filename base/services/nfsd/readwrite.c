@@ -229,7 +229,7 @@ retry_write:
             goto out_verify_failed;
         }
     } else if (stable == UNSTABLE4) {
-		nfs41_file_info info;
+		nfs41_file_info info = { 0 };
         bitmap4 attr_request; 
         nfs41_superblock_getattr_mask(file->fh.superblock, &attr_request);
 		status = nfs41_getattr(session, file, &attr_request, &info);

@@ -70,6 +70,7 @@ void compound_add_op(
     compound->args.argarray[i].arg = arg;
     compound->res.resarray[j].op = opnum;
     compound->res.resarray[j].res = res;
+    compound->res.resarray[j].arg = arg;
 }
 
 /* Due to the possibility of replays, we might get a response to a different

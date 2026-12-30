@@ -395,7 +395,7 @@ int nfs41_open(
     nfs41_getattr_res getattr_res, pgetattr_res;
     nfs41_savefh_res savefh_res;
     nfs41_restorefh_res restorefh_res;
-    nfs41_file_info tmp_info, dir_info;
+    nfs41_file_info tmp_info = { 0 }, dir_info = { 0 };
     bool_t current_fh_is_dir;
     bool_t already_delegated = delegation->type == OPEN_DELEGATE_READ
         || delegation->type == OPEN_DELEGATE_WRITE;
@@ -550,7 +550,7 @@ int nfs41_create(
     nfs41_getattr_args getattr_args;
     nfs41_getattr_res getattr_res, pgetattr_res;
     bitmap4 attr_request;
-    nfs41_file_info dir_info;
+    nfs41_file_info dir_info = { 0 };
     nfs41_savefh_res savefh_res;
     nfs41_restorefh_res restorefh_res;
 
@@ -642,7 +642,7 @@ int nfs41_close(
     nfs41_getattr_args getattr_args;
     nfs41_getattr_res getattr_res;
     bitmap4 attr_request;
-    nfs41_file_info info;
+    nfs41_file_info info = { 0 };
 
     nfs41_superblock_getattr_mask(file->fh.superblock, &attr_request);
 
@@ -852,7 +852,7 @@ int nfs41_commit(
     nfs41_getattr_args getattr_args;
     nfs41_getattr_res getattr_res = {0};
     bitmap4 attr_request;
-    nfs41_file_info info, *pinfo;
+    nfs41_file_info info = { 0 }, *pinfo;
 
     compound_init(&compound, argops, resops,
         do_getattr ? "commit" : "ds commit");
@@ -1196,7 +1196,7 @@ int nfs41_remove(
     nfs41_getattr_args getattr_args;
     nfs41_getattr_res getattr_res;
     bitmap4 attr_request;
-    nfs41_file_info info;
+    nfs41_file_info info = { 0 };
 
     nfs41_superblock_getattr_mask(parent->fh.superblock, &attr_request);
 
@@ -1266,7 +1266,7 @@ int nfs41_rename(
     nfs41_rename_res rename_res;
     nfs41_getattr_args getattr_args;
     nfs41_getattr_res src_getattr_res, dst_getattr_res;
-    nfs41_file_info src_info, dst_info;
+    nfs41_file_info src_info = { 0 }, dst_info = { 0 };
     bitmap4 attr_request;
     nfs41_restorefh_res restorefh_res;
 
@@ -1753,7 +1753,7 @@ enum nfsstat4 nfs41_fs_locations(
     nfs41_getattr_args getattr_args;
     nfs41_getattr_res getattr_res;
     bitmap4 attr_request = { 1, { FATTR4_WORD0_FS_LOCATIONS } };
-    nfs41_file_info info;
+    nfs41_file_info info = { 0 };
 
     compound_init(&compound, argops, resops, "fs_locations");
 

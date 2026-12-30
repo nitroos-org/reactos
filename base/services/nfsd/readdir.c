@@ -260,7 +260,7 @@ static int lookup_symlink(
 {
     nfs41_abs_path path;
     nfs41_path_fh file;
-    nfs41_file_info info;
+    nfs41_file_info info = { 0 };
     int status;
 
     status = format_abs_path(parent->path, name, &path);

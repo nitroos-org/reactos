@@ -117,6 +117,10 @@ static int lookup_rpc(
     nfs_argop4 argops[4+MAX_LOOKUP_COMPONENTS*3];
     nfs_resop4 resops[4+MAX_LOOKUP_COMPONENTS*3];
 
+    /* res is used for several lookups */
+    ZeroMemory(&res->rootinfo, sizeof(res->rootinfo));
+    ZeroMemory(res->info, sizeof(res->info));
+
     compound_init(&compound, argops, resops, "lookup");
 
     compound_add_op(&compound, OP_SEQUENCE, &args->sequence, &res->sequence);
@@ -140,8 +144,13 @@ static int lookup_rpc(
     }
 
     status = compound_encode_send_decode(session, &compound, TRUE);
-    if (status)
+    if (status) {
+        /* no reply that can be used: the caller looks at the status of each
+         * operation, and what is there can be from an earlier lookup */
+        if (res->sequence.sr_status == NFS4_OK && status == NFS4ERR_IO)
+            res->sequence.sr_status = status;
         goto out;
+    }
 
     compound_error(status = compound.res.status);
 out:
