@@ -366,6 +366,7 @@ extern void wineXmlCallbackError(char const* caller, const xmlError* err);
 #define LIBXML2_CALLBACK_SERROR(caller, err) wineXmlCallbackError(#caller, err)
 
 extern bool node_query_interface(struct domnode*,REFIID,void**);
+extern bool node_is_msxml6_interface(const struct domnode *node, REFIID riid);
 extern struct domnode *get_node_obj(void *iface);
 extern bool parser_is_valid_qualified_name(const WCHAR *name);
 extern HRESULT parse_xml_decl_body(const WCHAR *text, BSTR *version, BSTR *encoding, BSTR *standalone);

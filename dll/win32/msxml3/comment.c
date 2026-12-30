@@ -64,7 +64,8 @@ static HRESULT WINAPI domcomment_QueryInterface(IXMLDOMComment *iface, REFIID ri
         IsEqualGUID(riid, &IID_IXMLDOMCharacterData) ||
         IsEqualGUID(riid, &IID_IXMLDOMNode) ||
         IsEqualGUID(riid, &IID_IDispatch) ||
-        IsEqualGUID(riid, &IID_IUnknown))
+        IsEqualGUID(riid, &IID_IUnknown) ||
+        node_is_msxml6_interface(comment->node, riid))
     {
         *obj = iface;
     }

@@ -109,6 +109,7 @@ struct domdoc
     IObjectWithSite           IObjectWithSite_iface;
     IObjectSafety             IObjectSafety_iface;
     IConnectionPointContainer IConnectionPointContainer_iface;
+    IUnknown                  IUnknown_msxml6_iface;
     LONG refcount;
     VARIANT_BOOL async;
     VARIANT_BOOL resolving;
@@ -444,6 +445,10 @@ static HRESULT WINAPI domdoc_QueryInterface(IXMLDOMDocument3 *iface, REFIID riid
     else if (IsEqualGUID(riid, &IID_IConnectionPointContainer))
     {
         *obj = &doc->IConnectionPointContainer_iface;
+    }
+    else if (node_is_msxml6_interface(doc->node, riid))
+    {
+        *obj = &doc->IUnknown_msxml6_iface;
     }
     else
     {
@@ -2522,6 +2527,37 @@ static const IObjectWithSiteVtbl domdocObjectSite =
     domdoc_ObjectWithSite_GetSite
 };
 
+static inline domdoc *impl_from_IUnknown_msxml6(IUnknown *iface)
+{
+    return CONTAINING_RECORD(iface, domdoc, IUnknown_msxml6_iface);
+}
+
+static HRESULT WINAPI domdoc_msxml6_QueryInterface(IUnknown *iface, REFIID riid, void **obj)
+{
+    domdoc *doc = impl_from_IUnknown_msxml6(iface);
+    return IXMLDOMDocument3_QueryInterface(&doc->IXMLDOMDocument3_iface, riid, obj);
+}
+
+static ULONG WINAPI domdoc_msxml6_AddRef(IUnknown *iface)
+{
+    domdoc *doc = impl_from_IUnknown_msxml6(iface);
+    return IXMLDOMDocument3_AddRef(&doc->IXMLDOMDocument3_iface);
+}
+
+static ULONG WINAPI domdoc_msxml6_Release(IUnknown *iface)
+{
+    domdoc *doc = impl_from_IUnknown_msxml6(iface);
+    return IXMLDOMDocument3_Release(&doc->IXMLDOMDocument3_iface);
+}
+
+/* The document gives a pointer of its own, the other nodes give their IUnknown */
+static const IUnknownVtbl domdoc_msxml6_vtbl =
+{
+    domdoc_msxml6_QueryInterface,
+    domdoc_msxml6_AddRef,
+    domdoc_msxml6_Release
+};
+
 static HRESULT WINAPI domdoc_Safety_QueryInterface(IObjectSafety *iface, REFIID riid, void **ppv)
 {
     domdoc *doc = impl_from_IObjectSafety(iface);
@@ -2641,6 +2677,7 @@ HRESULT create_domdoc(struct domnode *node, IUnknown **obj)
     object->IObjectWithSite_iface.lpVtbl = &domdocObjectSite;
     object->IObjectSafety_iface.lpVtbl = &domdocObjectSafetyVtbl;
     object->IConnectionPointContainer_iface.lpVtbl = &ConnectionPointContainerVtbl;
+    object->IUnknown_msxml6_iface.lpVtbl = &domdoc_msxml6_vtbl;
     object->refcount = 1;
     object->async = VARIANT_TRUE;
     object->node = domnode_addref(node);
