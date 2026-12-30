@@ -13,7 +13,7 @@
 #include <stdlib.h>
 
 /* A listener on 127.0.0.1 is the proxy for all names, so nothing needs a name server or leaves the machine.
-   "/set" answers with the Set-Cookie header of the case, "/go" with a redirect to its target. */
+   "/set" answers with the Set-Cookie header of the case, "/go" with a redirect to its target. A CONNECT is refused. */
 
 typedef struct _COOKIECASE
 {
@@ -52,6 +52,8 @@ static const char *SetCookie;
 static const char *Target;
 static char LastHost[256];
 static char LastCookie[256];
+static char LastAuthorization[256];
+static char LastLine[256];
 
 static void GetHeader(const char *Request, const char *Name, char *Value, ULONG Size)
 {
@@ -98,7 +100,11 @@ static DWORD WINAPI ProxyThread(LPVOID Parameter)
                 _snprintf(Extra, sizeof(Extra), "Set-Cookie: %s%s\r\n", SetCookie, DefaultPath ? "" : "; path=/");
             GetHeader(Request, "Host: ", LastHost, sizeof(LastHost));
             GetHeader(Request, "Cookie: ", LastCookie, sizeof(LastCookie));
-            if (strstr(Request, "/go HTTP/"))
+            GetHeader(Request, "Authorization: ", LastAuthorization, sizeof(LastAuthorization));
+            lstrcpynA(LastLine, Request, min(sizeof(LastLine), (ULONG)strcspn(Request, "\r") + 1));
+            if (!strncmp(Request, "CONNECT ", 8))
+                strcpy(Answer, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            else if (Target && strstr(Request, "/go HTTP/"))
                 _snprintf(Answer, sizeof(Answer),
                           "HTTP/1.1 302 Found\r\nLocation: http://%s/end\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", Target);
             else
@@ -183,6 +189,80 @@ static void TestDefaultPath(const char *Cookie, const char *Host)
     WinHttpCloseHandle(Session);
 }
 
+/* Several requests on one handle, as after a 401 */
+static void TestSendAgain(void)
+{
+    static const struct
+    {
+        const WCHAR *Path;
+        const WCHAR *Headers;
+        DWORD Flags;
+        const char *Host;
+        const char *Expected;
+    } Steps[] =
+    {
+        { L"/get", NULL, 0, "a.example.test", "c=1" },
+        { L"/get", L"Cookie: own=1", WINHTTP_ADDREQ_FLAG_ADD, "a.example.test", "own=1; c=1" },
+        { L"/get", L"Cookie: own=2", WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE, "a.example.test", "own=2; c=1" },
+        { L"/go", L"Cookie: own=1", WINHTTP_ADDREQ_FLAG_ADD, "other.test", "own=1" },
+        { L"/go", NULL, 0, "other.test", "(none)" },
+    };
+    HINTERNET Session, Connect, Request;
+    ULONG i, Send;
+    BOOL Ret;
+
+    for (i = 0; i < _countof(Steps); i++)
+    {
+        Session = OpenSession();
+        SetCookie = "c=1";
+        Target = NULL; /* "/go" is a redirect for the last send only */
+        Get(Session, "a.example.test", L"/set", NULL);
+        Connect = WinHttpConnect(Session, L"a.example.test", INTERNET_DEFAULT_HTTP_PORT, 0);
+        Request = WinHttpOpenRequest(Connect, L"GET", Steps[i].Path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, 0);
+        ok(Request != NULL, "WinHttpOpenRequest: %lu\n", GetLastError());
+        for (Send = 0; Send < 3; Send++)
+        {
+            if (Send == 1 && Steps[i].Headers)
+            {
+                Ret = WinHttpAddRequestHeaders(Request, Steps[i].Headers, (DWORD)-1, Steps[i].Flags);
+                ok(Ret, "%lu: WinHttpAddRequestHeaders: %lu\n", i, GetLastError());
+            }
+            if (Send == 2)
+                Target = Steps[i].Host;
+            LastCookie[0] = 0;
+            Ret = WinHttpSendRequest(Request, NULL, 0, NULL, 0, 0, 0) && WinHttpReceiveResponse(Request, NULL);
+            ok(Ret, "%lu, send %lu: %lu\n", i, Send, GetLastError());
+            if (Send == 0)
+                ok(!strcmp(LastCookie, "c=1"), "%lu, first send: Cookie: %s\n", i, LastCookie);
+        }
+        ok(!strcmp(LastHost, Steps[i].Host), "%lu: the host is %s\n", i, LastHost);
+        ok(!strcmp(LastCookie, Steps[i].Expected), "%lu, last send: Cookie: %s, expected %s\n", i, LastCookie, Steps[i].Expected);
+        WinHttpCloseHandle(Request);
+        WinHttpCloseHandle(Connect);
+        WinHttpCloseHandle(Session);
+    }
+}
+
+static void TestConnect(void)
+{
+    HINTERNET Session = OpenSession(), Connect, Request;
+
+    SetCookie = "c=1; secure";
+    Get(Session, "a.example.test", L"/set", NULL);
+    Connect = WinHttpConnect(Session, L"a.example.test", INTERNET_DEFAULT_HTTPS_PORT, 0);
+    Request = WinHttpOpenRequest(Connect, L"GET", L"/get", NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                 WINHTTP_FLAG_SECURE);
+    ok(Request != NULL, "WinHttpOpenRequest: %lu\n", GetLastError());
+    LastLine[0] = LastCookie[0] = LastAuthorization[0] = 0;
+    WinHttpSendRequest(Request, L"Authorization: Test abc\r\nCookie: own=1\r\n", (DWORD)-1, NULL, 0, 0, 0);
+    ok(!strncmp(LastLine, "CONNECT a.example.test:443 ", 27), "The request is %s\n", LastLine);
+    ok(!strcmp(LastCookie, "(none)"), "CONNECT with Cookie: %s\n", LastCookie);
+    ok(!strcmp(LastAuthorization, "(none)"), "CONNECT with Authorization: %s\n", LastAuthorization);
+    WinHttpCloseHandle(Request);
+    WinHttpCloseHandle(Connect);
+    WinHttpCloseHandle(Session);
+}
+
 START_TEST(WinHttpCookies)
 {
     struct sockaddr_in Address;
@@ -209,6 +289,9 @@ START_TEST(WinHttpCookies)
 
     TestDefaultPath("c=1", "a.example.test");
     TestDefaultPath("c=1; domain=example.test", "b.example.test");
+
+    TestSendAgain();
+    TestConnect();
 
     closesocket(Listener);
     WaitForSingleObject(Thread, 5000);
