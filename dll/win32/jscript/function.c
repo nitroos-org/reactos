@@ -435,7 +435,8 @@ static HRESULT array_to_args(script_ctx_t *ctx, IDispatch *disp, unsigned *argc,
     if(length < 0)
         return JS_E_ARRAY_OR_ARGS_EXPECTED;
 
-    argv = malloc(length * sizeof(*argv));
+    /* the length comes from the script, calloc checks the size for overflow */
+    argv = calloc(length, sizeof(*argv));
     if(!argv)
         return E_OUTOFMEMORY;
 
@@ -1020,7 +1021,7 @@ static HRESULT HostFunction_call(script_ctx_t *ctx, FunctionInstance *func, jsva
         return E_UNEXPECTED;
     }
 
-    if(argc > ARRAYSIZE(buf) && !(dp.rgvarg = malloc(argc * sizeof(*dp.rgvarg)))) {
+    if(argc > ARRAYSIZE(buf) && !(dp.rgvarg = calloc(argc, sizeof(*dp.rgvarg)))) {
         IWineJSDispatchHost_Release(obj);
         return E_OUTOFMEMORY;
     }
@@ -1134,7 +1135,7 @@ static HRESULT HostConstructor_call(script_ctx_t *ctx, FunctionInstance *func, j
         return E_UNEXPECTED;
 
     flags &= ~DISPATCH_JSCRIPT_INTERNAL_MASK;
-    if(argc > ARRAYSIZE(buf) && !(dp.rgvarg = malloc(argc * sizeof(*dp.rgvarg))))
+    if(argc > ARRAYSIZE(buf) && !(dp.rgvarg = calloc(argc, sizeof(*dp.rgvarg))))
         return E_OUTOFMEMORY;
 
     for(i = 0; i < argc; i++) {
@@ -1257,7 +1258,7 @@ static HRESULT BindFunction_call(script_ctx_t *ctx, FunctionInstance *func, jsva
 
     call_argc = function->argc + argc;
     if(call_argc) {
-        call_args = malloc(call_argc * sizeof(*call_args));
+        call_args = calloc(call_argc, sizeof(*call_args));
         if(!call_args)
             return E_OUTOFMEMORY;
 
