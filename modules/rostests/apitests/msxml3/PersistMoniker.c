@@ -43,9 +43,12 @@ static struct
     IMoniker IMoniker_iface;
     LONG Refs;
     PCWSTR pszName;
-    PCSTR pszText;      /* NULL: BindToStorage fails with STG_E_FILENOTFOUND */
+    PCSTR pszText;      /* NULL: BindToStorage gives no stream */
+    HRESULT hrBind;     /* Of BindToStorage */
+    BOOL bStart;        /* BindToStorage starts a binding and does not finish it */
+    UINT cStarted;
     UINT cName;         /* Calls of GetDisplayName */
-    UINT cBind;         /* Calls of BindToStorage, each one after a call of GetDisplayName */
+    UINT cBind;         /* Calls of BindToStorage for a stream, after a call of GetDisplayName */
     UINT cOther;
 } s_Own;
 
@@ -111,22 +114,89 @@ static HRESULT STDMETHODCALLTYPE Own_BindToObject(IMoniker *This, IBindCtx *Bind
     return Other(E_NOINTERFACE);
 }
 
+/* The binding that is not finished */
+static HRESULT STDMETHODCALLTYPE Binding_QueryInterface(IBinding *This, REFIID riid, void **ppv)
+{
+    *ppv = NULL;
+    if (!IsEqualIID(riid, &IID_IUnknown) && !IsEqualIID(riid, &IID_IBinding))
+        return E_NOINTERFACE;
+    *ppv = This;
+    return S_OK;
+}
+
+static ULONG STDMETHODCALLTYPE Binding_AddRef(IBinding *This)
+{
+    return 2;
+}
+
+static ULONG STDMETHODCALLTYPE Binding_Release(IBinding *This)
+{
+    return 1;
+}
+
+static HRESULT STDMETHODCALLTYPE Binding_Control(IBinding *This)
+{
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE Binding_SetPriority(IBinding *This, LONG nPriority)
+{
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE Binding_GetPriority(IBinding *This, LONG *pnPriority)
+{
+    *pnPriority = 0;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE Binding_GetBindResult(IBinding *This, CLSID *pclsid, DWORD *pdwResult, LPOLESTR *ppszResult, DWORD *pdwReserved)
+{
+    return E_NOTIMPL;
+}
+
+static IBindingVtbl s_BindingVtbl =
+{
+    Binding_QueryInterface, Binding_AddRef, Binding_Release,
+    Binding_Control, Binding_Control, Binding_Control, Binding_SetPriority, Binding_GetPriority, Binding_GetBindResult
+};
+static IBinding s_Binding = { &s_BindingVtbl };
+
+static void StartBinding(IBindCtx *Bind)
+{
+    WCHAR szKey[] = L"_BSCB_Holder_";
+    IBindStatusCallback *Callback;
+    IUnknown *Holder;
+
+    if (IBindCtx_GetObjectParam(Bind, szKey, &Holder) != S_OK)
+        return;
+    if (IUnknown_QueryInterface(Holder, &IID_IBindStatusCallback, (void **)&Callback) == S_OK)
+    {
+        if (IBindStatusCallback_OnStartBinding(Callback, 0, &s_Binding) == S_OK)
+            s_Own.cStarted++;
+        IBindStatusCallback_Release(Callback);
+    }
+    IUnknown_Release(Holder);
+}
+
 static HRESULT STDMETHODCALLTYPE Own_BindToStorage(IMoniker *This, IBindCtx *Bind, IMoniker *Left, REFIID riid, void **ppv)
 {
     IStream *Stream;
     HRESULT hr;
 
     *ppv = NULL;
-    if (s_Own.cName)
+    if (s_Own.cName && !Left && IsEqualIID(riid, &IID_IStream))
         s_Own.cBind++;
+    if (s_Own.bStart)
+        StartBinding(Bind);
     if (!s_Own.pszText)
-        return STG_E_FILENOTFOUND;
+        return s_Own.hrBind;
     Stream = SHCreateMemStream((const BYTE *)s_Own.pszText, lstrlenA(s_Own.pszText));
     if (!Stream)
         return E_OUTOFMEMORY;
     hr = IStream_QueryInterface(Stream, riid, ppv);
     IStream_Release(Stream);
-    return hr;
+    return hr == S_OK ? s_Own.hrBind : hr;
 }
 
 static HRESULT STDMETHODCALLTYPE Own_Reduce(IMoniker *This, IBindCtx *Bind, DWORD dwHow, IMoniker **Left, IMoniker **Reduced)
@@ -375,13 +445,15 @@ static void TestNoName(UINT Class)
     IStream_Release(Stream);
 }
 
-static void TestOwn(UINT Class, PCSTR pszWhat, PCWSTR pszName, PCSTR pszText, BOOL bAsync, BOOL bUsed, HRESULT hrExpected)
+static void TestOwn(UINT Class, PCSTR pszWhat, PCWSTR pszName, PCSTR pszText, HRESULT hrBind, BOOL bStart, BOOL bAsync, BOOL bUsed, HRESULT hrExpected)
 {
     memset(&s_Own, 0, sizeof(s_Own));
     s_Own.IMoniker_iface.lpVtbl = &s_OwnVtbl;
     s_Own.Refs = 1;
     s_Own.pszName = pszName;
     s_Own.pszText = pszText;
+    s_Own.hrBind = hrBind;
+    s_Own.bStart = bStart;
     TestMoniker(Class, pszWhat, &s_Own.IMoniker_iface, bAsync, TRUE, bUsed, hrExpected);
     ok(s_Own.cName == 1 && s_Own.cBind == 1 && s_Own.cOther == 0, "%s, %s: %u calls of GetDisplayName, then %u of BindToStorage, %u others\n",
        s_Classes[Class].pszName, pszWhat, s_Own.cName, s_Own.cBind, s_Own.cOther);
@@ -418,12 +490,19 @@ START_TEST(PersistMoniker)
         TestLoad(i, "no such file", szMissing, FALSE, FALSE, FALSE, s_Classes[i].hrMissing);
         TestNoName(i);
 
-        TestOwn(i, "own moniker, good text", L"test:empty", s_Good, FALSE, FALSE, S_OK);
-        TestOwn(i, "own moniker, name without a scheme", L"empty", s_Good, FALSE, FALSE, S_OK);
-        TestOwn(i, "own moniker, async", L"test:empty", s_Good, TRUE, FALSE, S_OK);
-        TestOwn(i, "own moniker, text with an error", L"test:empty", s_Bad, FALSE, FALSE, 0xC00CE56D);
-        TestOwn(i, "own moniker, text with an error, used document", L"test:empty", s_Bad, FALSE, TRUE, 0xC00CE56D);
-        TestOwn(i, "own moniker, BindToStorage fails", L"test:empty", NULL, FALSE, FALSE, STG_E_FILENOTFOUND);
+        TestOwn(i, "own moniker, good text", L"test:empty", s_Good, S_OK, FALSE, FALSE, FALSE, S_OK);
+        TestOwn(i, "own moniker, name without a scheme", L"empty", s_Good, S_OK, FALSE, FALSE, FALSE, S_OK);
+        TestOwn(i, "own moniker, async", L"test:empty", s_Good, S_OK, FALSE, TRUE, FALSE, S_OK);
+        TestOwn(i, "own moniker, text with an error", L"test:empty", s_Bad, S_OK, FALSE, FALSE, FALSE, 0xC00CE56D);
+        TestOwn(i, "own moniker, text with an error, used document", L"test:empty", s_Bad, S_OK, FALSE, FALSE, TRUE, 0xC00CE56D);
+        TestOwn(i, "own moniker, BindToStorage fails", L"test:empty", NULL, STG_E_FILENOTFOUND, FALSE, FALSE, FALSE, STG_E_FILENOTFOUND);
+        if (is_reactos())
+        {
+            TestOwn(i, "own moniker, no stream, used document", L"test:empty", NULL, S_OK, FALSE, FALSE, TRUE, INET_E_DATA_NOT_AVAILABLE);
+            TestOwn(i, "own moniker, stream for later, used document", L"test:empty", s_Good, MK_S_ASYNCHRONOUS, FALSE, FALSE, TRUE, INET_E_DATA_NOT_AVAILABLE);
+            TestOwn(i, "own moniker, binding not finished, used document", L"test:empty", s_Good, S_OK, TRUE, FALSE, TRUE, INET_E_DATA_NOT_AVAILABLE);
+            ok(s_Own.cStarted == 1, "%u bindings started\n", s_Own.cStarted);
+        }
     }
 
     DeleteFileW(szGood);
