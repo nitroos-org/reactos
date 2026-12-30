@@ -1,11 +1,12 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Test that an interface stub refuses a method number that its interface does not have
+ * PURPOSE:     Test that an interface stub refuses a method number that its interface does not have, or whose
+ *              method is local, and that it hands the methods of a base interface to the stub of that
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The channel of a proxy is what IRpcProxyBuffer::Connect receives. To get it, the test puts its own
- * proxy factory for IClassFactory in front of the system one, in this process only.
+ * proxy factory for two interfaces in front of the system one, in this process only.
  */
 
 #define COBJMACROS
@@ -14,6 +15,7 @@
 #include <winbase.h>
 #include <winuser.h>
 #include <objbase.h>
+#include <shobjidl.h>
 
 #define CALL_TIMEOUT 20000
 #define REFUSED HRESULT_FROM_WIN32(RPC_S_PROCNUM_OUT_OF_RANGE)
@@ -77,12 +79,107 @@ static IPersistVtbl Persist_Vtbl =
 };
 static IPersist g_persist = { &Persist_Vtbl };
 
+/* GetClassID comes from IPersist, which IPersistFolder2 reaches through IPersistFolder */
+static HRESULT WINAPI Folder_QueryInterface(IPersistFolder2 *iface, REFIID riid, void **ppv)
+{
+    return Factory_QueryInterface(&g_factory, riid, ppv);
+}
+
+static ULONG WINAPI Folder_AddRef(IPersistFolder2 *iface) { return 2; }
+static ULONG WINAPI Folder_Release(IPersistFolder2 *iface) { return 1; }
+
+static HRESULT WINAPI Folder_GetClassID(IPersistFolder2 *iface, CLSID *clsid)
+{
+    *clsid = IID_IPersistFolder2;
+    return S_OK;
+}
+
+static HRESULT WINAPI Folder_Initialize(IPersistFolder2 *iface, PCIDLIST_ABSOLUTE pidl)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI Folder_GetCurFolder(IPersistFolder2 *iface, PIDLIST_ABSOLUTE *pidl)
+{
+    *pidl = NULL;
+    return S_FALSE;
+}
+
+static IPersistFolder2Vtbl Folder_Vtbl =
+{
+    Folder_QueryInterface,
+    Folder_AddRef,
+    Folder_Release,
+    Folder_GetClassID,
+    Folder_Initialize,
+    Folder_GetCurFolder
+};
+static IPersistFolder2 g_folder = { &Folder_Vtbl };
+
+/* The first two methods of this interface are local */
+static LONG g_local_calls;
+static DWORD g_flags;
+
+static HRESULT WINAPI DataList_QueryInterface(IShellLinkDataList *iface, REFIID riid, void **ppv)
+{
+    return Factory_QueryInterface(&g_factory, riid, ppv);
+}
+
+static ULONG WINAPI DataList_AddRef(IShellLinkDataList *iface) { return 2; }
+static ULONG WINAPI DataList_Release(IShellLinkDataList *iface) { return 1; }
+
+static HRESULT WINAPI DataList_AddDataBlock(IShellLinkDataList *iface, void *block)
+{
+    InterlockedIncrement(&g_local_calls);
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI DataList_CopyDataBlock(IShellLinkDataList *iface, DWORD signature, void **block)
+{
+    InterlockedIncrement(&g_local_calls);
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI DataList_RemoveDataBlock(IShellLinkDataList *iface, DWORD signature)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI DataList_GetFlags(IShellLinkDataList *iface, DWORD *flags)
+{
+    *flags = g_flags;
+    return S_OK;
+}
+
+static HRESULT WINAPI DataList_SetFlags(IShellLinkDataList *iface, DWORD flags)
+{
+    g_flags = flags;
+    return S_OK;
+}
+
+static IShellLinkDataListVtbl DataList_Vtbl =
+{
+    DataList_QueryInterface,
+    DataList_AddRef,
+    DataList_Release,
+    DataList_AddDataBlock,
+    DataList_CopyDataBlock,
+    DataList_RemoveDataBlock,
+    DataList_GetFlags,
+    DataList_SetFlags
+};
+static IShellLinkDataList g_datalist = { &DataList_Vtbl };
+
 static HRESULT WINAPI Factory_QueryInterface(IClassFactory *iface, REFIID riid, void **ppv)
 {
     if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IClassFactory))
         *ppv = &g_factory;
     else if (IsEqualIID(riid, &IID_IPersist))
         *ppv = &g_persist;
+    else if (IsEqualIID(riid, &IID_IPersistFolder2))
+        *ppv = &g_folder;
+    else if (IsEqualIID(riid, &IID_IShellLinkDataList))
+        *ppv = &g_datalist;
     else
     {
         *ppv = NULL;
@@ -93,13 +190,28 @@ static HRESULT WINAPI Factory_QueryInterface(IClassFactory *iface, REFIID riid, 
 
 /* The proxy factory ************************************************************/
 
-static IPSFactoryBuffer *g_system_factory;
-static IRpcChannelBuffer *g_channel;
+/* An interface whose proxies the test makes: the factory of the system, and the channel of the last proxy */
+typedef struct
+{
+    const IID *iid;
+    IPSFactoryBuffer *system_factory;
+    IRpcChannelBuffer *channel;
+} Route;
+
+static Route g_routes[] = { { &IID_IClassFactory }, { &IID_IShellLinkDataList } };
+#define CLASSFACTORY (&g_routes[0])
+#define DATALIST (&g_routes[1])
+
+static Route *find_route(REFIID riid)
+{
+    return IsEqualIID(riid, DATALIST->iid) ? DATALIST : CLASSFACTORY;
+}
 
 typedef struct
 {
     IRpcProxyBuffer IRpcProxyBuffer_iface;
     IRpcProxyBuffer *inner;
+    Route *route;
     LONG refs;
 } ProxyBuffer;
 
@@ -140,13 +252,13 @@ static ULONG WINAPI Buffer_Release(IRpcProxyBuffer *iface)
 
 static HRESULT WINAPI Buffer_Connect(IRpcProxyBuffer *iface, IRpcChannelBuffer *channel)
 {
-    g_channel = channel;
+    impl_from_ProxyBuffer(iface)->route->channel = channel;
     return IRpcProxyBuffer_Connect(impl_from_ProxyBuffer(iface)->inner, channel);
 }
 
 static void WINAPI Buffer_Disconnect(IRpcProxyBuffer *iface)
 {
-    g_channel = NULL;
+    impl_from_ProxyBuffer(iface)->route->channel = NULL;
     IRpcProxyBuffer_Disconnect(impl_from_ProxyBuffer(iface)->inner);
 }
 
@@ -183,7 +295,8 @@ static HRESULT WINAPI PSFactory_CreateProxy(IPSFactoryBuffer *iface, IUnknown *o
     if (!buffer)
         return E_OUTOFMEMORY;
 
-    hr = IPSFactoryBuffer_CreateProxy(g_system_factory, outer, riid, &buffer->inner, ppv);
+    buffer->route = find_route(riid);
+    hr = IPSFactoryBuffer_CreateProxy(buffer->route->system_factory, outer, riid, &buffer->inner, ppv);
     if (FAILED(hr))
     {
         HeapFree(GetProcessHeap(), 0, buffer);
@@ -198,7 +311,7 @@ static HRESULT WINAPI PSFactory_CreateProxy(IPSFactoryBuffer *iface, IUnknown *o
 static HRESULT WINAPI PSFactory_CreateStub(IPSFactoryBuffer *iface, REFIID riid, IUnknown *server,
                                            IRpcStubBuffer **stub)
 {
-    return IPSFactoryBuffer_CreateStub(g_system_factory, riid, server, stub);
+    return IPSFactoryBuffer_CreateStub(find_route(riid)->system_factory, riid, server, stub);
 }
 
 static IPSFactoryBufferVtbl PSFactory_Vtbl =
@@ -256,7 +369,7 @@ static DWORD WINAPI server_thread(void *param)
 /* The client *******************************************************************/
 
 /* A call of the given method with an empty argument buffer, through the channel of the proxy */
-static HRESULT raw_call(ULONG method)
+static HRESULT raw_call(const Route *route, ULONG method)
 {
     RPCOLEMESSAGE message;
     ULONG status = 0;
@@ -265,15 +378,64 @@ static HRESULT raw_call(ULONG method)
     memset(&message, 0, sizeof(message));
     message.iMethod = method;
     message.cbBuffer = 8;
-    hr = IRpcChannelBuffer_GetBuffer(g_channel, &message, &IID_IClassFactory);
+    hr = IRpcChannelBuffer_GetBuffer(route->channel, &message, route->iid);
     ok(hr == S_OK, "GetBuffer returned %08lx\n", hr);
     if (FAILED(hr))
         return hr;
     memset(message.Buffer, 0, message.cbBuffer);
 
-    hr = IRpcChannelBuffer_SendReceive(g_channel, &message, &status);
-    IRpcChannelBuffer_FreeBuffer(g_channel, &message);
+    hr = IRpcChannelBuffer_SendReceive(route->channel, &message, &status);
+    IRpcChannelBuffer_FreeBuffer(route->channel, &message);
     return hr;
+}
+
+/* Methods that the proxy file has no description for */
+static void test_undescribed(IClassFactory *proxy, const char *name)
+{
+    IPersistFolder2 *folder = NULL;
+    IShellLinkDataList *list = NULL;
+    PIDLIST_ABSOLUTE pidl = NULL;
+    DWORD flags;
+    CLSID clsid;
+    HRESULT hr;
+    ULONG method;
+
+    /* one of a base interface is served by the stub of that */
+    hr = IClassFactory_QueryInterface(proxy, &IID_IPersistFolder2, (void **)&folder);
+    ok(hr == S_OK, "%s: QueryInterface returned %08lx\n", name, hr);
+    if (hr == S_OK)
+    {
+        memset(&clsid, 0, sizeof(clsid));
+        hr = IPersistFolder2_GetClassID(folder, &clsid);
+        ok(hr == S_OK, "%s: GetClassID returned %08lx\n", name, hr);
+        ok(IsEqualCLSID(&clsid, &IID_IPersistFolder2), "%s: wrong CLSID\n", name);
+        hr = IPersistFolder2_GetCurFolder(folder, &pidl);
+        ok(hr == S_FALSE, "%s: GetCurFolder returned %08lx\n", name, hr);
+        IPersistFolder2_Release(folder);
+    }
+
+    /* a local one is refused, and the others go on working */
+    hr = IClassFactory_QueryInterface(proxy, &IID_IShellLinkDataList, (void **)&list);
+    ok(hr == S_OK, "%s: QueryInterface returned %08lx\n", name, hr);
+    ok(DATALIST->channel != NULL, "%s: the proxy was not created by the test factory\n", name);
+    if (hr == S_OK && DATALIST->channel)
+    {
+        g_local_calls = 0;
+        for (method = 3; method < 5; method++)
+        {
+            hr = raw_call(DATALIST, method);
+            ok(hr == REFUSED, "%s: local method %lu returned %08lx\n", name, method, hr);
+        }
+        ok(g_local_calls == 0, "%s: the object was called %ld times\n", name, g_local_calls);
+        hr = IShellLinkDataList_SetFlags(list, 0x1234);
+        ok(hr == S_OK, "%s: SetFlags returned %08lx\n", name, hr);
+        flags = 0;
+        hr = IShellLinkDataList_GetFlags(list, &flags);
+        ok(hr == S_OK, "%s: GetFlags returned %08lx\n", name, hr);
+        ok(flags == 0x1234, "%s: flags %lx\n", name, flags);
+    }
+    if (list)
+        IShellLinkDataList_Release(list);
 }
 
 static void test_server(DWORD model, const char *name)
@@ -307,8 +469,8 @@ static void test_server(DWORD model, const char *name)
     IStream_Seek(server.stream, zero, STREAM_SEEK_SET, NULL);
     hr = CoUnmarshalInterface(server.stream, &IID_IClassFactory, (void **)&proxy);
     ok(hr == S_OK, "%s: CoUnmarshalInterface returned %08lx\n", name, hr);
-    ok(g_channel != NULL, "%s: the proxy was not created by the test factory\n", name);
-    if (hr == S_OK && g_channel)
+    ok(CLASSFACTORY->channel != NULL, "%s: the proxy was not created by the test factory\n", name);
+    if (hr == S_OK && CLASSFACTORY->channel)
     {
         /* The IUnknown methods of a proxy */
         hr = IClassFactory_QueryInterface(proxy, &IID_IPersist, (void **)&persist);
@@ -333,13 +495,15 @@ static void test_server(DWORD model, const char *name)
 
         for (i = 0; i < ARRAY_SIZE(bad); i++)
         {
-            hr = raw_call(bad[i]);
+            hr = raw_call(CLASSFACTORY, bad[i]);
             ok(hr == REFUSED, "%s: method %lu returned %08lx\n", name, bad[i], hr);
         }
 
         hr = IClassFactory_CreateInstance(proxy, NULL, &IID_IUnknown, &object);
         ok(hr == CLASS_E_CLASSNOTAVAILABLE, "%s: CreateInstance returned %08lx\n", name, hr);
         ok(g_calls == calls + 2, "%s: the object was called %ld times\n", name, g_calls - calls);
+
+        test_undescribed(proxy, name);
     }
     if (proxy)
         IClassFactory_Release(proxy);
@@ -357,22 +521,29 @@ START_TEST(StubMethodNumber)
     CLSID system_clsid;
     DWORD cookie;
     HRESULT hr;
+    unsigned int i;
 
     hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     ok(hr == S_OK, "CoInitializeEx returned %08lx\n", hr);
 
-    hr = CoGetPSClsid(&IID_IClassFactory, &system_clsid);
-    ok(hr == S_OK, "CoGetPSClsid returned %08lx\n", hr);
-    hr = CoGetClassObject(&system_clsid, CLSCTX_INPROC_SERVER, NULL, &IID_IPSFactoryBuffer,
-                          (void **)&g_system_factory);
-    ok(hr == S_OK, "CoGetClassObject returned %08lx\n", hr);
-    if (FAILED(hr))
-        return;
+    for (i = 0; i < ARRAY_SIZE(g_routes); i++)
+    {
+        hr = CoGetPSClsid(g_routes[i].iid, &system_clsid);
+        ok(hr == S_OK, "%u: CoGetPSClsid returned %08lx\n", i, hr);
+        hr = CoGetClassObject(&system_clsid, CLSCTX_INPROC_SERVER, NULL, &IID_IPSFactoryBuffer,
+                              (void **)&g_routes[i].system_factory);
+        ok(hr == S_OK, "%u: CoGetClassObject returned %08lx\n", i, hr);
+        if (FAILED(hr))
+            return;
+    }
     hr = CoRegisterClassObject(&CLSID_TestProxyFactory, (IUnknown *)&g_proxy_factory,
                                CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE, &cookie);
     ok(hr == S_OK, "CoRegisterClassObject returned %08lx\n", hr);
-    hr = CoRegisterPSClsid(&IID_IClassFactory, &CLSID_TestProxyFactory);
-    ok(hr == S_OK, "CoRegisterPSClsid returned %08lx\n", hr);
+    for (i = 0; i < ARRAY_SIZE(g_routes); i++)
+    {
+        hr = CoRegisterPSClsid(g_routes[i].iid, &CLSID_TestProxyFactory);
+        ok(hr == S_OK, "%u: CoRegisterPSClsid returned %08lx\n", i, hr);
+    }
 
     /* a server in a single-threaded apartment is called by a window message, one in the
      * multithreaded apartment through the RPC runtime */
@@ -380,6 +551,7 @@ START_TEST(StubMethodNumber)
     test_server(COINIT_MULTITHREADED, "MTA");
 
     CoRevokeClassObject(cookie);
-    IPSFactoryBuffer_Release(g_system_factory);
+    for (i = 0; i < ARRAY_SIZE(g_routes); i++)
+        IPSFactoryBuffer_Release(g_routes[i].system_factory);
     CoUninitialize();
 }

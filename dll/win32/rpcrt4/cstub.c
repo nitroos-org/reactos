@@ -279,6 +279,23 @@ void WINAPI CStdStubBuffer_Disconnect(LPRPCSTUBBUFFER iface)
         IUnknown_Release(old);
 }
 
+static HRESULT WINAPI CStdStubBuffer_Delegating_Connect(LPRPCSTUBBUFFER iface, LPUNKNOWN lpUnkServer);
+
+/* only a stub that delegates is a cstdstubbuffer_delegating_t and has a base stub */
+static BOOL has_base_stub(IRpcStubBuffer *iface)
+{
+    return iface->lpVtbl->Connect == CStdStubBuffer_Delegating_Connect;
+}
+
+/* The offset (unsigned short)-1 is written for a method without a description in the format string: a local one, or one
+ * of a base interface with a proxy of its own, which the base stub serves */
+static BOOL is_undescribed(const CInterfaceStubHeader *header, ULONG method)
+{
+    const MIDL_SERVER_INFO *info = header->pServerInfo;
+
+    return info && info->FmtStringOffset && info->FmtStringOffset[method] == (unsigned short)-1;
+}
+
 HRESULT WINAPI CStdStubBuffer_Invoke(LPRPCSTUBBUFFER iface,
                                     PRPCOLEMESSAGE pMsg,
                                     LPRPCCHANNELBUFFER pChannel)
@@ -287,6 +304,7 @@ HRESULT WINAPI CStdStubBuffer_Invoke(LPRPCSTUBBUFFER iface,
   const CInterfaceStubHeader *header = get_stub_header(This);
   DWORD dwPhase = STUB_UNMARSHAL;
   HRESULT hr = S_OK;
+  BOOL undescribed;
 
   TRACE("(%p)->Invoke(%p,%p)\n",This,pMsg,pChannel);
 
@@ -298,10 +316,19 @@ HRESULT WINAPI CStdStubBuffer_Invoke(LPRPCSTUBBUFFER iface,
     return HRESULT_FROM_WIN32(RPC_S_PROCNUM_OUT_OF_RANGE);
   }
 
+  undescribed = is_undescribed(header, pMsg->iMethod);
+  if (undescribed && !has_base_stub(iface))
+  {
+    WARN("method %lu is local\n", pMsg->iMethod);
+    return HRESULT_FROM_WIN32(RPC_S_PROCNUM_OUT_OF_RANGE);
+  }
+
   __TRY
   {
     if (header->pDispatchTable)
       header->pDispatchTable[pMsg->iMethod](iface, pChannel, (PRPC_MESSAGE)pMsg, &dwPhase);
+    else if (undescribed) /* there is no table when only a base interface delegates */
+      NdrStubForwardingFunction(iface, pChannel, (PRPC_MESSAGE)pMsg, &dwPhase);
     else /* pure interpreted */
       NdrStubCall2(iface, pChannel, (PRPC_MESSAGE)pMsg, &dwPhase);
   }
