@@ -795,7 +795,9 @@
 #ifdef __REACTOS__
     /* Upstream drops a transform that is not `well-behaved', for instance */
     /* one that stretches much more in one direction; the text would then  */
-    /* be drawn at its original size.                                      */
+    /* be drawn at its original size.  Every matrix is safe: outlines and  */
+    /* advances are only multiplied with it, the autohinter tests whether  */
+    /* it can be inverted, and the size of a bitmap is checked afterwards. */
     if ( !matrix )
 #else
     if ( !matrix || !FT_Matrix_Check( matrix ) )

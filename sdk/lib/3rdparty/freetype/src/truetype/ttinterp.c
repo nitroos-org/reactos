@@ -1504,8 +1504,26 @@
    *   versions of this function; more complex moves are handled here.
    */
 #ifdef __REACTOS__
-  /* Divide the product: a freedom vector that is divided first is rounded twice */
-#define PROJECTED_MOVE( d, v )  FT_MulDiv( d, v, exc->F_dot_P )
+  /* Divide the product: a freedom vector that is divided first is rounded   */
+  /* twice.  Vectors that are nearly orthogonal make a move up to 16 times   */
+  /* longer than the distance.  Upstream makes no such move at all; FreeSans */
+  /* needs the short ones, so only one of more than four em is left out.     */
+  static FT_F26Dot6
+  Projected_Move( TT_ExecContext  exc,
+                  FT_F26Dot6      distance,
+                  FT_Long         v )
+  {
+    FT_F26Dot6  move = FT_MulDiv( distance, v, exc->F_dot_P );
+
+
+    if ( -0x1555L < exc->F_dot_P && exc->F_dot_P < 0x1555L  &&
+         FT_ABS( move ) > 4 * 64L * exc->tt_metrics.ppem )
+      return 0;
+
+    return move;
+  }
+
+#define PROJECTED_MOVE( d, v )  Projected_Move( exc, d, v )
 #else
 #define PROJECTED_MOVE( d, v )  FT_MulFix( d, v )
 #endif
@@ -2298,8 +2316,9 @@
     exc->moveVector.x = exc->GS.freeVector.x;
     exc->moveVector.y = exc->GS.freeVector.y;
 
-    /* at small sizes, F_dot_P can become too small, resulting   */
-    /* in overflows and `spikes' in a number of glyphs like `w'. */
+    /* at small sizes, F_dot_P can become too small, resulting    */
+    /* in overflows and `spikes' in a number of glyphs like `w';  */
+    /* what is left of them is stopped in `Projected_Move'.       */
     exc->F_dot_P = FT_ABS( F_dot_P ) < 0x400L ? 0x4000L : F_dot_P;
 
     /* only vectors that are exactly alike get the simple functions */

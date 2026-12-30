@@ -807,21 +807,36 @@ typedef ptrdiff_t  FT_PtrDist;
     /* ok, we have to render several scanlines */
     if ( dy > 0)
     {
-      p     = ( ONE_PIXEL - fy1 ) * dx;
+      p     = ONE_PIXEL - fy1;
       first = ONE_PIXEL;
       incr  = 1;
     }
     else
     {
-      p     = fy1 * dx;
+      p     = fy1;
       first = 0;
       incr  = -1;
       dy    = -dy;
     }
 
+#ifdef FT_INT64
+    /* `p' is a pixel at most: from a width of 32768 pixels on, */
+    /* the product needs more than 32 bits                      */
+#define LINE_DIV_MOD( p, quotient, remainder )                              \
+  FT_BEGIN_STMNT                                                            \
+    if ( dx > 0x7FFFFF || dx < -0x7FFFFF )                                  \
+      FT_DIV_MOD( TCoord, (FT_Int64)(p) * dx, dy, quotient, remainder );    \
+    else                                                                    \
+      FT_DIV_MOD( TCoord, (p) * dx, dy, quotient, remainder );              \
+  FT_END_STMNT
+#else
+#define LINE_DIV_MOD( p, quotient, remainder )                              \
+  FT_DIV_MOD( TCoord, (p) * dx, dy, quotient, remainder )
+#endif
+
     /* the fractional part of x-delta is mod/dy. It is essential to */
     /* keep track of its accumulation for accurate rendering.       */
-    FT_DIV_MOD( TCoord, p, dy, delta, mod );
+    LINE_DIV_MOD( p, delta, mod );
 
     x = ras.x + delta;
     gray_render_scanline( RAS_VAR_ ey1, ras.x, fy1, x, first );
@@ -834,8 +849,7 @@ typedef ptrdiff_t  FT_PtrDist;
       TCoord  lift, rem;
 
 
-      p    = ONE_PIXEL * dx;
-      FT_DIV_MOD( TCoord, p, dy, lift, rem );
+      LINE_DIV_MOD( ONE_PIXEL, lift, rem );
 
       do
       {
