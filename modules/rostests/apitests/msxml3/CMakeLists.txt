@@ -7,6 +7,7 @@ list(APPEND SOURCE
     UntrustedLoad.c
     XPathFunc.c
     XsltPolicy.c
+    XsltProcessor.c
     testlist.c)
 
 add_executable(msxml3_apitest ${SOURCE})

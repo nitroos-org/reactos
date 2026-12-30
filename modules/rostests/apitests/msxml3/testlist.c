@@ -15,6 +15,7 @@ extern void func_SchemaCache(void);
 extern void func_UntrustedLoad(void);
 extern void func_XPathFunc(void);
 extern void func_XsltPolicy(void);
+extern void func_XsltProcessor(void);
 
 const struct test winetest_testlist[] =
 {
@@ -25,5 +26,6 @@ const struct test winetest_testlist[] =
     { "UntrustedLoad", func_UntrustedLoad },
     { "XPathFunc", func_XPathFunc },
     { "XsltPolicy", func_XsltPolicy },
+    { "XsltProcessor", func_XsltProcessor },
     { 0, 0 }
 };
