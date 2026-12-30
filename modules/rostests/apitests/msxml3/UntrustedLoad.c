@@ -326,6 +326,53 @@ static void TestLoad(REFCLSID Clsid, const char *Class)
     }
 }
 
+/* A page with a scheme that only its program knows. Nobody has registered it here, so what is allowed fails later */
+static void TestOwnScheme(REFCLSID Clsid, const char *Class)
+{
+    static const struct
+    {
+        PCWSTR Page, Name;
+        BOOL Allowed;
+    } Tests[] =
+    {
+        { L"x-pagetest://one/page.html", L"x-pagetest://one/data.xml", TRUE },
+        { L"x-pagetest://one/page.html", L"X-PAGETEST://ONE/data.xml", TRUE },
+        { L"x-pagetest://one/page.html", L"x-pagetest://two/data.xml", FALSE },
+        { L"x-pagetest://one/page.html", L"x-pageother://one/data.xml", FALSE },
+        { L"x-pagetest://one/page.html", L"x-pagetest:data.xml", FALSE },
+        { L"x-pagetest:page.html", L"x-pagetest:data.xml", FALSE },
+        { L"x-pagetest:page.html", L"x-pagetest://one/data.xml", FALSE },
+        { L"x-pagetest://one/page.html", L"P/data.xml", FALSE },
+        { L"x-pagetest://one/page.html", L"F", FALSE },
+    };
+    WCHAR PageUrl[RTL_NUMBER_OF(g_PageUrl)];
+    IXMLDOMParseError *Error;
+    IXMLDOMDocument2 *Doc;
+    BOOL Loaded;
+    LONG Code;
+    HRESULT hr;
+    UINT i;
+
+    wcscpy(PageUrl, g_PageUrl);
+    for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
+    {
+        wcscpy(g_PageUrl, Tests[i].Page);
+        if (!(Doc = CreateDocument(Clsid, CALLER | DATA, TRUE)))
+            break;
+        hr = Load((IXMLDOMDocument *)Doc, Tests[i].Name, &Loaded);
+        ok(!Loaded && FAILED(hr) == !Tests[i].Allowed, "%s, %u: loaded %d, returned 0x%lx\n", Class, i, Loaded, hr);
+        Code = 0;
+        if (IXMLDOMDocument2_get_parseError(Doc, &Error) == S_OK)
+        {
+            IXMLDOMParseError_get_errorCode(Error, &Code);
+            IXMLDOMParseError_Release(Error);
+        }
+        ok(Code && (Code != E_ACCESSDENIED) == Tests[i].Allowed, "%s, %u: error code 0x%lx\n", Class, i, Code);
+        IXMLDOMDocument2_Release(Doc);
+    }
+    wcscpy(g_PageUrl, PageUrl);
+}
+
 static void LoadText(IXMLDOMDocument2 *Doc, PCWSTR Text)
 {
     BSTR Str = SysAllocString(Text);
@@ -675,6 +722,8 @@ START_TEST(UntrustedLoad)
 
     TestLoad(&TEST_DOMDocument30, "3.0");
     TestLoad(&TEST_DOMDocument60, "6.0");
+    TestOwnScheme(&TEST_DOMDocument30, "3.0");
+    TestOwnScheme(&TEST_DOMDocument60, "6.0");
     TestOtherObjects(&TEST_DOMDocument30, "3.0");
     TestOtherObjects(&TEST_DOMDocument60, "6.0");
     TestSave(&TEST_DOMDocument30, "3.0");
