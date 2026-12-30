@@ -9,12 +9,14 @@
 
 LONG TestPoolBlocks;
 LONG TestNdisPackets;
+TEST_COUNTERS TestCounters;
 
 static ULONG DispatchCount;
 static UINT DispatchTotalSize;
 static UINT DispatchHeaderSize;
 static BOOLEAN DispatchDataOk;
 static UCHAR FragmentProtocol = 17;
+static ULONG FragmentSource = 0x0100000A;
 static USHORT DispatchFlagsFragOfs;
 static USHORT DispatchIpTotalLength;
 static BOOLEAN DispatchChecksumOk;
@@ -200,7 +202,7 @@ SendFragment(USHORT Id, UINT HeaderSize, UINT Offset, UINT PayloadSize, BOOLEAN 
     Header->FlagsFragOfs = H2WN((USHORT)((Offset >> 3) | (MoreFragments ? IPv4_MF_MASK : 0)));
     Header->Ttl = 64;
     Header->Protocol = FragmentProtocol;
-    Header->SrcAddr = 0x0100000A;
+    Header->SrcAddr = FragmentSource;
     Header->DstAddr = 0x0200000A;
     for (i = 0; i < PayloadSize; i++)
         Ndis->Data[HeaderSize + i] = PatternByte(Offset + i);
@@ -343,6 +345,141 @@ TestTcpHeaderSplit(VOID)
     FragmentProtocol = 17;
 }
 
+static UINT
+PendingReassemblies(VOID)
+{
+    PLIST_ENTRY Entry;
+    UINT Count = 0;
+
+    for (Entry = ReassemblyListHead.Flink; Entry != &ReassemblyListHead; Entry = Entry->Flink)
+        Count++;
+    return Count;
+}
+
+/* Count first fragments of 8 octets with ids from FirstId, from Sources addresses in turn */
+static VOID
+StartDatagrams(USHORT FirstId, UINT Count, UINT Sources)
+{
+    UINT i;
+
+    for (i = 0; i < Count; i++)
+    {
+        FragmentSource = 0x0000010A + ((i % Sources + 1) << 24);
+        SendFragment((USHORT)(FirstId + i), 20, 0, 8, TRUE);
+    }
+    FragmentSource = 0x0100000A;
+}
+
+/* What is delivered while many datagrams wait for their rest, and which of them give way */
+static VOID
+TestManyUnfinished(VOID)
+{
+    static const UINT SourceCounts[] = { 1, 5 };
+    static const UINT Expected[] = { 64, 256 };
+    UINT i;
+
+    for (i = 0; i < sizeof(SourceCounts) / sizeof(SourceCounts[0]); i++)
+    {
+        RtlZeroMemory(&TestCounters, sizeof(TestCounters));
+        ResetDispatch();
+        StartDatagrams(1000, 300, SourceCounts[i]);
+        ok(DispatchCount == 0, "%u sources: %lu datagrams delivered\n", SourceCounts[i], DispatchCount);
+        ok(PendingReassemblies() == Expected[i], "%u sources: %u pending\n", SourceCounts[i], PendingReassemblies());
+        ok(TestCounters.ReasmFails == 300 - Expected[i], "%u sources: ReasmFails %lu\n", SourceCounts[i],
+           TestCounters.ReasmFails);
+        ok(TestCounters.ReasmReqds == 300, "%u sources: ReasmReqds %lu\n", SourceCounts[i], TestCounters.ReasmReqds);
+
+        /* The packets went back to their owner, a waiting fragment holds a copy */
+        ok(TestNdisPackets == 0, "%u sources: %ld NDIS packets held\n", SourceCounts[i], TestNdisPackets);
+
+        /* A whole datagram, also one with the identification of an unfinished one */
+        SendFragment(7, 20, 0, 1000, FALSE);
+        ok(DispatchCount == 1, "%u sources: DispatchCount = %lu\n", SourceCounts[i], DispatchCount);
+        ok(DispatchTotalSize == 1020, "TotalSize = %u\n", DispatchTotalSize);
+        ok(DispatchHeaderSize == 20, "HeaderSize = %u\n", DispatchHeaderSize);
+        ok(DispatchDataOk, "data differs or is not behind the header\n");
+        FragmentSource = 0x0100010A;
+        SendFragment(1295, 24, 0, 100, FALSE);
+        FragmentSource = 0x0100000A;
+        ok(DispatchCount == 2, "%u sources: DispatchCount = %lu\n", SourceCounts[i], DispatchCount);
+        ok(DispatchTotalSize == 124, "TotalSize = %u\n", DispatchTotalSize);
+        ok(DispatchHeaderSize == 24, "HeaderSize = %u\n", DispatchHeaderSize);
+        ok(DispatchDataOk, "data differs or is not behind the header\n");
+        ok(PendingReassemblies() == Expected[i], "%u sources: %u pending\n", SourceCounts[i], PendingReassemblies());
+
+        /* Another source still gets a fragmented one through */
+        SendFragment(8, 20, 0, 1480, TRUE);
+        SendFragment(8, 20, 1480, 520, FALSE);
+        ok(DispatchCount == 3, "%u sources: DispatchCount = %lu\n", SourceCounts[i], DispatchCount);
+        ok(DispatchTotalSize == 2020, "TotalSize = %u\n", DispatchTotalSize);
+        ok(DispatchDataOk, "reassembled data differs\n");
+        ok(TestCounters.ReasmOks == 1, "ReasmOks = %lu\n", TestCounters.ReasmOks);
+
+        /* The newest unfinished one is still there and can be completed */
+        FragmentSource = 0x0000010A + ((299 % SourceCounts[i] + 1) << 24);
+        SendFragment(1299, 20, 8, 8, FALSE);
+        ok(DispatchCount == 4, "%u sources: DispatchCount = %lu\n", SourceCounts[i], DispatchCount);
+        ok(DispatchTotalSize == 36, "TotalSize = %u\n", DispatchTotalSize);
+
+        /* The oldest one gave way: its last fragment starts a new one and delivers nothing */
+        FragmentSource = 0x0100010A;
+        SendFragment(1000, 20, 8, 8, FALSE);
+        FragmentSource = 0x0100000A;
+        ok(DispatchCount == 4, "%u sources: DispatchCount = %lu\n", SourceCounts[i], DispatchCount);
+
+        /* The timeout takes the rest, and each one counts once */
+        IPDatagramReassemblyTimeout();
+        IPDatagramReassemblyTimeout();
+        IPDatagramReassemblyTimeout();
+        ok(TestCounters.ReasmFails == 300, "%u sources: ReasmFails %lu\n", SourceCounts[i], TestCounters.ReasmFails);
+        ExpectNothingLeft("many unfinished");
+    }
+
+    /* A source that uses up its share takes only from itself */
+    ResetDispatch();
+    SendFragment(9, 20, 0, 8, TRUE);
+    StartDatagrams(2000, 200, 1);
+    SendFragment(9, 20, 8, 8, FALSE);
+    ok(DispatchCount == 1, "the datagram of another source is gone\n");
+    IPFreeReassemblyList();
+    ExpectNothingLeft("share");
+}
+
+/* First fragments that get longer and longer: one header is kept, and the last one counts */
+static VOID
+TestRepeatedFirstFragment(VOID)
+{
+    UINT Size;
+    LONG Blocks = 0;
+
+    ResetDispatch();
+    for (Size = 8; Size <= 800; Size += 8)
+    {
+        SendFragment(10, Size == 800 ? 24 : 20, 0, Size, TRUE);
+        if (Size == 8)
+            Blocks = TestPoolBlocks;
+    }
+    /* A fragment has a descriptor and its data, the datagram has one header */
+    ok(TestPoolBlocks == Blocks + 99 * 2, "%ld pool blocks for 100 fragments, %ld for 1\n", TestPoolBlocks, Blocks);
+    SendFragment(10, 20, 800, 100, FALSE);
+    ok(DispatchCount == 1, "DispatchCount = %lu\n", DispatchCount);
+    ok(DispatchHeaderSize == 24, "HeaderSize = %u\n", DispatchHeaderSize);
+    ok(DispatchTotalSize == 924, "TotalSize = %u\n", DispatchTotalSize);
+    ok(DispatchDataOk, "reassembled data differs\n");
+    ExpectNothingLeft("repeated first fragment");
+
+    /* The data kept for one datagram is bounded */
+    ResetDispatch();
+    for (Size = 60000; Size <= 60080; Size += 8)
+        SendFragment(11, 20, 0, Size, TRUE);
+    ok(PendingReassemblies() == 1, "%u pending\n", PendingReassemblies());
+    ok(CONTAINING_RECORD(ReassemblyListHead.Flink, IPDATAGRAM_REASSEMBLY, ListEntry)->FragmentCount == 2,
+       "%u fragments kept\n",
+       CONTAINING_RECORD(ReassemblyListHead.Flink, IPDATAGRAM_REASSEMBLY, ListEntry)->FragmentCount);
+    IPFreeReassemblyList();
+    ExpectNothingLeft("bounded data");
+}
+
 /* An IPv6 frame goes to lwIP (TCPReceive6), and IPReceive frees it */
 static VOID
 TestIPv6Receive(VOID)
@@ -442,6 +579,8 @@ START_TEST(Reassembly)
     TestMaximumSize();
     TestOversize();
     TestTcpHeaderSplit();
+    TestManyUnfinished();
+    TestRepeatedFirstFragment();
     TestIPv6Receive();
     TestEtherTypeVersion();
 }
