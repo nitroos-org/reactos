@@ -232,9 +232,11 @@ NtUserCallOneParam(
                 break;
             }
 
+            /* The list belongs to this process: it counts as one of its user objects and
+               goes with the process if it is never ended (UserDestroyDeferWindowPos) */
             psmwp = (PSMWP)UserCreateObject(gHandleTable,
                                             NULL,
-                                            NULL,
+                                            PsGetCurrentThreadWin32Thread(),
                                             (PHANDLE)&hDwp,
                                             TYPE_SETWINDOWPOS,
                                             sizeof(SMWP));
@@ -247,6 +249,8 @@ NtUserCallOneParam(
             psmwp->acvr = ExAllocatePoolWithTag(PagedPool, cbList, USERTAG_SWP);
             if (!psmwp->acvr)
             {
+                /* Both references go: the one of this call and the one of the handle */
+                UserDereferenceObject(psmwp);
                 UserDeleteObject(hDwp, TYPE_SETWINDOWPOS);
                 Result = 0;
                 break;
