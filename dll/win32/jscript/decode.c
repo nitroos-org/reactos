@@ -128,6 +128,9 @@ HRESULT decode_source(WCHAR *code)
             src += 8;
 
             for(i=0; i<len; i++) {
+                /* the length comes from the script and may go beyond its end */
+                if (!src[i])
+                    return JS_E_INVALID_CHAR;
                 if (src[i] == '@') {
                     switch(src[++i]) {
                     case '#':
@@ -145,6 +148,8 @@ HRESULT decode_source(WCHAR *code)
                     case '$':
                         s += dst[j++] = '@';
                         break;
+                    case 0:
+                        return JS_E_INVALID_CHAR;
                     default:
                         FIXME("unescape %c\n", src[i]);
                         return E_FAIL;

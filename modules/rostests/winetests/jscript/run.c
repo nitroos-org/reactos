@@ -4542,6 +4542,27 @@ static void run_encoded_tests(void)
     hres = parse_script(SCRIPTITEM_GLOBALMEMBERS, src);
     SysFreeString(src);
     ok(hres == JS_E_INVALID_CHAR, "parse_script failed %08lx\n", hres);
+
+#ifdef __REACTOS__
+    {
+        /* lengths that go beyond the end of the script, and an escape cut off by it */
+        static const WCHAR *const cut[] = {
+            L"#@~^QAAAAA==.\x7fwGMYUEm1+kd`*iAQYAAA==^#~@",
+            L"#@~^AAAAEA==.\x7fwGMYUEm1+kd`*iAQYAAA==^#~@",
+            L"#@~^/////w==.\x7fwGMYUEm1+kd`*iAQYAAA==^#~@",
+            L"#@~^EAAAAA==",
+            L"#@~^EAAAAA==.\x7fw@",
+        };
+        unsigned i;
+
+        for(i = 0; i < ARRAY_SIZE(cut); i++) {
+            src = SysAllocString(cut[i]);
+            hres = parse_script(SCRIPTITEM_GLOBALMEMBERS, src);
+            SysFreeString(src);
+            ok(hres == JS_E_INVALID_CHAR, "%u: parse_script returned %08lx\n", i, hres);
+        }
+    }
+#endif
 }
 
 static void run_benchmark(const char *script_name)
