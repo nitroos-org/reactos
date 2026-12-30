@@ -1122,8 +1122,26 @@ static HRESULT WINAPI ProtocolSinkHandler_ReportData(IInternetProtocolSink *ifac
     return hres;
 }
 
+/* The HTTP status of the answer, 0 if the protocol has none */
+static DWORD get_http_status(BindProtocol *This)
+{
+    IUnknown *protocol = This->protocol_unk ? This->protocol_unk : (IUnknown*)This->protocol;
+    IWinInetHttpInfo *http_info;
+    DWORD status = 0, size = sizeof(status);
+    HRESULT hres;
+
+    if(!protocol || FAILED(IUnknown_QueryInterface(protocol, &IID_IWinInetHttpInfo, (void**)&http_info)))
+        return 0;
+
+    hres = IWinInetHttpInfo_QueryInfo(http_info, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER,
+                                      &status, &size, NULL, NULL);
+    IWinInetHttpInfo_Release(http_info);
+    return hres == S_OK ? status : 0;
+}
+
 static HRESULT handle_redirect(BindProtocol *This, const WCHAR *url)
 {
+    DWORD status = get_http_status(This); /* a callback may close the request */
     HRESULT hres;
 
     if(This->redirect_callback) {
@@ -1138,6 +1156,9 @@ static HRESULT handle_redirect(BindProtocol *This, const WCHAR *url)
         if(FAILED(hres))
             return hres;
     }
+
+    if(status == HTTP_STATUS_MOVED || status == HTTP_STATUS_REDIRECT || status == HTTP_STATUS_REDIRECT_METHOD)
+        This->post_redirected = TRUE;
 
     IInternetProtocol_Terminate(This->protocol, 0); /* should this be done in StartEx? */
     release_protocol_handler(This);
@@ -1210,6 +1231,15 @@ static HRESULT WINAPI BindInfo_GetBindInfo(IInternetBindInfo *iface,
     if(FAILED(hres)) {
         WARN("GetBindInfo failed: %08lx\n", hres);
         return hres;
+    }
+
+    /* After a 301, 302 or 303 the next server gets a GET, the data of the POST is not for it.
+       A PUT or another method goes on as it is. */
+    if(This->post_redirected && pbindinfo->dwBindVerb == BINDVERB_POST) {
+        ReleaseStgMedium(&pbindinfo->stgmedData);
+        memset(&pbindinfo->stgmedData, 0, sizeof(pbindinfo->stgmedData));
+        pbindinfo->cbstgmedData = 0;
+        pbindinfo->dwBindVerb = BINDVERB_GET;
     }
 
     if((pbindinfo->dwOptions & BINDINFO_OPTIONS_DISABLEAUTOREDIRECTS) && !This->redirect_callback) {

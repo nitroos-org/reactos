@@ -193,6 +193,7 @@ typedef struct {
 
     BOOL reported_result;
     BOOL reported_mime;
+    BOOL post_redirected; /* a redirection turned the POST into a GET */
     DWORD pi;
 
     DWORD bscf;
