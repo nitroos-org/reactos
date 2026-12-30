@@ -69,6 +69,8 @@ DWORD  get_Cookie_magic(DWORD id);
 LPVOID get_Cookie_data(DWORD id);
 LPVOID remove_Cookie(DWORD id);
 DWORD enumerate_Cookie(DWORD magic, DWORD *index);
+void   lock_Cookies(void);
+void   unlock_Cookies(void);
 
 /* activated text services functions */
 HRESULT add_active_textservice(TF_LANGUAGEPROFILE *lp);
