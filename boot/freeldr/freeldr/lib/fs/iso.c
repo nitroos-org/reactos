@@ -77,16 +77,29 @@ static BOOLEAN IsoSearchDirectoryBufferForFile(PVOID DirectoryBuffer, ULONG Dire
     while (TRUE)
     {
         Offset = Offset + Record->RecordLength;
+        if (Offset >= DirectoryLength)
+            return FALSE;
         Record = (PDIR_RECORD)((ULONG_PTR)DirectoryBuffer + Offset);
 
         if (Record->RecordLength == 0)
         {
-            Offset = ROUND_UP(Offset, SECTORSIZE);
+            /* The rest of this sector is empty, go on with the next one */
+            Offset = ROUND_DOWN(Offset, SECTORSIZE) + SECTORSIZE;
+            if (Offset >= DirectoryLength)
+                return FALSE;
             Record = (PDIR_RECORD)((ULONG_PTR)DirectoryBuffer + Offset);
+            if (Record->RecordLength == 0)
+                continue;
         }
 
-        if (Offset >= DirectoryLength)
+        /* The record must be inside the directory, and its name inside the record */
+        if ((Record->RecordLength > DirectoryLength - Offset) ||
+            (Record->RecordLength < FIELD_OFFSET(DIR_RECORD, FileId)) ||
+            (FIELD_OFFSET(DIR_RECORD, FileId) + Record->FileIdLength > Record->RecordLength))
+        {
+            ERR("Bad directory record at offset %lu\n", Offset);
             return FALSE;
+        }
 
         if (Record->FileIdLength == 1 && Record->FileId[0] == 0)
         {
@@ -141,14 +154,17 @@ static ARC_STATUS IsoBufferDirectory(ULONG DeviceId, ULONG DirectoryStartSector,
 
     TRACE("IsoBufferDirectory() DirectoryStartSector = %d DirectoryLength = %d\n", DirectoryStartSector, DirectoryLength);
 
+    if ((DirectoryLength == 0) || (DirectoryLength > MAXULONG - (SECTORSIZE - 1)))
+        return EIO;
+
     SectorCount = ROUND_UP(DirectoryLength, SECTORSIZE) / SECTORSIZE;
     TRACE("Trying to read (DirectoryCount) %d sectors.\n", SectorCount);
 
     //
-    // Attempt to allocate memory for directory buffer
+    // Attempt to allocate memory for directory buffer; whole sectors are read
     //
-    TRACE("Trying to allocate (DirectoryLength) %d bytes.\n", DirectoryLength);
-    DirectoryBuffer = FrLdrTempAlloc(DirectoryLength, TAG_ISO_BUFFER);
+    TRACE("Trying to allocate %d bytes.\n", SectorCount * SECTORSIZE);
+    DirectoryBuffer = FrLdrTempAlloc(SectorCount * SECTORSIZE, TAG_ISO_BUFFER);
     if (!DirectoryBuffer)
         return ENOMEM;
 
