@@ -3007,6 +3007,19 @@ static void test_rename(void)
     r = IStorage_RenameElement(stg2, stmname, L"abcdef_abcdef_abcdef_abcdef_abcdef_abcdef_abcdef_abcdef");
     ok(r == STG_E_INVALIDNAME, "Unexpected hr %#lx.\n", r);
 
+    {
+        /* a length whose size in bytes does not fit in 16 bits */
+        static WCHAR long_name[32768];
+        IStorage *stg3;
+        ULONG i;
+
+        for (i = 0; i < ARRAY_SIZE(long_name) - 1; i++) long_name[i] = 'x';
+        r = IStorage_CreateStream(stg2, long_name, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &stm);
+        ok(r == STG_E_INVALIDNAME, "CreateStream: hr %#lx.\n", r);
+        r = IStorage_CreateStorage(stg2, long_name, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &stg3);
+        ok(r == STG_E_INVALIDNAME, "CreateStorage: hr %#lx.\n", r);
+    }
+
     r = IStorage_RenameElement(stg2, stmname, stmname2);
     ok(r==S_OK, "IStorage->RenameElement failed, hr=%08lx\n", r);
 

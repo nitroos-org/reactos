@@ -2162,11 +2162,12 @@ static HRESULT WINAPI StorageBaseImpl_CreateStream(
    */
   memset(&newStreamEntry, 0, sizeof(DirEntry));
 
+  /* The length in bytes is a WORD: test the name before it is cut to that */
+  if (lstrlenW(pwcsName) >= DIRENTRY_NAME_MAX_LEN)
+    return STG_E_INVALIDNAME;
+
   newStreamEntry.sizeOfNameString =
       ( lstrlenW(pwcsName)+1 ) * sizeof(WCHAR);
-
-  if (newStreamEntry.sizeOfNameString > DIRENTRY_NAME_BUFFER_LEN)
-    return STG_E_INVALIDNAME;
 
   lstrcpyW(newStreamEntry.name, pwcsName);
 
@@ -2355,13 +2356,14 @@ static HRESULT WINAPI StorageBaseImpl_CreateStorage(
 
   memset(&newEntry, 0, sizeof(DirEntry));
 
-  newEntry.sizeOfNameString = (lstrlenW(pwcsName)+1)*sizeof(WCHAR);
-
-  if (newEntry.sizeOfNameString > DIRENTRY_NAME_BUFFER_LEN)
+  /* The length in bytes is a WORD: test the name before it is cut to that */
+  if (lstrlenW(pwcsName) >= DIRENTRY_NAME_MAX_LEN)
   {
     FIXME("name too long\n");
     return STG_E_INVALIDNAME;
   }
+
+  newEntry.sizeOfNameString = (lstrlenW(pwcsName)+1)*sizeof(WCHAR);
 
   lstrcpyW(newEntry.name, pwcsName);
 
