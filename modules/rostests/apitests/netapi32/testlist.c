@@ -36,6 +36,7 @@ extern void func_NetlogonStopped(void);
 extern void func_SamAccessCheck(void);
 extern void func_SamRequestChecks(void);
 extern void func_SamRequestRefusals(void);
+extern void func_SamLongNames(void);
 extern void func_SamrConnect5(void);
 extern void func_SamSetPasswordClass(void);
 extern void func_SamSetPasswordClassLeftover(void);
@@ -71,6 +72,7 @@ const struct test winetest_testlist[] =
     { "SamAccessCheck", func_SamAccessCheck },
     { "SamRequestChecks", func_SamRequestChecks },
     { "SamRequestRefusals", func_SamRequestRefusals },
+    { "SamLongNames", func_SamLongNames },
     { "SamrConnect5", func_SamrConnect5 },
     { "SamSetPasswordClass", func_SamSetPasswordClass },
     { "SamSetPasswordClassLeftover", func_SamSetPasswordClassLeftover },

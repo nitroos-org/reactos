@@ -937,7 +937,7 @@ SamrEnumerateDomainsInSamServer(IN SAMPR_HANDLE ServerHandle,
     {
         Status = SampRegEnumerateSubKey(DomainsKeyHandle,
                                         EnumIndex,
-                                        64 * sizeof(WCHAR),
+                                        ARRAYSIZE(DomainKeyName),
                                         DomainKeyName);
         if (!NT_SUCCESS(Status))
             break;
@@ -999,7 +999,7 @@ SamrEnumerateDomainsInSamServer(IN SAMPR_HANDLE ServerHandle,
     {
         Status = SampRegEnumerateSubKey(DomainsKeyHandle,
                                         EnumIndex,
-                                        64 * sizeof(WCHAR),
+                                        ARRAYSIZE(DomainKeyName),
                                         DomainKeyName);
         if (!NT_SUCCESS(Status))
             break;
@@ -2222,7 +2222,7 @@ SamrCreateGroupInDomain(IN SAMPR_HANDLE DomainHandle,
     }
 
     /* Check the group account name */
-    Status = SampCheckAccountName(Name, 256);
+    Status = SampCheckAccountName(Name, SAMP_MAX_NAME_LENGTH);
     if (!NT_SUCCESS(Status))
     {
         TRACE("SampCheckAccountName failed (Status 0x%08lx)\n", Status);
@@ -2387,7 +2387,7 @@ SamrEnumerateGroupsInDomain(IN SAMPR_HANDLE DomainHandle,
     PSAM_DB_OBJECT DomainObject;
     HANDLE GroupsKeyHandle = NULL;
     HANDLE NamesKeyHandle = NULL;
-    WCHAR GroupName[64];
+    WCHAR GroupName[SAMP_MAX_NAME_LENGTH + 1];
     ULONG EnumIndex;
     ULONG EnumCount = 0;
     ULONG RequiredLength = 0;
@@ -2433,7 +2433,7 @@ SamrEnumerateGroupsInDomain(IN SAMPR_HANDLE DomainHandle,
 
     while (TRUE)
     {
-        NameLength = 64 * sizeof(WCHAR);
+        NameLength = ARRAYSIZE(GroupName);
         Status = SampRegEnumerateValue(NamesKeyHandle,
                                        EnumIndex,
                                        GroupName,
@@ -2496,7 +2496,7 @@ SamrEnumerateGroupsInDomain(IN SAMPR_HANDLE DomainHandle,
     EnumIndex = *EnumerationContext;
     for (i = 0; i < EnumCount; i++, EnumIndex++)
     {
-        NameLength = 64 * sizeof(WCHAR);
+        NameLength = ARRAYSIZE(GroupName);
         DataLength = sizeof(ULONG);
         Status = SampRegEnumerateValue(NamesKeyHandle,
                                        EnumIndex,
@@ -3000,7 +3000,7 @@ SamrEnumerateUsersInDomain(IN SAMPR_HANDLE DomainHandle,
     PSAM_DB_OBJECT DomainObject;
     HANDLE UsersKeyHandle = NULL;
     HANDLE NamesKeyHandle = NULL;
-    WCHAR UserName[64];
+    WCHAR UserName[SAMP_MAX_NAME_LENGTH + 1];
     ULONG EnumIndex;
     ULONG EnumCount = 0;
     ULONG RequiredLength = 0;
@@ -3046,7 +3046,7 @@ SamrEnumerateUsersInDomain(IN SAMPR_HANDLE DomainHandle,
 
     while (TRUE)
     {
-        NameLength = 64 * sizeof(WCHAR);
+        NameLength = ARRAYSIZE(UserName);
         Status = SampRegEnumerateValue(NamesKeyHandle,
                                        EnumIndex,
                                        UserName,
@@ -3109,7 +3109,7 @@ SamrEnumerateUsersInDomain(IN SAMPR_HANDLE DomainHandle,
     EnumIndex = *EnumerationContext;
     for (i = 0; i < EnumCount; i++, EnumIndex++)
     {
-        NameLength = 64 * sizeof(WCHAR);
+        NameLength = ARRAYSIZE(UserName);
         DataLength = sizeof(ULONG);
         Status = SampRegEnumerateValue(NamesKeyHandle,
                                        EnumIndex,
@@ -3236,7 +3236,7 @@ SamrCreateAliasInDomain(IN SAMPR_HANDLE DomainHandle,
     }
 
     /* Check the alias account name */
-    Status = SampCheckAccountName(AccountName, 256);
+    Status = SampCheckAccountName(AccountName, SAMP_MAX_NAME_LENGTH);
     if (!NT_SUCCESS(Status))
     {
         TRACE("SampCheckAccountName failed (Status 0x%08lx)\n", Status);
@@ -3385,7 +3385,7 @@ SamrEnumerateAliasesInDomain(IN SAMPR_HANDLE DomainHandle,
     PSAM_DB_OBJECT DomainObject;
     HANDLE AliasesKeyHandle = NULL;
     HANDLE NamesKeyHandle = NULL;
-    WCHAR AliasName[64];
+    WCHAR AliasName[SAMP_MAX_NAME_LENGTH + 1];
     ULONG EnumIndex;
     ULONG EnumCount = 0;
     ULONG RequiredLength = 0;
@@ -3431,7 +3431,7 @@ SamrEnumerateAliasesInDomain(IN SAMPR_HANDLE DomainHandle,
 
     while (TRUE)
     {
-        NameLength = 64 * sizeof(WCHAR);
+        NameLength = ARRAYSIZE(AliasName);
         Status = SampRegEnumerateValue(NamesKeyHandle,
                                        EnumIndex,
                                        AliasName,
@@ -3494,7 +3494,7 @@ SamrEnumerateAliasesInDomain(IN SAMPR_HANDLE DomainHandle,
     EnumIndex = *EnumerationContext;
     for (i = 0; i < EnumCount; i++, EnumIndex++)
     {
-        NameLength = 64 * sizeof(WCHAR);
+        NameLength = ARRAYSIZE(AliasName);
         DataLength = sizeof(ULONG);
         Status = SampRegEnumerateValue(NamesKeyHandle,
                                        EnumIndex,
@@ -4648,7 +4648,7 @@ SampSetGroupName(PSAM_DB_OBJECT GroupObject,
     }
 
     /* Check the new account name */
-    Status = SampCheckAccountName(&Buffer->Name.Name, 256);
+    Status = SampCheckAccountName(&Buffer->Name.Name, SAMP_MAX_NAME_LENGTH);
     if (!NT_SUCCESS(Status))
     {
         TRACE("SampCheckAccountName failed (Status 0x%08lx)\n", Status);
@@ -5443,7 +5443,7 @@ SampSetAliasName(PSAM_DB_OBJECT AliasObject,
     }
 
     /* Check the new account name */
-    Status = SampCheckAccountName(&Buffer->Name.Name, 256);
+    Status = SampCheckAccountName(&Buffer->Name.Name, SAMP_MAX_NAME_LENGTH);
     if (!NT_SUCCESS(Status))
     {
         TRACE("SampCheckAccountName failed (Status 0x%08lx)\n", Status);

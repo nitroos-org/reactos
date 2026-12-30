@@ -61,6 +61,9 @@ typedef struct _SAM_DB_OBJECT
 
 #define SAMP_DB_SIGNATURE 0x87654321
 
+/* The longest name of a group or an alias, in characters without the terminator (user names are shorter) */
+#define SAMP_MAX_NAME_LENGTH 256
+
 typedef struct _SAM_ALIAS_FIXED_DATA
 {
     ULONG Version;

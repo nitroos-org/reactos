@@ -41,6 +41,7 @@ list(APPEND SOURCE
     SamAccessCheck.c
     SamRequestChecks.c
     SamRequestRefusals.c
+    SamLongNames.c
     SamrConnect5.c
     SamSetPasswordClass.c
     SamSetPasswordClassLeftover.c

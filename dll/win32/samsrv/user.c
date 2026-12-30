@@ -440,7 +440,7 @@ SampRemoveUserFromDomainAliases(
         Index = 0;
         for (;;)
         {
-            NameLength = sizeof(UserIdBuffer);
+            NameLength = ARRAYSIZE(UserIdBuffer);
             Status = SampRegEnumerateValue(UserSidKeyHandle,
                                         Index,
                                         UserIdBuffer,
