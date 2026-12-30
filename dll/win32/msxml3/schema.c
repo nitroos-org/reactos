@@ -619,6 +619,7 @@ static inline cache_entry* get_entry(schema_cache* This, xmlChar const* nsURI)
 static xmlExternalEntityLoader _external_entity_loader;
 
 static xmlParserInputPtr load_cached_schema(const char *name, xmlParserCtxtPtr ctxt);
+static xmlParserInputPtr load_schema_for_page(const schema_cache *cache, const char *url, xmlParserCtxtPtr ctxt);
 
 static xmlParserInputPtr external_entity_loader(const char *URL, const char *ID,
                                                 xmlParserCtxtPtr ctxt)
@@ -648,9 +649,7 @@ static xmlParserInputPtr external_entity_loader(const char *URL, const char *ID,
     }
     else
     {
-        /* libxml2 would load a file */
-        WARN("Refused to load %s for a schema.\n", debugstr_a(URL));
-        input = NULL;
+        input = load_schema_for_page(context->cache, URL, ctxt);
     }
 
     return input;
@@ -1268,6 +1267,92 @@ static xmlParserInputPtr load_cached_schema(const char *name, xmlParserCtxtPtr c
     return input;
 }
 
+static HRESULT schema_for_page_on_data_available(void *obj, char *ptr, DWORD len)
+{
+    xmlParserInputBufferPtr *buffer = obj;
+
+    *buffer = xmlParserInputBufferCreateMem(ptr, len, XML_CHAR_ENCODING_NONE);
+    return *buffer ? S_OK : E_OUTOFMEMORY;
+}
+
+/* What a schema includes or imports, for a collection that a page uses */
+static xmlParserInputPtr load_schema_for_page(const schema_cache *cache, const char *url, xmlParserCtxtPtr ctxt)
+{
+    xmlParserInputBufferPtr buffer = NULL;
+    xmlParserInputPtr input = NULL;
+    IMoniker *moniker;
+    HRESULT hr;
+    bsc_t *bsc;
+    IUri *uri;
+    BSTR urlW;
+
+    if (!url || !(urlW = bstr_from_xmlChar((const xmlChar *)url)))
+        return NULL;
+
+    hr = create_uri_for_origin(&cache->origin, NULL, urlW, &uri);
+    SysFreeString(urlW);
+    if (SUCCEEDED(hr))
+    {
+        hr = CreateURLMonikerEx2(NULL, uri, &moniker, 0);
+        IUri_Release(uri);
+    }
+    if (SUCCEEDED(hr))
+    {
+        hr = bind_url(moniker, &cache->origin, schema_for_page_on_data_available, &buffer, &bsc);
+        IMoniker_Release(moniker);
+    }
+    if (SUCCEEDED(hr))
+        hr = detach_bsc(bsc);
+
+    if (FAILED(hr))
+        WARN("Failed to load %s, hr %#lx.\n", debugstr_a(url), hr);
+    else if (buffer && (input = xmlNewIOInputStream(ctxt, buffer, XML_CHAR_ENCODING_NONE)))
+    {
+        /* Its own includes are relative to it */
+        input->filename = (char *)xmlStrdup((const xmlChar *)url);
+        return input;
+    }
+
+    if (buffer)
+        xmlFreeParserInputBuffer(buffer);
+    return NULL;
+}
+
+/* An include that a page may not load is left out, the rest of the schema is used */
+static void remove_refused_includes(xmlDocPtr doc, const schema_cache *cache)
+{
+    xmlNodePtr node, next;
+
+    for (node = xmlFirstElementChild(xmlDocGetRootElement(doc)); node; node = next)
+    {
+        xmlChar *location, *url;
+        HRESULT hr = E_FAIL;
+        IUri *uri;
+        BSTR urlW;
+
+        next = xmlNextElementSibling(node);
+
+        if (!node->ns || !xmlStrEqual(node->ns->href, XSD_nsURI) || !xmlStrEqual(node->name, BAD_CAST "include")
+                || !(location = xmlGetNoNsProp(node, BAD_CAST "schemaLocation")))
+            continue;
+
+        if ((url = xmlBuildURI(location, doc->URL)) && (urlW = bstr_from_xmlChar(url)))
+        {
+            if (SUCCEEDED(hr = create_uri_for_origin(&cache->origin, NULL, urlW, &uri)))
+                IUri_Release(uri);
+            SysFreeString(urlW);
+        }
+        if (hr == E_ACCESSDENIED)
+        {
+            WARN("Refused to include %s.\n", debugstr_a((char *)url));
+            xmlUnlinkNode(node);
+            xmlFreeNode(node);
+        }
+        xmlFree(url);
+        xmlFree(location);
+    }
+}
+
 static cache_entry* compile_xsd_doc(schema_cache *cache, xmlDocPtr doc, xmlChar const* nsURI, BOOL linked)
 {
     cache_entry* entry;
@@ -1282,6 +1367,8 @@ static cache_entry* compile_xsd_doc(schema_cache *cache, xmlDocPtr doc, xmlChar 
     context.cache = cache;
     context.target_ns = target_ns ? target_ns : BAD_CAST "";
 
+    if (is_untrusted(cache->origin.safety_options))
+        remove_refused_includes(new_doc, cache);
     link_datatypes(new_doc);
     if (linked && !link_cached_imports(new_doc, &context))
     {
@@ -1395,16 +1482,14 @@ static HRESULT cache_entry_from_url(schema_cache *cache, const WCHAR *url, xmlCh
     cache_entry* entry;
     IMoniker *moniker;
     HRESULT hr;
+    BSTR address;
     bsc_t *bsc;
     IUri *uri;
 
     *ret = NULL;
 
     if (SUCCEEDED(hr = create_uri_for_origin(&cache->origin, NULL, url, &uri)))
-    {
         hr = CreateURLMonikerEx2(NULL, uri, &moniker, 0);
-        IUri_Release(uri);
-    }
     if (SUCCEEDED(hr))
     {
         hr = bind_url(moniker, &cache->origin, cache_entry_on_data_available, &doc, &bsc);
@@ -1413,12 +1498,25 @@ static HRESULT cache_entry_from_url(schema_cache *cache, const WCHAR *url, xmlCh
     if (FAILED(hr))
     {
         WARN("Failed to load a schema, hr %#lx.\n", hr);
+        if (uri)
+            IUri_Release(uri);
         return hr == E_ACCESSDENIED && is_untrusted(cache->origin.safety_options) ? hr : E_FAIL;
     }
 
     detach_bsc(bsc);
 
+    /* The includes of a schema are relative to it */
+    if (doc && !doc->URL && is_untrusted(cache->origin.safety_options)
+            && IUri_GetAbsoluteUri(uri, &address) == S_OK)
+    {
+        doc->URL = xmlchar_from_wcharn(address, SysStringLen(address), TRUE);
+        SysFreeString(address);
+    }
+    IUri_Release(uri);
+
     type = cache_type_from_xmlDocPtr(doc);
+    if (type == CacheEntryType_XSD && cache->version == MSXML3)
+        type = CacheEntryType_Invalid;
 
     switch (type)
     {
