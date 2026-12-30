@@ -426,11 +426,39 @@ static void RTFUngetToken(RTF_Info *info)
 	 * increment the value to compensate for it being decremented
 	 * twice due to the RTFUngetToken. */
 	if(RTFCheckCM (info, rtfGroup, rtfEndGroup))
+		RTFPushState (info);
+}
+
+
+/*
+ * Save the state that a group restores at its end.  Parsing ends
+ * here if there is no memory for it.
+ */
+
+void RTFPushState(RTF_Info *info)
+{
+	RTFState	*state;
+
+	if (info->stackTop >= info->stackSize)
 	{
-		info->stack[info->stackTop].style = info->style;
-		ME_AddRefStyle(info->style);
-		info->stackTop++;
+		int	size = info->stackSize ? info->stackSize * 2 : initialStack;
+
+		state = realloc (info->stack, size * sizeof(*state));
+		if (state == NULL)
+		{
+			ERR ("cannot allocate parser stack\n");
+			info->rtfClass = rtfEOF;
+			return;
+		}
+		info->stack = state;
+		info->stackSize = size;
 	}
+
+	state = &info->stack[info->stackTop++];
+	state->style = info->style;
+	ME_AddRefStyle(info->style);
+	state->codePage = info->codePage;
+	state->unicodeLength = info->unicodeLength;
 }
 
 
@@ -670,14 +698,15 @@ static void _RTFGetToken2(RTF_Info *info)
 	}
 	if (c != EOF && isdigit (c))
 	{
-		info->rtfParam = 0;
+		unsigned int param = 0;	/* too long a number wraps around */
+
 		while (isdigit (c))	/* gobble parameter */
 		{
-			info->rtfParam = info->rtfParam * 10 + c - '0';
+			param = param * 10 + c - '0';
 			if ((c = GetChar (info)) == EOF)
 				break;
 		}
-		info->rtfParam *= sign;
+		info->rtfParam = sign < 0 ? 0 - param : param;
 	}
 	/*
 	 * If control symbol delimiter was a blank, gobble it.
@@ -710,7 +739,12 @@ static int GetChar(RTF_Info *info)
 	int	c;
         BOOL    oldBumpLine;
 
-	if ((c = _RTFGetChar(info)) != EOF)
+	/*
+	 * The rest of a token that is longer than the buffer is read but not
+	 * kept.  A control word of that length is no known one, so it is
+	 * skipped as a whole, with its parameter.
+	 */
+	if ((c = _RTFGetChar(info)) != EOF && info->rtfTextLen < rtfBufSiz - 1)
 	{
 		info->rtfTextBuf[info->rtfTextLen++] = c;
 		info->rtfTextBuf[info->rtfTextLen] = '\0';
@@ -874,7 +908,9 @@ static void ReadFontTbl(RTF_Info *info)
                                 while (info->rtfClass == rtfText
                                         && !RTFCheckCM (info, rtfText, ';'))
 				{
-					*bp++ = info->rtfMajor;
+					/* the rest of a longer name is dropped */
+					if (bp < buf + sizeof(buf) - 1)
+						*bp++ = info->rtfMajor;
 					RTFGetToken (info);
 				}
 
@@ -925,6 +961,10 @@ static void ReadFontTbl(RTF_Info *info)
  * Could check other pieces of structure here, too, I suppose.
  */
 	RTFRouteToken (info);	/* feed "}" back to router */
+
+	/* the table can end with the outermost group, nothing is read after that */
+	if (info->rtfClass == rtfEOF)
+		return;
 
         /* Set default font */
 	info->rtfClass = rtfControl;
@@ -1009,7 +1049,7 @@ static void ReadStyleSheet(RTF_Info *info)
 {
 	RTFStyle	*sp;
 	RTFStyleElt	*sep, *sepLast;
-	char		buf[rtfBufSiz], *bp;
+	char		buf[rtfBufSiz] = "", *bp;
 	int             real_style;
 
 	for (;;)
@@ -1049,6 +1089,8 @@ static void ReadStyleSheet(RTF_Info *info)
 					RTFGetToken(info);
 					ERR("skipping optional destination\n");
 					RTFSkipGroup(info);
+					if (info->rtfClass == rtfEOF)
+						break;
 					info->rtfClass = rtfGroup;
 					info->rtfMajor = rtfEndGroup;
 					real_style = FALSE;
@@ -1128,7 +1170,9 @@ static void ReadStyleSheet(RTF_Info *info)
 						RTFUngetToken (info);
 						break;
 					}
-					*bp++ = info->rtfMajor;
+					/* the rest of a longer name is dropped */
+					if (bp < buf + sizeof(buf) - 1)
+						*bp++ = info->rtfMajor;
 					RTFGetToken (info);
 				}
 				*bp = '\0';
