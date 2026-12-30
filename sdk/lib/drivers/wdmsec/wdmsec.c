@@ -9,12 +9,15 @@
  * DACL "D:" with flags P (protected) / AI / AR, and allow / deny ACEs
  * "(A|D;flags;rights;;;sid)" with rights as symbolic pairs (GA GR GW GX,
  * FA FR FW FX, SD RC WD WO) or 0x hex values, and SIDs as the two-letter
- * aliases of wellknown SIDs (WD SY BA BU BG PU AU IU NU NS LS AN RC AC OW
- * CO CG ED) or the S-1-... form. A SACL section "S:" is skipped.
+ * aliases of wellknown SIDs (WD SY BA BU BG PU AU IU NU NS LS AN SU RC WR
+ * UD AC OW CO CG ED PS AO SO PO BO RE RU RD NO MU LU) or the S-1-... form.
+ * A SACL section "S:" is skipped.
  * FIXME: the documented override from the registry through DeviceClassGuid is
  * not implemented (the default SDDL is always used). VERIFY ON ORACLE.
- * FIXME: domain-relative aliases (DA, DU, ...) are not supported: the
- * routine fails with STATUS_INVALID_PARAMETER for them.
+ * The aliases of accounts of a domain or of this computer (DA, DU, LA, ...)
+ * have no SID here. An ACE that allows such an account something is left out,
+ * the others apply. In a deny ACE or as the owner the alias is an invalid
+ * parameter, as every string that cannot be read.
  */
 
 #include <ntifs.h>
@@ -42,7 +45,9 @@ static const SDDL_ALIAS SddlAliases[] =
     { L"IU", 1, 5, { 4 } },                          /* Interactive */
     { L"AU", 1, 5, { 11 } },                         /* Authenticated Users */
     { L"ED", 1, 5, { 9 } },                          /* Enterprise Domain Controllers */
+    { L"SU", 1, 5, { 6 } },                          /* Service */
     { L"RC", 1, 5, { 12 } },                         /* Restricted Code */
+    { L"WR", 1, 5, { 33 } },                         /* Write Restricted Code */
     { L"SY", 1, 5, { 18 } },                         /* Local System */
     { L"LS", 1, 5, { 19 } },                         /* Local Service */
     { L"NS", 1, 5, { 20 } },                         /* Network Service */
@@ -50,8 +55,25 @@ static const SDDL_ALIAS SddlAliases[] =
     { L"BU", 2, 5, { 32, 545 } },                    /* Builtin Users */
     { L"BG", 2, 5, { 32, 546 } },                    /* Builtin Guests */
     { L"PU", 2, 5, { 32, 547 } },                    /* Power Users */
+    { L"PS", 1, 5, { 10 } },                         /* Self */
+    { L"AO", 2, 5, { 32, 548 } },                    /* Account Operators */
+    { L"SO", 2, 5, { 32, 549 } },                    /* Server Operators */
+    { L"PO", 2, 5, { 32, 550 } },                    /* Print Operators */
+    { L"BO", 2, 5, { 32, 551 } },                    /* Backup Operators */
+    { L"RE", 2, 5, { 32, 552 } },                    /* Replicator */
+    { L"RU", 2, 5, { 32, 554 } },                    /* Pre-Windows 2000 Compatible Access */
+    { L"RD", 2, 5, { 32, 555 } },                    /* Remote Desktop Users */
+    { L"NO", 2, 5, { 32, 556 } },                    /* Network Configuration Operators */
+    { L"MU", 2, 5, { 32, 558 } },                    /* Performance Monitor Users */
+    { L"LU", 2, 5, { 32, 559 } },                    /* Performance Log Users */
 };
-/* OW (Owner Rights, S-1-3-4) and AC (All Application Packages) are handled in WdmsecParseSid */
+/* OW (Owner Rights, S-1-3-4), AC (All Application Packages) and UD (User Mode Drivers) are handled in WdmsecParseSid */
+
+/* Aliases of accounts of a domain or of this computer, whose SIDs are not known here */
+static const WCHAR SddlDomainAliases[][2] =
+{
+    L"DA", L"DG", L"DU", L"DD", L"DC", L"LA", L"LG", L"SA", L"CA", L"RS", L"EA", L"PA",
+};
 
 typedef struct _SDDL_RIGHT
 {
@@ -90,6 +112,7 @@ WdmsecFileMapping(VOID)
     return Mapping;
 }
 
+/* Returns STATUS_NONE_MAPPED and skips the alias if it is a valid one without a SID */
 static
 NTSTATUS
 WdmsecParseSid(
@@ -114,6 +137,13 @@ WdmsecParseSid(
     {
         Authority = 15; Subs[0] = 2; Subs[1] = 1; Count = 2; P->Cur += 2; /* All Application Packages */
     }
+    else if (P->End - Start >= 2 && Start[0] == L'U' && Start[1] == L'D')
+    {
+        /* User Mode Drivers S-1-5-84-0-0-0-0-0 */
+        Authority = 5; Subs[0] = 84; Count = 6; P->Cur += 2;
+        for (i = 1; i < Count; i++)
+            Subs[i] = 0;
+    }
     else if (P->End - Start >= 2 && !(Start[0] == L'S' && Start[1] == L'-'))
     {
         for (i = 0; i < RTL_NUMBER_OF(SddlAliases); i++)
@@ -129,7 +159,17 @@ WdmsecParseSid(
             }
         }
         if (Count == 0)
+        {
+            for (i = 0; i < RTL_NUMBER_OF(SddlDomainAliases); i++)
+            {
+                if (SddlDomainAliases[i][0] == Start[0] && SddlDomainAliases[i][1] == Start[1])
+                {
+                    P->Cur += 2;
+                    return STATUS_NONE_MAPPED;
+                }
+            }
             return STATUS_INVALID_PARAMETER;
+        }
     }
     else if (P->End - Start >= 6 && Start[0] == L'S' && Start[1] == L'-' && Start[2] == L'1' && Start[3] == L'-')
     {
@@ -317,6 +357,10 @@ WdmsecBuildSecurityDescriptor(
         {
             PSID Sid;
             Status = WdmsecParseSid(&P, &Sid);
+            if (Status == STATUS_NONE_MAPPED && Section == L'G')
+                continue;
+            if (Status == STATUS_NONE_MAPPED)
+                Status = STATUS_INVALID_PARAMETER;
             if (!NT_SUCCESS(Status)) goto Fail;
             if (Section == L'O')
             {
@@ -385,6 +429,19 @@ WdmsecBuildSecurityDescriptor(
                 if (!WdmsecSkipField(&P) || !WdmsecSkipField(&P)) { Status = STATUS_INVALID_PARAMETER; goto Fail; }
 
                 Status = WdmsecParseSid(&P, &Sid);
+                if (Status == STATUS_NONE_MAPPED)
+                {
+                    /* Without the ACE nobody gets more than the string gives, unless it denies something */
+                    if (AceType != ACCESS_ALLOWED_ACE_TYPE || P.Cur >= P.End || *P.Cur != L')')
+                    {
+                        Status = STATUS_INVALID_PARAMETER;
+                        goto Fail;
+                    }
+                    DbgPrint("wdmsec: %wZ: an ACE for the account %.2ls is left out\n", Sddl, P.Cur - 2);
+                    P.Cur++;
+                    Status = STATUS_SUCCESS;
+                    continue;
+                }
                 if (!NT_SUCCESS(Status)) goto Fail;
                 if (P.Cur >= P.End || *P.Cur != L')')
                 {
