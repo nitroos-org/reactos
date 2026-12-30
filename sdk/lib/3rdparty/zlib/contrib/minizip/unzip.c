@@ -465,9 +465,11 @@ local unzFile unzOpenInternal(const void *path,
 
     us.z_filefunc.zseek32_file = NULL;
     us.z_filefunc.ztell32_file = NULL;
+#ifndef __REACTOS__
     if (pzlib_filefunc64_32_def==NULL)
         fill_fopen64_filefunc(&us.z_filefunc.zfile_func64);
     else
+#endif
         us.z_filefunc = *pzlib_filefunc64_32_def;
     us.is64bitOpenFunction = is64bitOpenFunction;
 
@@ -624,7 +626,7 @@ local unzFile unzOpenInternal(const void *path,
     return (unzFile)s;
 }
 
-
+#ifndef __REACTOS__
 extern unzFile ZEXPORT unzOpen2(const char *path,
                                 zlib_filefunc_def* pzlib_filefunc32_def) {
     if (pzlib_filefunc32_def != NULL)
@@ -636,6 +638,7 @@ extern unzFile ZEXPORT unzOpen2(const char *path,
     else
         return unzOpenInternal(path, NULL, 0);
 }
+#endif
 
 extern unzFile ZEXPORT unzOpen2_64(const void *path,
                                    zlib_filefunc64_def* pzlib_filefunc_def) {
