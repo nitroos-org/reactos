@@ -143,15 +143,18 @@ adns_status adns__mkquery_frdgram(adns_state ads, vbuf *vb, int *id_r,
   int lablen, labstart;
   adns_status st;
 
-  st= mkquery_header(ads,vb,id_r,qd_dglen); if (st) return st;
+  /* ReactOS: the name written out in full can be longer than a small datagram that holds it in
+   * compressed form */
+  st= mkquery_header(ads,vb,id_r,qd_dglen+DNS_MAXDOMAIN+1); if (st) return st;
 
   MKQUERY_START(vb);
 
   adns__findlabel_start(&fls,ads,-1,0,qd_dgram,qd_dglen,qd_dglen,qd_begin,0);
   for (;;) {
-    st= adns__findlabel_next(&fls,&lablen,&labstart); assert(!st);
+    st= adns__findlabel_next(&fls,&lablen,&labstart);
+    if (st) return st;
+    if (lablen<0 || lablen>DNS_MAXLABEL) return adns_s_invalidresponse;
     if (!lablen) break;
-    assert(lablen<255);
     MKQUERY_ADDB(lablen);
     memcpy(rqp,qd_dgram+labstart, (size_t) lablen);
     rqp+= lablen;
