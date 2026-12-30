@@ -402,6 +402,7 @@ cleanup:
     if (!DeviceExtension->ReadData)
     {
         ExFreePoolWithTag(DeviceNameU.Buffer, CLASS_TAG);
+        IoDeleteDevice(Fdo);
         return STATUS_NO_MEMORY;
     }
     KeInitializeSpinLock(&DeviceExtension->ReadData->SpinLock);
@@ -410,6 +411,7 @@ cleanup:
     {
         ExFreePoolWithTag(DeviceNameU.Buffer, CLASS_TAG);
         ExFreePoolWithTag(DeviceExtension->ReadData, CLASS_TAG);
+        IoDeleteDevice(Fdo);
         return STATUS_NO_MEMORY;
     }
     DeviceExtension->DeviceName = DeviceNameU.Buffer;
@@ -578,6 +580,19 @@ ConnectPortDriver(
     return IoStatus.Status;
 }
 
+/* Free what CreateClassDeviceObject made for one port */
+static VOID
+DestroyClassDeviceObject(
+    IN PDEVICE_OBJECT ClassDO)
+{
+    PCLASS_DEVICE_EXTENSION DeviceExtension = ClassDO->DeviceExtension;
+
+    ExFreePoolWithTag(DeviceExtension->ReadData->PortData, CLASS_TAG);
+    ExFreePoolWithTag(DeviceExtension->ReadData, CLASS_TAG);
+    ExFreePoolWithTag((PVOID)DeviceExtension->DeviceName, CLASS_TAG);
+    IoDeleteDevice(ClassDO);
+}
+
 /* Send IOCTL_INTERNAL_*_DISCONNECT to port + destroy the Port DO */
 static VOID
 DestroyPortDriver(
@@ -629,12 +644,7 @@ DestroyPortDriver(
     ObDereferenceObject(PortDO);
 
     if (!DriverExtension->ConnectMultiplePorts && DeviceExtension->ClassDO)
-    {
-        ExFreePoolWithTag(ClassDeviceExtension->ReadData->PortData, CLASS_TAG);
-        ExFreePoolWithTag(ClassDeviceExtension->ReadData, CLASS_TAG);
-        ExFreePoolWithTag((PVOID)ClassDeviceExtension->DeviceName, CLASS_TAG);
-        IoDeleteDevice(DeviceExtension->ClassDO);
-    }
+        DestroyClassDeviceObject(DeviceExtension->ClassDO);
 
     IoDeleteDevice(PortDO);
 }
@@ -776,7 +786,20 @@ ClassAddDevice(
 
 cleanup:
     if (Fdo)
-        DestroyPortDriver(Fdo);
+    {
+        /* The port was never connected: it is in no list and nobody holds a reference to it */
+        if (!DriverExtension->ConnectMultiplePorts && DeviceExtension->ClassDO)
+        {
+            RtlDeleteRegistryValue(
+                RTL_REGISTRY_DEVICEMAP,
+                DriverExtension->DeviceBaseName.Buffer,
+                ((PCLASS_DEVICE_EXTENSION)DeviceExtension->ClassDO->DeviceExtension)->DeviceName);
+            DestroyClassDeviceObject(DeviceExtension->ClassDO);
+        }
+        if (DeviceExtension->LowerDevice)
+            IoDetachDevice(DeviceExtension->LowerDevice);
+        IoDeleteDevice(Fdo);
+    }
     return Status;
 }
 
