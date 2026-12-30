@@ -47,6 +47,11 @@ co_IntCallHookProc(INT HookId,
    user mode: it goes on as it is, with its pointers as values. Without it the record is the one win32k made for the
    hook (the first debug call): the lParam of a buffer message in a CWPSTRUCT or CWPRETSTRUCT goes as 0. In neither
    case is anything the record points to read */
+/* The size of the record co_IntCallHookProcEx copies from the lParam of a DEBUGHOOKINFO for the hook HookId
+   (0: none). Whoever passes a record that came from user mode passes a kernel copy of at least this size */
+UINT
+IntDebugHookRecordSize(INT HookId, INT Code, LPARAM lParam);
+
 LRESULT APIENTRY
 co_IntCallHookProcEx(INT HookId,
                      INT Code,
