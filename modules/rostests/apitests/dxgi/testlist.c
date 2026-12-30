@@ -12,6 +12,7 @@ extern void func_CreateSwapChainForComposition(void);
 extern void func_D3D11StencilRefOption(void);
 extern void func_DeviceWindowPumped(void);
 extern void func_EnumWarpAdapter(void);
+extern void func_FrameLatencyObject(void);
 extern void func_LayeredChildFlip(void);
 extern void func_PresentDirtyRects(void);
 extern void func_SharedResource(void);
@@ -23,6 +24,7 @@ const struct test winetest_testlist[] =
     { "D3D11StencilRefOption", func_D3D11StencilRefOption },
     { "DeviceWindowPumped", func_DeviceWindowPumped },
     { "EnumWarpAdapter", func_EnumWarpAdapter },
+    { "FrameLatencyObject", func_FrameLatencyObject },
     { "LayeredChildFlip", func_LayeredChildFlip },
     { "PresentDirtyRects", func_PresentDirtyRects },
     { "SharedResource", func_SharedResource },

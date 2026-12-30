@@ -424,6 +424,13 @@ static void d3d11_swapchain_forget_changes(struct d3d11_swapchain *swapchain)
         d3d11_swapchain_add_change(swapchain, NULL);
 }
 
+/* Let the application start another frame. wined3d_swapchain_present() itself waits when too many are queued. */
+static void d3d11_swapchain_release_frame(struct d3d11_swapchain *swapchain)
+{
+    if (swapchain->frame_latency_semaphore && !ReleaseSemaphore(swapchain->frame_latency_semaphore, 1, NULL))
+        WARN("Failed to release the frame latency semaphore, error %lu.\n", GetLastError());
+}
+
 /* changed, if given, is what a partial present changes; the swap chain takes it over when the frame is shown. */
 static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
         unsigned int sync_interval, unsigned int flags, HRGN *changed)
@@ -446,7 +453,12 @@ static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
     }
 
     if (IsIconic(d3d11_swapchain_get_hwnd(swapchain)))
+    {
+        /* The frame is over, although it is not shown. */
+        if (!(flags & DXGI_PRESENT_TEST))
+            d3d11_swapchain_release_frame(swapchain);
         return DXGI_STATUS_OCCLUDED;
+    }
 
     if (flags & ~DXGI_PRESENT_TEST)
         FIXME("Unimplemented flags %#x.\n", flags);
@@ -465,6 +477,7 @@ static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
             *changed = NULL;
         swapchain->presented = TRUE;
         wined3d_mutex_unlock();
+        d3d11_swapchain_release_frame(swapchain);
     }
     return hr;
 }
@@ -669,8 +682,15 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_ResizeBuffers(IDXGISwapChain4 *
     TRACE("iface %p, buffer_count %u, width %u, height %u, format %s, flags %#x.\n",
             iface, buffer_count, width, height, debug_dxgi_format(format), flags);
 
-    if (flags)
-        FIXME("Ignoring flags %#x.\n", flags);
+    if (flags & ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)
+        FIXME("Ignoring flags %#x.\n", flags & ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT);
+
+    if (!swapchain->composition_window
+            && !(flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) != !swapchain->frame_latency_semaphore)
+    {
+        WARN("The frame latency waitable object cannot be added or removed.\n");
+        return E_INVALIDARG;
+    }
 
     if (swapchain->composition_window && (!width || !height))
     {
@@ -1154,23 +1174,81 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetSourceSize(IDXGISwapChain4 *
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetMaximumFrameLatency(IDXGISwapChain4 *iface, UINT max_latency)
 {
-    FIXME("iface %p, max_latency %u stub!\n", iface, max_latency);
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
+    HRESULT hr = S_OK;
 
-    return E_NOTIMPL;
+    TRACE("iface %p, max_latency %u.\n", iface, max_latency);
+
+    if (swapchain->composition_window)
+    {
+        FIXME("Not implemented for composition swap chains.\n");
+        return E_NOTIMPL;
+    }
+
+    if (!swapchain->frame_latency_semaphore || !max_latency)
+    {
+        WARN("Invalid call, semaphore %p, max_latency %u.\n", swapchain->frame_latency_semaphore, max_latency);
+        return DXGI_ERROR_INVALID_CALL;
+    }
+
+    /* A higher latency allows more frames at once. A lower one takes none back. */
+    wined3d_mutex_lock();
+    if (max_latency > swapchain->frame_latency
+            && !ReleaseSemaphore(swapchain->frame_latency_semaphore, max_latency - swapchain->frame_latency, NULL))
+    {
+        hr = HRESULT_FROM_WIN32(GetLastError());
+        WARN("Failed to release the frame latency semaphore, hr %#lx.\n", hr);
+    }
+    else
+    {
+        swapchain->frame_latency = max_latency;
+    }
+    wined3d_mutex_unlock();
+
+    return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetMaximumFrameLatency(IDXGISwapChain4 *iface, UINT *max_latency)
 {
-    FIXME("iface %p, max_latency %p stub!\n", iface, max_latency);
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
 
-    return E_NOTIMPL;
+    TRACE("iface %p, max_latency %p.\n", iface, max_latency);
+
+    if (swapchain->composition_window)
+    {
+        FIXME("Not implemented for composition swap chains.\n");
+        return E_NOTIMPL;
+    }
+
+    if (!swapchain->frame_latency_semaphore)
+    {
+        WARN("The swap chain has no frame latency waitable object.\n");
+        return DXGI_ERROR_INVALID_CALL;
+    }
+
+    *max_latency = swapchain->frame_latency;
+    return S_OK;
 }
 
 static HANDLE STDMETHODCALLTYPE d3d11_swapchain_GetFrameLatencyWaitableObject(IDXGISwapChain4 *iface)
 {
-    FIXME("iface %p stub!\n", iface);
+    struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
+    HANDLE handle;
 
-    return NULL;
+    TRACE("iface %p.\n", iface);
+
+    if (!swapchain->frame_latency_semaphore)
+        return NULL;
+
+    /* The application closes the handle. */
+    if (!DuplicateHandle(GetCurrentProcess(), swapchain->frame_latency_semaphore, GetCurrentProcess(),
+            &handle, 0, FALSE, DUPLICATE_SAME_ACCESS))
+    {
+        ERR("Cannot duplicate the handle, error %lu.\n", GetLastError());
+        return NULL;
+    }
+
+    return handle;
 }
 
 static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetMatrixTransform(IDXGISwapChain4 *iface,
@@ -1295,6 +1373,8 @@ static void STDMETHODCALLTYPE d3d11_swapchain_wined3d_object_released(void *pare
 
     wined3d_private_store_cleanup(&swapchain->private_store);
     d3d11_swapchain_forget_changes(swapchain);
+    if (swapchain->frame_latency_semaphore)
+        CloseHandle(swapchain->frame_latency_semaphore);
     free(parent);
 }
 
