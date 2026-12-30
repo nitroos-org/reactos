@@ -2304,6 +2304,7 @@ PNP_GetDeviceRegProp(
     HKEY hKey = NULL;
     LONG lError;
     NTSTATUS Status;
+    BYTE NoRoom;
 
     UNREFERENCED_PARAMETER(hBinding);
 
@@ -2533,12 +2534,20 @@ PNP_GetDeviceRegProp(
                              pDeviceID);
         PlugPlayData.Buffer = Buffer;
         PlugPlayData.BufferSize = *pulLength;
+        if (*pulLength == 0)
+        {
+            /* The kernel is not asked with an empty buffer. No property fits in one byte, so its size comes back */
+            PlugPlayData.Buffer = &NoRoom;
+            PlugPlayData.BufferSize = sizeof(NoRoom);
+        }
 
         Status = NtPlugPlayControl(PlugPlayControlProperty,
                                    (PVOID)&PlugPlayData,
                                    sizeof(PLUGPLAY_CONTROL_PROPERTY_DATA));
         if (NT_SUCCESS(Status))
         {
+            if (PlugPlayData.BufferSize > *pulLength)
+                ret = CR_BUFFER_SMALL;
             *pulLength = PlugPlayData.BufferSize;
         }
         else if (Status == STATUS_BUFFER_TOO_SMALL)
