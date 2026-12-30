@@ -3033,6 +3033,12 @@ wchar_t* CDECL wcsstr(const wchar_t *str, const wchar_t *sub)
     return NULL;
 }
 
+/* An empty text is in every string. The older DLLs that share this file do not find it in an empty one */
+wchar_t* CDECL msvcrt_wcsstr(const wchar_t *str, const wchar_t *sub)
+{
+    return *sub ? wcsstr(str, sub) : (wchar_t*)str;
+}
+
 /*********************************************************************
  *              _wtoi64_l (MSVCRT.@)
  */
