@@ -357,6 +357,12 @@ BOOLEAN FatOpenVolume(PFAT_VOLUME_INFO Volume, PFAT_BOOTSECTOR BootSector, ULONG
     }
     // Volume->NumberOfClusters = FatNumberOfClusters(Volume);
 
+    if (Volume->SectorsPerFat == 0)
+    {
+        FileSystemError("The size of the FAT is zero.");
+        return FALSE;
+    }
+
     Volume->FatCacheSize = min(Volume->SectorsPerFat, FAT_MAX_CACHE_SIZE / Volume->BytesPerSector);
     TRACE("FAT cache is %d sectors, %d bytes\n", Volume->FatCacheSize, Volume->FatCacheSize * Volume->BytesPerSector);
 
@@ -502,7 +508,16 @@ PVOID FatBufferDirectory(PFAT_VOLUME_INFO Volume, ULONG DirectoryStartCluster, U
     }
     else
     {
-        *DirectorySize = FatCountClustersInChain(Volume, DirectoryStartCluster) * Volume->SectorsPerCluster * Volume->BytesPerSector;
+        ULONGLONG ChainSize = (ULONGLONG)FatCountClustersInChain(Volume, DirectoryStartCluster) *
+                              Volume->SectorsPerCluster * Volume->BytesPerSector;
+
+        /* The whole chain is read below: refuse one that has no size, or whose size does not fit */
+        if ((ChainSize == 0) || (ChainSize > MAXULONG - sizeof(DIRECTORY_BUFFER)))
+        {
+            ERR("Bad cluster chain of the directory at cluster %lu\n", DirectoryStartCluster);
+            return NULL;
+        }
+        *DirectorySize = (ULONG)ChainSize;
     }
 
     //
@@ -557,6 +572,7 @@ static BOOLEAN FatSearchDirectoryBufferForFile(PFAT_VOLUME_INFO Volume, PVOID Di
     LFN_DIRENTRY    OurLfnDirEntry;
     PDIRENTRY    DirEntry = &OurDirEntry;
     PLFN_DIRENTRY    LfnDirEntry = &OurLfnDirEntry;
+    BOOLEAN     LfnValid = TRUE;
 
     EntryCount = DirectorySize / sizeof(DIRENTRY);
 
@@ -593,6 +609,7 @@ static BOOLEAN FatSearchDirectoryBufferForFile(PFAT_VOLUME_INFO Volume, PVOID Di
         {
             RtlZeroMemory(ShortNameBuffer, 13 * sizeof(CHAR));
             RtlZeroMemory(LfnNameBuffer, 261 * sizeof(CHAR));
+            LfnValid = TRUE;
             continue;
         }
 
@@ -612,9 +629,24 @@ static BOOLEAN FatSearchDirectoryBufferForFile(PFAT_VOLUME_INFO Volume, PVOID Di
 
             //
             // Mask off high two bits of sequence number
-            // and make the sequence number zero-based
             //
             LfnDirEntry->SequenceNumber &= 0x3F;
+
+            //
+            // The sequence number comes from the disk. If its 13 characters
+            // have no place in the buffer (the last byte stays zero), the
+            // file has no usable long name, only its short name.
+            //
+            if ((LfnDirEntry->SequenceNumber == 0) ||
+                (LfnDirEntry->SequenceNumber * 13 >= sizeof(LfnNameBuffer)))
+            {
+                LfnValid = FALSE;
+                continue;
+            }
+
+            //
+            // Make the sequence number zero-based
+            //
             LfnDirEntry->SequenceNumber--;
 
             //
@@ -687,6 +719,7 @@ static BOOLEAN FatSearchDirectoryBufferForFile(PFAT_VOLUME_INFO Volume, PVOID Di
         {
             RtlZeroMemory(ShortNameBuffer, 13 * sizeof(UCHAR));
             RtlZeroMemory(LfnNameBuffer, 261 * sizeof(UCHAR));
+            LfnValid = TRUE;
             continue;
         }
 
@@ -710,7 +743,7 @@ static BOOLEAN FatSearchDirectoryBufferForFile(PFAT_VOLUME_INFO Volume, PVOID Di
         //
         // See if the file name matches either the short or long name
         //
-        if ((_stricmp(FileName, LfnNameBuffer) == 0) || (_stricmp(FileName, ShortNameBuffer) == 0))
+        if ((LfnValid && _stricmp(FileName, LfnNameBuffer) == 0) || (_stricmp(FileName, ShortNameBuffer) == 0))
         {
             //
             // We found the entry, now fill in the FAT_FILE_INFO struct
@@ -747,6 +780,7 @@ static BOOLEAN FatSearchDirectoryBufferForFile(PFAT_VOLUME_INFO Volume, PVOID Di
         //
         RtlZeroMemory(ShortNameBuffer, 13 * sizeof(UCHAR));
         RtlZeroMemory(LfnNameBuffer, 261 * sizeof(UCHAR));
+        LfnValid = TRUE;
     }
 
     return FALSE;
@@ -982,12 +1016,17 @@ PUCHAR FatGetFatSector(PFAT_VOLUME_INFO Volume, UINT32 FatSectorNumber)
     UINT32 SectorNumAbsolute = Volume->ActiveFatSectorStart + FatSectorNumber;
     UINT32 CacheIndex = FatSectorNumber % Volume->FatCacheSize;
 
-    ASSERT(FatSectorNumber < Volume->SectorsPerFat);
+    // the cluster number comes from the disk
+    if (FatSectorNumber >= Volume->SectorsPerFat)
+    {
+        ERR("Sector 0x%x is behind the FAT\n", FatSectorNumber);
+        return NULL;
+    }
 
     // cache miss
     if (Volume->FatCacheIndex[CacheIndex] != SectorNumAbsolute)
     {
-        UINT32 SectorsToRead = min(Volume->FatCacheSize - CacheIndex, min(Volume->SectorsPerFat - SectorNumAbsolute, 4));
+        UINT32 SectorsToRead = min(Volume->FatCacheSize - CacheIndex, min(Volume->SectorsPerFat - FatSectorNumber, 4));
         UINT8 i;
 
         if (!FatReadVolumeSectors(Volume, SectorNumAbsolute, SectorsToRead, &Volume->FatCache[CacheIndex * Volume->BytesPerSector]))
@@ -1125,6 +1164,15 @@ ULONG FatCountClustersInChain(PFAT_VOLUME_INFO Volume, UINT32 StartCluster)
         // Increment count
         //
         ClusterCount++;
+
+        //
+        // A chain with more clusters than the FAT has bytes is a loop
+        //
+        if (ClusterCount > (ULONGLONG)Volume->SectorsPerFat * Volume->BytesPerSector)
+        {
+            ERR("The cluster chain has a loop\n");
+            return 0;
+        }
 
         //
         // Get next cluster
@@ -1690,6 +1738,19 @@ const DEVVTBL* FatMount(ULONG DeviceId)
         !RtlEqualMemory(BootSector32->FileSystemType, "FAT32   ", 8) &&
         !RtlEqualMemory(BootSectorX->FileSystemType, "FATX", 4))
     {
+        FrLdrTempFree(Volume, TAG_FAT_VOLUME);
+        return NULL;
+    }
+
+    //
+    // The sizes are divisors below
+    //
+    if (RtlEqualMemory(BootSectorX->FileSystemType, "FATX", 4)
+            ? ((SWAPD(BootSectorX->SectorsPerCluster) == 0) || (SWAPD(BootSectorX->SectorsPerCluster) > 128))
+            : ((BootSector->BytesPerSector < 512) || (BootSector->BytesPerSector > 4096) ||
+               (BootSector->BytesPerSector & (BootSector->BytesPerSector - 1)) || (BootSector->SectorsPerCluster == 0)))
+    {
+        ERR("Bad sector or cluster size\n");
         FrLdrTempFree(Volume, TAG_FAT_VOLUME);
         return NULL;
     }
