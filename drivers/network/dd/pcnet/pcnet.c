@@ -658,12 +658,18 @@ MiniportMediaDetectionTimer(
  */
 {
   PADAPTER Adapter = (PADAPTER)FunctionContext;
+  BOOLEAN Changed;
 
   ASSERT_IRQL_EQUAL(DISPATCH_LEVEL);
 
-  if (NdisMSynchronizeWithInterrupt(&Adapter->InterruptObject,
-                                    MiSyncMediaDetection,
-                                    FunctionContext))
+  /* This selects other registers of the chip: not while MiniportHandleInterrupt uses CSR0 */
+  NdisDprAcquireSpinLock(&Adapter->Lock);
+  Changed = NdisMSynchronizeWithInterrupt(&Adapter->InterruptObject,
+                                          MiSyncMediaDetection,
+                                          FunctionContext);
+  NdisDprReleaseSpinLock(&Adapter->Lock);
+
+  if (Changed)
     {
       NdisMIndicateStatus(Adapter->MiniportAdapterHandle,
         Adapter->MediaState == NdisMediaStateConnected ?
