@@ -39,17 +39,23 @@ typedef struct _MSFS_FCB
     IO_CSQ CancelSafeQueue;
     KSPIN_LOCK QueueLock;
     LIST_ENTRY PendingIrpQueue;
+    /* Timers of queued reads that were set and whose routine has not finished with this
+     * structure; under QueueLock. TimersIdle is signaled while there are none */
+    ULONG ArmedTimers;
+    KEVENT TimersIdle;
     PSECURITY_DESCRIPTOR SecurityDescriptor;
 } MSFS_FCB, *PMSFS_FCB;
 
 
+/* The time limit of one queued read; see msfssup.c for who owns it when */
 typedef struct _MSFS_DPC_CTX
 {
     KTIMER Timer;
     KDPC Dpc;
-    PIO_CSQ Csq;
-    KEVENT Event;
-    IO_CSQ_IRP_CONTEXT CsqContext;
+    PMSFS_FCB Fcb;
+    /* The read this belongs to while that read is in the queue, else NULL; under QueueLock */
+    PIRP Irp;
+    LARGE_INTEGER Timeout;
 } MSFS_DPC_CTX, *PMSFS_DPC_CTX;
 
 
@@ -81,6 +87,9 @@ NTSTATUS DEFAULTAPI MsfsCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 
 DRIVER_DISPATCH MsfsCreateMailslot;
 NTSTATUS DEFAULTAPI MsfsCreateMailslot(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+
+DRIVER_DISPATCH MsfsCleanup;
+NTSTATUS DEFAULTAPI MsfsCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 
 DRIVER_DISPATCH MsfsClose;
 NTSTATUS DEFAULTAPI MsfsClose(PDEVICE_OBJECT DeviceObject, PIRP Irp);

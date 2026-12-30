@@ -310,6 +310,8 @@ MsfsCreateMailslot(PDEVICE_OBJECT DeviceObject,
 
     KeInitializeSpinLock(&Fcb->QueueLock);
     InitializeListHead(&Fcb->PendingIrpQueue);
+    Fcb->ArmedTimers = 0;
+    KeInitializeEvent(&Fcb->TimersIdle, NotificationEvent, TRUE);
     IoCsqInitialize(&Fcb->CancelSafeQueue,
                     MsfsInsertIrp,
                     MsfsRemoveIrp,
@@ -369,6 +371,44 @@ MsfsCreateMailslot(PDEVICE_OBJECT DeviceObject,
     FileObject->FsContext = Fcb;
     FileObject->FsContext2 = Ccb;
     FileObject->Flags |= FO_MAILSLOT;
+
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Information = 0;
+
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+
+    return STATUS_SUCCESS;
+}
+
+
+/* The last handle of a file object is closed: the reads that still wait on it are completed
+ * as cancelled. Only the server end reads */
+NTSTATUS DEFAULTAPI
+MsfsCleanup(PDEVICE_OBJECT DeviceObject,
+            PIRP Irp)
+{
+    PIO_STACK_LOCATION IoStack;
+    PFILE_OBJECT FileObject;
+    PMSFS_FCB Fcb;
+    PMSFS_CCB Ccb;
+    PIRP PendingIrp;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    IoStack = IoGetCurrentIrpStackLocation(Irp);
+    FileObject = IoStack->FileObject;
+    Fcb = FileObject->FsContext;
+    Ccb = FileObject->FsContext2;
+
+    if (Fcb != NULL && Ccb != NULL && Fcb->ServerCcb == Ccb)
+    {
+        while ((PendingIrp = IoCsqRemoveNextIrp(&Fcb->CancelSafeQueue, NULL)) != NULL)
+        {
+            PendingIrp->IoStatus.Status = STATUS_CANCELLED;
+            PendingIrp->IoStatus.Information = 0;
+            IoCompleteRequest(PendingIrp, IO_NO_INCREMENT);
+        }
+    }
 
     Irp->IoStatus.Status = STATUS_SUCCESS;
     Irp->IoStatus.Information = 0;
@@ -445,6 +485,15 @@ MsfsClose(PDEVICE_OBJECT DeviceObject,
 
     if (Fcb->ReferenceCount == 0)
     {
+        /* No read is queued any more, but the timer of one may have expired just before the
+         * read left the queue: its routine still takes the queue lock of this mailslot.
+         * Wait until every such routine is past the lock, then free */
+        KeWaitForSingleObject(&Fcb->TimersIdle, Executive, KernelMode, FALSE, NULL);
+        KeAcquireSpinLock(&Fcb->QueueLock, &oldIrql);
+        ASSERT(Fcb->ArmedTimers == 0);
+        ASSERT(IsListEmpty(&Fcb->PendingIrpQueue));
+        KeReleaseSpinLock(&Fcb->QueueLock, oldIrql);
+
         DPRINT("ReferenceCount == 0: Deleting mailslot data\n");
         RemoveEntryList(&Fcb->FcbListEntry);
         if (Fcb->SecurityDescriptor)

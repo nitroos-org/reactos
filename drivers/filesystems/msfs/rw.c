@@ -30,9 +30,7 @@ MsfsRead(PDEVICE_OBJECT DeviceObject,
     ULONG LengthRead = 0;
     PVOID Buffer;
     LARGE_INTEGER Timeout;
-    PKTIMER Timer;
     PMSFS_DPC_CTX Context;
-    PKDPC Dpc;
     PLIST_ENTRY Entry;
 
     DPRINT("MsfsRead(DeviceObject %p Irp %p)\n", DeviceObject, Irp);
@@ -97,32 +95,35 @@ MsfsRead(PDEVICE_OBJECT DeviceObject,
         return STATUS_IO_TIMEOUT;
     }
 
-    Context = ExAllocatePoolWithTag(NonPagedPool, sizeof(MSFS_DPC_CTX), 'NFsM');
-    if (Context == NULL)
-    {
-        Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
-        Irp->IoStatus.Information = 0;
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-
-        return STATUS_INSUFFICIENT_RESOURCES;
-    }
-
-    KeInitializeEvent(&Context->Event, SynchronizationEvent, FALSE);
-    IoCsqInsertIrp(&Fcb->CancelSafeQueue, Irp, &Context->CsqContext);
-    Timer = &Context->Timer;
-    Dpc = &Context->Dpc;
-    Context->Csq = &Fcb->CancelSafeQueue;
-    Irp->Tail.Overlay.DriverContext[0] = Context;
-
-    /* No timer for INFINITY_WAIT */
+    /* The time limit this read waits with is the one of the mailslot now; a later change
+     * of the mailslot's does not reach a read that is already queued.
+     * No timer for INFINITY_WAIT */
+    Context = NULL;
     if (Timeout.QuadPart != -1)
     {
-        KeInitializeTimer(Timer);
-        KeInitializeDpc(Dpc, MsfsTimeout, (PVOID)Context);
-        KeSetTimer(Timer, Timeout, Dpc);
+        Context = ExAllocatePoolWithTag(NonPagedPool, sizeof(MSFS_DPC_CTX), 'NFsM');
+        if (Context == NULL)
+        {
+            Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+
+        KeInitializeTimer(&Context->Timer);
+        KeInitializeDpc(&Context->Dpc, MsfsTimeout, Context);
+        Context->Fcb = Fcb;
+        Context->Irp = NULL;
+        Context->Timeout = Timeout;
     }
 
+    /* From the insertion on the read belongs to whoever takes it out of the queue, and the
+     * context to the queue (msfssup.c): neither is touched here again. The insertion sets
+     * the timer */
+    Irp->Tail.Overlay.DriverContext[0] = Context;
     IoMarkIrpPending(Irp);
+    IoCsqInsertIrp(&Fcb->CancelSafeQueue, Irp, NULL);
 
     return STATUS_PENDING;
 }
@@ -141,7 +142,6 @@ MsfsWrite(PDEVICE_OBJECT DeviceObject,
     ULONG Length;
     PVOID Buffer;
     PIRP CsqIrp;
-    PMSFS_DPC_CTX Context;
 
     DPRINT("MsfsWrite(DeviceObject %p Irp %p)\n", DeviceObject, Irp);
 
@@ -196,16 +196,8 @@ MsfsWrite(PDEVICE_OBJECT DeviceObject,
     CsqIrp = IoCsqRemoveNextIrp(&Fcb->CancelSafeQueue, NULL);
     if (CsqIrp != NULL)
     {
-        /* Get the context */
-        Context = CsqIrp->Tail.Overlay.DriverContext[0];
-        /* DPC was queued, wait for it to fail (IRP is ours) */
-        if (Fcb->TimeOut.QuadPart != -1 && !KeCancelTimer(&Context->Timer))
-        {
-            KeWaitForSingleObject(&Context->Event, Executive, KernelMode, FALSE, NULL);
-        }
-
-        /* Free context & attempt read */
-        ExFreePoolWithTag(Context, 'NFsM');
+        /* The read is ours and its time limit was dealt with when it left the queue:
+         * attempt the read again */
         MsfsRead(DeviceObject, CsqIrp);
     }
 

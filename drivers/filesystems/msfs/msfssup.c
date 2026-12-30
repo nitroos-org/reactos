@@ -12,32 +12,94 @@
 #define NDEBUG
 #include <debug.h>
 
+/*
+ * The queue of reads that wait for a message, and their time limits.
+ *
+ * A read with a time limit carries an MSFS_DPC_CTX in DriverContext[0]. Everything
+ * that happens to it happens under the queue lock of the mailslot:
+ *
+ * - MsfsInsertIrp puts the read into the queue and sets the timer, in one step.
+ *   Nobody can find the read in the queue before its timer is set.
+ * - MsfsRemoveIrp runs for every read that leaves the queue, whoever takes it out
+ *   (a writer, the cancel routine, the cleanup of the handle, the timer). It parts the
+ *   read from its context and stops the timer. A timer that was stopped never runs its
+ *   routine, so the context is freed there. A timer that could not be stopped has
+ *   expired: its routine runs, or will, and frees the context.
+ * - MsfsTimeout, the routine of the timer, takes its read out of the queue if it is
+ *   still there and completes it. A read that is in the queue only until its cancel
+ *   routine gets the lock is parted from the context instead.
+ *
+ * So a context is freed once, by the one that the lock made its owner, and whoever
+ * took a read out of the queue completes it without looking at a context.
+ *
+ * The routine of a timer needs the lock, which lives in the mailslot. The mailslot counts
+ * the timers that were set and neither stopped nor finished (ArmedTimers), and MsfsClose
+ * waits for that count to be zero before it frees the mailslot.
+ */
+
 /* FUNCTIONS *****************************************************************/
+
+/* One timer less that can still use the mailslot; called with the queue lock held */
+static VOID
+MsfsTimerGone(PMSFS_FCB Fcb)
+{
+    ASSERT(Fcb->ArmedTimers != 0);
+
+    if (--Fcb->ArmedTimers == 0)
+        KeSetEvent(&Fcb->TimersIdle, IO_NO_INCREMENT, FALSE);
+}
 
 VOID NTAPI
 MsfsInsertIrp(PIO_CSQ Csq, PIRP Irp)
 {
     PMSFS_FCB Fcb;
+    PMSFS_DPC_CTX Context;
 
     Fcb = CONTAINING_RECORD(Csq, MSFS_FCB, CancelSafeQueue);
     InsertTailList(&Fcb->PendingIrpQueue, &Irp->Tail.Overlay.ListEntry);
+
+    Context = Irp->Tail.Overlay.DriverContext[0];
+    if (Context != NULL)
+    {
+        Context->Irp = Irp;
+        if (Fcb->ArmedTimers++ == 0)
+            KeClearEvent(&Fcb->TimersIdle);
+        KeSetTimer(&Context->Timer, Context->Timeout, &Context->Dpc);
+    }
 }
 
 VOID NTAPI
 MsfsRemoveIrp(PIO_CSQ Csq, PIRP Irp)
 {
-    UNREFERENCED_PARAMETER(Csq);
+    PMSFS_FCB Fcb;
+    PMSFS_DPC_CTX Context;
 
+    Fcb = CONTAINING_RECORD(Csq, MSFS_FCB, CancelSafeQueue);
     RemoveEntryList(&Irp->Tail.Overlay.ListEntry);
+
+    Context = Irp->Tail.Overlay.DriverContext[0];
+    if (Context != NULL)
+    {
+        Irp->Tail.Overlay.DriverContext[0] = NULL;
+        Context->Irp = NULL;
+
+        if (KeCancelTimer(&Context->Timer))
+        {
+            /* Stopped before it expired: MsfsTimeout does not run for it */
+            MsfsTimerGone(Fcb);
+            ExFreePoolWithTag(Context, 'NFsM');
+        }
+        /* else MsfsTimeout runs, finds no read and frees the context */
+    }
 }
 
+/* PeekContext: NULL for any read, else the context of the read that is wanted */
 PIRP NTAPI
 MsfsPeekNextIrp(PIO_CSQ Csq, PIRP Irp, PVOID PeekContext)
 {
     PMSFS_FCB Fcb;
     PIRP NextIrp = NULL;
     PLIST_ENTRY NextEntry, ListHead;
-    PIO_STACK_LOCATION Stack;
 
     Fcb = CONTAINING_RECORD(Csq, MSFS_FCB, CancelSafeQueue);
 
@@ -56,16 +118,8 @@ MsfsPeekNextIrp(PIO_CSQ Csq, PIRP Irp, PVOID PeekContext)
     {
         NextIrp = CONTAINING_RECORD(NextEntry, IRP, Tail.Overlay.ListEntry);
 
-        Stack = IoGetCurrentIrpStackLocation(NextIrp);
-
-        if (PeekContext)
-        {
-            if (Stack->FileObject == (PFILE_OBJECT)PeekContext)
-            {
-                break;
-            }
-        }
-        else
+        if (PeekContext == NULL ||
+            NextIrp->Tail.Overlay.DriverContext[0] == PeekContext)
         {
             break;
         }
@@ -101,6 +155,7 @@ MsfsCompleteCanceledIrp(PIO_CSQ Csq, PIRP Irp)
 
     UNREFERENCED_PARAMETER(Csq);
 
+    /* MsfsRemoveIrp has dealt with the time limit of the read */
     Irp->IoStatus.Status = STATUS_CANCELLED;
     Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -113,23 +168,38 @@ MsfsTimeout(PKDPC Dpc,
             PVOID SystemArgument2)
 {
     PMSFS_DPC_CTX Context;
+    PMSFS_FCB Fcb;
     PIRP Irp;
 
-    Context = (PMSFS_DPC_CTX)DeferredContext;
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
 
-    /* Try to get the IRP */
-    Irp = IoCsqRemoveIrp(Context->Csq, &Context->CsqContext);
+    Context = (PMSFS_DPC_CTX)DeferredContext;
+    Fcb = Context->Fcb;
+
+    /* The read of this time limit, if it still waits and is not being cancelled */
+    Irp = IoCsqRemoveNextIrp(&Fcb->CancelSafeQueue, Context);
+
+    KeAcquireSpinLockAtDpcLevel(&Fcb->QueueLock);
+    if (Context->Irp != NULL)
+    {
+        /* The read is still in the queue and was not handed out: its cancel routine
+         * waits for the lock. It must not find a context that is freed below */
+        Context->Irp->Tail.Overlay.DriverContext[0] = NULL;
+        Context->Irp = NULL;
+    }
+    MsfsTimerGone(Fcb);
+    KeReleaseSpinLockFromDpcLevel(&Fcb->QueueLock);
+
+    /* The mailslot is not used below this line */
+    ExFreePoolWithTag(Context, 'NFsM');
+
     if (Irp != NULL)
     {
-        /* It timed out, complete it (it's ours) and free context */
         Irp->IoStatus.Status = STATUS_IO_TIMEOUT;
+        Irp->IoStatus.Information = 0;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
-        ExFreePoolWithTag(Context, 'NFsM');
-    }
-    else
-    {
-        /* We were racing with writing and failed, signal we're done */
-        KeSetEvent(&Context->Event, IO_NO_INCREMENT, FALSE);
     }
 }
 
