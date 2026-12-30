@@ -1078,9 +1078,9 @@ struct RTFTable
 # define RTFBorderCellBottom     0x32
 # define RTFBorderCellRight      0x33
 
-/* Parser stack size */
+/* Initial parser stack size, the stack grows with the depth of the groups */
 
-# define        maxStack      32
+# define        initialStack  32
 
 struct _RTF_Info;
 typedef struct _RTF_Info RTF_Info;
@@ -1165,7 +1165,8 @@ struct _RTF_Info {
     DWORD    dwMaxCPOutputCount;
     char     *cpOutputBuffer;
 
-    RTFState         stack[maxStack];
+    RTFState         *stack;
+    int              stackSize;
     int              stackTop;
     BOOL             styleChanged;
 
@@ -1198,6 +1199,7 @@ RTFFont		*RTFGetFont (const RTF_Info *, int);
 RTFColor	*RTFGetColor (const RTF_Info *, int);
 int		RTFCharToHex ( char);
 
+void	RTFPushState( RTF_Info *info );
 void	RTFFlushOutputBuffer( RTF_Info *info );
 void	RTFSetEditStream(RTF_Info *info, ME_InStream *stream);
 
