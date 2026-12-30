@@ -14,16 +14,19 @@
 
 LIST_ENTRY ReassemblyListHead;
 
-/* Datagrams being reassembled, and the fragments one of them holds, are bounded: the fragments
-   keep the miniport's packets, and the sender decides how many datagrams it starts. A new datagram
-   always gets in: at a bound the oldest unfinished one goes (as when one of its fragments is lost).
-   One source address has a quarter of the places, so that a single sender takes only from itself,
-   and still can have 64 datagrams of up to 64 KB under way within MAX_TIMEOUT_COUNT seconds.
-   A datagram that is not fragmented takes no place at all (see DeliverWholeDatagram).
-   A fragment past the last bound is dropped. */
-#define IP_MAX_REASSEMBLIES            256
-#define IP_MAX_REASSEMBLIES_PER_SOURCE (IP_MAX_REASSEMBLIES / 4)
-#define IP_MAX_FRAGMENTS_PER_DGRAM     512
+/* Datagrams being reassembled, and the fragments one of them holds, are bounded: the sender decides
+   how many datagrams it starts. A new datagram always gets in: at a bound the oldest unfinished one
+   goes (as when one of its fragments is lost). One source address has a quarter of the places, so
+   that a single sender takes only from itself, and still can have 64 datagrams of up to 64 KB under
+   way within MAX_TIMEOUT_COUNT seconds. A datagram that is not fragmented takes no place at all (see
+   DeliverWholeDatagram).
+   A fragment past one of the last two bounds is dropped. The data of a datagram's fragments is at
+   most 64 KB unless they overlap; twice that leaves room for a datagram that is sent again with
+   other fragment sizes. */
+#define IP_MAX_REASSEMBLIES             256
+#define IP_MAX_REASSEMBLIES_PER_SOURCE  (IP_MAX_REASSEMBLIES / 4)
+#define IP_MAX_FRAGMENTS_PER_DGRAM      512
+#define IP_MAX_FRAGMENT_BYTES_PER_DGRAM (2 * 65536)
 static ULONG ReassemblyCount; /* Entries on ReassemblyListHead, changed with ReassemblyListLock held */
 KSPIN_LOCK ReassemblyListLock;
 NPAGED_LOOKASIDE_LIST IPDRList;
@@ -101,17 +104,8 @@ VOID FreeIPDR(
     /* Unlink it from the list */
     RemoveEntryList(CurrentEntry);
 
-    TI_DbgPrint(DEBUG_IP, ("Freeing fragment packet at (0x%X).\n", CurrentF->Packet));
-
     /* Free the fragment data buffer */
-    if (CurrentF->ReturnPacket)
-    {
-        NdisReturnPackets(&CurrentF->Packet, 1);
-    }
-    else
-    {
-        FreeNdisPacket(CurrentF->Packet);
-    }
+    ExFreePoolWithTag(CurrentF->Data, FRAGMENT_DATA_TAG);
 
     TI_DbgPrint(DEBUG_IP, ("Freeing fragment at (0x%X).\n", CurrentF));
 
@@ -305,7 +299,6 @@ ReassembleDatagram(
   PLIST_ENTRY CurrentEntry;
   PIP_FRAGMENT Fragment;
   PCHAR Data;
-  ULONG BytesCopied;
 
   PAGED_CODE();
 
@@ -374,21 +367,7 @@ ReassembleDatagram(
       return FALSE;
     }
 
-    /* Copy fragment data into datagram buffer, honoring the actual byte
-       count: a short physical frame copies fewer bytes than the fragment
-       claims and would leave the gap uninitialized. Fail closed rather than
-       deliver uninitialized heap. */
-    BytesCopied = CopyPacketToBuffer(Data + Fragment->Offset,
-                                     Fragment->Packet,
-                                     Fragment->PacketOffset,
-                                     Fragment->Size);
-    if (BytesCopied != Fragment->Size)
-    {
-      TI_DbgPrint(MIN_TRACE, ("Short fragment copy (%u of %u octets); dropping.\n",
-                              BytesCopied, Fragment->Size));
-      (*IPPacket->Free)(IPPacket);
-      return FALSE;
-    }
+    RtlCopyMemory(Data + Fragment->Offset, Fragment->Data, Fragment->Size);
 
     CurrentEntry = CurrentEntry->Flink;
   }
@@ -626,6 +605,12 @@ VOID ProcessFragment(
     return;
   }
 
+  if (IPDR->FragmentBytes + (IPPacket->TotalSize - IPPacket->HeaderSize) > IP_MAX_FRAGMENT_BYTES_PER_DGRAM)
+  {
+    TcpipReleaseSpinLock(&IPDR->Lock, OldIrql);
+    return;
+  }
+
   /* Walk every hole the fragment overlaps and split each one (RFC 815). After
      overlapping fragments a single fragment can span more than one hole;
      handling only the first would leave the rest and stall the datagram. */
@@ -717,13 +702,28 @@ VOID ProcessFragment(
     TI_DbgPrint(DEBUG_IP, ("Fragment descriptor allocated at (0x%X).\n", Fragment));
 
     Fragment->Size = IPPacket->TotalSize - IPPacket->HeaderSize;
-    Fragment->Packet = IPPacket->NdisPacket;
-    Fragment->ReturnPacket = IPPacket->ReturnPacket;
-    Fragment->PacketOffset = IPPacket->Position + IPPacket->HeaderSize;
     Fragment->Offset = FragFirst;
 
-    /* Disassociate the NDIS packet so it isn't freed upon return from IPReceive() */
-    IPPacket->NdisPacket = NULL;
+    /* The data waits in a copy of its own. The NDIS packet goes back when IPReceive() returns: the
+       miniport has a fixed number of them (and so has our own packet pool), and they would not be
+       there for other datagrams while a missing fragment is waited for */
+    Fragment->Data = ExAllocatePoolWithTag(NonPagedPool, Fragment->Size, FRAGMENT_DATA_TAG);
+    if (!Fragment->Data) {
+      ExFreeToNPagedLookasideList(&IPFragmentList, Fragment);
+      Cleanup(&IPDR->Lock, OldIrql, IPDR);
+      return;
+    }
+
+    /* A short copy would leave uninitialized pool in the datagram: drop it then */
+    if (CopyPacketToBuffer(Fragment->Data,
+                           IPPacket->NdisPacket,
+                           IPPacket->Position + IPPacket->HeaderSize,
+                           Fragment->Size) != Fragment->Size) {
+      ExFreePoolWithTag(Fragment->Data, FRAGMENT_DATA_TAG);
+      ExFreeToNPagedLookasideList(&IPFragmentList, Fragment);
+      Cleanup(&IPDR->Lock, OldIrql, IPDR);
+      return;
+    }
 
     /* If this is the last fragment, fix the datagram terminal and data size */
     if (!MoreFragments)
@@ -736,6 +736,7 @@ VOID ProcessFragment(
     /* Put the fragment in the list */
     InsertTailList(&IPDR->FragmentListHead, &Fragment->ListEntry);
     IPDR->FragmentCount++;
+    IPDR->FragmentBytes += Fragment->Size;
   }
 
   TI_DbgPrint(DEBUG_IP, ("Done searching for hole descriptor.\n"));

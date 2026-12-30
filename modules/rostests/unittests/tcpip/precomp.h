@@ -35,6 +35,7 @@ typedef struct _NPAGED_LOOKASIDE_LIST {
 #define IP4_COUNT(Field) ((void)0)
 #define NonPagedPool 0
 #define PACKET_BUFFER_TAG 'pbPI'
+#define FRAGMENT_DATA_TAG 'dfPI'
 #define WN2H(w) ((USHORT)((((w) & 0xFF) << 8) | (((w) >> 8) & 0xFF)))
 #define WH2N(w) WN2H(w)
 
