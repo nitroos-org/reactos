@@ -176,7 +176,10 @@ struct LZXstate *LZXinit(int wndsize)
 
     /* allocate state and associated window */
     pState = HeapAlloc(GetProcessHeap(), 0, sizeof(struct LZXstate));
-    if (!(pState->window = HeapAlloc(GetProcessHeap(), 0, wndsize)))
+    if (!pState)
+        return NULL;
+    /* a match can point at a part that was never written */
+    if (!(pState->window = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, wndsize)))
     {
         HeapFree(GetProcessHeap(), 0, pState);
         return NULL;
@@ -479,6 +482,10 @@ int LZXdecompress(struct LZXstate *pState, unsigned char *inpos, unsigned char *
     int match_length, length_footer, extra, verbatim_bits;
     int copy_length;
 
+    /* the output is copied from the window in one piece */
+    if ((window_posn & (window_size - 1)) + outlen > window_size)
+        return DECR_DATAFORMAT;
+
     INIT_BITSTREAM;
 
     /* read header if necessary */
@@ -561,6 +568,9 @@ int LZXdecompress(struct LZXstate *pState, unsigned char *inpos, unsigned char *
 
                 case LZX_BLOCKTYPE_VERBATIM:
                     while (this_run > 0) {
+                        /* a symbol is looked up with up to 16 bits behind it */
+                        if (inpos > endinp + 2)
+                            return DECR_ILLEGALDATA;
                         READ_HUFFSYM(MAINTREE, main_element);
 
                         if (main_element < LZX_NUM_CHARS) {
@@ -607,6 +617,10 @@ int LZXdecompress(struct LZXstate *pState, unsigned char *inpos, unsigned char *
                                 R2 = R0; R0 = match_offset;
                             }
 
+                            /* it ends within the run, and its source is within the window */
+                            if (match_length > this_run || match_offset > window_size)
+                                return DECR_ILLEGALDATA;
+
                             rundest = window + window_posn;
                             this_run -= match_length;
 
@@ -635,6 +649,9 @@ int LZXdecompress(struct LZXstate *pState, unsigned char *inpos, unsigned char *
 
                 case LZX_BLOCKTYPE_ALIGNED:
                     while (this_run > 0) {
+                        /* a symbol is looked up with up to 16 bits behind it */
+                        if (inpos > endinp + 2)
+                            return DECR_ILLEGALDATA;
                         READ_HUFFSYM(MAINTREE, main_element);
 
                         if (main_element < LZX_NUM_CHARS) {
@@ -696,6 +713,10 @@ int LZXdecompress(struct LZXstate *pState, unsigned char *inpos, unsigned char *
                                 match_offset = R2;
                                 R2 = R0; R0 = match_offset;
                             }
+
+                            /* it ends within the run, and its source is within the window */
+                            if (match_length > this_run || match_offset > window_size)
+                                return DECR_ILLEGALDATA;
 
                             rundest = window + window_posn;
                             this_run -= match_length;

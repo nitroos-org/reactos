@@ -1199,19 +1199,47 @@ static BOOL _chm_get_cmpblock_bounds(struct chmFile *h,
     return TRUE;
 }
 
+/* the decoder looks at most this far behind the compressed data */
+#define CHM_INPUT_SLACK 8192
+
+/* fetch the compressed data of a block and decompress it. must have lzx_mutex. */
+static BOOL _chm_decompress_to(struct chmFile *h, UInt64 block, UChar *cbuffer, UChar *lbuffer)
+{
+    UInt64 cmpStart;                                    /* compressed start  */
+    Int64 cmpLen;                                       /* compressed len    */
+
+    if (!_chm_get_cmpblock_bounds(h, block, &cmpStart, &cmpLen)               ||
+        cmpLen < 0 || cmpLen > h->reset_table.block_len + 6144                ||
+        _chm_fetch_bytes(h, cbuffer, cmpStart, cmpLen) != cmpLen)
+        return FALSE;
+    memset(cbuffer + cmpLen, 0, CHM_INPUT_SLACK);
+
+    return LZXdecompress(h->lzx_state, cbuffer, lbuffer, (int)cmpLen,
+                         (int)h->reset_table.block_len) == DECR_OK;
+}
+
+/* the state of the decoder and the slot are of no use after an error */
+static void _chm_forget_block(struct chmFile *h, int indexSlot)
+{
+    h->lzx_last_block = -1;
+    HeapFree(GetProcessHeap(), 0, h->cache_blocks[indexSlot]);
+    h->cache_blocks[indexSlot] = NULL;
+}
+
 /* decompress the block.  must have lzx_mutex. */
 static Int64 _chm_decompress_block(struct chmFile *h,
                                    UInt64 block,
                                    UChar **ubuffer)
 {
     UChar *cbuffer = HeapAlloc( GetProcessHeap(), 0,
-                              ((unsigned int)h->reset_table.block_len + 6144));
-    UInt64 cmpStart;                                    /* compressed start  */
-    Int64 cmpLen;                                       /* compressed len    */
+                              ((unsigned int)h->reset_table.block_len + 6144 + CHM_INPUT_SLACK));
     int indexSlot;                                      /* cache index slot  */
     UChar *lbuffer;                                     /* local buffer ptr  */
     UInt32 blockAlign = (UInt32)(block % h->reset_blkcount); /* reset interval align */
     UInt32 i;                                           /* local loop index  */
+
+    if (!cbuffer)
+        return 0;
 
     /* let the caching system pull its weight! */
     if (block - blockAlign <= h->lzx_last_block  &&
@@ -1249,14 +1277,12 @@ static Int64 _chm_decompress_block(struct chmFile *h,
 #ifdef CHM_DEBUG
                 fprintf(stderr, "Decompressing block #%4d (EXTRA)\n", curBlockIdx);
 #endif
-                if (!_chm_get_cmpblock_bounds(h, curBlockIdx, &cmpStart, &cmpLen) ||
-                    _chm_fetch_bytes(h, cbuffer, cmpStart, cmpLen) != cmpLen      ||
-                    LZXdecompress(h->lzx_state, cbuffer, lbuffer, (int)cmpLen,
-                                  (int)h->reset_table.block_len) != DECR_OK)
+                if (!lbuffer || !_chm_decompress_to(h, curBlockIdx, cbuffer, lbuffer))
                 {
 #ifdef CHM_DEBUG
                     fprintf(stderr, "   (DECOMPRESS FAILED!)\n");
 #endif
+                    _chm_forget_block(h, indexSlot);
                     HeapFree(GetProcessHeap(), 0, cbuffer);
                     return 0;
                 }
@@ -1289,14 +1315,12 @@ static Int64 _chm_decompress_block(struct chmFile *h,
 #ifdef CHM_DEBUG
     fprintf(stderr, "Decompressing block #%4d (REAL )\n", block);
 #endif
-    if (! _chm_get_cmpblock_bounds(h, block, &cmpStart, &cmpLen)          ||
-        _chm_fetch_bytes(h, cbuffer, cmpStart, cmpLen) != cmpLen          ||
-        LZXdecompress(h->lzx_state, cbuffer, lbuffer, (int)cmpLen,
-                      (int)h->reset_table.block_len) != DECR_OK)
+    if (!lbuffer || !_chm_decompress_to(h, block, cbuffer, lbuffer))
     {
 #ifdef CHM_DEBUG
         fprintf(stderr, "   (DECOMPRESS FAILED!)\n");
 #endif
+        _chm_forget_block(h, indexSlot);
         HeapFree(GetProcessHeap(), 0, cbuffer);
         return 0;
     }
@@ -1326,6 +1350,8 @@ static Int64 _chm_decompress_region(struct chmFile *h,
     /* figure out what we need to read */
     nBlock = start / h->reset_table.block_len;
     nOffset = start % h->reset_table.block_len;
+    if (nBlock > INT_MAX)
+        return 0;
     nLen = len;
     if (nLen > (h->reset_table.block_len - nOffset))
         nLen = h->reset_table.block_len - nOffset;
@@ -1353,10 +1379,11 @@ static Int64 _chm_decompress_region(struct chmFile *h,
     }
 
     /* decompress some data */
-    gotLen = _chm_decompress_block(h, nBlock, &ubuffer);
+    gotLen = h->lzx_state ? _chm_decompress_block(h, nBlock, &ubuffer) : 0;
     if (gotLen < nLen)
         nLen = gotLen;
-    memcpy(buf, ubuffer+nOffset, (unsigned int)nLen);
+    if (nLen)
+        memcpy(buf, ubuffer+nOffset, (unsigned int)nLen);
     CHM_RELEASE_LOCK(h->lzx_mutex);
     return nLen;
 }
