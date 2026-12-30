@@ -61,6 +61,14 @@ SetIrpIoStatus(
     IN NTSTATUS Status,
     IN ULONG Length)
 {
+    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
+
+    if (IoStack->MajorFunction == IRP_MJ_DEVICE_CONTROL)
+    {
+        /* never report more bytes than the output buffer of the caller holds */
+        Length = min(Length, IoStack->Parameters.DeviceIoControl.OutputBufferLength);
+    }
+
     Irp->IoStatus.Information = Length;
     Irp->IoStatus.Status = Status;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -75,7 +83,10 @@ ClosePin(
     IN  ULONG PinId,
     IN  SOUND_DEVICE_TYPE DeviceType)
 {
-    ULONG Index;
+    ULONG Index, FreeIndex = MAXULONG;
+    HANDLE PinHandle = NULL;
+
+    WdmAudAcquireLock(&ClientInfo->Lock);
 
     for(Index = 0; Index < ClientInfo->NumPins; Index++)
     {
@@ -83,13 +94,73 @@ ClosePin(
         {
             if (ClientInfo->hPins[Index].Type != MIXER_DEVICE_TYPE)
             {
-                ZwClose(ClientInfo->hPins[Index].Handle);
+                PinHandle = ClientInfo->hPins[Index].Handle;
             }
             ClientInfo->hPins[Index].Handle = NULL;
-            return Index;
+            FreeIndex = Index;
+            break;
         }
     }
-    return MAXULONG;
+
+    WdmAudReleaseLock(&ClientInfo->Lock);
+
+    /* the handle is not in the list anymore */
+    if (PinHandle)
+        ZwClose(PinHandle);
+
+    return FreeIndex;
+}
+
+VOID
+WdmAudAcquireLock(
+    IN PFAST_MUTEX Lock)
+{
+    /* stay at PASSIVE_LEVEL, the owner references handles and sends requests */
+    KeEnterCriticalRegion();
+    ExAcquireFastMutexUnsafe(Lock);
+}
+
+VOID
+WdmAudReleaseLock(
+    IN PFAST_MUTEX Lock)
+{
+    ExReleaseFastMutexUnsafe(Lock);
+    KeLeaveCriticalRegion();
+}
+
+/* Pins are opened with kernel handles. A value from the caller is only compared
+ * with the pins of the same client and never used as a handle itself. */
+NTSTATUS
+WdmAudReferencePin(
+    IN  PWDMAUD_CLIENT ClientInfo,
+    IN  HANDLE PinHandle,
+    IN  ACCESS_MASK DesiredAccess,
+    OUT PFILE_OBJECT *FileObject,
+    OUT SOUND_DEVICE_TYPE *DeviceType OPTIONAL)
+{
+    NTSTATUS Status = STATUS_INVALID_HANDLE;
+    ULONG Index;
+
+    if (!PinHandle)
+        return STATUS_INVALID_HANDLE;
+
+    /* the lock keeps the handle open until the file object is referenced */
+    WdmAudAcquireLock(&ClientInfo->Lock);
+
+    for (Index = 0; Index < ClientInfo->NumPins; Index++)
+    {
+        if (ClientInfo->hPins[Index].Handle == PinHandle && ClientInfo->hPins[Index].Type != MIXER_DEVICE_TYPE)
+        {
+            Status = ObReferenceObjectByHandle(ClientInfo->hPins[Index].Handle, DesiredAccess, *IoFileObjectType, KernelMode, (PVOID*)FileObject, NULL);
+            if (DeviceType)
+                *DeviceType = ClientInfo->hPins[Index].Type;
+            break;
+        }
+    }
+
+    WdmAudReleaseLock(&ClientInfo->Lock);
+
+    return Status;
 }
 
 NTSTATUS
@@ -103,6 +174,15 @@ InsertPinHandle(
 {
     PWDMAUD_HANDLE Handles;
 
+    WdmAudAcquireLock(&ClientInfo->Lock);
+
+    if (ClientInfo->Closing)
+    {
+        /* the cleanup of the file object already closed all pins */
+        WdmAudReleaseLock(&ClientInfo->Lock);
+        return STATUS_FILE_CLOSED;
+    }
+
     if (FreeIndex != MAXULONG)
     {
         /* re-use a free index */
@@ -111,13 +191,17 @@ InsertPinHandle(
         ClientInfo->hPins[FreeIndex].PinId = PinId;
         ClientInfo->hPins[FreeIndex].Type = DeviceType;
 
+        WdmAudReleaseLock(&ClientInfo->Lock);
         return STATUS_SUCCESS;
     }
 
     Handles = AllocateItem(NonPagedPool, sizeof(WDMAUD_HANDLE) * (ClientInfo->NumPins+1));
 
     if (!Handles)
+    {
+        WdmAudReleaseLock(&ClientInfo->Lock);
         return STATUS_INSUFFICIENT_RESOURCES;
+    }
 
     if (ClientInfo->NumPins)
     {
@@ -132,6 +216,7 @@ InsertPinHandle(
     ClientInfo->hPins[ClientInfo->NumPins].PinId = PinId;
     ClientInfo->NumPins++;
 
+    WdmAudReleaseLock(&ClientInfo->Lock);
     return STATUS_SUCCESS;
 }
 

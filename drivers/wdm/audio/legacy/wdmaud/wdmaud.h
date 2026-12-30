@@ -23,17 +23,31 @@ typedef struct
     ULONG FilterId;
     ULONG PinId;
     PRKEVENT NotifyEvent;
+    PVOID Mixer;
 }WDMAUD_HANDLE, *PWDMAUD_HANDLE;
 
 typedef struct
 {
     LIST_ENTRY Entry;
     HANDLE hProcess;
+
+    /* protects all members below */
+    FAST_MUTEX Lock;
+    BOOLEAN Closing;
     ULONG NumPins;
     WDMAUD_HANDLE * hPins;
 
     LIST_ENTRY MixerEventList;
 }WDMAUD_CLIENT, *PWDMAUD_CLIENT;
+
+/* The value a client gets for an open mixer. Handles are multiples of 4, so it never equals a pin handle. */
+#define WDMAUD_MIXER_HANDLE(MixerId) ((HANDLE)(((ULONG_PTR)(MixerId) << 2) | 1))
+
+/* highest control count of one IOCTL_GETLINECONTROLS request */
+#define WDMAUD_MAX_LINE_CONTROLS 1024
+
+/* serializes the calls into the mixer library; taken before a client lock */
+extern FAST_MUTEX MixerLibraryLock;
 
 typedef struct
 {
@@ -139,9 +153,7 @@ WdmAudControlCloseMixer(
 
 VOID
 WdmAudCloseAllMixers(
-    IN PDEVICE_OBJECT DeviceObject,
-    IN PWDMAUD_CLIENT ClientInfo,
-    IN ULONG Index);
+    IN PWDMAUD_CLIENT ClientInfo);
 
 NTSTATUS
 WdmAudControlOpenWave(
@@ -204,7 +216,8 @@ NTAPI
 WdmAudGetPosition(
     _In_ PDEVICE_OBJECT DeviceObject,
     _In_ PIRP Irp,
-    _In_ PWDMAUD_DEVICE_INFO DeviceInfo);
+    _In_ PWDMAUD_DEVICE_INFO DeviceInfo,
+    _In_ PWDMAUD_CLIENT ClientInfo);
 
 NTSTATUS
 NTAPI
@@ -321,6 +334,22 @@ WdmAudGetPnpNameByIndexAndType(
 
 
 /* sup.c */
+
+VOID
+WdmAudAcquireLock(
+    IN PFAST_MUTEX Lock);
+
+VOID
+WdmAudReleaseLock(
+    IN PFAST_MUTEX Lock);
+
+NTSTATUS
+WdmAudReferencePin(
+    IN  PWDMAUD_CLIENT ClientInfo,
+    IN  HANDLE PinHandle,
+    IN  ACCESS_MASK DesiredAccess,
+    OUT PFILE_OBJECT *FileObject,
+    OUT SOUND_DEVICE_TYPE *DeviceType OPTIONAL);
 
 ULONG
 GetSysAudioDeviceCount(

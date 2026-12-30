@@ -249,8 +249,11 @@ MMixerGetLineInfo(
         /* get target destination line id */
         MixerLineSrc = MMixerGetSourceMixerLineByLineId(MixerInfo, DestinationLineID);
 
-        /* sanity check */
-        ASSERT(MixerLineSrc);
+        if (MixerLineSrc == NULL)
+        {
+            /* the destination has no such source line */
+            return MM_STATUS_UNSUCCESSFUL;
+        }
 
         DPRINT("Line %u Name %S\n", MixerLineSrc->Line.dwSource, MixerLineSrc->Line.szName);
 
@@ -406,7 +409,7 @@ MMixerGetLineControls(
         /* copy line control(s) */
         Entry = MixerLineSrc->ControlsList.Flink;
         Index = 0;
-        while(Entry != &MixerLineSrc->ControlsList)
+        while(Entry != &MixerLineSrc->ControlsList && Index < MixerLineControls->cControls)
         {
             /* get mixer control */
             MixerControl = (LPMIXERCONTROL_EXT)CONTAINING_RECORD(Entry, MIXERCONTROL_EXT, Entry);
@@ -437,10 +440,9 @@ MMixerGetLineControls(
             return MM_STATUS_INVALID_PARAMETER;
         }
 
-        /* sanity checks */
-        ASSERT(MixerLineControls->cControls == 1);
-        ASSERT(MixerLineControls->cbmxctrl == sizeof(MIXERCONTROLW));
-        ASSERT(MixerLineControls->pamxctrl != NULL);
+        /* one control is returned, whatever cControls says */
+        if (MixerLineControls->pamxctrl == NULL)
+            return MM_STATUS_INVALID_PARAMETER;
 
         Entry = MixerLineSrc->ControlsList.Flink;
         while(Entry != &MixerLineSrc->ControlsList)
@@ -474,9 +476,9 @@ MMixerGetLineControls(
             return MM_STATUS_INVALID_PARAMETER;
         }
 
-        ASSERT(MixerLineControls->cControls == 1);
-        ASSERT(MixerLineControls->cbmxctrl == sizeof(MIXERCONTROLW));
-        ASSERT(MixerLineControls->pamxctrl != NULL);
+        /* one control is returned, whatever cControls says */
+        if (MixerLineControls->pamxctrl == NULL)
+            return MM_STATUS_INVALID_PARAMETER;
 
        DPRINT("MMixerGetLineControls ControlID %lx ControlType %lx Name %S\n", MixerControl->Control.dwControlID, MixerControl->Control.dwControlType, MixerControl->Control.szName);
 
@@ -489,6 +491,73 @@ MMixerGetLineControls(
     }
     UNIMPLEMENTED;
     return MM_STATUS_NOT_IMPLEMENTED;
+}
+
+MIXER_STATUS
+MMixerGetControlDetailsSize(
+    IN PMIXER_CONTEXT MixerContext,
+    IN ULONG MixerId,
+    IN ULONG Flags,
+    IN ULONG bSet,
+    IN const MIXERCONTROLDETAILS *MixerControlDetails,
+    OUT PULONG DetailsSize)
+{
+    MIXER_STATUS Status;
+    LPMIXER_INFO MixerInfo;
+    LPMIXERCONTROL_EXT MixerControl;
+
+    *DetailsSize = 0;
+
+    /* verify mixer context */
+    Status = MMixerVerifyContext(MixerContext);
+    if (Status != MM_STATUS_SUCCESS)
+        return Status;
+
+    /* get mixer info */
+    MixerInfo = MMixerGetMixerInfoByIndex(MixerContext, MixerId);
+    if (!MixerInfo)
+        return MM_STATUS_INVALID_PARAMETER;
+
+    /* get mixer control */
+    Status = MMixerGetMixerControlById(MixerInfo, MixerControlDetails->dwControlID, NULL, &MixerControl, NULL);
+    if (Status != MM_STATUS_SUCCESS)
+        return MM_STATUS_INVALID_PARAMETER;
+
+    switch (MixerControl->Control.dwControlType)
+    {
+        case MIXERCONTROL_CONTROLTYPE_MUTE:
+            /* one value for all channels */
+            *DetailsSize = sizeof(MIXERCONTROLDETAILS_BOOLEAN);
+            break;
+        case MIXERCONTROL_CONTROLTYPE_VOLUME:
+            /* one value per channel */
+            if (MixerControlDetails->cChannels > MMIXER_MAX_DETAILS_CHANNELS)
+                return MM_STATUS_INVALID_PARAMETER;
+            *DetailsSize = MixerControlDetails->cChannels * sizeof(MIXERCONTROLDETAILS_UNSIGNED);
+            break;
+        case MIXERCONTROL_CONTROLTYPE_MUX:
+            /* one entry per item, a different item count is refused */
+            if (MixerControlDetails->cMultipleItems != MixerControl->Control.cMultipleItems)
+                break;
+            if (bSet)
+            {
+                if ((Flags & MIXER_SETCONTROLDETAILSF_QUERYMASK) != MIXER_SETCONTROLDETAILSF_CUSTOM)
+                    *DetailsSize = MixerControl->Control.cMultipleItems * sizeof(MIXERCONTROLDETAILS_BOOLEAN);
+            }
+            else if ((Flags & MIXER_GETCONTROLDETAILSF_QUERYMASK) == MIXER_GETCONTROLDETAILSF_VALUE)
+            {
+                *DetailsSize = MixerControl->Control.cMultipleItems * sizeof(MIXERCONTROLDETAILS_BOOLEAN);
+            }
+            else if ((Flags & MIXER_GETCONTROLDETAILSF_QUERYMASK) == MIXER_GETCONTROLDETAILSF_LISTTEXT)
+            {
+                *DetailsSize = MixerControl->Control.cMultipleItems * sizeof(MIXERCONTROLDETAILS_LISTTEXTW);
+            }
+            break;
+        default:
+            break;
+    }
+
+    return MM_STATUS_SUCCESS;
 }
 
 MIXER_STATUS

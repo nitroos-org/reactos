@@ -238,6 +238,9 @@ WdmAudOpenSysaudio(
     /* initialize mixer event list */
     InitializeListHead(&Client->MixerEventList);
 
+    /* initialize lock */
+    ExInitializeFastMutex(&Client->Lock);
+
     /* store result */
     *pClient = Client;
 

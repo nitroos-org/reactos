@@ -936,8 +936,14 @@ ProbeMdl:
             DPRINT("Status %x\n", Status);
             return Status;
         }
-        else
-            goto ProbeMdl;
+
+        if (!Irp->MdlAddress)
+        {
+            /* no stream header describes a buffer, there is nothing to lock */
+            return STATUS_SUCCESS;
+        }
+
+        goto ProbeMdl;
     }
 
     /* probe user mode buffers */
@@ -952,8 +958,9 @@ ProbeMdl:
             return STATUS_INSUFFICIENT_RESOURCES;
         }
 
-        /* mark irp as buffered so that changes the stream headers are propagated back */
-        Irp->Flags = IRP_DEALLOCATE_BUFFER | IRP_BUFFERED_IO;
+        /* mark irp as buffered so that changes the stream headers are propagated back,
+         * the flags of the I/O manager decide who completes the request and stay set */
+        Irp->Flags |= IRP_DEALLOCATE_BUFFER | IRP_BUFFERED_IO;
 
         _SEH2_TRY
         {

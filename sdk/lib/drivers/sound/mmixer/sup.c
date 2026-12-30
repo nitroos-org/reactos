@@ -361,6 +361,8 @@ MMixerSetGetMuteControlDetails(
 
     /* get input */
     Input = (LPMIXERCONTROLDETAILS_BOOLEAN)MixerControlDetails->paDetails;
+    if (!Input)
+        return MM_STATUS_UNSUCCESSFUL;
 
     /* FIXME SEH */
     if (bSet)
@@ -439,14 +441,13 @@ MMixerSetGetMuxControlDetails(
     {
         if ((Flags & MIXER_SETCONTROLDETAILSF_QUERYMASK) == MIXER_SETCONTROLDETAILSF_CUSTOM)
         {
-            /* tell me when this is hit */
-            ASSERT(FALSE);
+            /* custom details are not supported */
+            return MM_STATUS_NOT_IMPLEMENTED;
         }
         else if ((Flags & (MIXER_SETCONTROLDETAILSF_VALUE | MIXER_SETCONTROLDETAILSF_CUSTOM)) == MIXER_SETCONTROLDETAILSF_VALUE)
         {
-            /* sanity check */
-            ASSERT(bSet == TRUE);
-            ASSERT(MixerControlDetails->cbDetails == sizeof(MIXERCONTROLDETAILS_BOOLEAN));
+            if (MixerControlDetails->cbDetails != sizeof(MIXERCONTROLDETAILS_BOOLEAN))
+                return MM_STATUS_INVALID_PARAMETER;
 
             Values = (LPMIXERCONTROLDETAILS_BOOLEAN)MixerControlDetails->paDetails;
             CurLogicalPinOffset = MAXULONG;
@@ -454,8 +455,7 @@ MMixerSetGetMuxControlDetails(
             {
                 if (Values[Index].fValue)
                 {
-                    /* mux can only activate one line at a time */
-                    ASSERT(CurLogicalPinOffset == MAXULONG);
+                    /* mux can only activate one line at a time, the last one counts */
                     CurLogicalPinOffset = Index;
                 }
             }
@@ -536,9 +536,12 @@ MMixerSetGetMuxControlDetails(
             /* get logical pin nodes */
             MMixerGetConnectedFromLogicalTopologyPins(MixerData->Topology, MixerControl->NodeID, &LogicalNodesCount, LogicalNodes);
 
-            /* sanity check */
-            ASSERT(LogicalNodesCount == MixerControlDetails->cMultipleItems);
-            ASSERT(LogicalNodesCount == MixerControl->Control.Metrics.dwReserved[0]);
+            /* the array holds cMultipleItems entries */
+            if (LogicalNodesCount != MixerControlDetails->cMultipleItems)
+            {
+                MixerContext->Free(LogicalNodes);
+                return MM_STATUS_UNSUCCESSFUL;
+            }
 
             Values = (LPMIXERCONTROLDETAILS_BOOLEAN)MixerControlDetails->paDetails;
             for(Index = 0; Index < LogicalNodesCount; Index++)
@@ -603,10 +606,14 @@ MMixerSetGetMuxControlDetails(
             /* get connected nodes */
             MMixerGetNextNodesFromNodeIndex(MixerContext, MixerData->Topology, MixerControl->NodeID, TRUE, &ConnectedNodesCount, ConnectedNodes);
 
-            /* sanity check */
-            ASSERT(ConnectedNodesCount == LogicalNodesCount);
-            ASSERT(ConnectedNodesCount == MixerControlDetails->cMultipleItems);
-            ASSERT(ConnectedNodesCount == MixerControl->Control.Metrics.dwReserved[0]);
+            /* the array holds cMultipleItems entries */
+            if (ConnectedNodesCount != LogicalNodesCount ||
+                ConnectedNodesCount != MixerControlDetails->cMultipleItems)
+            {
+                MixerContext->Free(LogicalNodes);
+                MixerContext->Free(ConnectedNodes);
+                return MM_STATUS_UNSUCCESSFUL;
+            }
 
             ListText = (LPMIXERCONTROLDETAILS_LISTTEXTW)MixerControlDetails->paDetails;
 
@@ -671,6 +678,9 @@ MMixerSetGetVolumeControlDetails(
     Input = (LPMIXERCONTROLDETAILS_UNSIGNED)MixerControlDetails->paDetails;
     if (!Input)
         return MM_STATUS_UNSUCCESSFUL; /* To prevent dereferencing NULL */
+
+    /* Status of a request without channels */
+    Status = MM_STATUS_INVALID_PARAMETER;
 
     /* Get maximum available range */
     MaxRange = VolumeData->SignedMaximum - VolumeData->SignedMinimum;
