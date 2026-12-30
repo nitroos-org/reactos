@@ -60,6 +60,7 @@ list(APPEND KMTEST_DRV_SOURCE
     hal/HalDma.c
     hal/HalDmaBounce.c
     hal/HalDmaSgWait.c
+    hal/HalPciBridge.c
     hal/HalSystemInfo.c
     npfs/NpfsConnect.c
     npfs/NpfsCreate.c
