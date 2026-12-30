@@ -361,6 +361,7 @@ list(APPEND SOURCE
     ThreadExitAddressSpace.c
     SetUnhandledExceptionFilter.c
     SuspendThreadContext.c
+    SuspendThreadSelf.c
     SuspendedSyscallContext.c
     SetWaitableTimerEx.c
     SleepNeverEarly.c

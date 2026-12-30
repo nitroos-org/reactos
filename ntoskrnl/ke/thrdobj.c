@@ -668,6 +668,19 @@ KeSuspendThread(PKTHREAD Thread)
     /* Release Lock and return the Old State */
     KiReleaseApcLockFromSynchLevel(&ApcLock);
     KiExitDispatcher(ApcLock.OldIrql);
+
+    /* A thread that suspends itself stops here, not when the APC interrupt arrives: that can be after
+       the IRQL was lowered. Above PASSIVE_LEVEL and with kernel APCs disabled the suspension stays
+       queued until they are allowed again. */
+    if ((Thread == KeGetCurrentThread()) &&
+        (ApcLock.OldIrql == PASSIVE_LEVEL) &&
+        !(Thread->KernelApcDisable) &&
+        !(Thread->SpecialApcDisable) &&
+        !(IsListEmpty(&Thread->ApcState.ApcListHead[KernelMode])))
+    {
+        KiCheckForKernelApcDelivery();
+    }
+
     return PreviousCount;
 }
 
