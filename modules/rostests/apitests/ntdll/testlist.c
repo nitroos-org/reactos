@@ -234,6 +234,7 @@ extern void func_RtlDetermineDosPathNameType(void);
 extern void func_RtlDosApplyFileIsolationRedirection_Ustr(void);
 extern void func_RtlDosApplyFileIsolationRedirection_LoadFrom(void);
 extern void func_RtlDoesFileExists(void);
+extern void func_RtlDosPathNameToNtPathName_PebLock(void);
 extern void func_RtlDosPathNameToNtPathName_U(void);
 extern void func_RtlDosSearchPath_U(void);
 extern void func_RtlDosSearchPath_Ustr(void);
@@ -607,6 +608,7 @@ const struct test winetest_testlist[] =
       func_RtlDosApplyFileIsolationRedirection_LoadFrom },
     { "RtlDosApplyFileIsolationRedirection_Ustr", func_RtlDosApplyFileIsolationRedirection_Ustr },
     { "RtlDoesFileExists",              func_RtlDoesFileExists },
+    { "RtlDosPathNameToNtPathName_PebLock", func_RtlDosPathNameToNtPathName_PebLock },
     { "RtlDosPathNameToNtPathName_U",   func_RtlDosPathNameToNtPathName_U },
     { "RtlDosSearchPath_U",             func_RtlDosSearchPath_U },
     { "RtlDosSearchPath_Ustr",          func_RtlDosSearchPath_Ustr },
