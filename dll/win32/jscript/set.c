@@ -133,13 +133,16 @@ static void grab_map_entry(struct jsval_map_entry *entry)
     entry->ref++;
 }
 
+/* Releasing a value can run code that uses the map, so the entry is gone by then */
 static void release_map_entry(struct jsval_map_entry *entry)
 {
+    jsval_t key = entry->key, value = entry->value;
+
     if(--entry->ref) return;
-    jsval_release(entry->key);
-    jsval_release(entry->value);
     list_remove(&entry->list_entry);
     free(entry);
+    jsval_release(key);
+    jsval_release(value);
 }
 
 static void delete_map_entry(MapInstance *map, struct jsval_map_entry *entry)
@@ -150,19 +153,37 @@ static void delete_map_entry(MapInstance *map, struct jsval_map_entry *entry)
     release_map_entry(entry);
 }
 
+static void clear_map(MapInstance *map)
+{
+    struct list *iter = list_head(&map->entries);
+
+    while(iter) {
+        struct jsval_map_entry *entry = LIST_ENTRY(iter, struct jsval_map_entry, list_entry);
+
+        if(entry->deleted) {
+            iter = list_next(&map->entries, iter);
+            continue;
+        }
+
+        /* the release can change the list, so start again */
+        delete_map_entry(map, entry);
+        iter = list_head(&map->entries);
+    }
+}
+
 static HRESULT set_map_entry(MapInstance *map, jsval_t key, jsval_t value, jsval_t *r)
 {
     struct jsval_map_entry *entry;
     HRESULT hres;
 
     if((entry = get_map_entry(map, key))) {
-        jsval_t val;
+        jsval_t val, old = entry->value;
         hres = jsval_copy(value, &val);
         if(FAILED(hres))
             return hres;
 
-        jsval_release(entry->value);
         entry->value = val;
+        jsval_release(old);
     }else {
         if(!(entry = calloc(1, sizeof(*entry)))) return E_OUTOFMEMORY;
 
@@ -188,9 +209,10 @@ static HRESULT set_map_entry(MapInstance *map, jsval_t key, jsval_t value, jsval
 
 static HRESULT iterate_map(MapInstance *map, script_ctx_t *ctx, unsigned argc, jsval_t *argv, jsval_t *r)
 {
-    struct list *iter = list_head(&map->entries);
+    struct jsval_map_entry *entry, *next;
     jsval_t context_this = jsval_undefined();
-    HRESULT hres;
+    HRESULT hres = S_OK;
+    struct list *iter;
 
     if(!argc || !is_object_instance(argv[0])) {
         FIXME("invalid callback %s\n", debugstr_jsval(argc ? argv[0] : jsval_undefined()));
@@ -200,26 +222,37 @@ static HRESULT iterate_map(MapInstance *map, script_ctx_t *ctx, unsigned argc, j
     if(argc > 1)
         context_this = argv[1];
 
-    while(iter) {
-        struct jsval_map_entry *entry = LIST_ENTRY(iter, struct jsval_map_entry, list_entry);
-        jsval_t args[3], v;
+    /* Hold the current entry, and the next one before the current one is released */
+    iter = list_head(&map->entries);
+    entry = iter ? LIST_ENTRY(iter, struct jsval_map_entry, list_entry) : NULL;
+    if(entry)
+        grab_map_entry(entry);
 
-        if(entry->deleted) {
-            iter = list_next(&map->entries, iter);
-            continue;
+    while(entry) {
+        if(!entry->deleted) {
+            jsval_t args[3], v;
+
+            /* the callback can set another value */
+            hres = jsval_copy(entry->value, &args[0]);
+            if(SUCCEEDED(hres)) {
+                args[1] = entry->key;
+                args[2] = jsval_obj(&map->dispex);
+                hres = disp_call_value(ctx, get_object(argv[0]), context_this, DISPATCH_METHOD, ARRAY_SIZE(args), args, &v);
+                if(SUCCEEDED(hres))
+                    jsval_release(v);
+                jsval_release(args[0]);
+            }
         }
 
-        args[0] = entry->value;
-        args[1] = entry->key;
-        args[2] = jsval_obj(&map->dispex);
-        grab_map_entry(entry);
-        hres = disp_call_value(ctx, get_object(argv[0]), context_this, DISPATCH_METHOD, ARRAY_SIZE(args), args, &v);
-        iter = list_next(&map->entries, iter);
+        iter = SUCCEEDED(hres) ? list_next(&map->entries, &entry->list_entry) : NULL;
+        next = iter ? LIST_ENTRY(iter, struct jsval_map_entry, list_entry) : NULL;
+        if(next)
+            grab_map_entry(next);
         release_map_entry(entry);
-        if(FAILED(hres))
-            return hres;
-        jsval_release(v);
+        entry = next;
     }
+    if(FAILED(hres))
+        return hres;
 
     if(r) *r = jsval_undefined();
     return S_OK;
@@ -228,7 +261,6 @@ static HRESULT iterate_map(MapInstance *map, script_ctx_t *ctx, unsigned argc, j
 static HRESULT Map_clear(script_ctx_t *ctx, jsval_t vthis, WORD flags, unsigned argc, jsval_t *argv,
         jsval_t *r)
 {
-    struct jsval_map_entry *entry, *entry2;
     MapInstance *map;
     HRESULT hres;
 
@@ -238,8 +270,7 @@ static HRESULT Map_clear(script_ctx_t *ctx, jsval_t vthis, WORD flags, unsigned 
 
     TRACE("%p\n", map);
 
-    LIST_FOR_EACH_ENTRY_SAFE(entry, entry2, &map->entries, struct jsval_map_entry, list_entry)
-        delete_map_entry(map, entry);
+    clear_map(map);
 
     if(r) *r = jsval_undefined();
     return S_OK;
@@ -362,20 +393,18 @@ static void Map_destructor(jsdisp_t *dispex)
         struct jsval_map_entry *entry = LIST_ENTRY(list_head(&map->entries),
                                                    struct jsval_map_entry, list_entry);
         assert(!entry->deleted);
-        release_map_entry(entry);
+        delete_map_entry(map, entry);
     }
 }
 
 static HRESULT Map_gc_traverse(struct gc_ctx *gc_ctx, enum gc_traverse_op op, jsdisp_t *dispex)
 {
     MapInstance *map = (MapInstance*)dispex;
-    struct jsval_map_entry *entry, *entry2;
+    struct jsval_map_entry *entry;
     HRESULT hres;
 
     if(op == GC_TRAVERSE_UNLINK) {
-        LIST_FOR_EACH_ENTRY_SAFE(entry, entry2, &map->entries, struct jsval_map_entry, list_entry)
-            release_map_entry(entry);
-        wine_rb_destroy(&map->map, NULL, NULL);
+        clear_map(map);
         return S_OK;
     }
 
@@ -471,7 +500,6 @@ static HRESULT Set_add(script_ctx_t *ctx, jsval_t vthis, WORD flags, unsigned ar
 static HRESULT Set_clear(script_ctx_t *ctx, jsval_t vthis, WORD flags, unsigned argc, jsval_t *argv,
         jsval_t *r)
 {
-    struct jsval_map_entry *entry, *entry2;
     MapInstance *set;
     HRESULT hres;
 
@@ -481,8 +509,7 @@ static HRESULT Set_clear(script_ctx_t *ctx, jsval_t vthis, WORD flags, unsigned 
 
     TRACE("%p\n", set);
 
-    LIST_FOR_EACH_ENTRY_SAFE(entry, entry2, &set->entries, struct jsval_map_entry, list_entry)
-        delete_map_entry(set, entry);
+    clear_map(set);
 
     if(r) *r = jsval_undefined();
     return S_OK;
@@ -737,13 +764,13 @@ static HRESULT WeakMap_set(script_ctx_t *ctx, jsval_t vthis, WORD flags, unsigne
         return JS_E_KEY_NOT_OBJECT;
 
     if((entry = get_weakmap_entry(weakmap, key))) {
-        jsval_t val;
+        jsval_t val, old = entry->value;
         hres = jsval_copy(value, &val);
         if(FAILED(hres))
             return hres;
 
-        jsval_release(entry->value);
         entry->value = val;
+        jsval_release(old);
     }else {
         struct weak_refs_entry *weak_refs_entry;
 

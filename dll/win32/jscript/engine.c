@@ -329,8 +329,16 @@ static HRESULT exprval_propput(script_ctx_t *ctx, exprval_t *ref, jsval_t v)
     switch(ref->type) {
     case EXPRVAL_STACK_REF: {
         jsval_t *r = ctx->stack + ref->u.off;
-        jsval_release(*r);
-        return jsval_copy(v, r);
+        jsval_t copy, old = *r;
+        HRESULT hres;
+
+        hres = jsval_copy(v, &copy);
+        if(FAILED(hres))
+            return hres;
+
+        *r = copy;
+        jsval_release(old);
+        return S_OK;
     }
     case EXPRVAL_IDREF:
         return disp_propput(ctx, ref->u.idref.disp, ref->u.idref.id, v);
@@ -469,8 +477,10 @@ static inline jsval_t steal_ret(call_frame_t *frame)
 
 static inline void clear_acc(script_ctx_t *ctx)
 {
-    jsval_release(ctx->acc);
+    jsval_t acc = ctx->acc;
+
     ctx->acc = jsval_undefined();
+    jsval_release(acc);
 }
 
 static inline scope_chain_t *scope_from_dispex(jsdisp_t *dispex)
@@ -516,7 +526,7 @@ static HRESULT scope_prop_get(jsdisp_t *dispex, unsigned idx, jsval_t *r)
 static HRESULT scope_prop_put(jsdisp_t *dispex, unsigned idx, jsval_t val)
 {
     scope_chain_t *scope = scope_from_dispex(dispex);
-    jsval_t copy, *ref;
+    jsval_t copy, old, *ref;
     HRESULT hres;
 
     hres = jsval_copy(val, &copy);
@@ -524,8 +534,9 @@ static HRESULT scope_prop_put(jsdisp_t *dispex, unsigned idx, jsval_t val)
         return hres;
 
     ref = &scope->detached_vars->var[idx];
-    jsval_release(*ref);
+    old = *ref;
     *ref = copy;
+    jsval_release(old);
     return S_OK;
 }
 
@@ -1144,9 +1155,12 @@ static HRESULT scope_init_locals(script_ctx_t *ctx)
         }
         else
         {
+            jsval_t old;
+
             off = local_off(frame, ref);
-            jsval_release(ctx->stack[off]);
+            old = ctx->stack[off];
             ctx->stack[off] = val;
+            jsval_release(old);
         }
     }
     return S_OK;
@@ -3312,7 +3326,7 @@ static HRESULT enter_bytecode(script_ctx_t *ctx, jsval_t *r)
             assert(frame->scope == frame->base_scope);
 
             if(return_to_interp) {
-                jsval_release(ctx->acc);
+                clear_acc(ctx);
                 ctx->acc = steal_ret(frame);
             }else if(r) {
                 *r = steal_ret(frame);
