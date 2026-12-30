@@ -873,3 +873,59 @@ START_TEST(UdfVolumeLabel)
     }
     CloseHandle(Control);
 }
+
+/* Damaged descriptors that the volume can do without: it is mounted, and its file reads back. The test stops
+ * a system whose udfs trusts the counts. */
+START_TEST(UdfDescriptors)
+{
+    static const DWORD Counts[] = { 1, 253, 254, 4096, 0x1FFFFFFF, 0xFFFFFFFF };
+    WCHAR Path[MAX_PATH], Letter;
+    DWORD Error, Size, i;
+    HANDLE Control;
+    BYTE *Img, *p;
+
+    Control = CreateFileW(L"\\\\.\\VirtualCdRom", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (Control == INVALID_HANDLE_VALUE)
+    {
+        skip("no virtual CD-ROM driver (%lu)\n", GetLastError());
+        return;
+    }
+    for (i = 0; i <= ARRAYSIZE(Counts); i++)
+    {
+        Img = BuildUdf(&Size);
+        if (Img == NULL)
+        {
+            skip("no memory\n");
+            break;
+        }
+        if (i < ARRAYSIZE(Counts))
+        {
+            /* The unallocated space descriptor of the reserve sequence: more extents than the sector holds (253) */
+            p = Img + 52 * SECTOR;
+            FillMemory(p + 24, SECTOR - 24, 0x11);
+            Put32(p + 20, Counts[i]);
+            Tag(p, 7, 52, 24);
+        }
+        else
+        {
+            /* The integrity sequence starts with the terminating descriptor */
+            p = Img + 64 * SECTOR;
+            ZeroMemory(p, SECTOR);
+            Tag(p, 8, 64, 512);
+        }
+        if (!WriteImage(Img, Size, Path))
+        {
+            skip("cannot write the image\n");
+            break;
+        }
+        Error = Attach(Control, Path, 0, &Letter);
+        ok(Error == ERROR_SUCCESS && Letter != 0, "test %lu: attach %lu\n", i, Error);
+        if (Error == ERROR_SUCCESS && Letter != 0)
+        {
+            ok(ReadHello(Letter), "test %lu: HELLO.TXT does not read back\n", i);
+            ok(RemoveDrive(Letter), "test %lu: drive %c: is still there\n", i, Letter);
+        }
+        DeleteFileW(Path);
+    }
+    CloseHandle(Control);
+}
