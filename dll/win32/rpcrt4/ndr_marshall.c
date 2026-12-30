@@ -40,6 +40,7 @@
 #include "ndr_misc.h"
 #include "rpcndr.h"
 #include "ndrtypes.h"
+#include "ndr_stubless.h"
 
 #include "wine/debug.h"
 
@@ -761,6 +762,18 @@ struct _NDR_CORRELATION_INFO
     ULONG capacity;
     BOOL heap;                 /* entries were moved to the process heap */
     BOOL memory_complete;      /* pStubMsg->Memory points to a complete copy of its structure */
+    /* only on a client, see client_check_extent */
+    struct caller_struct *structs; /* structures of the caller that are being overwritten, innermost first */
+    unsigned char *caller_memory;  /* what the caller had in the structure around the pointer that is unmarshalled */
+};
+
+/* the fields of a structure of the caller as they were before the reply was copied over them */
+struct caller_struct
+{
+    struct caller_struct *next;
+    unsigned char *base;
+    ULONG size;
+    ULONGLONG data[1];
 };
 
 static inline struct _NDR_CORRELATION_INFO *corr_info(PMIDL_STUB_MESSAGE pStubMsg)
@@ -899,6 +912,12 @@ check_range:
     return TRUE;
 
 out_of_range:
+    if (pStubMsg->IsClient)
+    {
+        /* the caller's own value: more than any count that can be received */
+        *value = ~0u;
+        return TRUE;
+    }
     ERR("correlated value out of range (descriptor %02x %02x)\n", desc[0], desc[1]);
     corr_refuse(pStubMsg, RPC_X_BAD_STUB_DATA);
     return FALSE;
@@ -1088,6 +1107,162 @@ static void corr_structure_complete(PMIDL_STUB_MESSAGE pStubMsg, ULONG first, un
             info->entries[kept++] = *e;
     }
     info->count = kept;
+}
+
+/*
+ * The client side.
+ *
+ * The data of a reply goes to memory that the caller gave whenever there is some: the buffer of an [out] parameter, or
+ * the pointee of a pointer in a structure that is passed [in, out]. The caller stated how many elements that memory holds
+ * (size_is), and the reply says how many it brings. A reply that would put an element behind the stated ones is refused
+ * with RPC_X_BAD_STUB_DATA before anything of the array is copied. Memory that is allocated here has the size that was
+ * received and is not checked.
+ *
+ * What counts is the size that the caller stated before the call. The reply may already have changed it when the array
+ * comes: the size is an [in, out] parameter, or a field of the structure that holds the pointer. So the sizes of the
+ * parameters are computed before the first one is unmarshalled (NdrpKeepCallerSizes), and the fields of a complex
+ * structure are kept while it is overwritten (the other structures are copied after their pointees).
+ */
+static inline struct _NDR_CORRELATION_INFO *client_corr_info(PMIDL_STUB_MESSAGE pStubMsg)
+{
+    if (!pStubMsg->IsClient || !pStubMsg->fHasNewCorrDesc)
+        return NULL;
+    return pStubMsg->pCorrInfo;
+}
+
+/* the memory at ptr as the caller left it; ptr may be the end of a structure (where its array begins) */
+static unsigned char *client_caller_memory(const struct _NDR_CORRELATION_INFO *info, unsigned char *ptr)
+{
+    const struct caller_struct *s;
+
+    for (s = info->structs; s; s = s->next)
+        if (ptr >= s->base && ptr <= s->base + s->size)
+            return (unsigned char *)s->data + (ptr - s->base);
+    return ptr;
+}
+
+static void client_keep_struct(struct _NDR_CORRELATION_INFO *info, unsigned char *base, ULONG size)
+{
+    struct caller_struct *s = HeapAlloc(GetProcessHeap(), 0, FIELD_OFFSET(struct caller_struct, data) + size);
+
+    if (!s)
+        RpcRaiseException(RPC_X_NO_MEMORY);
+    s->base = base;
+    s->size = size;
+    memcpy(s->data, base, size);
+    s->next = info->structs;
+    info->structs = s;
+}
+
+static void client_forget_struct(struct _NDR_CORRELATION_INFO *info)
+{
+    struct caller_struct *s = info->structs;
+
+    info->structs = s->next;
+    HeapFree(GetProcessHeap(), 0, s);
+}
+
+/* the reply brings the elements of the array at memory up to end (their number, and the offset of the first): do they fit
+ * in what the caller stated with size_is? base: the memory a field descriptor is relative to */
+static void client_check_extent(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING desc, unsigned char *memory,
+                                unsigned char *base, ULONGLONG end)
+{
+    struct _NDR_CORRELATION_INFO *info = client_corr_info(pStubMsg);
+    ULONG i, size;
+
+    if (!info || !corr_checked_desc(pStubMsg, desc))
+        return;
+
+    switch (desc[0] & 0xf0)
+    {
+    case FC_NORMAL_CONFORMANCE:
+        base = client_caller_memory(info, base);
+        break;
+    case FC_POINTER_CONFORMANCE:
+        base = info->caller_memory;
+        break;
+    default:
+        base = NULL;
+        break;
+    }
+    for (i = 0; i < info->count; i++)
+        if (info->entries[i].desc == desc && info->entries[i].base == memory)
+            break;
+    if (i < info->count)
+        size = info->entries[i].received;
+    else if (!corr_evaluate(pStubMsg, desc, base, FALSE, &size))
+        return;
+
+    if (end > size)
+    {
+        ERR("%I64u elements received for memory of %lu (descriptor %02x %02x)\n", end, size, desc[0], desc[1]);
+        RpcRaiseException(RPC_X_BAD_STUB_DATA);
+    }
+}
+
+/***********************************************************************
+ *           NdrpKeepCallerSizes [internal]
+ *
+ * Before the parameters of a reply are unmarshalled: computes the sizes that the caller stated for the arrays and strings
+ * its parameters point to.
+ */
+void NdrpKeepCallerSizes(PMIDL_STUB_MESSAGE pStubMsg, const NDR_PARAM_OIF *params, unsigned int count)
+{
+    struct _NDR_CORRELATION_INFO *info = client_corr_info(pStubMsg);
+    unsigned int i, j;
+
+    if (!info)
+        return;
+
+    for (i = 0; i < count; i++)
+    {
+        PFORMAT_STRING format = &pStubMsg->StubDesc->pFormatTypes[params[i].u.type_offset], desc;
+        unsigned char *memory;
+        ULONG size;
+
+        if (!params[i].attr.IsOut || params[i].attr.IsReturn || params[i].attr.IsBasetype || params[i].attr.IsByValue)
+            continue;
+        memory = *(unsigned char **)(pStubMsg->StackTop + params[i].stack_offset);
+        if (!memory)
+            continue;
+        if ((format[0] == FC_RP || format[0] == FC_UP || format[0] == FC_FP) && !(format[1] & FC_POINTER_DEREF))
+            format = (format[1] & FC_SIMPLE_POINTER) ? format + 2 : format + 2 + *(const SHORT *)&format[2];
+
+        switch (format[0])
+        {
+        case FC_CARRAY:
+        case FC_CVARRAY:
+        case FC_BOGUS_ARRAY:
+            desc = format + 4;
+            break;
+        case FC_C_CSTRING:
+        case FC_C_WSTRING:
+            if (format[1] != FC_STRING_SIZED)
+                continue;
+            desc = format + 2;
+            break;
+        default:
+            continue;
+        }
+        if (!corr_checked_desc(pStubMsg, desc) || (desc[0] & 0xf0) != FC_TOP_LEVEL_CONFORMANCE)
+            continue;
+
+        if (!corr_evaluate(pStubMsg, desc, NULL, FALSE, &size))
+            continue;
+        /* a size that is only an [out] parameter was not stated by the caller */
+        if (desc[1] == FC_DEREFERENCE)
+        {
+            for (j = 0; j < count; j++)
+                if (params[j].stack_offset == *(const USHORT *)&desc[2] && !params[j].attr.IsIn)
+                    size = ~0u;
+        }
+        if (info->count == info->capacity)
+            break; /* the others are computed when they are unmarshalled */
+        info->entries[info->count].desc = desc;
+        info->entries[info->count].base = memory;
+        info->entries[info->count].received = size;
+        info->count++;
+    }
 }
 
 /* multiply two numbers together, raising an RPC_S_INVALID_BOUND exception if
@@ -1710,14 +1885,19 @@ static unsigned char * EmbeddedPointerUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
         unsigned char **memsrcptr = (unsigned char **)(memsrcbase + *(const SHORT*)&info[0]);
         unsigned char *bufptr = bufbase + *(const SHORT*)&info[2];
         struct _NDR_CORRELATION_INFO *corr = corr_info(pStubMsg);
+        struct _NDR_CORRELATION_INFO *client_corr = client_corr_info(pStubMsg);
         unsigned char *saved_memory = pStubMsg->Memory;
+        unsigned char *saved_caller_memory = client_corr ? client_corr->caller_memory : NULL;
         BOOL saved_complete = corr ? corr->memory_complete : FALSE;
 
         /* as in EmbeddedPointerMarshall, a pointee is correlated with the structure around the pointer; its
          * flat copy in the buffer is complete (the structure is copied to memory after its pointers) */
         pStubMsg->Memory = bufdstbase;
         if (corr) corr->memory_complete = TRUE;
+        /* the structure of the caller is still as it was before the call */
+        if (client_corr) client_corr->caller_memory = memsrcbase;
         PointerUnmarshall(pStubMsg, bufptr, bufdstptr, *memsrcptr, info+4, fMustAlloc);
+        if (client_corr) client_corr->caller_memory = saved_caller_memory;
         pStubMsg->Memory = saved_memory;
         if (corr) corr->memory_complete = saved_complete;
       }
@@ -2577,6 +2757,8 @@ static inline ULONG array_read_variance_and_unmarshall(
           *ppMemory = pStubMsg->Buffer;
       }
 
+      if (!fMustAlloc)
+        client_check_extent(pStubMsg, conf_desc, *ppMemory, *ppMemory, pStubMsg->MaxCount);
       corr_receive(pStubMsg, CORR_SIZE, conf_desc, NULL, *ppMemory, pStubMsg->MaxCount, ~0u, TRUE);
 
       saved_buffer = pStubMsg->Buffer;
@@ -2611,6 +2793,8 @@ static inline ULONG array_read_variance_and_unmarshall(
         fMustAlloc = TRUE;
       if (fMustAlloc)
         *ppMemory = NdrAllocateZero(pStubMsg, memsize);
+      else
+        client_check_extent(pStubMsg, conf_desc, *ppMemory, *ppMemory, (ULONGLONG)offset + pStubMsg->ActualCount);
 
       corr_receive(pStubMsg, CORR_SIZE, conf_desc, NULL, *ppMemory, pStubMsg->MaxCount, ~0u, TRUE);
       corr_receive(pStubMsg, CORR_LENGTH, var_desc, conf_desc, *ppMemory,
@@ -2666,6 +2850,8 @@ static inline ULONG array_read_variance_and_unmarshall(
           *ppMemory = pStubMsg->Buffer;
         else if (!*ppMemory)
           *ppMemory = NdrAllocate(pStubMsg, memsize);
+        else if (pFormat[1] == FC_STRING_SIZED)
+          client_check_extent(pStubMsg, pFormat + 2, *ppMemory, *ppMemory, pStubMsg->ActualCount);
       }
 
       /* size_is of a sized string; its variance is the string itself */
@@ -2698,6 +2884,8 @@ static inline ULONG array_read_variance_and_unmarshall(
       fMustAlloc = TRUE;
     if (fMustAlloc)
       *ppMemory = NdrAllocateZero(pStubMsg, memsize);
+    else
+      client_check_extent(pStubMsg, conf_desc, *ppMemory, *ppMemory, pStubMsg->ActualCount);
 
     corr_receive(pStubMsg, CORR_SIZE, conf_desc, NULL, *ppMemory, pStubMsg->MaxCount, ~0u, TRUE);
     corr_receive(pStubMsg, CORR_LENGTH, var_desc, conf_desc, *ppMemory, pStubMsg->ActualCount, ~0u, TRUE);
@@ -4119,7 +4307,9 @@ unsigned char * WINAPI NdrComplexStructUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
   ULONG offset = 0;
   ULONG array_size = 0;
   unsigned char *OldMemory = pStubMsg->Memory;
-  struct _NDR_CORRELATION_INFO *corr;
+  struct _NDR_CORRELATION_INFO *corr, *client_corr = client_corr_info(pStubMsg);
+  unsigned char *saved_caller_memory = client_corr ? client_corr->caller_memory : NULL;
+  const unsigned fields_size = size;
   ULONG corr_first;
   BOOL saved_complete;
 
@@ -4182,6 +4372,15 @@ unsigned char * WINAPI NdrComplexStructUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
   saved_complete = corr ? corr->memory_complete : FALSE;
   pStubMsg->Memory = *ppMemory;
   if (corr) corr->memory_complete = FALSE;
+  if (client_corr)
+  {
+    client_corr->caller_memory = NULL;
+    if (!fMustAlloc)
+    {
+      client_keep_struct(client_corr, *ppMemory, fields_size);
+      client_corr->caller_memory = (unsigned char *)client_corr->structs->data;
+    }
+  }
 
   pMemory = ComplexUnmarshall(pStubMsg, *ppMemory, pFormat, pointer_desc, fMustAlloc);
 
@@ -4201,6 +4400,11 @@ unsigned char * WINAPI NdrComplexStructUnmarshall(PMIDL_STUB_MESSAGE pStubMsg,
   corr_structure_complete(pStubMsg, corr_first, *ppMemory, *ppMemory + size);
   pStubMsg->Memory = OldMemory;
   if (corr) corr->memory_complete = saved_complete;
+  if (client_corr)
+  {
+    client_corr->caller_memory = saved_caller_memory;
+    if (!fMustAlloc) client_forget_struct(client_corr);
+  }
 
   if (pointer_buffer_mark_set)
   {
@@ -5258,6 +5462,9 @@ unsigned char *  WINAPI NdrConformantStructUnmarshall(PMIDL_STUB_MESSAGE pStubMs
     /* size_is of the array names a field of the structure, complete in the buffer */
     corr_receive(pStubMsg, CORR_SIZE, conf_desc, NULL, saved_buffer + pCStructFormat->memory_size,
                  pStubMsg->MaxCount, ~0u, TRUE);
+    if (!fMustAlloc && *ppMemory)
+        client_check_extent(pStubMsg, conf_desc, *ppMemory + pCStructFormat->memory_size,
+                            *ppMemory + pCStructFormat->memory_size, pStubMsg->MaxCount);
     if (pCStructFormat->type == FC_CPSTRUCT)
         EmbeddedPointerUnmarshall(pStubMsg, saved_buffer, *ppMemory, pFormat, fMustAlloc);
 
@@ -5480,6 +5687,9 @@ unsigned char *  WINAPI NdrConformantVaryingStructUnmarshall(PMIDL_STUB_MESSAGE 
     else if (pCVArrayFormat[1] == FC_STRING_SIZED)
         corr_receive(pStubMsg, CORR_SIZE, pCVArrayFormat + 2, NULL, saved_buffer + pCVStructFormat->memory_size,
                      received_max, ~0u, TRUE);
+    if (!fMustAlloc && (*pCVArrayFormat == FC_CVARRAY || pCVArrayFormat[1] == FC_STRING_SIZED))
+        client_check_extent(pStubMsg, pCVArrayFormat + (*pCVArrayFormat == FC_CVARRAY ? 4 : 2), array_memory,
+                            array_memory, (ULONGLONG)pStubMsg->Offset + pStubMsg->ActualCount);
 
     /* save offset in case unmarshalling pointers changes it */
     offset = pStubMsg->Offset;
@@ -7762,8 +7972,9 @@ void WINAPI NdrCorrelationInitialize(PMIDL_STUB_MESSAGE pStubMsg, void *pMemory,
     pStubMsg->fHasNewCorrDesc = TRUE;
     pStubMsg->pCorrInfo = NULL;
 
-    /* the cache holds the checks that wait for their memory (see corr_receive); a receiving server only */
-    if (!pStubMsg->IsClient && pMemory && CacheSize >= sizeof(struct _NDR_CORRELATION_INFO))
+    /* the cache holds the checks that wait for their memory (see corr_receive) on a server, and the sizes that the caller
+     * stated on a client (see client_check_extent) */
+    if (pMemory && CacheSize >= sizeof(struct _NDR_CORRELATION_INFO))
     {
         struct _NDR_CORRELATION_INFO *info = pMemory;
 
@@ -7772,8 +7983,11 @@ void WINAPI NdrCorrelationInitialize(PMIDL_STUB_MESSAGE pStubMsg, void *pMemory,
         info->capacity = (CacheSize - sizeof(*info)) / sizeof(NDR_CORR_ENTRY);
         info->heap = FALSE;
         info->memory_complete = FALSE;
+        info->structs = NULL;
+        info->caller_memory = NULL;
         pStubMsg->pCorrInfo = info;
-        pStubMsg->Memory = NULL;
+        if (!pStubMsg->IsClient)
+            pStubMsg->Memory = NULL;
     }
 }
 
@@ -7824,7 +8038,14 @@ void WINAPI NdrCorrelationFree(PMIDL_STUB_MESSAGE pStubMsg)
     struct _NDR_CORRELATION_INFO *info = corr_info(pStubMsg);
 
     if (!info)
-        return;
+    {
+        /* a client: the structures that were kept when an exception ended the call */
+        info = client_corr_info(pStubMsg);
+        if (!info)
+            return;
+        while (info->structs)
+            client_forget_struct(info);
+    }
     if (info->heap)
         HeapFree(GetProcessHeap(), 0, info->entries);
     info->entries = NULL;

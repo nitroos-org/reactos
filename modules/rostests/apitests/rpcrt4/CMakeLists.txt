@@ -5,6 +5,7 @@ set(IDL_FLAGS ${IDL_FLAGS} -Oif --prefix-client=)
 add_rpc_files(client interface_access.idl)
 add_rpc_files(client ntlm_auth.idl)
 add_rpc_files(client primitive_handle.idl)
+add_rpc_files(client reply_counts.idl)
 set(IDL_FLAGS ${OLD_IDL_FLAGS})
 set(IDL_FLAGS ${IDL_FLAGS} --prefix-client= --prefix-server=s_)
 add_rpc_files(client generic_handle.idl)
@@ -54,6 +55,7 @@ list(APPEND SOURCE
     primitive_handle.c
     FirstPipeInstance.c
     RefusedPipeClient.c
+    ReplyCounts.c
     RestrictedServerPipe.c
     SendReceiveFailure.c
     SetAuthInfoRows.c
@@ -72,7 +74,8 @@ list(APPEND SOURCE
     ${CMAKE_CURRENT_BINARY_DIR}/generic_handle_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/interface_access_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/ntlm_auth_c.c
-    ${CMAKE_CURRENT_BINARY_DIR}/primitive_handle_c.c)
+    ${CMAKE_CURRENT_BINARY_DIR}/primitive_handle_c.c
+    ${CMAKE_CURRENT_BINARY_DIR}/reply_counts_c.c)
 
 list(APPEND PCH_SKIP_SOURCE
     testlist.c)

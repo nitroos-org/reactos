@@ -1,0 +1,53 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     Client stubs with one operation per shape of an array or string that a reply puts into a buffer of the
+ *              caller, for the ReplyCounts test
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+
+[uuid(5ec0ad43-4321-1234-0000-000000000001), version(1.0)]
+interface reply_counts
+{
+    typedef struct
+    {
+        unsigned long Size;
+        [size_is(Size)] byte *Data;
+    } REPLY_BUFFER;
+
+    /* a two byte enumeration makes a structure complex: its fields are unmarshalled one by one */
+    typedef enum { KIND_ONE = 1, KIND_TWO = 2 } REPLY_KIND;
+
+    typedef struct
+    {
+        unsigned long Size;
+        REPLY_KIND Kind;
+        [size_is(Size)] byte *Data;
+    } REPLY_COMPLEX;
+
+    typedef struct
+    {
+        long Value;
+        REPLY_KIND Kind;
+    } REPLY_ITEM;
+
+    /* 0: the size is a parameter */
+    void reply_bytes([in] handle_t h, [in] unsigned long count, [out, size_is(count)] byte *data);
+    /* 1: with the number of elements that came */
+    void reply_varying([in] handle_t h, [in] unsigned long count, [out, size_is(count), length_is(*got)] long *data,
+                       [out] unsigned long *got);
+    /* 2: the reply changes the size before the array comes */
+    void reply_size_first([in] handle_t h, [in, out] unsigned long *count, [out, size_is(*count)] byte *data);
+    /* 3: the reply changes the size after the array */
+    void reply_size_last([in] handle_t h, [out, size_is(*count)] byte *data, [in, out] unsigned long *count);
+    /* 4 */
+    void reply_string([in] handle_t h, [in] unsigned long count, [out, string, size_is(count)] wchar_t *text);
+    /* 5: the size is a field of the structure with the pointer */
+    void reply_struct([in] handle_t h, [in, out] REPLY_BUFFER *buffer);
+    /* 6 */
+    void reply_complex([in] handle_t h, [in, out] REPLY_COMPLEX *buffer);
+    /* 7: an array of complex structures */
+    void reply_items([in] handle_t h, [in] unsigned long count, [out, size_is(count)] REPLY_ITEM *items);
+    /* 8: the array is allocated by the client stub */
+    void reply_allocated([in] handle_t h, [out] unsigned long *count, [out, size_is(,*count)] byte **data);
+}
