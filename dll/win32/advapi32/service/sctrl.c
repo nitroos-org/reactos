@@ -152,6 +152,10 @@ ScLookupServiceByServiceName(LPCWSTR lpServiceName)
     TRACE("ScLookupServiceByServiceName(%S)\n",
           lpServiceName);
 
+    /* There is a table only while the service control dispatcher runs, and it can be empty */
+    if (lpActiveServices == NULL || dwActiveServiceCount == 0)
+        return NULL;
+
     if (lpActiveServices[0].bOwnProcess)
         return &lpActiveServices[0];
 
