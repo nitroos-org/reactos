@@ -10,6 +10,7 @@ list(APPEND jscript_winetest_rc_deps
     ${CMAKE_CURRENT_SOURCE_DIR}/cc.js
     ${CMAKE_CURRENT_SOURCE_DIR}/lang.js
     ${CMAKE_CURRENT_SOURCE_DIR}/regexp.js
+    ${CMAKE_CURRENT_SOURCE_DIR}/release.js
     ${CMAKE_CURRENT_SOURCE_DIR}/sunspider-regexp-dna.js
     ${CMAKE_CURRENT_SOURCE_DIR}/sunspider-string-base64.js
     ${CMAKE_CURRENT_SOURCE_DIR}/sunspider-string-validate-input.js)

@@ -192,6 +192,7 @@ DEFINE_EXPECT(BindHandler);
 #define DISPID_GLOBAL_VCY           0x1024
 #define DISPID_GLOBAL_TODOWINE      0x1025
 #define DISPID_GLOBAL_TESTDESTROBJ  0x1026
+#define DISPID_GLOBAL_WATCHRELEASE  0x1027
 
 #define DISPID_GLOBAL_TESTPROPDELETE      0x2000
 #define DISPID_GLOBAL_TESTNOPROPDELETE    0x2001
@@ -201,6 +202,9 @@ DEFINE_EXPECT(BindHandler);
 #define DISPID_TESTOBJ_ONLYDISPID   0x2001
 #define DISPID_TESTOBJ_WITHPROP     0x2002
 #define DISPID_TESTOBJ_TOLOCALESTR  0x2003
+
+#define SCRIPTLANGUAGEVERSION_HTML 0x400
+#define SCRIPTLANGUAGEVERSION_ES6  0x104
 
 #define JS_E_OUT_OF_MEMORY 0x800a03ec
 #define JS_E_INVALID_CHAR 0x800a03f6
@@ -775,6 +779,78 @@ static IDispatchExVtbl testDestrObjVtbl = {
 
 static IDispatchEx testDestrObj = { &testDestrObjVtbl };
 
+/* An object that calls a function of the script when its last reference is released */
+struct release_watch
+{
+    IDispatchEx IDispatchEx_iface;
+    LONG ref;
+    IDispatch *func;
+};
+
+static LONG release_watch_cnt;
+
+static struct release_watch *impl_from_release_watch(IDispatchEx *iface)
+{
+    return CONTAINING_RECORD(iface, struct release_watch, IDispatchEx_iface);
+}
+
+static ULONG WINAPI releaseWatch_AddRef(IDispatchEx *iface)
+{
+    return ++impl_from_release_watch(iface)->ref;
+}
+
+static ULONG WINAPI releaseWatch_Release(IDispatchEx *iface)
+{
+    struct release_watch *watch = impl_from_release_watch(iface);
+    DISPPARAMS dp = {0};
+    HRESULT hres;
+    LONG ref = --watch->ref;
+
+    if(!ref) {
+        hres = IDispatch_Invoke(watch->func, DISPID_VALUE, &IID_NULL, 0, DISPATCH_METHOD, &dp, NULL, NULL, NULL);
+        ok(hres == S_OK, "Invoke failed: %08lx\n", hres);
+        ok(!watch->ref, "ref = %ld\n", watch->ref);
+        IDispatch_Release(watch->func);
+        free(watch);
+        release_watch_cnt--;
+    }
+    return ref;
+}
+
+static HRESULT WINAPI releaseWatch_Invoke(IDispatchEx *iface, DISPID id, REFIID riid, LCID lcid, WORD flags,
+                                          DISPPARAMS *dp, VARIANT *res, EXCEPINFO *ei, UINT *err)
+{
+    ok(id == DISPID_VALUE, "id = %ld\n", id);
+    ok(res != NULL, "res == NULL\n");
+    V_VT(res) = VT_I4;
+    V_I4(res) = 0;
+    return S_OK;
+}
+
+static HRESULT WINAPI releaseWatch_InvokeEx(IDispatchEx *iface, DISPID id, LCID lcid, WORD flags, DISPPARAMS *dp,
+        VARIANT *res, EXCEPINFO *ei, IServiceProvider *caller)
+{
+    return releaseWatch_Invoke(iface, id, &IID_NULL, lcid, flags, dp, res, ei, NULL);
+}
+
+static IDispatchExVtbl releaseWatchVtbl = {
+    DispatchEx_QueryInterface,
+    releaseWatch_AddRef,
+    releaseWatch_Release,
+    DispatchEx_GetTypeInfoCount,
+    DispatchEx_GetTypeInfo,
+    DispatchEx_GetIDsOfNames,
+    releaseWatch_Invoke,
+    DispatchEx_GetDispID,
+    releaseWatch_InvokeEx,
+    DispatchEx_DeleteMemberByName,
+    DispatchEx_DeleteMemberByDispID,
+    DispatchEx_GetMemberProperties,
+    DispatchEx_GetMemberName,
+    DispatchEx_GetNextDispID,
+    DispatchEx_GetNameSpaceParent
+};
+
 static HRESULT WINAPI dispexFunc_InvokeEx(IDispatchEx *iface, DISPID id, LCID lcid, WORD wFlags, DISPPARAMS *pdp,
         VARIANT *res, EXCEPINFO *pei, IServiceProvider *pspCaller)
 {
@@ -1239,6 +1315,11 @@ static HRESULT WINAPI Global_GetDispID(IDispatchEx *iface, BSTR bstrName, DWORD 
         return S_OK;
     }
 
+    if(!lstrcmpW(bstrName, L"watchRelease")) {
+        *pid = DISPID_GLOBAL_WATCHRELEASE;
+        return S_OK;
+    }
+
     if(strict_dispid_check && lstrcmpW(bstrName, L"t"))
         ok(0, "unexpected call %s\n", wine_dbgstr_w(bstrName));
     return DISP_E_UNKNOWNNAME;
@@ -1459,6 +1540,26 @@ static HRESULT WINAPI Global_InvokeEx(IDispatchEx *iface, DISPID id, LCID lcid, 
         V_DISPATCH(pvarRes) = (IDispatch*)&testDestrObj;
         IDispatch_AddRef(V_DISPATCH(pvarRes));
         return S_OK;
+
+    case DISPID_GLOBAL_WATCHRELEASE: {
+        struct release_watch *watch;
+
+        ok(pdp != NULL, "pdp == NULL\n");
+        ok(pdp->cArgs == 1, "cArgs = %d\n", pdp->cArgs);
+        ok(V_VT(pdp->rgvarg) == VT_DISPATCH, "V_VT(rgvarg) = %d\n", V_VT(pdp->rgvarg));
+        ok(pvarRes != NULL, "pvarRes == NULL\n");
+
+        watch = malloc(sizeof(*watch));
+        watch->IDispatchEx_iface.lpVtbl = &releaseWatchVtbl;
+        watch->ref = 1;
+        watch->func = V_DISPATCH(pdp->rgvarg);
+        IDispatch_AddRef(watch->func);
+        release_watch_cnt++;
+
+        V_VT(pvarRes) = VT_DISPATCH;
+        V_DISPATCH(pvarRes) = (IDispatch*)&watch->IDispatchEx_iface;
+        return S_OK;
+    }
 
     case DISPID_GLOBAL_PUREDISP:
         ok(wFlags == INVOKE_PROPERTYGET, "wFlags = %x\n", wFlags);
@@ -2809,6 +2910,36 @@ static void run_from_res(const char *name)
 
     ok(hres == S_OK, "parse_script failed: %08lx\n", hres);
     SysFreeString(str);
+}
+
+static void test_release(void)
+{
+    const int version = invoke_version;
+    IActiveScript *script;
+    HRESULT hres;
+    VARIANT v;
+
+    run_from_res("release.js");
+    ok(!release_watch_cnt, "%ld objects left\n", release_watch_cnt);
+
+    /* the version that has property descriptors and maps */
+    hres = CoCreateInstance(engine_clsid, NULL, CLSCTX_INPROC_SERVER|CLSCTX_INPROC_HANDLER,
+                            &IID_IActiveScript, (void**)&script);
+    ok(hres == S_OK, "CoCreateInstance failed: %08lx\n", hres);
+    V_VT(&v) = VT_I4;
+    V_I4(&v) = SCRIPTLANGUAGEVERSION_HTML | SCRIPTLANGUAGEVERSION_ES6;
+    hres = set_script_prop(script, SCRIPTPROP_INVOKEVERSIONING, &v);
+    IActiveScript_Release(script);
+    if(FAILED(hres)) {
+        skip("No maps in this engine\n");
+        return;
+    }
+
+    release_watch_cnt = 0;
+    invoke_version = V_I4(&v);
+    run_from_res("release.js");
+    invoke_version = version;
+    ok(!release_watch_cnt, "%ld objects left\n", release_watch_cnt);
 }
 
 static void test_isvisible(BOOL global_members)
@@ -4410,6 +4541,7 @@ static BOOL run_tests(void)
     run_from_res("api.js");
     run_from_res("regexp.js");
     run_from_res("cc.js");
+    test_release();
 
     test_isvisible(FALSE);
     test_isvisible(TRUE);
