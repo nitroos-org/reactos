@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     FDICopy: MSZIP, Quantum and LZX blocks that end exactly at the end of the window, and ones that want to go past it
+ * PURPOSE:     FDICopy: MSZIP, Quantum and LZX blocks that end exactly at the end of the window, and ones that want to go past it; folders with different methods
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -72,6 +72,11 @@ static LONG __cdecl MemSeek(INT_PTR Handle, LONG Distance, int From)
     File->Position = From == SEEK_SET ? Distance : From == SEEK_CUR ? File->Position + Distance : File->Size + Distance;
     return File->Position;
 }
+
+static UINT s_Allocations;
+
+static void * __cdecl CountedAlloc(ULONG Size) { s_Allocations++; return MemAlloc(Size); }
+static void __cdecl CountedFree(void *Memory) { s_Allocations--; MemFree(Memory); }
 
 static INT_PTR __cdecl Notify(FDINOTIFICATIONTYPE Type, PFDINOTIFICATION Data)
 {
@@ -741,9 +746,132 @@ static void TestQuantum(void)
     Extract(__LINE__, 2 | (1 << 4) | (16 << 8), s_Blocks, 1, NULL);
 }
 
+/* A cabinet with a file in each of three folders. The last one may have a window size that cannot be */
+static void ExtractFolders(int Line, const USHORT *Compression, PACKED_BLOCK *const *Blocks, const UCHAR *Expected, BOOL Good)
+{
+    UINT i, Total = 0, Size = 36 + 3 * (8 + 16 + 2), Start = Size;
+    char Name[] = "x.cab", Path[] = "";
+    HFDI Fdi;
+    ERF Error;
+    PUCHAR Out;
+    BOOL Ret;
+
+    for (i = 0; i < 3; i++)
+    {
+        Total += Blocks[i]->Expanded;
+        Size += 8 + Blocks[i]->Length;
+    }
+    s_Cabinet.Data = Out = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Size);
+    s_Cabinet.Size = Size;
+    memcpy(Out, "MSCF", 4);
+    Put(Out + 8, Size, 4);
+    Put(Out + 16, 36 + 3 * 8, 4);
+    Out[24] = 3;
+    Out[25] = 1;
+    Put(Out + 26, 3, 2);
+    Put(Out + 28, 3, 2);
+    Out += 36;
+    for (i = 0; i < 3; i++)
+    {
+        Out = Put(Out, Start, 4);
+        Out = Put(Out, 1, 2);
+        Out = Put(Out, Compression[i], 2);
+        Start += 8 + Blocks[i]->Length;
+    }
+    for (i = 0; i < 3; i++)
+    {
+        Out = Put(Out, Blocks[i]->Expanded, 4);
+        Out = Put(Out, 0, 4);
+        Out = Put(Out, i, 2);
+        Out = Put(Out, 0, 2 + 2);
+        Out = Put(Out, 0x20, 2);
+        Out = Put(Out, 'f', 2);
+    }
+    for (i = 0; i < 3; i++)
+    {
+        Out = Put(Out, 0, 4);
+        Out = Put(Out, Blocks[i]->Length, 2);
+        Out = Put(Out, Blocks[i]->Expanded, 2);
+        memcpy(Out, Blocks[i]->Data, Blocks[i]->Length);
+        Out += Blocks[i]->Length;
+    }
+
+    s_Output.Data = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Total);
+    s_Output.Size = Total;
+    s_Output.Position = 0;
+    memset(&Error, 0, sizeof(Error));
+    s_Allocations = 0;
+    Fdi = FDICreate(CountedAlloc, CountedFree, MemOpen, MemRead, MemWrite, MemClose, MemSeek, cpuUNKNOWN, &Error);
+    ok_(__FILE__, Line)(Fdi != NULL, "FDICreate failed\n");
+    Ret = FDICopy(Fdi, Name, Path, 0, Notify, NULL, NULL);
+    ok_(__FILE__, Line)(Ret == Good, "FDICopy returned %d, error %d\n", Ret, Error.erfOper);
+    if (!Good)
+        Total -= Blocks[2]->Expanded;
+    ok_(__FILE__, Line)((UINT)s_Output.Position == Total, "%ld bytes, not %u\n", s_Output.Position, Total);
+    /* All of them have the same text */
+    for (i = 0; i < Total && s_Output.Data[i] == Expected[i % Blocks[0]->Expanded]; i++) ;
+    ok_(__FILE__, Line)(i == Total, "wrong byte at %u\n", i);
+    FDIDestroy(Fdi);
+    ok_(__FILE__, Line)(s_Allocations == 0, "%d blocks are left\n", (int)s_Allocations);
+    HeapFree(GetProcessHeap(), 0, s_Output.Data);
+    HeapFree(GetProcessHeap(), 0, s_Cabinet.Data);
+}
+
+static void TestFolders(void)
+{
+    static const USHORT Methods[] = { 0, 1, 2 | (1 << 4) | (10 << 8), 3 | (15 << 8) };
+    static const USHORT NoWindow[] = { 0, 0, 2 | (1 << 4) | (9 << 8), 3 | (14 << 8) };
+    static PACKED_BLOCK Packed[4];
+    PACKED_BLOCK *Blocks[3];
+    USHORT Compression[3];
+    UINT i;
+
+    /* The same 1000 bytes in four ways. The MSZIP decoder is left with bits of its last byte */
+    FillPlain();
+    Match(900, 100, 7);
+    Packed[0].Length = Packed[0].Expanded = 1000;
+    memcpy(Packed[0].Data, s_Plain, 1000);
+    ZipStart(&Packed[1], 1000);
+    ZipStored(s_Plain, 999, FALSE);
+    ZipBits(1, 1);
+    ZipBits(1, 2);
+    ZipCode(0x30 + s_Plain[999], 8);
+    ZipCode(0, 7);
+    ZipBits(0x7FFFFFFF, 31);
+    QuantumStart();
+    QuantumFrame();
+    QuantumLiterals(s_Plain, 1000);
+    QuantumEnd(&Packed[2], 1000);
+    s_Aligned = FALSE;
+    LzxFrame(&Packed[3], 1000);
+    LzxBits(0, 1);
+    LzxBlock(1000);
+    LzxLiterals(s_Plain, 1000);
+
+    for (i = 0; i < 4 * 4 * 4; i++)
+    {
+        UINT Method[] = { i / 16, i / 4 % 4, i % 4 }, k;
+
+        winetest_push_context("methods %u %u %u", Method[0], Method[1], Method[2]);
+        for (k = 0; k < 3; k++)
+        {
+            Blocks[k] = &Packed[Method[k]];
+            Compression[k] = Methods[Method[k]];
+        }
+        ExtractFolders(__LINE__, Compression, Blocks, s_Plain, TRUE);
+        if (NoWindow[Method[2]])
+        {
+            Compression[2] = NoWindow[Method[2]];
+            ExtractFolders(__LINE__, Compression, Blocks, s_Plain, FALSE);
+        }
+        winetest_pop_context();
+    }
+}
+
 START_TEST(FdiBounds)
 {
     TestZip();
     TestLzx();
     TestQuantum();
+    TestFolders();
 }
