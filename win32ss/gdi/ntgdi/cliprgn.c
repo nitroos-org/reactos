@@ -23,11 +23,21 @@ IntGdiReleaseRaoRgn(PDC pDC)
     Entry->Flags |= GDI_ENTRY_VALIDATE_VIS; // Need to validate Vis.
 }
 
+static
+VOID
+IntGdiReleaseDrawRgn(PDC pDC)
+{
+    if (pDC->prgnDraw)
+        REGION_Delete(pDC->prgnDraw);
+    pDC->prgnDraw = NULL;
+}
+
 VOID
 FASTCALL
 IntGdiReleaseVisRgn(PDC pDC)
 {
     IntGdiReleaseRaoRgn(pDC);
+    IntGdiReleaseDrawRgn(pDC);
     REGION_Delete(pDC->prgnVis);
     pDC->prgnVis = prgnDefault; // Vis can not be NULL!!!
 }
@@ -81,6 +91,7 @@ GdiSelectVisRgn(
 
     /* Also what the user mode part of the DC knows of its visible region (SelectClipRgn answers from it) is old now */
     IntGdiReleaseRaoRgn(dc);
+    IntGdiReleaseDrawRgn(dc);
 
     ASSERT(prgn != NULL);
 
@@ -98,6 +109,36 @@ GdiSelectVisRgn(
 
     REGION_bCopy(dc->prgnVis, prgn);
     REGION_bOffsetRgn(dc->prgnVis, -dc->ptlDCOrig.x, -dc->ptlDCOrig.y);
+
+    DC_UnlockDc(dc);
+}
+
+/*
+ * After GdiSelectVisRgn, which takes such a region away: nothing is drawn outside prgn (coordinates as for
+ * GdiSelectVisRgn), but the DC still answers with its whole visible region (GetClipBox, GetRandomRgn, PtVisible) and
+ * reads from all of it.
+ */
+VOID
+FASTCALL
+GdiSelectDrawRgn(
+    HDC hdc,
+    PREGION prgn)
+{
+    PREGION prgnDraw;
+    DC *dc;
+
+    if (!(dc = DC_LockDcAnyOwner(hdc)))
+        return;
+
+    IntGdiReleaseRaoRgn(dc);
+    IntGdiReleaseDrawRgn(dc);
+    prgnDraw = IntSysCreateRectpRgn(0, 0, 0, 0);
+    if (prgnDraw)
+    {
+        REGION_bCopy(prgnDraw, prgn);
+        REGION_bOffsetRgn(prgnDraw, -dc->ptlDCOrig.x, -dc->ptlDCOrig.y);
+        dc->prgnDraw = prgnDraw;
+    }
 
     DC_UnlockDc(dc);
 }
@@ -835,6 +876,8 @@ VOID
 FASTCALL
 CLIPPING_UpdateGCRegion(PDC pDC)
 {
+    PREGION prgnClip, prgnDraw = NULL;
+
     // Moved from Release Rao. Though it still gets over written.
     RECTL_vSetEmptyRect(&pDC->erclClip);
 
@@ -977,10 +1020,30 @@ CLIPPING_UpdateGCRegion(PDC pDC)
     // With pDC->co.pClipRgn->Buffer,
     // pDC->co.pClipRgn = pDC->prgnRao ? pDC->prgnRao : pDC->prgnVis;
 
+    prgnClip = pDC->prgnRao;
+    if (pDC->prgnDraw)
+    {
+        /* Only the clip object leaves out what cannot be drawn on: the regions of the DC stay as they are */
+        prgnDraw = IntSysCreateRectpRgn(0, 0, 0, 0);
+        if (prgnDraw)
+        {
+            REGION_bCopy(prgnDraw, pDC->prgnDraw);
+            REGION_bOffsetRgn(prgnDraw, pDC->ptlDCOrig.x, pDC->ptlDCOrig.y);
+            if (IntGdiCombineRgn(prgnDraw, prgnDraw, pDC->prgnRao, RGN_AND) != ERROR)
+            {
+                prgnClip = prgnDraw;
+                pDC->erclClip = prgnDraw->rdh.rcBound;
+            }
+        }
+    }
+
     IntEngUpdateClipRegion(&pDC->co,
-                           pDC->prgnRao->rdh.nCount,
-                           pDC->prgnRao->Buffer,
+                           prgnClip->rdh.nCount,
+                           prgnClip->Buffer,
                            &pDC->erclClip);
+
+    if (prgnDraw)
+        REGION_Delete(prgnDraw);
 
     REGION_bOffsetRgn(pDC->prgnRao, -pDC->ptlDCOrig.x, -pDC->ptlDCOrig.y);
 }

@@ -248,6 +248,7 @@ DC_vInitDc(
     /* Setup regions */
     pdc->prgnAPI = NULL;
 	pdc->prgnRao = NULL;
+    pdc->prgnDraw = NULL;
 	pdc->dclevel.prgnClip = NULL;
 	pdc->dclevel.prgnMeta = NULL;
     /* Allocate a Vis region */
@@ -423,6 +424,8 @@ DC_vCleanup(PVOID ObjectBody)
         REGION_Delete(pdc->prgnVis);
     if (pdc->prgnRao)
         REGION_Delete(pdc->prgnRao);
+    if (pdc->prgnDraw)
+        REGION_Delete(pdc->prgnDraw);
     if (pdc->prgnAPI)
         REGION_Delete(pdc->prgnAPI);
 

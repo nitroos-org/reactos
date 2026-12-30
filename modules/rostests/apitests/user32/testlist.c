@@ -185,6 +185,7 @@ extern void func_HookDetachDestroy(void);
 extern void func_HiliteMenuItemCommand(void);
 extern void func_HungWindow(void);
 extern void func_WindowRectValues(void);
+extern void func_WindowDCFrame(void);
 extern void func_WindowMoveSubtree(void);
 extern void func_WindowNestingLimit(void);
 extern void func_WindowPosChanged(void);
@@ -605,6 +606,7 @@ const struct test winetest_testlist[] =
     { "HiliteMenuItemCommand", func_HiliteMenuItemCommand },
     { "HungWindow", func_HungWindow },
     { "WindowRectValues", func_WindowRectValues },
+    { "WindowDCFrame", func_WindowDCFrame },
     { "WindowMoveSubtree", func_WindowMoveSubtree },
     { "WindowNestingLimit", func_WindowNestingLimit },
     { "WindowPosChanged", func_WindowPosChanged },

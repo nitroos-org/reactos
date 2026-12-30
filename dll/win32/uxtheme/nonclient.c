@@ -197,10 +197,12 @@ ThemeExcludeClientArea(PDRAW_CONTEXT pcontext)
     ExcludeClipRect(pcontext->hDC, rcClient.left, rcClient.top, rcClient.right, rcClient.bottom);
 }
 
-void
-ThemeInitDrawContext(PDRAW_CONTEXT pcontext,
-                     HWND hWnd,
-                     HRGN hRgn)
+/* dcxFlags: DCX_NCPAINT for the answer to WM_NCPAINT, else 0 */
+static void
+ThemeInitDrawContextEx(PDRAW_CONTEXT pcontext,
+                       HWND hWnd,
+                       HRGN hRgn,
+                       DWORD dcxFlags)
 {
     ThemeInitDrawContextData(pcontext, hWnd);
 
@@ -210,8 +212,17 @@ ThemeInitDrawContext(PDRAW_CONTEXT pcontext,
     }
     pcontext->hRgn = hRgn;
 
-    pcontext->hDC = GetDCEx(hWnd, hRgn, DCX_WINDOW | DCX_INTERSECTRGN | DCX_USESTYLE | DCX_KEEPCLIPRGN);
+    pcontext->hDC = GetDCEx(hWnd, hRgn, DCX_WINDOW | DCX_INTERSECTRGN | DCX_USESTYLE | DCX_KEEPCLIPRGN | DCX_DRAWFRAME |
+                                        dcxFlags);
     ThemeExcludeClientArea(pcontext);
+}
+
+void
+ThemeInitDrawContext(PDRAW_CONTEXT pcontext,
+                     HWND hWnd,
+                     HRGN hRgn)
+{
+    ThemeInitDrawContextEx(pcontext, hWnd, hRgn, 0);
 }
 
 void
@@ -649,12 +660,12 @@ ThemePaintWindow(PDRAW_CONTEXT pcontext, RECT* prcCurrent, BOOL bDoDoubleBufferi
  */
 
 static LRESULT
-ThemeHandleNCPaint(HWND hWnd, HRGN hRgn)
+ThemeHandleNCPaint(HWND hWnd, HRGN hRgn, DWORD dcxFlags)
 {
     DRAW_CONTEXT context;
     RECT rcCurrent;
 
-    ThemeInitDrawContext(&context, hWnd, hRgn);
+    ThemeInitDrawContextEx(&context, hWnd, hRgn, dcxFlags);
 
     rcCurrent = context.wi.rcWindow;
     OffsetRect( &rcCurrent, -context.wi.rcWindow.left, -context.wi.rcWindow.top);
@@ -1073,7 +1084,7 @@ ThemeWndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, WNDPROC DefWndPr
     switch(Msg)
     {
     case WM_NCPAINT:
-        return ThemeHandleNCPaint(hWnd, (HRGN)wParam);
+        return ThemeHandleNCPaint(hWnd, (HRGN)wParam, DCX_NCPAINT);
     //
     // WM_NCUAHDRAWCAPTION : wParam are DC_* flags.
     //
@@ -1083,7 +1094,7 @@ ThemeWndProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam, WNDPROC DefWndPr
         if ((GetWindowLongW(hWnd, GWL_STYLE) & WS_CAPTION) != WS_CAPTION)
             return TRUE;
 
-        ThemeHandleNCPaint(hWnd, (HRGN)1);
+        ThemeHandleNCPaint(hWnd, (HRGN)1, 0);
         return TRUE;
     //
     // WM_NCUAHDRAWFRAME : wParam is HDC, lParam are DC_ACTIVE and or DC_REDRAWHUNGWND.

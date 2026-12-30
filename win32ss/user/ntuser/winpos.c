@@ -5200,6 +5200,9 @@ NtUserSetWindowRgn(
       window meanwhile: the window must stay valid until the call returns */
    UserRefObjectCo(Window, &Ref);
    Ret = (INT)co_WinPosSetWindowPos(Window, HWND_TOP, 0, 0, 0, 0, bRedraw ? flags : (flags | SWP_NOREDRAW));
+   /* No WM_NCPAINT tells that the frame is not the system's any more (a visual style always redraws) */
+   if (hRgn && !bRedraw)
+      UserSetSystemFrame(Window, FALSE);
    UserDerefObjectCo(Window);
 
 Exit:
