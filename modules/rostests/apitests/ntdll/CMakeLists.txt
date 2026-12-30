@@ -375,7 +375,8 @@ list(APPEND SOURCE
     ZeroedPageList.c
     Timer.c
     precomp.h
-    RtlMapSecurityErrorToNtStatus.c)
+    RtlMapSecurityErrorToNtStatus.c
+    SacDevice.c)
 
 if(ARCH STREQUAL "i386")
     add_asm_files(ntdll_apitest_asm
