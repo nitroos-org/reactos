@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    UsbDiskRequests.c
     CM_Is_Dock_Station_Present.c
     CM_Get_DevNode_Property.c
     CM_MapCrToErr.c
