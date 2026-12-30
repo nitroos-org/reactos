@@ -1856,9 +1856,7 @@ LoopLowIoNotify(
 /* ---------------------------------------------------------------------- */
 
 /*
- * Directory query on the backing handle, by IRP: NtQueryDirectoryFile drops
- * the search pattern of kernel-mode callers (it only passes the pattern it
- * captured from user mode), so ZwQueryDirectoryFile cannot be used here.
+ * Directory query on the backing handle, by IRP.
  */
 static
 NTSTATUS

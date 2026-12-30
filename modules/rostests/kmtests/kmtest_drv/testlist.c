@@ -83,6 +83,7 @@ KMT_TESTFUNC Test_ObWithTag;
 KMT_TESTFUNC Test_IoCreateSystemThread;
 KMT_TESTFUNC Test_IoNonFileName;
 KMT_TESTFUNC Test_IoPartitionTable;
+KMT_TESTFUNC Test_IoQueryDirectory;
 KMT_TESTFUNC Test_IoValidateDeviceIoControlAccess;
 KMT_TESTFUNC Test_IoWMINotification;
 KMT_TESTFUNC Test_IoPnpEventQueue;
@@ -296,6 +297,7 @@ const KMT_TEST TestList[] =
     { "IoCreateSystemThread",               Test_IoCreateSystemThread },
     { "IoNonFileName",                      Test_IoNonFileName },
     { "IoPartitionTable",                   Test_IoPartitionTable },
+    { "IoQueryDirectory",                   Test_IoQueryDirectory },
     { "IoValidateDeviceIoControlAccess",    Test_IoValidateDeviceIoControlAccess },
     { "IoWMINotification",                  Test_IoWMINotification },
     { "IoPnpEventQueue",                    Test_IoPnpEventQueue },
