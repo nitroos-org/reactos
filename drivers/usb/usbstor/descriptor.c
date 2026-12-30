@@ -31,8 +31,8 @@ USBSTOR_GetDescriptor(
     ASSERT(OutDescriptor);
     ASSERT(DescriptorLength);
 
-    // first allocate descriptor buffer
-    Descriptor = AllocateItem(NonPagedPool, DescriptorLength);
+    // first allocate descriptor buffer; the zeros behind it end a string that fills the whole length
+    Descriptor = AllocateItem(NonPagedPool, DescriptorLength + 2 * sizeof(WCHAR));
     if (!Descriptor)
     {
         // no memory

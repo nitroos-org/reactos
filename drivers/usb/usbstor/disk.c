@@ -369,10 +369,14 @@ USBSTOR_HandleQueryProperty(
 
             AnsiString.Buffer = (PCHAR)Buffer;
             AnsiString.Length = 0;
-            AnsiString.MaximumLength = FieldLengthSerialNumber * sizeof(WCHAR);
+            AnsiString.MaximumLength = (USHORT)(FieldLengthSerialNumber + 1);
 
+            // a character can take two bytes: the number is cut to its place in the descriptor
             Status = RtlUnicodeStringToAnsiString(&AnsiString, &SerialNumber, FALSE);
-            ASSERT(Status == STATUS_SUCCESS);
+            if (!NT_SUCCESS(Status))
+            {
+                DPRINT1("Serial number is cut, Status %x\n", Status);
+            }
         }
 
         DPRINT("Vendor %s\n", (LPCSTR)((ULONG_PTR)DeviceDescriptor + DeviceDescriptor->VendorIdOffset));
