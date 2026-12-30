@@ -1941,7 +1941,7 @@
       if ( FT_IS_NAMED_INSTANCE( FT_FACE( face ) ) ||
            FT_IS_VARIATION( FT_FACE( face ) )      )
       {
-        short        i, limit;
+        FT_UInt      i, limit;
         FT_SubGlyph  subglyph;
 
         FT_Outline  outline;
@@ -1951,21 +1951,31 @@
         FT_Vector*  unrounded = NULL;
 
 
-        limit = (short)gloader->current.num_subglyphs;
+        limit = gloader->current.num_subglyphs;
+
+        /* the outline below holds one point per component and four  */
+        /* phantom points, and it counts its points in a signed short */
+        if ( limit > FT_OUTLINE_POINTS_MAX - 4 )
+        {
+          FT_TRACE1(( "load_truetype_glyph: too many components (%d)\n",
+                      limit ));
+          error = FT_THROW( Invalid_Composite );
+          goto Exit;
+        }
 
         /* construct an outline structure for              */
         /* communication with `TT_Vary_Apply_Glyph_Deltas' */
-        outline.n_points   = (short)( gloader->current.num_subglyphs + 4 );
+        outline.n_points   = (short)( limit + 4 );
         outline.n_contours = outline.n_points;
 
         outline.points   = NULL;
         outline.tags     = NULL;
         outline.contours = NULL;
 
-        if ( FT_NEW_ARRAY( points, outline.n_points )    ||
-             FT_NEW_ARRAY( tags, outline.n_points )      ||
-             FT_NEW_ARRAY( contours, outline.n_points )  ||
-             FT_NEW_ARRAY( unrounded, outline.n_points ) )
+        if ( FT_NEW_ARRAY( points, limit + 4 )    ||
+             FT_NEW_ARRAY( tags, limit + 4 )      ||
+             FT_NEW_ARRAY( contours, limit + 4 )  ||
+             FT_NEW_ARRAY( unrounded, limit + 4 ) )
           goto Exit1;
 
         subglyph = gloader->current.subglyphs;
@@ -1978,31 +1988,31 @@
           points[i].x = subglyph->arg1;
           points[i].y = subglyph->arg2;
           tags[i]     = 1;
-          contours[i] = i;
+          contours[i] = (short)i;
         }
 
         points[i].x = loader->pp1.x;
         points[i].y = loader->pp1.y;
         tags[i]     = 1;
-        contours[i] = i;
+        contours[i] = (short)i;
 
         i++;
         points[i].x = loader->pp2.x;
         points[i].y = loader->pp2.y;
         tags[i]     = 1;
-        contours[i] = i;
+        contours[i] = (short)i;
 
         i++;
         points[i].x = loader->pp3.x;
         points[i].y = loader->pp3.y;
         tags[i]     = 1;
-        contours[i] = i;
+        contours[i] = (short)i;
 
         i++;
         points[i].x = loader->pp4.x;
         points[i].y = loader->pp4.y;
         tags[i]     = 1;
-        contours[i] = i;
+        contours[i] = (short)i;
 
         outline.points   = points;
         outline.tags     = tags;
