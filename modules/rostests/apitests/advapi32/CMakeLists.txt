@@ -166,6 +166,7 @@ list(APPEND SOURCE
     RegDeleteTreeOpenHandles.c
     RegEnumKey.c
     RegEnumKeyClass.c
+    RegEnumKeyClasses.c
     RegEnumValueW.c
     RegValueLookup.c
     RegFlushKey.c

@@ -449,6 +449,7 @@ static HRESULT d3d11_swapchain_present(struct d3d11_swapchain *swapchain,
             return S_OK;
         d3d11_swapchain_composition_show(swapchain);
         InterlockedIncrement(&swapchain->present_count);
+        d3d11_swapchain_release_frame(swapchain);
         return S_OK;
     }
 
@@ -685,8 +686,7 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_ResizeBuffers(IDXGISwapChain4 *
     if (flags & ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)
         FIXME("Ignoring flags %#x.\n", flags & ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT);
 
-    if (!swapchain->composition_window
-            && !(flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) != !swapchain->frame_latency_semaphore)
+    if (!(flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) != !swapchain->frame_latency_semaphore)
     {
         WARN("The frame latency waitable object cannot be added or removed.\n");
         return E_INVALIDARG;
@@ -1179,12 +1179,6 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_SetMaximumFrameLatency(IDXGISwa
 
     TRACE("iface %p, max_latency %u.\n", iface, max_latency);
 
-    if (swapchain->composition_window)
-    {
-        FIXME("Not implemented for composition swap chains.\n");
-        return E_NOTIMPL;
-    }
-
     if (!swapchain->frame_latency_semaphore || !max_latency)
     {
         WARN("Invalid call, semaphore %p, max_latency %u.\n", swapchain->frame_latency_semaphore, max_latency);
@@ -1213,12 +1207,6 @@ static HRESULT STDMETHODCALLTYPE d3d11_swapchain_GetMaximumFrameLatency(IDXGISwa
     struct d3d11_swapchain *swapchain = d3d11_swapchain_from_IDXGISwapChain4(iface);
 
     TRACE("iface %p, max_latency %p.\n", iface, max_latency);
-
-    if (swapchain->composition_window)
-    {
-        FIXME("Not implemented for composition swap chains.\n");
-        return E_NOTIMPL;
-    }
 
     if (!swapchain->frame_latency_semaphore)
     {
