@@ -1606,6 +1606,11 @@ static RPC_STATUS RPCRT4_default_receive_fragment(RpcConnection *Connection, Rpc
   }
 
   *Header = malloc(hdr_length);
+  if (!*Header)
+  {
+    status = RPC_S_OUT_OF_RESOURCES;
+    goto fail;
+  }
   memcpy(*Header, &common_hdr, sizeof(common_hdr));
 
   /* read the rest of packet header */
@@ -1876,6 +1881,19 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
       Connection->closed_before_header = FALSE;
 #endif
       if (status != RPC_S_OK) goto fail;
+
+      /* the fragments of one packet have its type, its call id and, all or none, the object UUID: their headers have
+       * one length then, which is the one the data is found with */
+      if (CurrentHeader->common.ptype != (*Header)->common.ptype ||
+          CurrentHeader->common.call_id != (*Header)->common.call_id ||
+          ((CurrentHeader->common.flags ^ (*Header)->common.flags) & RPC_FLG_OBJECT_UUID))
+      {
+        WARN("fragment of another packet (type %u call %u flags 0x%x after type %u call %u flags 0x%x)\n",
+             CurrentHeader->common.ptype, CurrentHeader->common.call_id, CurrentHeader->common.flags,
+             (*Header)->common.ptype, (*Header)->common.call_id, (*Header)->common.flags);
+        status = RPC_S_PROTOCOL_ERROR;
+        goto fail;
+      }
 
       first_flag = 0;
     } else {

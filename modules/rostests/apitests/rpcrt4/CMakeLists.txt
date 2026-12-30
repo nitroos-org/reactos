@@ -35,6 +35,7 @@ list(APPEND SOURCE
     EpmRegistrantEnds.c
     ExplicitCredentials.c
     FirstConnectBusy.c
+    FragmentHeaders.c
     generic_handle.c
     generic_handle_srv.c
     GetBufferFailure.c
