@@ -1137,6 +1137,14 @@ LONG_PTR IntGetWindowLong( HWND hwnd, INT offset, UINT size, BOOL unicode )
             SetLastError( ERROR_INVALID_INDEX );
             return 0;
         }
+        /* The dialog procedure of a dialog of another process is not given out, like a window procedure
+           (Windows 10, 19045: 0 and ERROR_ACCESS_DENIED) */
+        if (offset == DWLP_DLGPROC && size == sizeof(LONG_PTR) &&
+            (wndPtr->state & WNDS_DIALOGWINDOW) && !TestWindowProcess(wndPtr))
+        {
+            SetLastError(ERROR_ACCESS_DENIED);
+            return 0;
+        }
         retvalue = *((LONG_PTR *)((PCHAR)(wndPtr + 1) + offset));
 
         /* WINE: special case for dialog window procedure */
