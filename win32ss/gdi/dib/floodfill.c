@@ -13,10 +13,12 @@
 
 /*
 *  This floodfill algorithm is an iterative four neighbors version. It works with an internal stack like data structure.
-*  The stack is kept in an array, sized for the worst case scenario of having to add all pixels of the surface.
-*  This avoids having to allocate and free memory blocks  all the time. The stack grows from the end of the array towards the start.
+*  The stack is kept in an array with one item for every pixel of the area, so that no memory has to be allocated during the fill.
+*  The stack grows from the end of the array towards the start.
 *  All pixels are checked before being added, against belonging to the fill rule (FLOODFILLBORDER or FLOODFILLSURFACE)
 *  and the position in respect to the clip region. This guarantees all pixels lying on the stack belong to the filled surface.
+*  A pixel is marked when it is added, and a marked one is not added again. The colors can't tell that: a filled pixel has the
+*  color of the brush, which can belong to the area too. So the stack has room for all pixels and every fill ends.
 *  Further optimisations of the algorithm are possible.
 */
 
@@ -32,18 +34,42 @@ typedef struct _floodInfo
   ULONG floodLen;
   FLOODITEM *floodStart;
   FLOODITEM *floodData;
+  PULONG floodMarks; /* One bit for every pixel of the area, behind the stack */
 } FLOODINFO;
 
 static __inline BOOL initFlood(FLOODINFO *info, RECTL *DstRect)
 {
-  ULONG width = DstRect->right - DstRect->left;
-  ULONG height = DstRect->bottom - DstRect->top;
-  info->floodData = ExAllocatePoolWithTag(NonPagedPool, width * height * sizeof(FLOODITEM), TAG_DIB);
+  ULONGLONG count, size;
+  SIZE_T marks;
+
+  if (RECTL_bIsEmptyRect(DstRect))
+  {
+    return FALSE;
+  }
+
+  /* An item and a mark for every pixel, as long as the size of both fits a LONG */
+  count = (ULONGLONG)((LONGLONG)DstRect->right - DstRect->left) * ((LONGLONG)DstRect->bottom - DstRect->top);
+  if (count > MAXLONG / sizeof(FLOODITEM))
+  {
+    DPRINT1("Too many pixels to fill: %I64u\n", count);
+    return FALSE;
+  }
+  marks = (SIZE_T)(count + 31) / 32 * sizeof(ULONG);
+  size = count * sizeof(FLOODITEM) + marks;
+  if (size > MAXLONG)
+  {
+    DPRINT1("Too many pixels to fill: %I64u\n", count);
+    return FALSE;
+  }
+
+  info->floodData = ExAllocatePoolWithTag(NonPagedPool, (SIZE_T)size, TAG_DIB);
   if (info->floodData == NULL)
   {
     return FALSE;
   }
-  info->floodStart = info->floodData + (width * height);
+  info->floodStart = info->floodData + (SIZE_T)count;
+  info->floodMarks = (PULONG)info->floodStart;
+  RtlZeroMemory(info->floodMarks, marks);
   DPRINT("Allocated flood stack from %p to %p\n", info->floodData, info->floodStart);
   return TRUE;
 }
@@ -61,16 +87,20 @@ static __inline VOID addItemFlood(FLOODINFO *info,
 {
   if (RECTL_bPointInRect(DstRect,x,y))
   {
-    if (isSurf &&
-      DibFunctionsForBitmapFormat[DstSurf->iBitmapFormat].DIB_GetPixel(DstSurf, x, y) != Color)
+    ULONG index = (y - DstRect->top) * (ULONG)(DstRect->right - DstRect->left) + (x - DstRect->left);
+    ULONG mark = 1u << (index % 32);
+
+    if (info->floodMarks[index / 32] & mark)
     {
       return;
     }
-    else if (isSurf == FALSE &&
-      DibFunctionsForBitmapFormat[DstSurf->iBitmapFormat].DIB_GetPixel(DstSurf, x, y) == Color)
+    if ((DibFunctionsForBitmapFormat[DstSurf->iBitmapFormat].DIB_GetPixel(DstSurf, x, y) == Color) != (isSurf != FALSE))
     {
       return;
     }
+    info->floodMarks[index / 32] |= mark;
+
+    ASSERT(info->floodStart > info->floodData);
     info->floodStart--;
     info->floodStart->x = x;
     info->floodStart->y = y;
@@ -92,82 +122,48 @@ BOOLEAN DIB_XXBPP_FloodFillSolid(SURFOBJ *DstSurf,
 {
   ULONG x, y;
   ULONG BrushColor;
-  FLOODINFO flood = {0, NULL, NULL};
+  BOOL isSurf = (FillType == FLOODFILLSURFACE);
+  FLOODINFO flood = {0, NULL, NULL, NULL};
 
-  BrushColor = Brush->iSolidColor;
-  x = Origin->x;
-  y = Origin->y;
-
-  if (FillType == FLOODFILLBORDER)
-  {
-    /* Check if the start pixel has the border color */
-    if (DibFunctionsForBitmapFormat[DstSurf->iBitmapFormat].DIB_GetPixel(DstSurf, x, y) == ConvColor)
-    {
-      return FALSE;
-    }
-
-    if (initFlood(&flood, DstRect) == FALSE)
-    {
-      return FALSE;
-    }
-    addItemFlood(&flood, x, y, DstSurf, DstRect, ConvColor, FALSE);
-    while (flood.floodLen != 0)
-    {
-      x = flood.floodStart->x;
-      y = flood.floodStart->y;
-      removeItemFlood(&flood);
-
-      DibFunctionsForBitmapFormat[DstSurf->iBitmapFormat].DIB_PutPixel(DstSurf, x, y, BrushColor);
-      if (flood.floodStart - 4 < flood.floodData)
-      {
-        DPRINT1("Can't finish flooding!\n");
-        finalizeFlood(&flood);
-        return FALSE;
-      }
-      addItemFlood(&flood, x, y + 1, DstSurf, DstRect, ConvColor, FALSE);
-      addItemFlood(&flood, x, y - 1, DstSurf, DstRect, ConvColor, FALSE);
-      addItemFlood(&flood, x + 1, y, DstSurf, DstRect, ConvColor, FALSE);
-      addItemFlood(&flood, x - 1, y, DstSurf, DstRect, ConvColor, FALSE);
-    }
-    finalizeFlood(&flood);
-  }
-  else if (FillType == FLOODFILLSURFACE)
-  {
-    /* Check if the start pixel has the surface color */
-    if (DibFunctionsForBitmapFormat[DstSurf->iBitmapFormat].DIB_GetPixel(DstSurf, x, y) != ConvColor)
-    {
-      return FALSE;
-    }
-
-    if (initFlood(&flood, DstRect) == FALSE)
-    {
-      return FALSE;
-    }
-    addItemFlood(&flood, x, y, DstSurf, DstRect, ConvColor, TRUE);
-    while (flood.floodLen != 0)
-    {
-      x = flood.floodStart->x;
-      y = flood.floodStart->y;
-      removeItemFlood(&flood);
-
-      DibFunctionsForBitmapFormat[DstSurf->iBitmapFormat].DIB_PutPixel(DstSurf, x, y, BrushColor);
-      if (flood.floodStart - 4 < flood.floodData)
-      {
-        DPRINT1("Can't finish flooding!\n");
-        finalizeFlood(&flood);
-        return FALSE;
-      }
-      addItemFlood(&flood, x, y + 1, DstSurf, DstRect, ConvColor, TRUE);
-      addItemFlood(&flood, x, y - 1, DstSurf, DstRect, ConvColor, TRUE);
-      addItemFlood(&flood, x + 1, y, DstSurf, DstRect, ConvColor, TRUE);
-      addItemFlood(&flood, x - 1, y, DstSurf, DstRect, ConvColor, TRUE);
-    }
-    finalizeFlood(&flood);
-  }
-  else
+  if (FillType != FLOODFILLBORDER && FillType != FLOODFILLSURFACE)
   {
     DPRINT1("Unsupported FloodFill type!\n");
     return FALSE;
   }
+
+  BrushColor = Brush->iSolidColor;
+
+  /* The fill starts inside the rectangle */
+  if (!RECTL_bPointInRect(DstRect, Origin->x, Origin->y))
+  {
+    return FALSE;
+  }
+
+  if (initFlood(&flood, DstRect) == FALSE)
+  {
+    return FALSE;
+  }
+
+  /* The start pixel must not have the border color, or must have the surface color */
+  addItemFlood(&flood, Origin->x, Origin->y, DstSurf, DstRect, ConvColor, isSurf);
+  if (flood.floodLen == 0)
+  {
+    finalizeFlood(&flood);
+    return FALSE;
+  }
+
+  while (flood.floodLen != 0)
+  {
+    x = flood.floodStart->x;
+    y = flood.floodStart->y;
+    removeItemFlood(&flood);
+
+    DibFunctionsForBitmapFormat[DstSurf->iBitmapFormat].DIB_PutPixel(DstSurf, x, y, BrushColor);
+    addItemFlood(&flood, x, y + 1, DstSurf, DstRect, ConvColor, isSurf);
+    addItemFlood(&flood, x, y - 1, DstSurf, DstRect, ConvColor, isSurf);
+    addItemFlood(&flood, x + 1, y, DstSurf, DstRect, ConvColor, isSurf);
+    addItemFlood(&flood, x - 1, y, DstSurf, DstRect, ConvColor, isSurf);
+  }
+  finalizeFlood(&flood);
   return TRUE;
 }

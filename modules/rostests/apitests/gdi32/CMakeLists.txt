@@ -109,6 +109,7 @@ list(APPEND SOURCE
     GetCharWidthRangeA.c
     ExtTextOutMono.c
     ExtTextOutW.c
+    FloodFillArea.c
     GetClipBox.c
     GetNearestColor.c
     GetClipRgn.c

@@ -110,6 +110,7 @@ extern void func_GetCharWidth(void);
 extern void func_GetCharWidthRangeA(void);
 extern void func_ExtTextOutMono(void);
 extern void func_ExtTextOutW(void);
+extern void func_FloodFillArea(void);
 extern void func_GetClipBox(void);
 extern void func_GetNearestColor(void);
 extern void func_GetClipRgn(void);
@@ -327,6 +328,7 @@ const struct test winetest_testlist[] =
     { "GetCharWidthRangeA", func_GetCharWidthRangeA },
     { "ExtTextOutMono", func_ExtTextOutMono },
     { "ExtTextOutW", func_ExtTextOutW },
+    { "FloodFillArea", func_FloodFillArea },
     { "GetClipBox", func_GetClipBox },
     { "GetNearestColor", func_GetNearestColor },
     { "GetClipRgn", func_GetClipRgn },
