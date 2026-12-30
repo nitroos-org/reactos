@@ -63,7 +63,8 @@ static HRESULT WINAPI domattr_QueryInterface(IXMLDOMAttribute *iface, REFIID rii
     if (IsEqualGUID(riid, &IID_IXMLDOMAttribute) ||
         IsEqualGUID(riid, &IID_IXMLDOMNode) ||
         IsEqualGUID(riid, &IID_IDispatch) ||
-        IsEqualGUID(riid, &IID_IUnknown))
+        IsEqualGUID(riid, &IID_IUnknown) ||
+        node_is_msxml6_interface(attr->node, riid))
     {
         *obj = iface;
     }

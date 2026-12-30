@@ -527,15 +527,21 @@ void SetChmPath(ChmPath *file, LPCWSTR base_file, LPCWSTR path)
         WCHAR base_path[MAX_PATH];
         LPWSTR p;
 
-        lstrcpyW(base_path, base_file);
-        p = wcsrchr(base_path, '\\');
-        if(p)
-            *p = 0;
+        /* the text comes from the file; no file has the name "" */
+        chm_file[0] = 0;
+        if(ptr-path < ARRAY_SIZE(rel_path) && lstrlenW(base_file) < ARRAY_SIZE(base_path)) {
+            lstrcpyW(base_path, base_file);
+            p = wcsrchr(base_path, '\\');
+            if(p)
+                *p = 0;
 
-        memcpy(rel_path, path, (ptr-path)*sizeof(WCHAR));
-        rel_path[ptr-path] = 0;
+            memcpy(rel_path, path, (ptr-path)*sizeof(WCHAR));
+            rel_path[ptr-path] = 0;
 
-        PathCombineW(chm_file, base_path, rel_path);
+            PathCombineW(chm_file, base_path, rel_path);
+        }else {
+            WARN("path is too long\n");
+        }
 
         file->chm_file = wcsdup(chm_file);
         ptr += 2;

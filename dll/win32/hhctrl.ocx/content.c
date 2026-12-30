@@ -82,7 +82,7 @@ static void parse_obj_node_param(ContentItem *item, ContentItem *hhc_root, const
      * by specifying the filename in the format:
      *  MS-ITS:file.chm::/local_path.htm
      */
-    if(param == &item->local && strstr(ptr, "::"))
+    if(param == &item->local && strstr(ptr, "::") && strstr(ptr, "::") < ptr+len)
     {
         const char *local = strstr(ptr, "::")+2;
         int local_len = len-(local-ptr);

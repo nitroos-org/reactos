@@ -948,6 +948,10 @@ static HRESULT Stream_ReadChunk(IStream* stm, LPVOID *data)
     if (FAILED(hr) || count != sizeof(size))
         return E_FAIL;
 
+    /* The size counts its own field, and a chunk holds a header and a few paths: anything else is not one */
+    if (size < sizeof(size) || size > 0x100000)
+        return E_FAIL;
+
     chunk = static_cast<sized_chunk *>(HeapAlloc(GetProcessHeap(), 0, size));
     if (!chunk)
         return E_OUTOFMEMORY;
@@ -967,20 +971,27 @@ static HRESULT Stream_ReadChunk(IStream* stm, LPVOID *data)
     return S_OK;
 }
 
-static BOOL Stream_LoadVolume(LOCAL_VOLUME_INFO *vol, CShellLink::volume_info *volume)
+/* cbLeft: the bytes of the chunk from the volume table on, at least the fixed part of the table */
+static BOOL Stream_LoadVolume(LOCAL_VOLUME_INFO *vol, DWORD cbLeft, CShellLink::volume_info *volume)
 {
     volume->serial = vol->dwVolSerial;
     volume->type = vol->dwType;
 
+    /* the table says how long it is; no more of it is read than the chunk holds */
+    DWORD size = min(vol->dwSize, cbLeft);
+
     if (!vol->dwVolLabelOfs)
         return FALSE;
-    if (vol->dwSize <= vol->dwVolLabelOfs)
+    if (size <= vol->dwVolLabelOfs)
         return FALSE;
-    INT len = vol->dwSize - vol->dwVolLabelOfs;
+    INT len = size - vol->dwVolLabelOfs;
 
     LPSTR label = (LPSTR)vol;
     label += vol->dwVolLabelOfs; // FIXME: 0x14 Unicode
-    MultiByteToWideChar(CP_ACP, 0, label, len, volume->label, _countof(volume->label));
+    INT cch = MultiByteToWideChar(CP_ACP, 0, label, len, volume->label, _countof(volume->label));
+
+    /* the label need not be terminated in the file, nor fit */
+    volume->label[cch > 0 && cch < (INT)_countof(volume->label) ? cch : _countof(volume->label) - 1] = UNICODE_NULL;
 
     return TRUE;
 }
@@ -1019,12 +1030,12 @@ static HRESULT Stream_LoadLocation(IStream *stm,
 
     /* if there's valid local volume information, load it */
     if (loc->dwVolTableOfs &&
-        ((loc->dwVolTableOfs + sizeof(LOCAL_VOLUME_INFO)) <= loc->dwTotalSize))
+        (loc->dwVolTableOfs <= loc->dwTotalSize - sizeof(LOCAL_VOLUME_INFO)))
     {
         LOCAL_VOLUME_INFO *volume_info;
 
         volume_info = (LOCAL_VOLUME_INFO*) &p[loc->dwVolTableOfs];
-        Stream_LoadVolume(volume_info, volume);
+        Stream_LoadVolume(volume_info, loc->dwTotalSize - loc->dwVolTableOfs, volume);
     }
 
     /* if there's a local path, load it */

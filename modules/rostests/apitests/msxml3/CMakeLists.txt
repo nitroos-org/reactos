@@ -4,6 +4,7 @@ list(APPEND SOURCE
     BoundsCheck.c
     DOMDocument.c
     ExternalEntity.c
+    NodeInterface.c
     PersistMoniker.c
     SaxAttributes.c
     SchemaCache.c

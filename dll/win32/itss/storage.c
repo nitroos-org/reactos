@@ -170,7 +170,7 @@ static HRESULT WINAPI ITSS_IEnumSTATSTG_Next(
         lstrcpyW( rgelt->pwcsName, str );
 
         /* determine the type */
-        if( rgelt->pwcsName[len-2] == '/' )
+        if( len > 1 && rgelt->pwcsName[len-2] == '/' )
         {
             rgelt->pwcsName[len-2] = 0;
             rgelt->type = STGTY_STORAGE;

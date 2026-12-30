@@ -66,7 +66,8 @@ static HRESULT WINAPI dom_pi_QueryInterface(IXMLDOMProcessingInstruction *iface,
     if (IsEqualGUID(riid, &IID_IXMLDOMProcessingInstruction) ||
         IsEqualGUID(riid, &IID_IXMLDOMNode) ||
         IsEqualGUID(riid, &IID_IDispatch) ||
-        IsEqualGUID(riid, &IID_IUnknown))
+        IsEqualGUID(riid, &IID_IUnknown) ||
+        node_is_msxml6_interface(pi->node, riid))
     {
         *obj = iface;
     }

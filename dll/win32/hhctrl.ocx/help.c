@@ -235,22 +235,31 @@ BOOL NavigateToUrl(HHInfo *info, LPCWSTR surl)
     return ret;
 }
 
-static BOOL AppendFullPathURL(LPCWSTR file, LPWSTR buf, LPCWSTR index)
+/* FALSE if the URL does not fit into the size characters of buf */
+static BOOL AppendFullPathURL(LPCWSTR file, LPWSTR buf, int size, LPCWSTR index)
 {
     static const WCHAR url_format[] =
         {'m','k',':','@','M','S','I','T','S','t','o','r','e',':','%','s',':',':','%','s','%','s',0};
     static const WCHAR slash[] = {'/',0};
     static const WCHAR empty[] = {0};
     WCHAR full_path[MAX_PATH];
+    DWORD len;
+    int ret;
 
     TRACE("%s %p %s\n", debugstr_w(file), buf, debugstr_w(index));
 
-    if (!GetFullPathNameW(file, ARRAY_SIZE(full_path), full_path, NULL)) {
+    len = GetFullPathNameW(file, ARRAY_SIZE(full_path), full_path, NULL);
+    if (!len || len >= ARRAY_SIZE(full_path)) {
         WARN("GetFullPathName failed: %lu\n", GetLastError());
         return FALSE;
     }
 
-    wsprintfW(buf, url_format, full_path, (!index || index[0] == '/') ? empty : slash, index);
+    ret = _snwprintf(buf, size, url_format, full_path, (!index || index[0] == '/') ? empty : slash, index);
+    if (ret < 0 || ret >= size) {
+        WARN("The page name is too long\n");
+        return FALSE;
+    }
+
     return TRUE;
 }
 
@@ -260,7 +269,7 @@ BOOL NavigateToChm(HHInfo *info, LPCWSTR file, LPCWSTR index)
 
     TRACE("%p %s %s\n", info, debugstr_w(file), debugstr_w(index));
 
-    if ((!info->web_browser) || !AppendFullPathURL(file, buf, index))
+    if ((!info->web_browser) || !AppendFullPathURL(file, buf, ARRAY_SIZE(buf), index))
         return FALSE;
 
     return SUCCEEDED(navigate_url(info, buf));
@@ -281,7 +290,7 @@ static void DoSync(HHInfo *info)
     }
 
     /* If we're not currently viewing a page in the active .chm file, abort */
-    if ((!AppendFullPathURL(info->WinType.pszFile, buf, NULL)) || (lstrlenW(buf) > lstrlenW(url)))
+    if ((!AppendFullPathURL(info->WinType.pszFile, buf, ARRAY_SIZE(buf), NULL)) || (lstrlenW(buf) > lstrlenW(url)))
     {
         SysFreeString(url);
         return;
