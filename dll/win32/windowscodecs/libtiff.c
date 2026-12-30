@@ -484,25 +484,29 @@ static HRESULT tiff_get_decode_info(TIFF *tiff, tiff_decode_info *decode_info)
             return E_FAIL;
         }
 
-        decode_info->tile_stride = ((decode_info->frame.bpp * decode_info->tile_width + 7)/8);
-        decode_info->tile_size = decode_info->tile_height * decode_info->tile_stride;
-        decode_info->tiles_across = (decode_info->frame.width + decode_info->tile_width - 1) / decode_info->tile_width;
+        if (!get_image_size(decode_info->tile_width, decode_info->frame.bpp, decode_info->tile_height, 1,
+                            &decode_info->tile_stride, &decode_info->tile_size))
+            return E_FAIL;
+        decode_info->tiles_across = ((ULONGLONG)decode_info->frame.width + decode_info->tile_width - 1) /
+                                    decode_info->tile_width;
     }
     else if ((ret = TIFFGetField(tiff, TIFFTAG_ROWSPERSTRIP, &decode_info->tile_height)))
     {
         if (decode_info->tile_height > decode_info->frame.height)
             decode_info->tile_height = decode_info->frame.height;
         decode_info->tile_width = decode_info->frame.width;
-        decode_info->tile_stride = ((decode_info->frame.bpp * decode_info->tile_width + 7)/8);
-        decode_info->tile_size = decode_info->tile_height * decode_info->tile_stride;
+        if (!get_image_size(decode_info->tile_width, decode_info->frame.bpp, decode_info->tile_height, 1,
+                            &decode_info->tile_stride, &decode_info->tile_size))
+            return E_FAIL;
     }
     else
     {
         /* Some broken TIFF files have a single strip and lack the RowsPerStrip tag */
         decode_info->tile_height = decode_info->frame.height;
         decode_info->tile_width = decode_info->frame.width;
-        decode_info->tile_stride = ((decode_info->frame.bpp * decode_info->tile_width + 7)/8);
-        decode_info->tile_size = decode_info->tile_height * decode_info->tile_stride;
+        if (!get_image_size(decode_info->tile_width, decode_info->frame.bpp, decode_info->tile_height, 1,
+                            &decode_info->tile_stride, &decode_info->tile_size))
+            return E_FAIL;
     }
 
     resolution_unit = 0;
@@ -682,7 +686,7 @@ static HRESULT tiff_decoder_read_tile(struct tiff_decoder *This, UINT tile_x, UI
     if (info->source_bpp == 3 && info->samples == 3 && info->frame.bpp == 24)
     {
         BYTE *srcdata, *src, *dst;
-        DWORD x, y, count, width_bytes = (info->tile_width * 3 + 7) / 8;
+        DWORD x, y, count, width_bytes = ((ULONGLONG)info->tile_width * 3 + 7) / 8;
 
         count = width_bytes * info->tile_height;
 
@@ -753,7 +757,7 @@ static HRESULT tiff_decoder_read_tile(struct tiff_decoder *This, UINT tile_x, UI
     else if (info->source_bpp == 12 && info->samples == 3 && info->frame.bpp == 24)
     {
         BYTE *srcdata, *src, *dst;
-        DWORD x, y, count, width_bytes = (info->tile_width * 12 + 7) / 8;
+        DWORD x, y, count, width_bytes = ((ULONGLONG)info->tile_width * 12 + 7) / 8;
 
         count = width_bytes * info->tile_height;
 
@@ -788,7 +792,7 @@ static HRESULT tiff_decoder_read_tile(struct tiff_decoder *This, UINT tile_x, UI
     else if (info->source_bpp == 4 && info->samples == 4 && info->frame.bpp == 32)
     {
         BYTE *srcdata, *src, *dst;
-        DWORD x, y, count, width_bytes = (info->tile_width * 4 + 7) / 8;
+        DWORD x, y, count, width_bytes = ((ULONGLONG)info->tile_width * 4 + 7) / 8;
 
         count = width_bytes * info->tile_height;
 
@@ -827,7 +831,7 @@ static HRESULT tiff_decoder_read_tile(struct tiff_decoder *This, UINT tile_x, UI
     else if (info->source_bpp == 16 && info->samples == 4 && info->frame.bpp == 32)
     {
         BYTE *srcdata, *src, *dst;
-        DWORD x, y, count, width_bytes = (info->tile_width * 16 + 7) / 8;
+        DWORD x, y, count, width_bytes = ((ULONGLONG)info->tile_width * 16 + 7) / 8;
 
         count = width_bytes * info->tile_height;
 

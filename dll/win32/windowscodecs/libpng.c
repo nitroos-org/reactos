@@ -293,8 +293,12 @@ static HRESULT CDECL png_decoder_initialize(struct decoder *iface, IStream *stre
         This->decoder_frame.num_colors = 0;
     }
 
-    This->stride = (This->decoder_frame.width * This->decoder_frame.bpp + 7) / 8;
-    image_size = This->stride * This->decoder_frame.height;
+    if (!get_image_size(This->decoder_frame.width, This->decoder_frame.bpp, This->decoder_frame.height,
+                        1, &This->stride, &image_size))
+    {
+        hr = E_OUTOFMEMORY;
+        goto end;
+    }
 
     This->image_bits = malloc(image_size);
     if (!This->image_bits)

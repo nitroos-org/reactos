@@ -830,8 +830,15 @@ static HRESULT TgaDecoder_ReadImage(TgaDecoder *This)
 
         if (SUCCEEDED(hr))
         {
-            datasize = This->header.width * This->header.height * (This->header.depth / 8);
-            This->imagebits = malloc(datasize);
+            UINT stride, size;
+
+            /* the readers below count the bytes in an int */
+            if (get_image_size(This->header.width, This->header.depth / 8 * 8, This->header.height, 1,
+                               &stride, &size) && size <= MAXLONG)
+            {
+                datasize = size;
+                This->imagebits = malloc(datasize);
+            }
             if (!This->imagebits) hr = E_OUTOFMEMORY;
         }
 
