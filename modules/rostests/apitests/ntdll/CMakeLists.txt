@@ -230,6 +230,7 @@ list(APPEND SOURCE
     NtTokenPseudoHandles.c
     NtTokenQueryParity.c
     NtSetLdtEntries.c
+    NtSetSecurityObject_Device.c
     NtSetValueKey.c
     NtSetVolumeInformationFile.c
     NtStartProfile.c

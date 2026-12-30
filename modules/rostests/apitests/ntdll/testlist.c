@@ -209,6 +209,7 @@ extern void func_NtSetInformationToken(void);
 extern void func_NtTokenPseudoHandles(void);
 extern void func_NtTokenQueryParity(void);
 extern void func_NtSetLdtEntries(void);
+extern void func_NtSetSecurityObject_Device(void);
 extern void func_NtSetValueKey(void);
 extern void func_NtSetVolumeInformationFile(void);
 extern void func_NtStartProfile(void);
@@ -584,6 +585,7 @@ const struct test winetest_testlist[] =
     { "NtTokenPseudoHandles",          func_NtTokenPseudoHandles },
     { "NtTokenQueryParity",            func_NtTokenQueryParity },
     { "NtSetLdtEntries",                func_NtSetLdtEntries },
+    { "NtSetSecurityObject_Device",     func_NtSetSecurityObject_Device },
     { "NtSetValueKey",                  func_NtSetValueKey},
     { "NtSetVolumeInformationFile",     func_NtSetVolumeInformationFile },
     { "NtStartProfile",                 func_NtStartProfile },

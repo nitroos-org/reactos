@@ -2092,8 +2092,8 @@ IopSetDeviceSecurityDescriptors(IN PDEVICE_OBJECT UpperDeviceObject,
         TmpStatus = IopSetDeviceSecurityDescriptor(CurrentDO, SecurityInformation,
                                                    SecurityDescriptor, PoolType,
                                                    GenericMapping);
-        /* Was our last one? Remember that status then */
-        if (CurrentDO == UpperDeviceObject)
+        /* Go on with the others, but the caller must know that one kept its old SD */
+        if (!NT_SUCCESS(TmpStatus) && NT_SUCCESS(Status))
         {
             Status = TmpStatus;
         }
@@ -2249,7 +2249,7 @@ IopGetSetSecurityObject(IN PVOID ObjectBody,
                                                         PoolType, GenericMapping);
             }
 
-            return STATUS_SUCCESS;
+            return Status;
         }
 
         /* Shouldn't happen */
