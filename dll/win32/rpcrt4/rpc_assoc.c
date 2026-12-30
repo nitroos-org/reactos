@@ -411,6 +411,14 @@ static RPC_STATUS RpcAssoc_BindConnection(const RpcAssoc *assoc, RpcConnection *
                                                              auth_length,
                                                              response_hdr->bind_ack.assoc_gid,
                                                              InterfaceId, TransferSyntax);
+                    /* without the server's part of the exchange there are no keys: at a level that protects the
+                     * packets no request goes out then */
+                    if (status == RPC_S_OK && rpcrt4_conn_is_authorized(conn) && !conn->auth_complete &&
+                        conn->AuthInfo->AuthnLevel > RPC_C_AUTHN_LEVEL_CONNECT)
+                    {
+                        WARN("bind_ack leaves the authentication unfinished\n");
+                        status = RPC_S_SEC_PKG_ERROR;
+                    }
                     if (status == RPC_S_OK)
                     {
                         conn->assoc_group_id = response_hdr->bind_ack.assoc_gid;

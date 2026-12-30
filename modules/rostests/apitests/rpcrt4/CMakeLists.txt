@@ -46,6 +46,7 @@ list(APPEND SOURCE
     interface_access.c
     negotiate_auth.c
     ntlm_auth.c
+    PacketProtection.c
     PartialBinding.c
     PduAuthLenBounds.c
     primitive_handle.c
