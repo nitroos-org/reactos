@@ -51,6 +51,9 @@ _RpcGetSpoolFileInfo2( WINSPOOL_PRINTER_HANDLE hPrinter, DWORD dwProcessId, DWOR
     DWORD dwErrorCode, dwNeeded = 0;
     HANDLE hProcessHandle;
 
+    if (!pFileInfoContainer->FileInfo.pFileInfo1)
+        return ERROR_INVALID_PARAMETER;
+
     dwErrorCode = RpcImpersonateClient(NULL);
     if (dwErrorCode != ERROR_SUCCESS)
     {
@@ -78,6 +81,9 @@ _RpcCommitSpoolData2( WINSPOOL_PRINTER_HANDLE hPrinter, DWORD dwProcessId, DWORD
 {
     DWORD dwErrorCode, dwNeeded = 0;
     HANDLE hProcessHandle;
+
+    if (!pFileInfoContainer->FileInfo.pFileInfo1)
+        return ERROR_INVALID_PARAMETER;
 
     dwErrorCode = RpcImpersonateClient(NULL);
     if (dwErrorCode != ERROR_SUCCESS)

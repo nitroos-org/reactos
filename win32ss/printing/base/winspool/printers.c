@@ -2935,8 +2935,12 @@ OpenPrinterW(LPWSTR pPrinterName, LPHANDLE phPrinter, LPPRINTER_DEFAULTSW pDefau
     if (pDefault)
     {
         pDatatype = pDefault->pDatatype;
-        DevModeContainer.cbBuf = sizeof(DEVMODEW);
-        DevModeContainer.pDevMode = (BYTE*)pDefault->pDevMode;
+        if (pDefault->pDevMode)
+        {
+            // Send the private data of the driver as well, the spooler keeps both.
+            DevModeContainer.cbBuf = pDefault->pDevMode->dmSize + pDefault->pDevMode->dmDriverExtra;
+            DevModeContainer.pDevMode = (BYTE*)pDefault->pDevMode;
+        }
         AccessRequired = pDefault->DesiredAccess;
     }
 

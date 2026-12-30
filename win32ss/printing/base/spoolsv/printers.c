@@ -27,6 +27,31 @@ _RpcAbortPrinter(WINSPOOL_PRINTER_HANDLE hPrinter)
     return dwErrorCode;
 }
 
+/**
+ * @name _IsValidDevModeContainer
+ *
+ * The Spooler copies a DevMode by the sizes it states itself: they have to lie within the buffer RPC received.
+ *
+ * @return
+ * TRUE if the container has no DevMode or one that is completely in its buffer.
+ */
+static BOOL
+_IsValidDevModeContainer(const WINSPOOL_DEVMODE_CONTAINER* pDevModeContainer)
+{
+    const DWORD cbMinimum = FIELD_OFFSET(DEVMODEW, dmFields) + sizeof(DWORD);
+    const DEVMODEW* pDevMode;
+
+    if (!pDevModeContainer || !pDevModeContainer->pDevMode)
+        return TRUE;
+
+    if (pDevModeContainer->cbBuf < cbMinimum)
+        return FALSE;
+
+    pDevMode = (const DEVMODEW*)pDevModeContainer->pDevMode;
+    return (pDevMode->dmSize >= cbMinimum &&
+            (DWORD)pDevMode->dmSize + pDevMode->dmDriverExtra <= pDevModeContainer->cbBuf);
+}
+
 DWORD
 _RpcAddPrinter(WINSPOOL_HANDLE pName, WINSPOOL_PRINTER_CONTAINER* pPrinterContainer, WINSPOOL_DEVMODE_CONTAINER* pDevModeContainer, WINSPOOL_SECURITY_CONTAINER* pSecurityContainer, WINSPOOL_PRINTER_HANDLE* pHandle)
 {
@@ -268,6 +293,12 @@ _RpcOpenPrinter(WINSPOOL_HANDLE pPrinterName, WINSPOOL_PRINTER_HANDLE* phPrinter
         return ERROR_ACCESS_DENIED;
     }
 
+    if (!_IsValidDevModeContainer(pDevModeContainer))
+    {
+        RpcRevertToSelf();
+        return ERROR_INVALID_PARAMETER;
+    }
+
     Default.DesiredAccess = AccessRequired;
     Default.pDatatype = pDatatype;
     Default.pDevMode = (PDEVMODEW)pDevModeContainer->pDevMode;
@@ -318,6 +349,9 @@ _RpcResetPrinterEx(WINSPOOL_PRINTER_HANDLE hPrinter, WCHAR* pDatatype, WINSPOOL_
     DWORD dwErrorCode;
     PRINTER_DEFAULTSW pdw;
 
+    if (!_IsValidDevModeContainer(pDevModeContainer))
+        return ERROR_INVALID_PARAMETER;
+
     if (pDatatype)
     {
         pdw.pDatatype = pDatatype;
@@ -330,8 +364,6 @@ _RpcResetPrinterEx(WINSPOOL_PRINTER_HANDLE hPrinter, WCHAR* pDatatype, WINSPOOL_
     if (pDevModeContainer->pDevMode)
     {
         pdw.pDevMode = (PDEVMODEW)pDevModeContainer->pDevMode;
-        // Fixme : Need to check DevMode before forward call, by copy devmode.c from WinSpool.
-        //         Local SV!SplIsValidDevmode((PDW)pDevModeContainer->pDevMode, pDevModeContainer->cbBuf)
     }
     else
     {
@@ -384,6 +416,11 @@ DWORD
 _RpcStartDocPrinter(WINSPOOL_PRINTER_HANDLE hPrinter, WINSPOOL_DOC_INFO_CONTAINER* pDocInfoContainer, DWORD* pJobId)
 {
     DWORD dwErrorCode;
+
+    *pJobId = 0;
+
+    if (!pDocInfoContainer->DocInfo.pDocInfo1)
+        return ERROR_INVALID_PARAMETER;
 
     dwErrorCode = RpcImpersonateClient(NULL);
     if (dwErrorCode != ERROR_SUCCESS)

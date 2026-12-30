@@ -130,6 +130,9 @@ _RpcSetJob(WINSPOOL_PRINTER_HANDLE hPrinter, DWORD JobId, WINSPOOL_JOB_CONTAINER
 {
     DWORD dwErrorCode;
 
+    if (pJobContainer && pJobContainer->Level && !pJobContainer->JobInfo.Level1)
+        return ERROR_INVALID_PARAMETER;
+
     dwErrorCode = RpcImpersonateClient(NULL);
     if (dwErrorCode != ERROR_SUCCESS)
     {

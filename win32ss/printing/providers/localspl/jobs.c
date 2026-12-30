@@ -79,6 +79,10 @@ _FreeUnlistedJob(PLOCAL_JOB pJob)
     DllFreeSplStr(pJob->pwszMachineName);
     DllFreeSplStr(pJob->pwszNotifyName);
     DllFreeSplStr(pJob->pwszUserName);
+
+    if (pJob->pOwner)
+        DllFreeSplMem(pJob->pOwner);
+
     DllFreeSplMem(pJob);
 }
 
@@ -317,6 +321,15 @@ CreateJob(PLOCAL_PRINTER_HANDLE pPrinterHandle)
     pJob->pwszDocumentName = AllocSplStr(wszDefaultDocumentName);
     pJob->pDevMode = DuplicateDevMode(pPrinterHandle->pDevMode);
     GetSystemTime(&pJob->stSubmitted);
+
+    // Remember who submits the job: this user may change it later. The user name is only for display.
+    pJob->pOwner = GetCallerUser();
+    if (!pJob->pOwner)
+    {
+        dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+        ERR("GetCallerUser failed!\n");
+        goto Cleanup;
+    }
 
     // Get the user name for the Job.
     cchUserName = UNLEN + 1;
@@ -793,7 +806,7 @@ _SetJobPriority(PLOCAL_JOB pJob, DWORD dwPriority)
 }
 
 static DWORD
-_LocalSetJobLevel1(PLOCAL_PRINTER_HANDLE pPrinterHandle, PLOCAL_JOB pJob, PJOB_INFO_1W pJobInfo)
+_LocalSetJobLevel1(PLOCAL_PRINTER_HANDLE pPrinterHandle, PLOCAL_JOB pJob, JOB_CALLER Caller, PJOB_INFO_1W pJobInfo)
 {
     DWORD dwErrorCode;
 
@@ -841,7 +854,8 @@ _LocalSetJobLevel1(PLOCAL_PRINTER_HANDLE pPrinterHandle, PLOCAL_JOB pJob, PJOB_I
     }
 
     // Check if the user name has changed. An empty string is permitted here!
-    if (!_EqualStrings(pJob->pwszUserName, pJobInfo->pUserName))
+    // The user who submitted the job cannot show it under the name of another one: the name is ignored then.
+    if (Caller != JobCaller_Owner && !_EqualStrings(pJob->pwszUserName, pJobInfo->pUserName))
     {
         // The new user name doesn't need to exist, so no additional verification is required.
 
@@ -894,7 +908,7 @@ Cleanup:
 }
 
 static DWORD
-_LocalSetJobLevel2(PLOCAL_PRINTER_HANDLE pPrinterHandle, PLOCAL_JOB pJob, PJOB_INFO_2W pJobInfo)
+_LocalSetJobLevel2(PLOCAL_PRINTER_HANDLE pPrinterHandle, PLOCAL_JOB pJob, JOB_CALLER Caller, PJOB_INFO_2W pJobInfo)
 {
     DWORD dwErrorCode;
     PLOCAL_PRINT_PROCESSOR pPrintProcessor;
@@ -976,7 +990,8 @@ _LocalSetJobLevel2(PLOCAL_PRINTER_HANDLE pPrinterHandle, PLOCAL_JOB pJob, PJOB_I
     }
 
     // Check if the user name has changed. An empty string is permitted here!
-    if (!_EqualStrings(pJob->pwszUserName, pJobInfo->pUserName))
+    // The user who submitted the job cannot show it under the name of another one: the name is ignored then.
+    if (Caller != JobCaller_Owner && !_EqualStrings(pJob->pwszUserName, pJobInfo->pUserName))
     {
         // The new user name doesn't need to exist, so no additional verification is required.
 
@@ -1032,6 +1047,7 @@ BOOL WINAPI
 LocalSetJob(HANDLE hPrinter, DWORD JobId, DWORD Level, PBYTE pJobInfo, DWORD Command)
 {
     DWORD dwErrorCode = ERROR_SUCCESS;
+    JOB_CALLER Caller;
     PLOCAL_HANDLE pHandle;
     PLOCAL_JOB pJob;
     PLOCAL_PRINTER_HANDLE pPrinterHandle;
@@ -1057,6 +1073,24 @@ LocalSetJob(HANDLE hPrinter, DWORD JobId, DWORD Level, PBYTE pJobInfo, DWORD Com
         goto Cleanup;
     }
 
+    // Only the user who submitted the job and an administrator may change it.
+    dwErrorCode = CheckJobAccess(pJob, &Caller);
+    if (dwErrorCode != ERROR_SUCCESS)
+        goto Cleanup;
+
+    // The end of a job is reported by the Print Monitor, on the thread of the spooler that prints it.
+    if (Command == JOB_CONTROL_SENT_TO_PRINTER && Caller != JobCaller_Spooler)
+    {
+        dwErrorCode = ERROR_ACCESS_DENIED;
+        goto Cleanup;
+    }
+
+    if ((Level == 1 || Level == 2) && !pJobInfo)
+    {
+        dwErrorCode = ERROR_INVALID_PARAMETER;
+        goto Cleanup;
+    }
+
     // Refuse a command that cannot be carried out before any change is applied.
     if (Command && Command != JOB_CONTROL_SENT_TO_PRINTER &&
         !((Command == JOB_CONTROL_DELETE || Command == JOB_CONTROL_CANCEL) && (pJob->dwStatus & JOB_STATUS_SPOOLING)))
@@ -1068,9 +1102,9 @@ LocalSetJob(HANDLE hPrinter, DWORD JobId, DWORD Level, PBYTE pJobInfo, DWORD Com
 
     // Set new job information if a valid level was given.
     if (Level == 1)
-        dwErrorCode = _LocalSetJobLevel1(pPrinterHandle, pJob, (PJOB_INFO_1W)pJobInfo);
+        dwErrorCode = _LocalSetJobLevel1(pPrinterHandle, pJob, Caller, (PJOB_INFO_1W)pJobInfo);
     else if (Level == 2)
-        dwErrorCode = _LocalSetJobLevel2(pPrinterHandle, pJob, (PJOB_INFO_2W)pJobInfo);
+        dwErrorCode = _LocalSetJobLevel2(pPrinterHandle, pJob, Caller, (PJOB_INFO_2W)pJobInfo);
 
     if (dwErrorCode != ERROR_SUCCESS)
         goto Cleanup;
@@ -1668,6 +1702,9 @@ FreeJob(PLOCAL_JOB pJob)
     // Free memory for the optional fields if they are present.
     if (pJob->pwszOutputFile)
         DllFreeSplStr(pJob->pwszOutputFile);
+
+    if (pJob->pOwner)
+        DllFreeSplMem(pJob->pOwner);
 
     if (pJob->hToken)
         CloseHandle(pJob->hToken);
