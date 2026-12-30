@@ -157,9 +157,9 @@ WmipCaptureGuidObjectAttributes(
                       CapturedObjectName->Buffer,
                       CapturedObjectName->Length);
 
-        /* Fix pointers */
+        /* The captured attributes name the captured copy; the caller's structure is only read */
         CapturedObjectName->Buffer = ObjectNameBuffer;
-        GuidObjectAttributes->ObjectName = CapturedObjectName;
+        CapuredObjectAttributes->ObjectName = CapturedObjectName;
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
