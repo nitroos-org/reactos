@@ -587,7 +587,7 @@ MiAddDescriptorToDatabase(
 {
     PMMPFN Pfn;
 
-    ASSERT(!MiIsMemoryTypeInvisible(MemoryType));
+    ASSERT(!MiIsMemoryTypeInvisible(MemoryType) || (MemoryType == LoaderHALCachedMemory));
 
     /* Check if the memory is free */
     if (MiIsMemoryTypeFree(MemoryType))
@@ -630,6 +630,21 @@ MiAddDescriptorToDatabase(
     {
         // FIXME: later
         ASSERT(FALSE);
+    }
+    else if (MemoryType == LoaderHALCachedMemory)
+    {
+        /* The HAL keeps these pages for good: a reference that nobody drops */
+        Pfn = &MmPfnDatabase[BasePage];
+        while (PageCount--)
+        {
+            Pfn->u2.ShareCount = 1;
+            Pfn->u3.e2.ReferenceCount = 1;
+            Pfn->u3.e1.PageLocation = ActiveAndValid;
+            Pfn->u3.e1.CacheAttribute = MiCached;
+
+            /* Advance one */
+            Pfn++;
+        }
     }
     else
     {
@@ -679,15 +694,23 @@ MiBuildPfnDatabase(IN PLOADER_PARAMETER_BLOCK LoaderBlock)
                                        MEMORY_ALLOCATION_DESCRIPTOR,
                                        ListEntry);
 
-        /* Skip invisible memory */
-        if (MiIsMemoryTypeInvisible(Descriptor->MemoryType)) continue;
+        /* Skip invisible memory. The pages the HAL took are not counted as memory of the system, but they are part of
+           the physical memory block and of the PFN bitmap, so they need entries as well. */
+        if (MiIsMemoryTypeInvisible(Descriptor->MemoryType) &&
+            (Descriptor->MemoryType != LoaderHALCachedMemory))
+        {
+            continue;
+        }
+
+        /* They do not count for the highest page either, and the database ends there */
+        if (Descriptor->BasePage > MmHighestPhysicalPage) continue;
 
         /* If this is the free descriptor, use the copy instead */
         if (Descriptor == MxFreeDescriptor) Descriptor = &MxOldFreeDescriptor;
 
         /* Get the range for this descriptor */
         BasePage = Descriptor->BasePage;
-        PageCount = Descriptor->PageCount;
+        PageCount = min(Descriptor->PageCount, MmHighestPhysicalPage + 1 - BasePage);
 
         /* Map the pages for the database */
         MiMapPTEs(&MmPfnDatabase[BasePage],
