@@ -16,6 +16,7 @@ extern void func_DeletePrinter(void);
 extern void func_DeletedPrinter(void);
 extern void func_EnumPrinters(void);
 extern void func_EnumPrintProcessorDatatypes(void);
+extern void func_Forms(void);
 extern void func_GetDefaultPrinterA(void);
 extern void func_GetDefaultPrinterW(void);
 extern void func_GetPrinter(void);
@@ -46,6 +47,7 @@ const struct test winetest_testlist[] =
     { "DeletedPrinter", func_DeletedPrinter },
     { "EnumPrinters", func_EnumPrinters },
     { "EnumPrintProcessorDatatypes", func_EnumPrintProcessorDatatypes },
+    { "Forms", func_Forms },
     { "GetDefaultPrinterA", func_GetDefaultPrinterA },
     { "GetDefaultPrinterW", func_GetDefaultPrinterW },
     { "GetPrinter", func_GetPrinter },

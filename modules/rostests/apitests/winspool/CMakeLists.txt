@@ -8,6 +8,7 @@ list(APPEND SOURCE
     DeletedPrinter.c
     EnumPrinters.c
     EnumPrintProcessorDatatypes.c
+    Forms.c
     GetDefaultPrinter.c
     GetPrinter.c
     GetPrinterData.c
