@@ -967,25 +967,36 @@ static void TestView(void)
     DeleteText(L"view.xsl");
 }
 
-/* A character without a place in the code page is converted by the system, not written as a reference */
+/* A character without a place in the code page is a reference in markup and converted by the system in plain
+   text. U+FF1C is a wide "<", which the system would convert to "<". */
 static void TestEncoding(void)
 {
     static const struct
     {
-        PCWSTR Name;
-        CHAR Expected[3];
+        PCWSTR Method, Name;
+        PCSTR Expected;
     } Tests[] =
     {
-        { L"windows-1252", "\xe9?" },
-        { L"Windows-1252", "\xe9?" },
-        { L"windows-1250", "\xe9\x9b" },
-        { L"iso8859-1", "\xe9?" },
+        { L"text", L"windows-1252", "\xe9?" },
+        { L"text", L"Windows-1252", "\xe9?" },
+        { L"text", L"windows-1250", "\xe9\x9b" },
+        { L"text", L"iso8859-1", "\xe9?" },
+        { L"html", L"windows-1250", "<p a=\"\xe9\x9b&#65308;\">\xe9\x9b&#65308;b&gt;</p>" },
+        { L"html", L"windows-1251", "<p a=\"&#233;&#8594;&#65308;\">&#233;&#8594;&#65308;b&gt;</p>" },
+        { L"html", L"windows-1252", "<p a=\"\xe9&#8594;&#65308;\">\xe9&#8594;&#65308;b&gt;</p>" },
+        { L"html", L"iso8859-1", "<p a=\"\xe9&#8594;&#65308;\">\xe9&#8594;&#65308;b&gt;</p>" },
+        { L"html", L"iso-8859-1", "<p a=\"\xe9&#8594;&#65308;\">\xe9&#8594;&#65308;b&gt;</p>" },
+        { L"html", L"gbk", "<p a=\"\xa8\xa6\xa1\xfa\xa3\xbc\">\xa8\xa6\xa1\xfa\xa3\xbc" "b&gt;</p>" },
+        { L"xml", L"windows-1250", "<p a=\"\xe9\x9b&#65308;\">\xe9\x9b&#65308;b&gt;</p>" },
+        { L"xml", L"windows-1252", "<p a=\"\xe9&#8594;&#65308;\">\xe9&#8594;&#65308;b&gt;</p>" },
+        { L"xml", L"iso8859-1", "<p a=\"\xe9&#8594;&#65308;\">\xe9&#8594;&#65308;b&gt;</p>" },
     };
     IXMLDOMDocument2 *Doc, *Sheet;
+    BOOL Plain, East;
     WCHAR Text[512];
     LARGE_INTEGER Zero;
     IStream *Stream;
-    CHAR Buffer[64];
+    CHAR Buffer[128];
     ULONG Size;
     VARIANT Var;
     HRESULT hr;
@@ -994,26 +1005,102 @@ static void TestEncoding(void)
     Zero.QuadPart = 0;
     for (i = 0; i < _countof(Tests); i++)
     {
+        winetest_push_context("%ls %ls", Tests[i].Method, Tests[i].Name);
+        Plain = !lstrcmpW(Tests[i].Method, L"text");
+        East = !lstrcmpW(Tests[i].Name, L"windows-1250");
         wsprintfW(Text, L"<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>"
-                        L"<xsl:output method='text' encoding='%s'/>"
-                        L"<xsl:template match='/'><xsl:value-of select='r'/></xsl:template></xsl:stylesheet>", Tests[i].Name);
+                        L"<xsl:output method='%s' encoding='%s' indent='no' omit-xml-declaration='yes'/>"
+                        L"<xsl:template match='/'>%s</xsl:template></xsl:stylesheet>", Tests[i].Method, Tests[i].Name,
+                  Plain ? L"<xsl:value-of select='r'/>" : L"<p a='{r}'><xsl:value-of select='r'/>b&gt;</p>");
         Sheet = NewDocument(ClsidOf(3), Text);
-        Doc = NewDocument(ClsidOf(3), L"<r>\x00e9\x2192</r>");
+        /* U+203A is in windows-1250, U+2192 is not */
+        Doc = NewDocument(ClsidOf(3), Plain ? East ? L"<r>\x00e9\x203a</r>" : L"<r>\x00e9\x2192</r>"
+                                            : East ? L"<r>\x00e9\x203a\xff1c</r>" : L"<r>\x00e9\x2192\xff1c</r>");
         hr = CreateStreamOnHGlobal(NULL, TRUE, &Stream);
         ok(hr == S_OK, "CreateStreamOnHGlobal returned 0x%lx\n", hr);
         V_VT(&Var) = VT_UNKNOWN;
         V_UNKNOWN(&Var) = (IUnknown *)Stream;
         hr = IXMLDOMDocument2_transformNodeToObject(Doc, (IXMLDOMNode *)Sheet, Var);
-        ok(hr == S_OK, "%S: transformNodeToObject returned 0x%lx\n", Tests[i].Name, hr);
+        ok(hr == S_OK, "transformNodeToObject returned 0x%lx\n", hr);
         IStream_Seek(Stream, Zero, STREAM_SEEK_SET, NULL);
         Size = 0;
         IStream_Read(Stream, Buffer, sizeof(Buffer), &Size);
-        ok(Size == 2 && !memcmp(Buffer, Tests[i].Expected, Size), "%S: %lu bytes, %.*s\n",
-           Tests[i].Name, Size, (int)Size, Buffer);
+        ok(Size == strlen(Tests[i].Expected) && !memcmp(Buffer, Tests[i].Expected, Size), "%lu bytes, %.*s\n",
+           Size, (int)Size, Buffer);
         IStream_Release(Stream);
         IXMLDOMDocument2_Release(Doc);
         IXMLDOMDocument2_Release(Sheet);
+        winetest_pop_context();
     }
+}
+
+/* Imports with a long text in a code page: more than the parser converts at a time, and characters of two bytes at odd places */
+static void TestLongInput(void)
+{
+    static const struct
+    {
+        PCWSTR Encoding;
+        PCSTR Char;
+        WCHAR Wide;
+    } Tests[] =
+    {
+        { L"windows-1251", "\xc6", 0x0416 },
+        { L"windows-1252", "\x80", 0x20ac },
+        { L"gbk", "\xd6\xd0", 0x4e2d },
+    };
+    static const UINT Counts[] = { 100, 1500, 70000 };
+    IXMLDOMDocument2 *Doc, *Sheet;
+    WCHAR Text[1024], *Wide;
+    PSTR File, Next;
+    BSTR Result;
+    HRESULT hr;
+    UINT i, c, k, Shift;
+
+    File = HeapAlloc(GetProcessHeap(), 0, 200000);
+    Wide = HeapAlloc(GetProcessHeap(), 0, 100000 * sizeof(WCHAR));
+    if (!File || !Wide)
+    {
+        skip("no memory\n");
+        return;
+    }
+    for (i = 0; i < _countof(Tests) * _countof(Counts) * 2; i++)
+    {
+        k = i / 2 / _countof(Counts);
+        c = Counts[i / 2 % _countof(Counts)];
+        Shift = i % 2;
+        winetest_push_context("%ls, %u, %u", Tests[k].Encoding, c, Shift);
+
+        wsprintfA(File, "<?xml version='1.0' encoding='%S'?><xsl:stylesheet version='1.0' "
+                        "xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output method='text'/>"
+                        "<xsl:template match='/'>%s", Tests[k].Encoding, Shift ? "." : "");
+        Next = File + strlen(File);
+        Wide[0] = '.';
+        while (c--)
+        {
+            Wide[Shift + c] = Tests[k].Wide;
+            strcpy(Next, Tests[k].Char);
+            Next += strlen(Next);
+        }
+        Wide[Shift + Counts[i / 2 % _countof(Counts)]] = 0;
+        strcpy(Next, "</xsl:template></xsl:stylesheet>");
+        WriteText(L"long.xsl", File);
+
+        wsprintfW(Text, L"<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>"
+                        L"<xsl:import href='%s/long.xsl'/><xsl:output method='text'/></xsl:stylesheet>", s_Url);
+        Sheet = NewDocument(&TEST_DOMDocument30, Text);
+        Doc = NewDocument(&TEST_DOMDocument30, L"<r/>");
+        Result = NULL;
+        hr = IXMLDOMDocument2_transformNode(Doc, (IXMLDOMNode *)Sheet, &Result);
+        ok(hr == S_OK, "transformNode returned 0x%lx\n", hr);
+        ok(Result && !lstrcmpW(Result, Wide), "%d characters\n", Result ? lstrlenW(Result) : -1);
+        SysFreeString(Result);
+        IXMLDOMDocument2_Release(Doc);
+        IXMLDOMDocument2_Release(Sheet);
+        DeleteText(L"long.xsl");
+        winetest_pop_context();
+    }
+    HeapFree(GetProcessHeap(), 0, Wide);
+    HeapFree(GetProcessHeap(), 0, File);
 }
 
 /* HTML output with a head has a line with the encoding: added, or changed if it is there already */
@@ -1168,6 +1255,7 @@ START_TEST(XsltPolicy)
     TestDefaults();
     TestView();
     TestEncoding();
+    TestLongInput();
     TestHead(3);
     if (s_Has40)
         TestHead(4);
