@@ -1032,17 +1032,42 @@ PrnDcFromHdc(HDC hdc)
     return pldc;
 }
 
-/*
- * The escapes that PHYSICALWIDTH/PHYSICALHEIGHT (GETPHYSPAGESIZE) and
- * PHYSICALOFFSETX/PHYSICALOFFSETY (GETPRINTINGOFFSET) stand for
- */
-INT
-FASTCALL
-PrnDcPageEscape(HDC hdc, INT nEscape, PPOINT ppt)
+/* The capabilities of a printer DC, or of a metafile DC that describes its page */
+static
+const DEVCAPS *
+PrnDcPageCaps(HDC hdc)
 {
     PLDC pldc = PrnDcFromHdc(hdc);
 
-    if (!pldc || !ppt)
+    if (!pldc && GDI_HANDLE_GET_TYPE(hdc) == GDILoObjType_LO_ALTDC_TYPE)
+    {
+        pldc = GdiGetLDC(hdc);
+        if (pldc && !(pldc->Flags & LDC_PAGEDC))
+            pldc = NULL;
+    }
+    return pldc ? &pldc->DevCaps : NULL;
+}
+
+/*
+ * The escapes that PHYSICALWIDTH/PHYSICALHEIGHT (GETPHYSPAGESIZE) and
+ * PHYSICALOFFSETX/PHYSICALOFFSETY (GETPRINTINGOFFSET) stand for, and the
+ * question whether a DC has them (QUERYESCSUPPORT)
+ */
+INT
+FASTCALL
+PrnDcPageEscape(HDC hdc, INT nEscape, INT cbInput, LPCSTR pvInput, PPOINT ppt)
+{
+    const DEVCAPS *pCaps = PrnDcPageCaps(hdc);
+    INT nQuery;
+
+    if (pCaps && nEscape == QUERYESCSUPPORT && pvInput && cbInput >= (INT)sizeof(nQuery))
+    {
+        RtlCopyMemory(&nQuery, pvInput, sizeof(nQuery));
+        if (nQuery == GETPHYSPAGESIZE || nQuery == GETPRINTINGOFFSET)
+            return TRUE;
+    }
+
+    if (!pCaps || !ppt || nEscape == QUERYESCSUPPORT)
     {
         SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
         return SP_ERROR;
@@ -1050,13 +1075,13 @@ PrnDcPageEscape(HDC hdc, INT nEscape, PPOINT ppt)
 
     if (nEscape == GETPHYSPAGESIZE)
     {
-        ppt->x = pldc->DevCaps.ulPhysicalWidth;
-        ppt->y = pldc->DevCaps.ulPhysicalHeight;
+        ppt->x = pCaps->ulPhysicalWidth;
+        ppt->y = pCaps->ulPhysicalHeight;
     }
     else
     {
-        ppt->x = pldc->DevCaps.ulPhysicalOffsetX;
-        ppt->y = pldc->DevCaps.ulPhysicalOffsetY;
+        ppt->x = pCaps->ulPhysicalOffsetX;
+        ppt->y = pCaps->ulPhysicalOffsetY;
     }
     return TRUE;
 }
@@ -1105,7 +1130,7 @@ PrnDcDescribePage(HDC hdcRef, HDC hdcMeta)
     pldc->DevCaps.ulPhysicalHeight = pRef->ulPhysicalHeight;
     pldc->DevCaps.ulPhysicalOffsetX = pRef->ulPhysicalOffsetX;
     pldc->DevCaps.ulPhysicalOffsetY = pRef->ulPhysicalOffsetY;
-    pldc->Flags |= LDC_DEVCAPS;
+    pldc->Flags |= LDC_DEVCAPS | LDC_PAGEDC;
 }
 
 /* Page size in tenths of a millimetre of a DEVMODE.dmPaperSize value */
