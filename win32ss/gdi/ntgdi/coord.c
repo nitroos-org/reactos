@@ -1288,7 +1288,9 @@ NtGdiMirrorWindowOrg(
 }
 
 /*
- * @implemented
+ * The size, in pixels, of the device that a DC stands for. A metafile DC has no
+ * surface to draw on: its visible region is that size.
+ * A DC that is an information DC only for a time keeps its region.
  */
 BOOL
 APIENTRY
@@ -1299,8 +1301,10 @@ NtGdiSetSizeDevice(
 {
     PDC dc;
     PDC_ATTR pdcattr;
+    BOOL bResult = TRUE;
 
-    if (!cxVirtualDevice || !cyVirtualDevice)
+    if (cxVirtualDevice <= 0 || cxVirtualDevice > MAX_COORD ||
+        cyVirtualDevice <= 0 || cyVirtualDevice > MAX_COORD)
     {
         return FALSE;
     }
@@ -1313,9 +1317,19 @@ NtGdiSetSizeDevice(
     pdcattr->szlVirtualDeviceSize.cx = cxVirtualDevice;
     pdcattr->szlVirtualDeviceSize.cy = cyVirtualDevice;
 
+    if (GDI_HANDLE_GET_TYPE(hdc) == GDILoObjType_LO_ALTDC_TYPE &&
+        dc->dctype == DCTYPE_INFO && !(dc->fs & DC_TEMPINFODC) &&
+        dc->dclevel.pSurface == NULL)
+    {
+        dc->dclevel.sizl.cx = cxVirtualDevice;
+        dc->dclevel.sizl.cy = cyVirtualDevice;
+        bResult = IntSetDefaultRegion(dc);
+        UpdateVisRgn(dc);
+    }
+
     DC_UnlockDc(dc);
 
-    return TRUE;
+    return bResult;
 }
 
 /*

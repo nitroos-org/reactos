@@ -1434,6 +1434,8 @@ NtGdiDeleteObjectApp(HANDLE hobj)
     return IntGdiDeleteDC(hobj, FALSE);
 }
 
+/* A DC deleted while in the information state would keep its surface referenced, as DC_vCleanup does not know
+   pSurfInfo: solve that before adding a printer device. */
 BOOL
 FASTCALL
 MakeInfoDC(PDC pdc, BOOL bSet)
@@ -1441,11 +1443,13 @@ MakeInfoDC(PDC pdc, BOOL bSet)
     PSURFACE pSurface;
     SIZEL sizl;
 
-    /* Can not be a display DC. */
-    if (pdc->fs & DC_DISPLAY) return FALSE;
+    /* Only for a DC of a printer: its direct DC goes to the information state, and that same DC comes back.
+       No device of this tree is a printer's, so every call is refused today. */
+    if (!(pdc->ppdev->flFlags & PDEV_PRINTER))
+        return FALSE;
     if (bSet)
     {
-        if (pdc->fs & DC_TEMPINFODC || pdc->dctype == DCTYPE_DIRECT)
+        if (pdc->fs & DC_TEMPINFODC || pdc->dctype != DCTYPE_DIRECT)
             return FALSE;
 
         pSurface = pdc->dclevel.pSurface;

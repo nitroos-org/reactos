@@ -4317,6 +4317,18 @@ Exit:
     if (!NT_SUCCESS(Status))
     {
         ErrorCode = RtlNtStatusToDosError(Status);
+
+        /*
+         * The result of a failed open is NULL, and callers test it. The kernel stores that itself, but a program
+         * that is delivered as a virtual application has its own layer over NtOpenKey, which stores nothing on
+         * failure. After an access violation the pointer may be the bad one. An open that asks for both registry
+         * views may fail before the pointer is looked at, and leaves the variable alone.
+         */
+        if (Status != STATUS_ACCESS_VIOLATION &&
+            (samDesired & (KEY_WOW64_32KEY | KEY_WOW64_64KEY)) != (KEY_WOW64_32KEY | KEY_WOW64_64KEY))
+        {
+            *phkResult = NULL;
+        }
     }
 
     ClosePredefKey(KeyHandle);

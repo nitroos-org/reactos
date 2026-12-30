@@ -154,6 +154,7 @@ list(APPEND SOURCE
     TokenDuplicateLimit.c
     ProcessThreadLabel.c
     ProcessTokenCopy.c
+    SuspendedChildToken.c
     QueryServiceConfig.c
     QueryServiceConfig2.c
     QueryServiceObjectSecurity.c
@@ -175,6 +176,7 @@ list(APPEND SOURCE
     RegBigData.c
     RegLoadKey.c
     RegOpenKeyExW.c
+    RegOpenKeyFailed.c
     RegPerformanceData.c
     InitiateShutdown.c
     RegMaxValueDataLen.c

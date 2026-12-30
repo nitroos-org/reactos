@@ -3,6 +3,7 @@ list(APPEND SOURCE
     CreateSwapChainForComposition.c
     DeviceWindowPumped.c
     EnumWarpAdapter.c
+    FrameLatencyObject.c
     LayeredChildFlip.c
     PresentDirtyRects.c
     D3D11StencilRefOption.c

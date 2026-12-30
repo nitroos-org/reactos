@@ -142,6 +142,7 @@ extern void func_MandatoryLabelOpen(void);
 extern void func_TokenDuplicateLimit(void);
 extern void func_ProcessThreadLabel(void);
 extern void func_ProcessTokenCopy(void);
+extern void func_SuspendedChildToken(void);
 extern void func_QueryServiceConfig(void);
 extern void func_QueryServiceConfig2(void);
 extern void func_QueryServiceObjectSecurity(void);
@@ -167,6 +168,7 @@ extern void func_RegLoadKeyUnloadPool(void);
 extern void func_RegLoadKeyZeroBin(void);
 extern void func_RegLoadKeyZeroCell(void);
 extern void func_RegOpenKeyExW(void);
+extern void func_RegOpenKeyFailed(void);
 extern void func_PerfProvider(void);
 extern void func_RegPerformanceData(void);
 extern void func_InitiateShutdown(void);
@@ -444,6 +446,7 @@ const struct test winetest_testlist[] =
     { "TokenDuplicateLimit", func_TokenDuplicateLimit },
     { "ProcessThreadLabel", func_ProcessThreadLabel },
     { "ProcessTokenCopy", func_ProcessTokenCopy },
+    { "SuspendedChildToken", func_SuspendedChildToken },
     { "QueryServiceConfig", func_QueryServiceConfig },
     { "QueryServiceConfig2", func_QueryServiceConfig2 },
     { "QueryServiceObjectSecurity", func_QueryServiceObjectSecurity },
@@ -473,6 +476,7 @@ const struct test winetest_testlist[] =
     { "RegRestoreKey", func_RegRestoreKey },
     { "RegQueryInfoKey", func_RegQueryInfoKey },
     { "RegOpenKeyExW", func_RegOpenKeyExW },
+    { "RegOpenKeyFailed", func_RegOpenKeyFailed },
     { "PerfProvider", func_PerfProvider },
     { "RegPerformanceData", func_RegPerformanceData },
     { "InitiateShutdown", func_InitiateShutdown },

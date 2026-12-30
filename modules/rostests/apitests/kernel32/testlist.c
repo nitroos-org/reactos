@@ -364,6 +364,7 @@ extern void func_ThreadStackCommit(void);
 extern void func_ThreadExitAddressSpace(void);
 extern void func_SetUnhandledExceptionFilter(void);
 extern void func_SuspendThreadContext(void);
+extern void func_SuspendThreadSelf(void);
 extern void func_SuspendedSyscallContext(void);
 extern void func_SetWaitableTimerEx(void);
 extern void func_SleepNeverEarly(void);
@@ -792,6 +793,7 @@ const struct test winetest_testlist[] =
     { "ThreadExitAddressSpace", func_ThreadExitAddressSpace },
     { "SetUnhandledExceptionFilter", func_SetUnhandledExceptionFilter },
     { "SuspendThreadContext",        func_SuspendThreadContext },
+    { "SuspendThreadSelf",           func_SuspendThreadSelf },
     { "SuspendedSyscallContext",     func_SuspendedSyscallContext },
     { "SetWaitableTimerEx",          func_SetWaitableTimerEx },
     { "SleepNeverEarly",             func_SleepNeverEarly },

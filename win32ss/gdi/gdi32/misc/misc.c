@@ -150,9 +150,10 @@ Escape(
             retValue = GetETM(hdc, (EXTTEXTMETRIC *)lpvOutData) != 0;
             break;
 
+        case QUERYESCSUPPORT:
         case GETPHYSPAGESIZE:
         case GETPRINTINGOFFSET:
-            retValue = PrnDcPageEscape(hdc, nEscape, lpvOutData);
+            retValue = PrnDcPageEscape(hdc, nEscape, cbInput, lpvInData, lpvOutData);
             break;
 
         case STARTDOC:
