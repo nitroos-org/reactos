@@ -70,6 +70,7 @@ list(APPEND SOURCE
     ZeroBits.c
     JobObjectInfoPadding.c
     ImagePlacement.c
+    InputClassAccess.c
     CommitCharge.c
     CommitStress.c
     RtlCurrentTransaction.c
