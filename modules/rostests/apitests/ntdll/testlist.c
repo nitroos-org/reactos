@@ -145,6 +145,7 @@ extern void func_NtEaFile(void);
 extern void func_VolumeControlCodes(void);
 extern void func_IoctlAllowlist(void);
 extern void func_ScsiPassThrough(void);
+extern void func_DiskPortAccess(void);
 extern void func_NtQueryInformationFile(void);
 extern void func_NtQueryInformationFileNormalizedName(void);
 extern void func_NtQueryInformationProcess(void);
@@ -518,6 +519,7 @@ const struct test winetest_testlist[] =
     { "VolumeControlCodes",             func_VolumeControlCodes },
     { "IoctlAllowlist",                 func_IoctlAllowlist },
     { "ScsiPassThrough",                func_ScsiPassThrough },
+    { "DiskPortAccess",                 func_DiskPortAccess },
     { "NtQueryInformationFile",         func_NtQueryInformationFile },
     { "NtQueryInformationFileNormalizedName", func_NtQueryInformationFileNormalizedName },
     { "NtQueryInformationProcess",      func_NtQueryInformationProcess },

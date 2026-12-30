@@ -179,6 +179,7 @@ list(APPEND SOURCE
     VolumeControlCodes.c
     IoctlAllowlist.c
     ScsiPassThrough.c
+    DiskPortAccess.c
     NtQueryInformationFile.c
     NtQueryInformationFileNormalizedName.c
     NtQueryInformationProcess.c
