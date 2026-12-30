@@ -283,6 +283,38 @@ static void TestZip(void)
         ZipCode(1, 1);
         Extract(__LINE__, 1, s_Blocks, 1, i ? NULL : Zeros);
     }
+
+    /* A match of three bytes with the only distance code there is, or with the code that has no distance */
+    for (i = 0; i < 2; i++)
+    {
+        ZipStart(&s_Blocks[0], 4);
+        ZipBits(1, 1);
+        ZipBits(2, 2);
+        ZipBits(1, 5);                  /* 258 literals and lengths */
+        ZipBits(0, 5);                  /* one distance */
+        ZipBits(14, 4);
+        ZipBits(0, 3 * 2);
+        ZipBits(1, 3);                  /* 18, a run of zeros: code 0 */
+        ZipBits(0, 3 * 12);
+        ZipBits(2, 3);                  /* 2: code 11 */
+        ZipBits(0, 3);
+        ZipBits(2, 3);                  /* 1: code 10 */
+        ZipCode(0, 1);
+        ZipBits(32 - 11, 7);
+        ZipCode(2, 2);                  /* the space has one bit: 0 */
+        ZipCode(0, 1);
+        ZipBits(138 - 11, 7);
+        ZipCode(0, 1);
+        ZipBits(85 - 11, 7);
+        ZipCode(3, 2);                  /* the end has two: 10 */
+        ZipCode(3, 2);                  /* length 3 too: 11 */
+        ZipCode(2, 2);                  /* the distance has one: 0 */
+        ZipCode(0, 1);
+        ZipCode(3, 2);
+        ZipCode(i, 1);
+        ZipCode(2, 2);
+        Extract(__LINE__, 1, s_Blocks, 1, i ? NULL : (const UCHAR *)"    ");
+    }
 }
 
 /* LZX: words of 16 bits, from the highest one down */

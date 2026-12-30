@@ -526,6 +526,7 @@ void ME_RTFCharAttrHook(RTF_Info *info)
         RTFFont *f = RTFGetFont(info, info->rtfParam);
         if (f)
         {
+          fmt.szFaceName[0] = '\0'; /* a font table entry may have no name */
           MultiByteToWideChar(CP_ACP, 0, f->rtfFName, -1, fmt.szFaceName, ARRAY_SIZE(fmt.szFaceName));
           fmt.szFaceName[ARRAY_SIZE(fmt.szFaceName)-1] = '\0';
           fmt.bCharSet = f->rtfFCharSet;
@@ -1264,6 +1265,33 @@ static DWORD read_hex_data( RTF_Info *info, BYTE **out )
     return read;
 }
 
+/* Return the offset of the bits in a DIB, 0 if the data does not hold the whole DIB */
+static DWORD get_dib_bits_offset( const BYTE *data, DWORD size )
+{
+    const BITMAPINFOHEADER *hdr = (const BITMAPINFOHEADER *)data;
+    ULONGLONG offset, bits, colours;
+
+    if (size < sizeof(*hdr) || hdr->biSize < sizeof(*hdr) || hdr->biWidth <= 0) return 0;
+
+    colours = hdr->biClrUsed;
+    if (!colours && hdr->biBitCount <= 8) colours = 1 << hdr->biBitCount;
+    offset = hdr->biSize + colours * sizeof(RGBQUAD);
+    if (hdr->biCompression == BI_BITFIELDS && hdr->biSize == sizeof(*hdr))
+        offset += 3 * sizeof(DWORD); /* the colour masks */
+
+    if (hdr->biCompression == BI_RGB || hdr->biCompression == BI_BITFIELDS)
+    {
+        bits = ((ULONGLONG)hdr->biWidth * hdr->biBitCount + 31) / 32 * sizeof(DWORD) * max( hdr->biPlanes, 1 );
+        if (bits > size) return 0;
+        bits *= hdr->biHeight < 0 ? -(LONGLONG)hdr->biHeight : hdr->biHeight;
+    }
+    else
+        bits = hdr->biSizeImage;
+
+    if (offset > size || bits > size - offset) return 0;
+    return offset;
+}
+
 static void ME_RTFReadPictGroup(RTF_Info *info)
 {
     SIZEL sz;
@@ -1275,6 +1303,7 @@ static void ME_RTFReadPictGroup(RTF_Info *info)
     enum gfxkind {gfx_unknown = 0, gfx_enhmetafile, gfx_metafile, gfx_dib} gfx = gfx_unknown;
     int level = 1;
 
+    memset( &mfp, 0, sizeof(mfp) );
     mfp.mm = MM_TEXT;
     sz.cx = sz.cy = 0;
 
@@ -1295,7 +1324,11 @@ static void ME_RTFReadPictGroup(RTF_Info *info)
             }
         } /* We potentially have a new token so fall through. */
 
-        if (info->rtfClass == rtfEOF) return;
+        if (info->rtfClass == rtfEOF)
+        {
+            free( buffer );
+            return;
+        }
 
         if (RTFCheckCM( info, rtfGroup, rtfEndGroup ))
         {
@@ -1354,14 +1387,16 @@ static void ME_RTFReadPictGroup(RTF_Info *info)
         case gfx_dib:
         {
             BITMAPINFO *bi = (BITMAPINFO*)buffer;
-            HDC hdc = GetDC(0);
-            unsigned nc = bi->bmiHeader.biClrUsed;
+            DWORD offset = get_dib_bits_offset( buffer, size );
+            HDC hdc;
 
-            /* not quite right, especially for bitfields type of compression */
-            if (!nc && bi->bmiHeader.biBitCount <= 8)
-                nc = 1 << bi->bmiHeader.biBitCount;
-            if ((hbmp = CreateDIBitmap( hdc, &bi->bmiHeader,
-                                        CBM_INIT, (char*)(bi + 1) + nc * sizeof(RGBQUAD),
+            if (!offset)
+            {
+                WARN("incomplete bitmap of %lu bytes\n", size);
+                break;
+            }
+            hdc = GetDC(0);
+            if ((hbmp = CreateDIBitmap( hdc, &bi->bmiHeader, CBM_INIT, buffer + offset,
                                         bi, DIB_RGB_COLORS)) )
                 insert_static_object( info->editor, NULL, hbmp, &sz, NULL );
             ReleaseDC( 0, hdc );
@@ -1529,23 +1564,18 @@ static void ME_RTFReadHook(RTF_Info *info)
       switch(info->rtfMajor)
       {
         case rtfBeginGroup:
-          if (info->stackTop < maxStack) {
-            info->stack[info->stackTop].style = info->style;
-            ME_AddRefStyle(info->style);
-            info->stack[info->stackTop].codePage = info->codePage;
-            info->stack[info->stackTop].unicodeLength = info->unicodeLength;
-          }
-          info->stackTop++;
+          RTFPushState(info);
           info->styleChanged = FALSE;
           break;
         case rtfEndGroup:
         {
           RTFFlushOutputBuffer(info);
-          info->stackTop--;
-          if (info->stackTop <= 0)
+          /* The end of the outermost group is the end of the text. No group is open before the first "{". */
+          if (info->stackTop <= 1)
             info->rtfClass = rtfEOF;
-          if (info->stackTop < 0)
+          if (info->stackTop <= 0)
             return;
+          info->stackTop--;
 
           ME_ReleaseStyle(info->style);
           info->style = info->stack[info->stackTop].style;
@@ -1738,6 +1768,7 @@ static LRESULT ME_StreamIn(ME_TextEditor *editor, DWORD format, EDITSTREAM *stre
         if (!inStream.editstream->dwError)
           inStream.editstream->dwError = HRESULT_FROM_WIN32(ERROR_HANDLE_EOF);
       }
+      free(parser.stack);
 
       /* Remove last line break, as mandated by tests. This is not affected by
          CR/LF counters, since RTF streaming presents only \para tokens, which

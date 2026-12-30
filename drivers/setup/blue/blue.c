@@ -39,6 +39,7 @@ typedef struct _DEVICE_EXTENSION
     USHORT  Columns;    /* Number of columns     */
     USHORT  CursorX, CursorY; /* Cursor position */
     PUCHAR  FontBitfield; /* Specifies the font  */
+    KMUTEX  Lock;       /* One request, or one change of the display owner, at a time */
 } DEVICE_EXTENSION, *PDEVICE_EXTENSION;
 
 typedef struct _VGA_REGISTERS
@@ -93,6 +94,25 @@ ScrResetScreen(
     _In_ PDEVICE_EXTENSION DeviceExtension,
     _In_ BOOLEAN FullReset,
     _In_ BOOLEAN Enable);
+
+/*
+ * The buffers, the geometry and the cursor belong together: whoever changes them,
+ * or uses them on behalf of a caller, holds the lock. The callback that resets the
+ * display for a bugcheck runs at any IRQL and does not take it.
+ */
+static VOID
+ScrAcquireLock(
+    _In_ PDEVICE_EXTENSION DeviceExtension)
+{
+    KeWaitForSingleObject(&DeviceExtension->Lock, Executive, KernelMode, FALSE, NULL);
+}
+
+static VOID
+ScrReleaseLock(
+    _In_ PDEVICE_EXTENSION DeviceExtension)
+{
+    KeReleaseMutex(&DeviceExtension->Lock, FALSE);
+}
 
 static PDEVICE_EXTENSION ResetDisplayParametersDeviceExtension = NULL;
 static HANDLE InbvThreadHandle = NULL;
@@ -240,7 +260,11 @@ InbvMonitorThread(
 
         /* Re-enable the screen, keeping the original screen settings */
         if (ResetDisplayParametersDeviceExtension)
+        {
+            ScrAcquireLock(ResetDisplayParametersDeviceExtension);
             ScrResetScreen(ResetDisplayParametersDeviceExtension, FALSE, TRUE);
+            ScrReleaseLock(ResetDisplayParametersDeviceExtension);
+        }
     }
 
     // FIXME: See ScrInbvCleanup().
@@ -541,6 +565,12 @@ ScrAcquireOwnership(
     /* Calculate number of text rows */
     DeviceExtension->Rows = DeviceExtension->Rows / DeviceExtension->ScanLines;
 
+    /*
+     * An adapter that is in one of its own graphics modes may ignore the registers set above
+     * and report the geometry of that mode: the screen never goes past the text window.
+     */
+    DeviceExtension->Rows = min(DeviceExtension->Rows, VIDMEM_SIZE / (DeviceExtension->Columns * 2));
+
     /* Set the cursor position, clipping it to the screen */
     DeviceExtension->CursorX = (USHORT)(offset % DeviceExtension->Columns);
     DeviceExtension->CursorY = (USHORT)(offset / DeviceExtension->Columns);
@@ -590,10 +620,22 @@ ScrResetScreen(
 
     if (Enable)
     {
+        USHORT Rows = DeviceExtension->Rows;
+        USHORT Columns = DeviceExtension->Columns;
+
         if (ScrFbIsAvailable())
             ScrFbAcquireOwnership(DeviceExtension, FullReset);
         else
             ScrAcquireOwnership(DeviceExtension);
+
+        if (!FullReset)
+        {
+            /* The buffers stay: so does the geometry they were made for, whatever the adapter reports now */
+            DeviceExtension->Rows = Rows;
+            DeviceExtension->Columns = Columns;
+            DeviceExtension->CursorX = min(DeviceExtension->CursorX, Columns - 1);
+            DeviceExtension->CursorY = min(DeviceExtension->CursorY, Rows - 1);
+        }
 
         if (FullReset)
         {
@@ -775,17 +817,22 @@ ScrWrite(
     NTSTATUS Status;
     PIO_STACK_LOCATION stk = IoGetCurrentIrpStackLocation(Irp);
     PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
-    PCHAR pch = Irp->UserBuffer;
+    PCHAR pch;
     PUCHAR vidmem;
     ULONG i;
     ULONG j, offset;
     USHORT cursorx, cursory;
     USHORT rows, columns;
-    BOOLEAN processed = !!(DeviceExtension->Mode & ENABLE_PROCESSED_OUTPUT);
+    ULONG length = stk->Parameters.Write.Length;
+    BOOLEAN processed;
 
-    if (!DeviceExtension->Enabled || !DeviceExtension->VideoMemory)
+    ScrAcquireLock(DeviceExtension);
+
+    if (!DeviceExtension->Enabled || !DeviceExtension->VideoMemory || length == 0)
     {
-        /* Display is not enabled, we're not allowed to touch it */
+        ScrReleaseLock(DeviceExtension);
+
+        /* Display is not enabled, we're not allowed to touch it; or nothing to write */
         Status = STATUS_SUCCESS;
 
         Irp->IoStatus.Status = Status;
@@ -794,6 +841,22 @@ ScrWrite(
         return Status;
     }
 
+    /* Direct I/O: the caller's buffer is locked in memory and was checked by the I/O manager */
+    ASSERT(Irp->MdlAddress);
+    pch = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
+    if (pch == NULL)
+    {
+        ScrReleaseLock(DeviceExtension);
+
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+
+        Irp->IoStatus.Status = Status;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+
+        return Status;
+    }
+
+    processed = !!(DeviceExtension->Mode & ENABLE_PROCESSED_OUTPUT);
     vidmem  = DeviceExtension->VideoMemory;
     rows    = DeviceExtension->Rows;
     columns = DeviceExtension->Columns;
@@ -808,9 +871,10 @@ ScrWrite(
         offset = cursorx + cursory * columns;
 
         // FIXME: Does the buffer only contains chars? or chars + attributes?
-        // FIXME2: Fix buffer overflow.
-        RtlCopyMemory(&vidmem[offset * 2], pch, stk->Parameters.Write.Length);
-        offset += (stk->Parameters.Write.Length / 2);
+        /* What does not fit between the cursor and the end of the screen is cut off */
+        length = (ULONG)min(length, DeviceExtension->VideoMemorySize - offset * 2);
+        RtlCopyMemory(&vidmem[offset * 2], pch, length);
+        offset += (length / 2);
 
         /* Set the cursor position, clipping it to the screen */
         cursorx = (USHORT)(offset % columns);
@@ -821,7 +885,7 @@ ScrWrite(
     else
     {
         /* Cooked output mode */
-        for (i = 0; i < stk->Parameters.Write.Length; i++, pch++)
+        for (i = 0; i < length; i++, pch++)
         {
             switch (*pch)
             {
@@ -915,6 +979,7 @@ ScrWrite(
     DeviceExtension->CursorY = cursory;
     ScrSetCursor(DeviceExtension);
     ScrFbSyncDevice(DeviceExtension);
+    ScrReleaseLock(DeviceExtension);
 
     Status = STATUS_SUCCESS;
 
@@ -934,6 +999,8 @@ ScrIoControl(
     NTSTATUS Status;
     PIO_STACK_LOCATION stk = IoGetCurrentIrpStackLocation(Irp);
     PDEVICE_EXTENSION DeviceExtension = DeviceObject->DeviceExtension;
+
+    ScrAcquireLock(DeviceExtension);
 
     switch (stk->Parameters.DeviceIoControl.IoControlCode)
     {
@@ -1070,7 +1137,8 @@ ScrIoControl(
 
             pcci = (PCONSOLE_CURSOR_INFO)Irp->AssociatedIrp.SystemBuffer;
 
-            DeviceExtension->CursorSize = pcci->dwSize;
+            /* A percentage of the character cell */
+            DeviceExtension->CursorSize = min(pcci->dwSize, 100);
             DeviceExtension->CursorVisible = pcci->bVisible;
             if (DeviceExtension->Enabled)
                 ScrSetCursorShape(DeviceExtension);
@@ -1618,6 +1686,7 @@ ScrIoControl(
 
     /* Framebuffer mode: show what the request changed */
     ScrFbSyncDevice(DeviceExtension);
+    ScrReleaseLock(DeviceExtension);
 
     Irp->IoStatus.Status = Status;
     IoCompleteRequest(Irp, IO_VIDEO_INCREMENT);
@@ -1657,6 +1726,7 @@ DriverEntry(
     PDEVICE_OBJECT DeviceObject;
     UNICODE_STRING DeviceName = RTL_CONSTANT_STRING(L"\\Device\\BlueScreen");
     UNICODE_STRING SymlinkName = RTL_CONSTANT_STRING(L"\\??\\BlueScreen");
+    UNICODE_STRING Sddl = RTL_CONSTANT_STRING(SDDL_DEVOBJ_SYS_ALL_ADM_ALL);
 
     DPRINT("Screen Driver 0.0.6\n");
 
@@ -1666,17 +1736,26 @@ DriverEntry(
     DriverObject->MajorFunction[IRP_MJ_WRITE]  = ScrWrite;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = ScrIoControl;
 
-    Status = IoCreateDevice(DriverObject,
-                            sizeof(DEVICE_EXTENSION),
-                            &DeviceName,
-                            FILE_DEVICE_SCREEN,
-                            FILE_DEVICE_SECURE_OPEN,
-                            TRUE,
-                            &DeviceObject);
+    /* Whoever opens the device takes the display: only the console server, the text-mode setup (both SYSTEM)
+     * and the administrators do */
+    Status = IoCreateDeviceSecure(DriverObject,
+                                  sizeof(DEVICE_EXTENSION),
+                                  &DeviceName,
+                                  FILE_DEVICE_SCREEN,
+                                  FILE_DEVICE_SECURE_OPEN,
+                                  TRUE,
+                                  &Sddl,
+                                  NULL,
+                                  &DeviceObject);
     if (!NT_SUCCESS(Status))
     {
         return Status;
     }
+
+    KeInitializeMutex(&((PDEVICE_EXTENSION)DeviceObject->DeviceExtension)->Lock, 0);
+
+    /* The text to write comes in an MDL; the requests name their own method */
+    DeviceObject->Flags |= DO_DIRECT_IO;
 
     Status = IoCreateSymbolicLink(&SymlinkName, &DeviceName);
     if (NT_SUCCESS(Status))

@@ -10,6 +10,7 @@ list(APPEND SOURCE
 
 add_library(blue MODULE ${SOURCE} blue.rc)
 set_module_type(blue kernelmodedriver)
+target_link_libraries(blue wdmsec ${PSEH_LIB})
 add_importlibs(blue ntoskrnl hal)
 add_pch(blue blue.h SOURCE)
 add_cd_file(TARGET blue DESTINATION reactos/system32/drivers NO_CAB FOR all)

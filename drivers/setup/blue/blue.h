@@ -10,6 +10,7 @@
 #define _BLUE_PCH_
 
 #include <ntifs.h>
+#include <wdmsec.h>
 
 #define TAG_BLUE    'EULB'
 
@@ -71,6 +72,7 @@ typedef struct tagCONSOLE_CURSOR_INFO
  * VGA registers
  */
 #define VIDMEM_BASE        0xb8000
+#define VIDMEM_SIZE        0x8000 /* The color text window ends at 0xbffff */
 #define BITPLANE_BASE      0xa0000
 
 #define CRTC_COMMAND       ((PUCHAR)0x3d4)

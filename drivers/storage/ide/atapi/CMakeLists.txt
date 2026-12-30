@@ -27,7 +27,7 @@ if(STACK_PROTECTOR)
 endif()
 
 set_module_type(atapi kernelmodedriver)
-target_link_libraries(atapi memcmp sptilib ${PSEH_LIB})
+target_link_libraries(atapi memcmp sptilib wdmsec ${PSEH_LIB})
 add_importlibs(atapi ntoskrnl hal wmilib)
 add_cd_file(TARGET atapi DESTINATION reactos/system32/drivers NO_CAB FOR all)
 add_registry_inf(atapi_reg.inf)

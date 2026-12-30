@@ -13,6 +13,7 @@
 #include <ntddscsi.h>
 #include <ntdddisk.h>
 #include <mountdev.h>
+#include <wdmsec.h>
 
 #ifdef DBG
 #include <debug/driverdbg.h>
