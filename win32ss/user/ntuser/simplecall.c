@@ -212,6 +212,7 @@ NtUserCallOneParam(
             PSMWP psmwp;
             HDWP hDwp = NULL;
             INT count = (INT)Param;
+            SIZE_T cbList;
 
             if (count < 0)
             {
@@ -222,6 +223,14 @@ NtUserCallOneParam(
 
             /* Windows allows zero count, in which case it allocates context for 8 moves */
             if (count == 0) count = 8;
+
+            /* The size of the list in bytes has to be a size: a count for which it is not gets no list */
+            if (!NT_SUCCESS(RtlSIZETMult((SIZE_T)count, sizeof(CVR), &cbList)))
+            {
+                EngSetLastError(ERROR_INVALID_PARAMETER);
+                Result = 0;
+                break;
+            }
 
             psmwp = (PSMWP)UserCreateObject(gHandleTable,
                                             NULL,
@@ -235,7 +244,7 @@ NtUserCallOneParam(
                 break;
             }
 
-            psmwp->acvr = ExAllocatePoolWithTag(PagedPool, count * sizeof(CVR), USERTAG_SWP);
+            psmwp->acvr = ExAllocatePoolWithTag(PagedPool, cbList, USERTAG_SWP);
             if (!psmwp->acvr)
             {
                 UserDeleteObject(hDwp, TYPE_SETWINDOWPOS);
@@ -243,7 +252,7 @@ NtUserCallOneParam(
                 break;
             }
 
-            RtlZeroMemory(psmwp->acvr, count * sizeof(CVR));
+            RtlZeroMemory(psmwp->acvr, cbList);
             psmwp->bHandle = TRUE;
             psmwp->ccvr = 0;          // actualCount
             psmwp->ccvrAlloc = count; // suggestedCount

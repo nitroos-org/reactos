@@ -744,6 +744,12 @@ NtUserBuildHimcList(
     NTSTATUS ret = STATUS_UNSUCCESSFUL;
     DWORD dwRealCount;
     PTHREADINFO pti;
+    SIZE_T cbList;
+
+    /* The size of the caller's list in bytes has to be a size: with a count for which it is not,
+       the probe below would be of some other length than the list that is then written */
+    if (!NT_SUCCESS(RtlSIZETMult(dwCount, sizeof(HIMC), &cbList)))
+        return STATUS_INVALID_PARAMETER;
 
     UserEnterExclusive();
 
@@ -771,7 +777,7 @@ NtUserBuildHimcList(
 
     _SEH2_TRY
     {
-        ProbeForWrite(phList, dwCount * sizeof(HIMC), 1);
+        ProbeForWrite(phList, cbList, 1);
         ProbeForWrite(pdwCount, sizeof(DWORD), 1);
         *pdwCount = dwRealCount = UserBuildHimcList(pti, dwCount, phList);
     }
