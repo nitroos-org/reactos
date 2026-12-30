@@ -107,6 +107,51 @@ UDFDeviceControl(
 } // end UDFDeviceControl()
 
 
+/*
+    The page code of the data of a MODE SELECT, which Offset bytes of header
+    precede. The data lies in the buffer of the request, or (direct) at an
+    address of the caller. Returns FALSE if it cannot be read.
+*/
+static
+BOOLEAN
+UDFGetModeSelectPage(
+    IN PIRP    Irp,
+    IN ULONG   IoControlCode,
+    IN ULONG   Offset,
+    OUT PUCHAR ModePage
+    )
+{
+    PIO_STACK_LOCATION          IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    ULONG                       Length = IrpSp->Parameters.DeviceIoControl.InputBufferLength;
+    PSCSI_PASS_THROUGH          Buffered = (PSCSI_PASS_THROUGH)(Irp->AssociatedIrp.SystemBuffer);
+    PSCSI_PASS_THROUGH_DIRECT   Direct = (PSCSI_PASS_THROUGH_DIRECT)(Irp->AssociatedIrp.SystemBuffer);
+    PUCHAR                      Address;
+    BOOLEAN                     Ok = TRUE;
+
+    if(IoControlCode == IOCTL_SCSI_PASS_THROUGH) {
+        if(Buffered->DataTransferLength <= Offset ||
+           Buffered->DataBufferOffset >= Length ||
+           Length - Buffered->DataBufferOffset <= Offset)
+            return FALSE;
+        *ModePage = ((PUCHAR)Buffered)[Buffered->DataBufferOffset + Offset];
+        return TRUE;
+    }
+
+    if(Direct->DataTransferLength <= Offset)
+        return FALSE;
+    Address = (PUCHAR)Direct->DataBuffer + Offset;
+
+    _SEH2_TRY {
+        if(Irp->RequestorMode != KernelMode)
+            ProbeForRead(Address, sizeof(UCHAR), sizeof(UCHAR));
+        *ModePage = *Address;
+    } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
+        Ok = FALSE;
+    } _SEH2_END;
+
+    return Ok;
+} // end UDFGetModeSelectPage()
+
 /*************************************************************************
 *
 * Function: UDFCommonDeviceControl()
@@ -147,8 +192,7 @@ UDFCommonDeviceControl(
     UCHAR                   ScsiCommand;
     PPREVENT_MEDIA_REMOVAL_USER_IN Buf = NULL;    // FSD buffer
     PCDB                    Cdb;
-    PCHAR                   CdbData;
-    PCHAR                   ModeSelectData;
+    UCHAR                   ModePage;
 
     UDFPrint(("UDFCommonDeviceControl\n"));
 
@@ -265,20 +309,17 @@ UDFCommonDeviceControl(
         case IOCTL_SCSI_PASS_THROUGH_DIRECT:
         case IOCTL_SCSI_PASS_THROUGH:
 
-            if(!Irp->AssociatedIrp.SystemBuffer)
+            // The lower driver refuses a request that is too short
+            if(!Irp->AssociatedIrp.SystemBuffer ||
+               IrpSp->Parameters.DeviceIoControl.InputBufferLength <
+                   ((IoControlCode == IOCTL_SCSI_PASS_THROUGH_DIRECT) ? sizeof(SCSI_PASS_THROUGH_DIRECT) :
+                                                                        sizeof(SCSI_PASS_THROUGH)))
                 goto ioctl_do_default;
 
             if(IoControlCode == IOCTL_SCSI_PASS_THROUGH_DIRECT) {
                 Cdb = (PCDB)&(((PSCSI_PASS_THROUGH_DIRECT)(Irp->AssociatedIrp.SystemBuffer))->Cdb);
-                CdbData = (PCHAR)(((PSCSI_PASS_THROUGH_DIRECT)(Irp->AssociatedIrp.SystemBuffer))->DataBuffer);
             } else {
                 Cdb = (PCDB)&(((PSCSI_PASS_THROUGH)(Irp->AssociatedIrp.SystemBuffer))->Cdb);
-                if(((PSCSI_PASS_THROUGH)(Irp->AssociatedIrp.SystemBuffer))->DataBufferOffset) {
-                    CdbData = ((PCHAR)Cdb) +
-                              ((PSCSI_PASS_THROUGH)(Irp->AssociatedIrp.SystemBuffer))->DataBufferOffset;
-                } else {
-                    CdbData = NULL;
-                }
             }
             ScsiCommand = Cdb->CDB6.OperationCode;
 
@@ -302,25 +343,25 @@ UDFCommonDeviceControl(
 
             switch(ScsiCommand) {
             case SCSIOP_MODE_SELECT: {
-//                PMODE_PARAMETER_HEADER ParamHdr = (PMODE_PARAMETER_HEADER)CdbData;
-                ModeSelectData = CdbData+4;
-                switch(ModeSelectData[0]) {
+                if(!UDFGetModeSelectPage(Irp, IoControlCode, 4, &ModePage))
+                    goto unsafe_direct_scsi_cmd;
+                switch(ModePage) {
                 case MODE_PAGE_MRW2:
                 case MODE_PAGE_WRITE_PARAMS:
                 case MODE_PAGE_MRW:
-                    UDFPrint(("Unsafe MODE_SELECT_6 via pass-through (%2.2x)\n", ModeSelectData[0]));
+                    UDFPrint(("Unsafe MODE_SELECT_6 via pass-through (%2.2x)\n", ModePage));
                     goto unsafe_direct_scsi_cmd;
                 }
                 break; }
 
             case SCSIOP_MODE_SELECT10: {
-//                PMODE_PARAMETER_HEADER10 ParamHdr = (PMODE_PARAMETER_HEADER10)CdbData;
-                ModeSelectData = CdbData+8;
-                switch(ModeSelectData[0]) {
+                if(!UDFGetModeSelectPage(Irp, IoControlCode, 8, &ModePage))
+                    goto unsafe_direct_scsi_cmd;
+                switch(ModePage) {
                 case MODE_PAGE_MRW2:
                 case MODE_PAGE_WRITE_PARAMS:
                 case MODE_PAGE_MRW:
-                    UDFPrint(("Unsafe MODE_SELECT_10 via pass-through (%2.2x)\n", ModeSelectData[0]));
+                    UDFPrint(("Unsafe MODE_SELECT_10 via pass-through (%2.2x)\n", ModePage));
                     goto unsafe_direct_scsi_cmd;
                 }
                 break; }
@@ -487,7 +528,8 @@ unsafe_direct_scsi_cmd:
             UDFPrint(("UDF Lock/Unlock\n"));
             PPREVENT_MEDIA_REMOVAL_USER_IN buffer; // user supplied buffer
             buffer = (PPREVENT_MEDIA_REMOVAL_USER_IN)(Irp->AssociatedIrp.SystemBuffer);
-            if(!buffer) {
+            if(!buffer ||
+               IrpSp->Parameters.DeviceIoControl.InputBufferLength < sizeof(PREVENT_MEDIA_REMOVAL_USER_IN)) {
                 if(!(Vcb->VCBFlags & UDF_VCB_FLAGS_VOLUME_MOUNTED)) {
                     UDFPrint(("!mounted\n"));
                     goto ioctl_do_default;
@@ -582,7 +624,9 @@ ioctl_do_default:
             IoSetCompletionRoutine(Irp, UDFDevIoctlCompletion, PtrIrpContext, TRUE, TRUE, TRUE);
             // Send the request.
 */
-            RC = IoCallDriver(Vcb->TargetDeviceObject, Irp);
+            // A file object without a Ccb is not one of a volume or a file, but
+            // the device is always the one of a volume
+            RC = IoCallDriver(((PVCB)(PtrIrpContext->TargetDeviceObject->DeviceExtension))->TargetDeviceObject, Irp);
             if(!CompleteIrp) {
                 // since now we do not use IoSetCompletionRoutine()
                 UDFReleaseIrpContext(PtrIrpContext);
