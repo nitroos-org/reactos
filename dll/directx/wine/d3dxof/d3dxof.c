@@ -552,6 +552,10 @@ static ULONG WINAPI IDirectXFileDataImpl_Release(IDirectXFileData *iface)
             HeapFree(GetProcessHeap(), 0, data->pstrings);
             if (data->pobj)
             {
+                ULONG i;
+
+                for (i = 0; i < data->pobj->nb_subobjects; i++)
+                    free(data->pobj[i].name);
                 HeapFree(GetProcessHeap(), 0, data->pobj->pdata);
                 HeapFree(GetProcessHeap(), 0, data->pobj);
             }
@@ -1022,6 +1026,9 @@ static HRESULT WINAPI IDirectXFileEnumObjectImpl_GetNextDataObject(IDirectXFileE
     goto error;
   }
 
+  object->pobj->pdata = NULL;
+  object->pobj->nb_subobjects = 0;
+
   object->pstrings = HeapAlloc(GetProcessHeap(), 0, MAX_STRINGS_BUFFER);
   if (!object->pstrings)
   {
@@ -1041,7 +1048,7 @@ static HRESULT WINAPI IDirectXFileEnumObjectImpl_GetNextDataObject(IDirectXFileE
   This->buf.cur_pos_data = 0;
   This->buf.cur_pstrings = This->buf.pstrings = object->pstrings;
   This->buf.pxo = This->xobjects[This->nb_xobjects] = This->buf.pxo_tab = object->pobj;
-  This->buf.pxo->pdata = NULL;
+  This->buf.pxo->name = NULL;
   This->buf.pxo->nb_subobjects = 1;
 
   if (!parse_object(&This->buf))

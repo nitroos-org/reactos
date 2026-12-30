@@ -69,7 +69,7 @@ typedef struct {
 struct _xobject {
    BOOL binary;
    struct _xobject* ptarget;
-   char name[MAX_TOKEN_LEN];
+   char *name; /* a reference has none */
    GUID class_id;
    GUID type;
    LPBYTE pdata;
