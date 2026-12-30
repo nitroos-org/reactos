@@ -18,31 +18,11 @@
 
 #include "CDRW/scsi_port.h"
 
-#define UDF_CURRENT_BUILD 123456789
-
 // define the file specific bug-check id
 #ifdef UDF_BUG_CHECK_ID
 #undef UDF_BUG_CHECK_ID
 #endif
 #define         UDF_BUG_CHECK_ID                UDF_FILE_DEVICE_CONTROL
-
-NTSTATUS
-UDFGetFileAllocModeFromICB(
-    PtrUDFIrpContext PtrIrpContext,
-    PIRP             Irp
-    );
-
-NTSTATUS
-UDFSetFileAllocModeFromICB(
-    PtrUDFIrpContext IrpContext,
-    PIRP             Irp
-    );
-
-NTSTATUS
-UDFProcessLicenseKey(
-    PtrUDFIrpContext IrpContext,
-    PIRP             Irp
-    );
 
 /*#if(_WIN32_WINNT < 0x0400)
 #define IOCTL_REDIR_QUERY_PATH   CTL_CODE(FILE_DEVICE_NETWORK_FILE_SYSTEM, 99, METHOD_NEITHER, FILE_ANY_ACCESS)
@@ -162,7 +142,6 @@ UDFCommonDeviceControl(
     ULONG                   IoControlCode = 0;
 //    PVOID                   BufferPointer = NULL;
     BOOLEAN                 AcquiredVcb = FALSE;
-    BOOLEAN                 FSDevObj;
     ULONG                   TrackNumber;
     BOOLEAN                 UnsafeIoctl = TRUE;
     UCHAR                   ScsiCommand;
@@ -184,144 +163,99 @@ UDFCommonDeviceControl(
         FileObject = IrpSp->FileObject;
         ASSERT(FileObject);
 
-        FSDevObj = UDFIsFSDevObj(PtrIrpContext->TargetDeviceObject);
+        // The codes of the two private device types change or tell the state of
+        // the driver and of the volume. No component of the system sends them.
+        // The devices of the file system itself take no request at all.
+        if((IoControlCode >> 16) == IOCTL_UDFFS_BASE ||
+           (IoControlCode >> 16) == FILE_DEVICE_CDRW ||
+           UDFIsFSDevObj(PtrIrpContext->TargetDeviceObject)) {
 
-        if(FSDevObj) {
-            switch (IoControlCode) {
-            case IOCTL_UDF_DISABLE_DRIVER:
-            case IOCTL_UDF_INVALIDATE_VOLUMES:
-            case IOCTL_UDF_SET_NOTIFICATION_EVENT:
-#ifndef UDF_READ_ONLY_BUILD
-            case IOCTL_UDF_SEND_LICENSE_KEY:
-#endif //UDF_READ_ONLY_BUILD
-            case IOCTL_UDF_REGISTER_AUTOFORMAT:
-                break;
-            default:
-                UDFPrint(("UDFCommonDeviceControl: STATUS_INVALID_PARAMETER %x for FsDevObj\n", IoControlCode));
-                CompleteIrp = TRUE;
-                try_return(RC = STATUS_INVALID_PARAMETER);
-            }
-        } else {
-            Ccb = (PtrUDFCCB)(FileObject->FsContext2);
-            if(!Ccb) {
-                UDFPrint(("  !Ccb\n"));
-                goto ioctl_do_default;
-            }
-            ASSERT(Ccb);
-            Fcb = Ccb->Fcb;
-            ASSERT(Fcb);
-
-            // Check if the IOCTL is suitable for this type of File
-            if (Fcb->NodeIdentifier.NodeType == UDF_NODE_TYPE_VCB) {
-                // Everything is acceptable for Volume
-                Vcb = (PVCB)(Fcb);
-            } else {
-                Vcb = Fcb->Vcb;
-                CompleteIrp = TRUE;
-                // For files/disrs only the following are acceptable
-                switch (IoControlCode) {
-                case IOCTL_UDF_GET_RETRIEVAL_POINTERS:
-                case IOCTL_UDF_GET_FILE_ALLOCATION_MODE:
-                case IOCTL_UDF_SET_FILE_ALLOCATION_MODE:
-                    break;
-                default:
-                    UDFPrint(("UDFCommonDeviceControl: STATUS_INVALID_PARAMETER %x for File/Dir Obj\n", IoControlCode));
-                    try_return(RC = STATUS_INVALID_PARAMETER);
-                }
-            }
-            // check 'safe' IOCTLs
-            switch (IoControlCode) {
-            case IOCTL_CDROM_RAW_READ:
-
-            case IOCTL_CDROM_GET_DRIVE_GEOMETRY:
-            case IOCTL_DISK_GET_DRIVE_GEOMETRY:
-            case IOCTL_DISK_GET_PARTITION_INFO:
-            case IOCTL_DISK_GET_DRIVE_LAYOUT:
-
-            case IOCTL_CDROM_GET_DRIVE_GEOMETRY_EX:
-            case IOCTL_DISK_GET_PARTITION_INFO_EX:
-            case IOCTL_DISK_GET_DRIVE_LAYOUT_EX:
-            case IOCTL_DISK_GET_DRIVE_GEOMETRY_EX:
-
-            case IOCTL_STORAGE_CHECK_VERIFY:
-            case IOCTL_STORAGE_CHECK_VERIFY2:
-            case IOCTL_DISK_CHECK_VERIFY:
-            case IOCTL_CDROM_CHECK_VERIFY:
-
-            case IOCTL_CDROM_LOAD_MEDIA:
-            case IOCTL_DISK_LOAD_MEDIA:
-            case IOCTL_STORAGE_LOAD_MEDIA:
-            case IOCTL_STORAGE_LOAD_MEDIA2:
-
-            case IOCTL_CDROM_GET_CONFIGURATION:
-            case IOCTL_CDROM_GET_LAST_SESSION:
-            case IOCTL_CDROM_READ_TOC:
-            case IOCTL_CDROM_READ_TOC_EX:
-            case IOCTL_CDROM_PLAY_AUDIO_MSF:
-            case IOCTL_CDROM_READ_Q_CHANNEL:
-            case IOCTL_CDROM_PAUSE_AUDIO:
-            case IOCTL_CDROM_RESUME_AUDIO:
-            case IOCTL_CDROM_SEEK_AUDIO_MSF:
-            case IOCTL_CDROM_STOP_AUDIO:
-            case IOCTL_CDROM_GET_CONTROL:
-            case IOCTL_CDROM_GET_VOLUME:
-            case IOCTL_CDROM_SET_VOLUME:
-
-            case IOCTL_CDRW_SET_SPEED:
-            case IOCTL_CDRW_GET_CAPABILITIES:
-            case IOCTL_CDRW_GET_MEDIA_TYPE_EX:
-            case IOCTL_CDRW_GET_MEDIA_TYPE:
-
-            case IOCTL_DISK_GET_MEDIA_TYPES:
-            case IOCTL_STORAGE_GET_MEDIA_TYPES:
-            case IOCTL_STORAGE_GET_MEDIA_TYPES_EX:
-
-            case IOCTL_DISK_IS_WRITABLE:
-
-            case IOCTL_CDRW_GET_WRITE_MODE:
-            case IOCTL_CDRW_READ_TRACK_INFO:
-            case IOCTL_CDRW_READ_DISC_INFO:
-            case IOCTL_CDRW_BUFFER_CAPACITY:
-            case IOCTL_CDRW_GET_SIGNATURE:
-            case IOCTL_CDRW_TEST_UNIT_READY:
-            case IOCTL_CDRW_GET_LAST_ERROR:
-            case IOCTL_CDRW_MODE_SENSE:
-            case IOCTL_CDRW_LL_READ:
-            case IOCTL_CDRW_READ_ATIP:
-            case IOCTL_CDRW_READ_CD_TEXT:
-            case IOCTL_CDRW_READ_TOC_EX:
-            case IOCTL_CDRW_READ_FULL_TOC:
-            case IOCTL_CDRW_READ_PMA:
-            case IOCTL_CDRW_READ_SESSION_INFO:
-            case IOCTL_CDRW_GET_DEVICE_INFO:
-            case IOCTL_CDRW_GET_EVENT:
-
-            case IOCTL_DVD_READ_STRUCTURE:
-
-            case IOCTL_CDRW_GET_DEVICE_NAME:
-            case IOCTL_MOUNTDEV_QUERY_DEVICE_NAME:
-
-            case IOCTL_UDF_GET_RETRIEVAL_POINTERS:
-            case IOCTL_UDF_GET_SPEC_RETRIEVAL_POINTERS:
-            case IOCTL_UDF_GET_FILE_ALLOCATION_MODE:
-            case IOCTL_UDF_GET_VERSION:
-            case IOCTL_UDF_IS_VOLUME_JUST_MOUNTED:
-            case IOCTL_UDF_SET_OPTIONS:
-//            case :
-
-            case FSCTL_IS_VOLUME_DIRTY:
-
-                UnsafeIoctl = FALSE;
-                break;
-            }
-
-            if(IoControlCode != IOCTL_CDROM_DISK_TYPE) {
-                UDFAcquireResourceShared(&(Vcb->VCBResource), TRUE);
-            } else {
-                UDFAcquireResourceExclusive(&(Vcb->VCBResource), TRUE);
-            }
-            AcquiredVcb = TRUE;
+            UDFPrint(("UDFCommonDeviceControl: STATUS_INVALID_DEVICE_REQUEST %x\n", IoControlCode));
+            CompleteIrp = TRUE;
+            Irp->IoStatus.Information = 0;
+            try_return(RC = STATUS_INVALID_DEVICE_REQUEST);
         }
+
+        Ccb = (PtrUDFCCB)(FileObject->FsContext2);
+        if(!Ccb) {
+            UDFPrint(("  !Ccb\n"));
+            goto ioctl_do_default;
+        }
+        ASSERT(Ccb);
+        Fcb = Ccb->Fcb;
+        ASSERT(Fcb);
+
+        // Check if the IOCTL is suitable for this type of File
+        if (Fcb->NodeIdentifier.NodeType == UDF_NODE_TYPE_VCB) {
+            // Everything is acceptable for Volume
+            Vcb = (PVCB)(Fcb);
+        } else {
+            Vcb = Fcb->Vcb;
+            // Nothing is acceptable for files/dirs
+            CompleteIrp = TRUE;
+            UDFPrint(("UDFCommonDeviceControl: STATUS_INVALID_PARAMETER %x for File/Dir Obj\n", IoControlCode));
+            try_return(RC = STATUS_INVALID_PARAMETER);
+        }
+        // check 'safe' IOCTLs
+        switch (IoControlCode) {
+        case IOCTL_CDROM_RAW_READ:
+
+        case IOCTL_CDROM_GET_DRIVE_GEOMETRY:
+        case IOCTL_DISK_GET_DRIVE_GEOMETRY:
+        case IOCTL_DISK_GET_PARTITION_INFO:
+        case IOCTL_DISK_GET_DRIVE_LAYOUT:
+
+        case IOCTL_CDROM_GET_DRIVE_GEOMETRY_EX:
+        case IOCTL_DISK_GET_PARTITION_INFO_EX:
+        case IOCTL_DISK_GET_DRIVE_LAYOUT_EX:
+        case IOCTL_DISK_GET_DRIVE_GEOMETRY_EX:
+
+        case IOCTL_STORAGE_CHECK_VERIFY:
+        case IOCTL_STORAGE_CHECK_VERIFY2:
+        case IOCTL_DISK_CHECK_VERIFY:
+        case IOCTL_CDROM_CHECK_VERIFY:
+
+        case IOCTL_CDROM_LOAD_MEDIA:
+        case IOCTL_DISK_LOAD_MEDIA:
+        case IOCTL_STORAGE_LOAD_MEDIA:
+        case IOCTL_STORAGE_LOAD_MEDIA2:
+
+        case IOCTL_CDROM_GET_CONFIGURATION:
+        case IOCTL_CDROM_GET_LAST_SESSION:
+        case IOCTL_CDROM_READ_TOC:
+        case IOCTL_CDROM_READ_TOC_EX:
+        case IOCTL_CDROM_PLAY_AUDIO_MSF:
+        case IOCTL_CDROM_READ_Q_CHANNEL:
+        case IOCTL_CDROM_PAUSE_AUDIO:
+        case IOCTL_CDROM_RESUME_AUDIO:
+        case IOCTL_CDROM_SEEK_AUDIO_MSF:
+        case IOCTL_CDROM_STOP_AUDIO:
+        case IOCTL_CDROM_GET_CONTROL:
+        case IOCTL_CDROM_GET_VOLUME:
+        case IOCTL_CDROM_SET_VOLUME:
+
+        case IOCTL_DISK_GET_MEDIA_TYPES:
+        case IOCTL_STORAGE_GET_MEDIA_TYPES:
+        case IOCTL_STORAGE_GET_MEDIA_TYPES_EX:
+
+        case IOCTL_DISK_IS_WRITABLE:
+
+        case IOCTL_DVD_READ_STRUCTURE:
+
+        case IOCTL_MOUNTDEV_QUERY_DEVICE_NAME:
+
+        case FSCTL_IS_VOLUME_DIRTY:
+
+            UnsafeIoctl = FALSE;
+            break;
+        }
+
+        if(IoControlCode != IOCTL_CDROM_DISK_TYPE) {
+            UDFAcquireResourceShared(&(Vcb->VCBResource), TRUE);
+        } else {
+            UDFAcquireResourceExclusive(&(Vcb->VCBResource), TRUE);
+        }
+        AcquiredVcb = TRUE;
 
         UDFPrint(("UDF Irp %x, ctx %x, DevIoCtl %x\n", Irp, PtrIrpContext, IoControlCode));
 
@@ -449,7 +383,7 @@ unsafe_direct_scsi_cmd:
 
                 UDFPrint(("Forgotten\n"));
 
-                goto notify_media_change;
+                goto ioctl_do_default;
 
             case SCSIOP_START_STOP_UNIT:
             case SCSIOP_DOORLOCK:
@@ -457,355 +391,6 @@ unsafe_direct_scsi_cmd:
             case SCSIOP_MEDIUM_REMOVAL:
                 UDFPrint(("UDF Medium/Tray control IOCTL via pass-through\n"));
             }
-            goto ioctl_do_default;
-
-        case IOCTL_CDRW_BLANK:
-        case IOCTL_CDRW_LL_WRITE:
-        case IOCTL_CDRW_FORMAT_UNIT:
-
-notify_media_change:
-/*            Vcb->VCBFlags |= UDF_VCB_FLAGS_UNSAFE_IOCTL;
-            // Make sure, that volume will never be quick-remounted
-            // It is very important for ChkUdf utility and
-            // some CD-recording libraries
-            Vcb->SerialNumber--;
-*/          goto ioctl_do_default;
-
-        case IOCTL_UDF_REGISTER_AUTOFORMAT: {
-
-            UDFPrint(("UDF Register Autoformat\n"));
-            if(UDFGlobalData.AutoFormatCount) {
-                RC = STATUS_SHARING_VIOLATION;
-            } else {
-                UDFGlobalData.AutoFormatCount = FileObject;
-                RC = STATUS_SUCCESS;
-            }
-            CompleteIrp = TRUE;
-            Irp->IoStatus.Information = 0;
-            break;
-        }
-
-        case IOCTL_UDF_DISABLE_DRIVER: {
-
-            UDFPrint(("UDF Disable driver\n"));
-            IoUnregisterFileSystem(UDFGlobalData.UDFDeviceObject);
-            // Now, delete any device objects, etc. we may have created
-            if (UDFGlobalData.UDFDeviceObject) {
-                IoDeleteDevice(UDFGlobalData.UDFDeviceObject);
-                UDFGlobalData.UDFDeviceObject = NULL;
-            }
-
-            // free up any memory we might have reserved for zones/lookaside
-            //  lists
-            if (UDFGlobalData.UDFFlags & UDF_DATA_FLAGS_ZONES_INITIALIZED) {
-                UDFDestroyZones();
-            }
-
-            // delete the resource we may have initialized
-            if (UDFGlobalData.UDFFlags & UDF_DATA_FLAGS_RESOURCE_INITIALIZED) {
-                // un-initialize this resource
-                UDFDeleteResource(&(UDFGlobalData.GlobalDataResource));
-                UDFClearFlag(UDFGlobalData.UDFFlags, UDF_DATA_FLAGS_RESOURCE_INITIALIZED);
-            }
-            RC = STATUS_SUCCESS;
-            CompleteIrp = TRUE;
-            Irp->IoStatus.Information = 0;
-            break;
-        }
-        case IOCTL_UDF_INVALIDATE_VOLUMES: {
-            UDFPrint(("UDF Invaidate volume\n"));
-            if(AcquiredVcb) {
-                UDFReleaseResource(&(Vcb->VCBResource));
-                AcquiredVcb = FALSE;
-            }
-            RC = UDFInvalidateVolumes( PtrIrpContext, Irp );
-            CompleteIrp = TRUE;
-            Irp->IoStatus.Information = 0;
-            break;
-        }
-
-        case IOCTL_UDF_SET_NOTIFICATION_EVENT:
-        {
-            if (IrpSp->Parameters.DeviceIoControl.InputBufferLength != sizeof(HANDLE))
-            {
-                RC = STATUS_INVALID_PARAMETER;
-            }
-            else
-            {
-                HANDLE MountEventHandle = *(PHANDLE)Irp->AssociatedIrp.SystemBuffer;
-                if (MountEventHandle)
-                {
-                    if (!UDFGlobalData.MountEvent)
-                    {
-                        RC = ObReferenceObjectByHandle(
-                            MountEventHandle,
-                            0,
-                            NULL,
-                            UserMode,
-                            (PVOID *) &UDFGlobalData.MountEvent,
-                            NULL);
-
-                        if (!NT_SUCCESS(RC))
-                        {
-                            UDFGlobalData.MountEvent = NULL;
-                        }
-                    }
-                    else
-                    {
-                        RC = STATUS_INVALID_PARAMETER;
-                    }
-                }
-                else
-                {
-                    if (!UDFGlobalData.MountEvent)
-                    {
-                        RC = STATUS_INVALID_PARAMETER;
-                    }
-                    else
-                    {
-                        ObDereferenceObject(UDFGlobalData.MountEvent);
-                        UDFGlobalData.MountEvent = NULL;
-                    }
-                }
-            }
-
-            CompleteIrp = TRUE;
-            Irp->IoStatus.Information = 0;
-            break;
-        }
-
-        case IOCTL_UDF_IS_VOLUME_JUST_MOUNTED:
-        {
-            if (IrpSp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(BOOLEAN))
-            {
-                RC = STATUS_INVALID_PARAMETER;
-            }
-            else
-            {
-                *(PBOOLEAN)Irp->AssociatedIrp.SystemBuffer = Vcb->IsVolumeJustMounted;
-                Vcb->IsVolumeJustMounted = FALSE;
-            }
-
-            CompleteIrp = TRUE;
-            Irp->IoStatus.Information = 0;
-            break;
-        }
-
-
-        //case FSCTL_GET_RETRIEVAL_POINTERS
-        case IOCTL_UDF_GET_RETRIEVAL_POINTERS: {
-            UDFPrint(("UDF: Get Retrieval Pointers\n"));
-            RC = UDFGetRetrievalPointers( PtrIrpContext, Irp, 0 );
-            CompleteIrp = TRUE;
-            break;
-        }
-        case IOCTL_UDF_GET_SPEC_RETRIEVAL_POINTERS: {
-            UDFPrint(("UDF: Get Spec Retrieval Pointers\n"));
-            PUDF_GET_SPEC_RETRIEVAL_POINTERS_IN SpecRetrPointer;
-            SpecRetrPointer = (PUDF_GET_SPEC_RETRIEVAL_POINTERS_IN)(Irp->AssociatedIrp.SystemBuffer);
-            RC = UDFGetRetrievalPointers( PtrIrpContext, Irp, SpecRetrPointer->Special );
-            CompleteIrp = TRUE;
-            break;
-        }
-        case IOCTL_UDF_GET_FILE_ALLOCATION_MODE: {
-            UDFPrint(("UDF: Get File Alloc mode (from ICB)\n"));
-            RC = UDFGetFileAllocModeFromICB( PtrIrpContext, Irp );
-            CompleteIrp = TRUE;
-            break;
-        }
-#ifndef UDF_READ_ONLY_BUILD
-        case IOCTL_UDF_SET_FILE_ALLOCATION_MODE: {
-            UDFPrint(("UDF: Set File Alloc mode\n"));
-            RC = UDFSetFileAllocModeFromICB( PtrIrpContext, Irp );
-            CompleteIrp = TRUE;
-            break;
-        }
-#endif //UDF_READ_ONLY_BUILD
-        case IOCTL_UDF_LOCK_VOLUME_BY_PID:
-            if(AcquiredVcb) {
-                UDFReleaseResource(&(Vcb->VCBResource));
-                AcquiredVcb = FALSE;
-            }
-            RC = UDFLockVolume( PtrIrpContext, Irp, GetCurrentPID() );
-            CompleteIrp = TRUE;
-            break;
-        case IOCTL_UDF_UNLOCK_VOLUME_BY_PID:
-            if(AcquiredVcb) {
-                UDFReleaseResource(&(Vcb->VCBResource));
-                AcquiredVcb = FALSE;
-            }
-            RC = UDFUnlockVolume( PtrIrpContext, Irp, GetCurrentPID() );
-            CompleteIrp = TRUE;
-            break;
-#ifndef UDF_READ_ONLY_BUILD
-        case IOCTL_UDF_SEND_LICENSE_KEY:
-            RC = STATUS_SUCCESS;
-
-            Irp->IoStatus.Information = 0;
-            Irp->IoStatus.Status = STATUS_SUCCESS;
-            CompleteIrp = TRUE;
-            break;
-#endif //UDF_READ_ONLY_BUILD
-        case IOCTL_UDF_GET_VERSION: {
-
-            PUDF_GET_VERSION_OUT udf_ver;
-
-            UDFPrint(("UDFUserFsCtrlRequest: IOCTL_UDF_GET_VERSION\n"));
-
-            Irp->IoStatus.Information = 0;
-            CompleteIrp = TRUE;
-
-            if(!IrpSp->Parameters.DeviceIoControl.OutputBufferLength) {
-                UDFPrint(("!OutputBufferLength\n"));
-                try_return(RC = STATUS_SUCCESS);
-            }
-            //  Check the size of the output buffer.
-            if(IrpSp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(UDF_GET_VERSION_OUT)) {
-                UDFPrint(("OutputBufferLength < %x\n", sizeof(UDF_GET_VERSION_OUT)));
-                try_return(RC = STATUS_BUFFER_TOO_SMALL);
-            }
-
-            udf_ver = (PUDF_GET_VERSION_OUT)(Irp->AssociatedIrp.SystemBuffer);
-            if(!udf_ver) {
-                UDFPrint(("!udf_ver\n"));
-                try_return(RC = STATUS_INVALID_USER_BUFFER);
-            }
-
-            RtlZeroMemory(udf_ver, IrpSp->Parameters.DeviceIoControl.OutputBufferLength);
-
-            udf_ver->header.Length = sizeof(UDF_GET_VERSION_OUT);
-            udf_ver->header.DriverVersionMj    = 0x00010005;
-            udf_ver->header.DriverVersionMn    = 0x12;
-            udf_ver->header.DriverVersionBuild = UDF_CURRENT_BUILD;
-
-            udf_ver->FSVersionMj = Vcb->CurrentUDFRev >> 8;
-            udf_ver->FSVersionMn = Vcb->CurrentUDFRev & 0xff;
-            udf_ver->FSFlags     = Vcb->UserFSFlags;
-            if( ((Vcb->origIntegrityType == INTEGRITY_TYPE_OPEN) &&
-                (Vcb->CompatFlags & UDF_VCB_IC_DIRTY_RO))
-                    ||
-               (Vcb->VCBFlags & UDF_VCB_FLAGS_VOLUME_READ_ONLY) ) {
-                UDFPrint(("  UDF_USER_FS_FLAGS_RO\n"));
-                udf_ver->FSFlags |= UDF_USER_FS_FLAGS_RO;
-            }
-            if(Vcb->VCBFlags & UDF_VCB_FLAGS_OUR_DEVICE_DRIVER) {
-                UDFPrint(("  UDF_USER_FS_FLAGS_OUR_DRIVER\n"));
-                udf_ver->FSFlags |= UDF_USER_FS_FLAGS_OUR_DRIVER;
-            }
-            if(Vcb->VCBFlags & UDF_VCB_FLAGS_RAW_DISK) {
-                UDFPrint(("  UDF_USER_FS_FLAGS_RAW\n"));
-                udf_ver->FSFlags |= UDF_USER_FS_FLAGS_RAW;
-            }
-            if(Vcb->VCBFlags & UDF_VCB_FLAGS_MEDIA_READ_ONLY) {
-                UDFPrint(("  UDF_USER_FS_FLAGS_MEDIA_RO\n"));
-                udf_ver->FSFlags |= UDF_USER_FS_FLAGS_MEDIA_RO;
-            }
-            if(Vcb->FP_disc) {
-                UDFPrint(("  UDF_USER_FS_FLAGS_FP\n"));
-                udf_ver->FSFlags |= UDF_USER_FS_FLAGS_FP;
-            }
-            udf_ver->FSCompatFlags = Vcb->CompatFlags;
-
-            udf_ver->FSCfgVersion = Vcb->CfgVersion;
-
-            Irp->IoStatus.Information = sizeof(UDF_GET_VERSION_OUT);
-            RC = STATUS_SUCCESS;
-            CompleteIrp = TRUE;
-
-            break; }
-        case IOCTL_UDF_SET_OPTIONS: {
-
-            PUDF_SET_OPTIONS_IN udf_opt;
-            BOOLEAN PrevVerifyOnWrite;
-
-            UDFPrint(("UDF: IOCTL_UDF_SET_OPTIONS\n"));
-
-            Irp->IoStatus.Information = 0;
-            CompleteIrp = TRUE;
-
-            if(IrpSp->Parameters.DeviceIoControl.InputBufferLength < sizeof(UDF_SET_OPTIONS_IN)) {
-                UDFPrint(("InputBufferLength < %x\n", sizeof(UDF_SET_OPTIONS_IN)));
-                try_return(RC = STATUS_BUFFER_TOO_SMALL);
-            }
-
-            udf_opt = (PUDF_SET_OPTIONS_IN)(Irp->AssociatedIrp.SystemBuffer);
-            if(!udf_opt) {
-                UDFPrint(("!udf_opt\n"));
-                try_return(RC = STATUS_INVALID_USER_BUFFER);
-            }
-
-            if((udf_opt->header.Flags & UDF_SET_OPTIONS_FLAG_MASK) != UDF_SET_OPTIONS_FLAG_TEMPORARY) {
-                UDFPrint(("invalid opt target\n"));
-                try_return(RC = STATUS_INVALID_PARAMETER);
-            }
-
-            if(AcquiredVcb) {
-                UDFReleaseResource(&(Vcb->VCBResource));
-                AcquiredVcb = FALSE;
-            }
-            UDFAcquireResourceExclusive(&(Vcb->VCBResource), TRUE);
-            AcquiredVcb = TRUE;
-
-            PrevVerifyOnWrite = Vcb->VerifyOnWrite;
-
-            Vcb->Cfg = ((PUCHAR)(udf_opt)) + udf_opt->header.HdrLength;
-            Vcb->CfgLength = IrpSp->Parameters.DeviceIoControl.InputBufferLength - offsetof(UDF_SET_OPTIONS_IN, Data);
-            UDFReadRegKeys(Vcb, TRUE /*update*/, TRUE /*cfg*/);
-            Vcb->Cfg = NULL;
-            Vcb->CfgLength = 0;
-            Vcb->CfgVersion++;
-            //UDFReadRegKeys(Vcb, TRUE /*update*/, TRUE);
-            if(PrevVerifyOnWrite != Vcb->VerifyOnWrite) {
-                if(Vcb->VerifyOnWrite) {
-                    UDFVInit(Vcb);
-                } else {
-                    WCacheFlushBlocks__(&(Vcb->FastCache), Vcb, 0, Vcb->LastLBA);
-                    UDFVFlush(Vcb);
-                    UDFVRelease(Vcb);
-                }
-            }
-
-            RC = STATUS_SUCCESS;
-            break; }
-#if 0
-        case IOCTL_UDF_GET_OPTIONS_VERSION: {
-
-            PUDF_GET_OPTIONS_VERSION_OUT udf_opt_ver;
-
-            UDFPrint(("UDF: IOCTL_UDF_GET_OPTIONS_VERSION\n"));
-
-            Irp->IoStatus.Information = 0;
-            CompleteIrp = TRUE;
-
-            if(IrpSp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(UDF_GET_OPTIONS_VERSION_OUT)) {
-                UDFPrint(("OutputBufferLength < %x\n", sizeof(UDF_GET_OPTIONS_VERSION_OUT)));
-                try_return(RC = STATUS_BUFFER_TOO_SMALL);
-            }
-
-            udf_opt_ver = (PUDF_GET_OPTIONS_VERSION_OUT)(Irp->AssociatedIrp.SystemBuffer);
-            if(!udf_opt_ver) {
-                UDFPrint(("!udf_opt-ver\n"));
-                try_return(RC = STATUS_INVALID_USER_BUFFER);
-            }
-/*
-            if(AcquiredVcb) {
-                UDFReleaseResource(&(Vcb->VCBResource));
-                AcquiredVcb = FALSE;
-            }
-            UDFAcquireResourceShared(&(Vcb->VCBResource), TRUE);
-            AcquiredVcb = TRUE;
-*/
-            udf_opt_ver->CfgVersion = Vcb->CfgVersion;
-            Irp->IoStatus.Information = sizeof(UDF_GET_OPTIONS_VERSION_OUT);
-
-            RC = STATUS_SUCCESS;
-            break; }
-#endif //0
-        case IOCTL_CDRW_RESET_DRIVER:
-
-            UDFPrint(("UDF: IOCTL_CDRW_RESET_DRIVER\n"));
-            Vcb->MediaLockCount = 0;
-            Vcb->VCBFlags &= ~UDF_VCB_FLAGS_MEDIA_LOCKED;
             goto ioctl_do_default;
 
         case FSCTL_ALLOW_EXTENDED_DASD_IO:
@@ -896,7 +481,6 @@ notify_media_change:
             break;
         }
 
-        case IOCTL_CDRW_LOCK_DOOR:
         case IOCTL_STORAGE_MEDIA_REMOVAL:
         case IOCTL_DISK_MEDIA_REMOVAL:
         case IOCTL_CDROM_MEDIA_REMOVAL: {
@@ -1127,93 +711,3 @@ VOID           *BufferPointer)
 
     return(RC);
 }*/
-
-NTSTATUS
-UDFGetFileAllocModeFromICB(
-    PtrUDFIrpContext IrpContext,
-    PIRP             Irp
-    )
-{
-    PEXTENDED_IO_STACK_LOCATION IrpSp =
-        (PEXTENDED_IO_STACK_LOCATION)IoGetCurrentIrpStackLocation( Irp );
-
-//    PVCB Vcb;
-    PtrUDFFCB Fcb;
-    PtrUDFCCB Ccb;
-    PUDF_GET_FILE_ALLOCATION_MODE_OUT OutputBuffer;
-
-    UDFPrint(("UDFGetFileAllocModeFromICB\n"));
-
-    // Decode the file object, the only type of opens we accept are
-    // user volume opens.
-    Ccb = (PtrUDFCCB)(IrpSp->FileObject->FsContext2);
-    Fcb = Ccb->Fcb;
-//    Vcb = Fcb->Vcb;
-
-    Irp->IoStatus.Information = 0;
-    if(IrpSp->Parameters.FileSystemControl.OutputBufferLength < sizeof(UDF_GET_FILE_ALLOCATION_MODE_OUT))
-        return STATUS_BUFFER_TOO_SMALL;
-
-    OutputBuffer = (PUDF_GET_FILE_ALLOCATION_MODE_OUT)(Irp->AssociatedIrp.SystemBuffer);
-    if(!OutputBuffer)
-        return STATUS_INVALID_USER_BUFFER;
-
-    OutputBuffer->AllocMode = UDFGetFileICBAllocMode__(Fcb->FileInfo);
-    Irp->IoStatus.Information = sizeof(UDF_GET_FILE_ALLOCATION_MODE_OUT);
-
-    return STATUS_SUCCESS;
-} // end UDFGetFileAllocModeFromICB()
-
-#ifndef UDF_READ_ONLY_BUILD
-NTSTATUS
-UDFSetFileAllocModeFromICB(
-    PtrUDFIrpContext IrpContext,
-    PIRP             Irp
-    )
-{
-    PEXTENDED_IO_STACK_LOCATION IrpSp =
-        (PEXTENDED_IO_STACK_LOCATION)IoGetCurrentIrpStackLocation( Irp );
-
-    PVCB Vcb;
-    PtrUDFFCB Fcb;
-    PtrUDFCCB Ccb;
-    PUDF_SET_FILE_ALLOCATION_MODE_IN InputBuffer;
-    NTSTATUS RC;
-    UCHAR AllocMode;
-
-    UDFPrint(("UDFSetFileAllocModeFromICB\n"));
-
-    Ccb = (PtrUDFCCB)(IrpSp->FileObject->FsContext2);
-    Fcb = Ccb->Fcb;
-    Vcb = Fcb->Vcb;
-
-    Irp->IoStatus.Information = 0;
-    if(IrpSp->Parameters.FileSystemControl.InputBufferLength < sizeof(UDF_SET_FILE_ALLOCATION_MODE_IN))
-        return STATUS_BUFFER_TOO_SMALL;
-
-    InputBuffer = (PUDF_SET_FILE_ALLOCATION_MODE_IN)(Irp->AssociatedIrp.SystemBuffer);
-    if(!InputBuffer)
-        return STATUS_INVALID_USER_BUFFER;
-
-    UDFFlushAFile(Fcb, Ccb, &(Irp->IoStatus), 0);
-    RC = Irp->IoStatus.Status;
-    if(!NT_SUCCESS(RC))
-        return RC;
-
-    if(InputBuffer->AllocMode != ICB_FLAG_AD_IN_ICB) {
-        AllocMode = UDFGetFileICBAllocMode__(Fcb->FileInfo);
-        if(AllocMode == ICB_FLAG_AD_IN_ICB) {
-            RC = UDFConvertFEToNonInICB(Vcb, Fcb->FileInfo, InputBuffer->AllocMode);
-        } else
-        if(AllocMode != InputBuffer->AllocMode) {
-            RC = STATUS_INVALID_PARAMETER;
-        } else {
-            RC = STATUS_SUCCESS;
-        }
-    } else {
-        RC = STATUS_INVALID_PARAMETER;
-    }
-
-    return STATUS_SUCCESS;
-} // end UDFSetFileAllocModeFromICB()
-#endif //UDF_READ_ONLY_BUILD

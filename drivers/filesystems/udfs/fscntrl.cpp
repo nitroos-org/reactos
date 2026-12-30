@@ -283,7 +283,7 @@ UDFUserFsCtrlRequest(
     case FSCTL_GET_RETRIEVAL_POINTERS:
 
         UDFPrint(("UDFUserFsCtrlRequest: FSCTL_GET_RETRIEVAL_POINTERS\n"));
-        RC = UDFGetRetrievalPointers( IrpContext, Irp, 0 );
+        RC = UDFGetRetrievalPointers( IrpContext, Irp );
         break;
 
 
@@ -758,12 +758,6 @@ try_raw_mount:
                 if(Vcb->VCBFlags & UDF_VCB_FLAGS_OUR_DEVICE_DRIVER)
                     UDFResetDeviceDriver(Vcb, Vcb->TargetDeviceObject, TRUE);
             }
-        }
-
-        if (UDFGlobalData.MountEvent)
-        {
-            Vcb->IsVolumeJustMounted = TRUE;
-            KeSetEvent(UDFGlobalData.MountEvent, 0, FALSE);
         }
 
         //  The new mount is complete. Remove the extra reference to the target
@@ -2276,8 +2270,7 @@ BadBuffer:
 NTSTATUS
 UDFGetRetrievalPointers(
     IN PtrUDFIrpContext IrpContext,
-    IN PIRP  Irp,
-    IN ULONG Special
+    IN PIRP  Irp
     )
 {
     NTSTATUS RC;
@@ -2326,11 +2319,7 @@ UDFGetRetrievalPointers(
     OutputBufferLength = IrpSp->Parameters.FileSystemControl.OutputBufferLength;
 
     //OutputBuffer = (PRETRIEVAL_POINTERS_BUFFER)UDFGetCallersBuffer( IrpContext, Irp );
-    if(Special) {
-        OutputBuffer = (PRETRIEVAL_POINTERS_BUFFER)Irp->AssociatedIrp.SystemBuffer;
-    } else {
-        OutputBuffer = (PRETRIEVAL_POINTERS_BUFFER)Irp->UserBuffer;
-    }
+    OutputBuffer = (PRETRIEVAL_POINTERS_BUFFER)Irp->UserBuffer;
     InputBuffer = (PSTARTING_VCN_INPUT_BUFFER)IrpSp->Parameters.FileSystemControl.Type3InputBuffer;
     if(!InputBuffer) {
         InputBuffer = (PSTARTING_VCN_INPUT_BUFFER)OutputBuffer;
@@ -2362,17 +2351,7 @@ UDFGetRetrievalPointers(
             try_return(RC);
         } _SEH2_END;
 
-        switch(Special) {
-        case 0:
-            FileInfo = Fcb->FileInfo;
-            break;
-        case 1:
-            FileInfo = Vcb->NonAllocFileInfo;
-            break;
-        default:
-            try_return( RC = STATUS_INVALID_PARAMETER );
-        }
-
+        FileInfo = Fcb->FileInfo;
         if(!FileInfo) {
             try_return( RC = STATUS_OBJECT_NAME_NOT_FOUND );
         }
@@ -2549,10 +2528,7 @@ UDFInvalidateVolumes(
 
     //  Check for the correct security access.
     //  The caller must have the SeTcbPrivilege.
-    if (IrpSp->MajorFunction == IRP_MJ_FILE_SYSTEM_CONTROL &&
-        IrpSp->MinorFunction == IRP_MN_USER_FS_REQUEST &&
-        IrpSp->Parameters.FileSystemControl.FsControlCode == FSCTL_INVALIDATE_VOLUMES &&
-        !SeSinglePrivilegeCheck( TcbPrivilege, UserMode )) {
+    if (!SeSinglePrivilegeCheck( TcbPrivilege, UserMode )) {
         UDFPrintErr(("UDFInvalidateVolumes: STATUS_PRIVILEGE_NOT_HELD\n"));
         Irp->IoStatus.Status = STATUS_PRIVILEGE_NOT_HELD;
         return STATUS_PRIVILEGE_NOT_HELD;
@@ -2569,7 +2545,7 @@ UDFInvalidateVolumes(
     RC = ObReferenceObjectByHandle( Handle,
                                     0,
                                     *IoFileObjectType,
-                                    KernelMode,
+                                    Irp->RequestorMode,
                                     (PVOID*)&FileToMarkBad,
                                     NULL );
 
