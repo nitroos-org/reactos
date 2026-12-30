@@ -46,32 +46,83 @@ IopCheckDescriptorForConflict(
     return FALSE;
 }
 
+/* The highest start address of a range of Length units that ends at Maximum or below it; FALSE if none fits.
+ * A range without length may start one unit behind Maximum. */
+static
+BOOLEAN
+IopGetLastRangeStart(
+    _In_ ULONGLONG Maximum,
+    _In_ ULONG Length,
+    _Out_ PULONGLONG LastStart)
+{
+    if (Length != 0 && Maximum < (ULONGLONG)Length - 1)
+        return FALSE;
+
+    *LastStart = Maximum - Length + 1;
+    return TRUE;
+}
+
+/* Moves Start to the first aligned address behind the range that is in the way; FALSE if there is none */
+static
+BOOLEAN
+IopSkipConflictingRange(
+    _Inout_ PULONGLONG Start,
+    _In_ ULONGLONG ConflictStart,
+    _In_ ULONG ConflictLength,
+    _In_ ULONG Alignment)
+{
+    ULONGLONG Next = ConflictStart + ConflictLength;
+    ULONG Remainder;
+
+    if (Next <= *Start)
+        return FALSE;
+
+    Remainder = (ULONG)(Next % Alignment);
+    if (Remainder != 0)
+    {
+        Next += Alignment - Remainder;
+        if (Next <= *Start)
+            return FALSE;
+    }
+
+    *Start = Next;
+    return TRUE;
+}
+
 static
 BOOLEAN
 IopFindBusNumberResource(
     IN PIO_RESOURCE_DESCRIPTOR IoDesc,
     OUT PCM_PARTIAL_RESOURCE_DESCRIPTOR CmDesc)
 {
-    ULONG Start;
+    ULONGLONG Start, LastStart;
     CM_PARTIAL_RESOURCE_DESCRIPTOR ConflictingDesc;
 
     ASSERT(IoDesc->Type == CmDesc->Type);
     ASSERT(IoDesc->Type == CmResourceTypeBusNumber);
 
-    for (Start = IoDesc->u.BusNumber.MinBusNumber;
-         Start <= IoDesc->u.BusNumber.MaxBusNumber - IoDesc->u.BusNumber.Length + 1;
-         Start++)
+    if (!IopGetLastRangeStart(IoDesc->u.BusNumber.MaxBusNumber, IoDesc->u.BusNumber.Length, &LastStart))
+        return FALSE;
+
+    Start = IoDesc->u.BusNumber.MinBusNumber;
+    while (Start <= LastStart)
     {
         CmDesc->u.BusNumber.Length = IoDesc->u.BusNumber.Length;
-        CmDesc->u.BusNumber.Start = Start;
+        CmDesc->u.BusNumber.Start = (ULONG)Start;
 
         if (IopCheckDescriptorForConflict(CmDesc, &ConflictingDesc))
         {
-            Start += ConflictingDesc.u.BusNumber.Start + ConflictingDesc.u.BusNumber.Length;
+            if (!IopSkipConflictingRange(&Start,
+                                         ConflictingDesc.u.BusNumber.Start,
+                                         ConflictingDesc.u.BusNumber.Length,
+                                         1))
+            {
+                break;
+            }
         }
         else
         {
-            DPRINT1("Satisfying bus number requirement with 0x%x (length: 0x%x)\n", Start, CmDesc->u.BusNumber.Length);
+            DPRINT1("Satisfying bus number requirement with 0x%x (length: 0x%x)\n", CmDesc->u.BusNumber.Start, CmDesc->u.BusNumber.Length);
             return TRUE;
         }
     }
@@ -85,7 +136,7 @@ IopFindMemoryResource(
     IN PIO_RESOURCE_DESCRIPTOR IoDesc,
     OUT PCM_PARTIAL_RESOURCE_DESCRIPTOR CmDesc)
 {
-    ULONGLONG Start;
+    ULONGLONG Start, LastStart;
     CM_PARTIAL_RESOURCE_DESCRIPTOR ConflictingDesc;
 
     ASSERT(IoDesc->Type == CmDesc->Type);
@@ -95,17 +146,29 @@ IopFindMemoryResource(
     if (IoDesc->u.Memory.Alignment == 0)
         IoDesc->u.Memory.Alignment = 1;
 
-    for (Start = (ULONGLONG)IoDesc->u.Memory.MinimumAddress.QuadPart;
-         Start <= (ULONGLONG)IoDesc->u.Memory.MaximumAddress.QuadPart - IoDesc->u.Memory.Length + 1;
-         Start += IoDesc->u.Memory.Alignment)
+    if (!IopGetLastRangeStart((ULONGLONG)IoDesc->u.Memory.MaximumAddress.QuadPart,
+                              IoDesc->u.Memory.Length,
+                              &LastStart))
+    {
+        return FALSE;
+    }
+
+    /* The minimum is tried as it is, aligned or not: it can be the only address of a fixed range */
+    Start = (ULONGLONG)IoDesc->u.Memory.MinimumAddress.QuadPart;
+    while (Start <= LastStart)
     {
         CmDesc->u.Memory.Length = IoDesc->u.Memory.Length;
         CmDesc->u.Memory.Start.QuadPart = (LONGLONG)Start;
 
         if (IopCheckDescriptorForConflict(CmDesc, &ConflictingDesc))
         {
-            Start += (ULONGLONG)ConflictingDesc.u.Memory.Start.QuadPart +
-                     ConflictingDesc.u.Memory.Length;
+            if (!IopSkipConflictingRange(&Start,
+                                         (ULONGLONG)ConflictingDesc.u.Memory.Start.QuadPart,
+                                         ConflictingDesc.u.Memory.Length,
+                                         IoDesc->u.Memory.Alignment))
+            {
+                break;
+            }
         }
         else
         {
@@ -123,7 +186,7 @@ IopFindPortResource(
     IN PIO_RESOURCE_DESCRIPTOR IoDesc,
     OUT PCM_PARTIAL_RESOURCE_DESCRIPTOR CmDesc)
 {
-    ULONGLONG Start;
+    ULONGLONG Start, LastStart;
     CM_PARTIAL_RESOURCE_DESCRIPTOR ConflictingDesc;
 
     ASSERT(IoDesc->Type == CmDesc->Type);
@@ -133,16 +196,29 @@ IopFindPortResource(
     if (IoDesc->u.Port.Alignment == 0)
         IoDesc->u.Port.Alignment = 1;
 
-    for (Start = (ULONGLONG)IoDesc->u.Port.MinimumAddress.QuadPart;
-         Start <= (ULONGLONG)IoDesc->u.Port.MaximumAddress.QuadPart - IoDesc->u.Port.Length + 1;
-         Start += IoDesc->u.Port.Alignment)
+    if (!IopGetLastRangeStart((ULONGLONG)IoDesc->u.Port.MaximumAddress.QuadPart,
+                              IoDesc->u.Port.Length,
+                              &LastStart))
+    {
+        return FALSE;
+    }
+
+    /* The minimum is tried as it is, aligned or not: it can be the only address of a fixed range */
+    Start = (ULONGLONG)IoDesc->u.Port.MinimumAddress.QuadPart;
+    while (Start <= LastStart)
     {
         CmDesc->u.Port.Length = IoDesc->u.Port.Length;
         CmDesc->u.Port.Start.QuadPart = (LONGLONG)Start;
 
         if (IopCheckDescriptorForConflict(CmDesc, &ConflictingDesc))
         {
-            Start += (ULONGLONG)ConflictingDesc.u.Port.Start.QuadPart + ConflictingDesc.u.Port.Length;
+            if (!IopSkipConflictingRange(&Start,
+                                         (ULONGLONG)ConflictingDesc.u.Port.Start.QuadPart,
+                                         ConflictingDesc.u.Port.Length,
+                                         IoDesc->u.Port.Alignment))
+            {
+                break;
+            }
         }
         else
         {
@@ -618,6 +694,7 @@ IopCheckResourceDescriptor(
     ULONG i, ii;
     BOOLEAN Result = FALSE;
     PCM_FULL_RESOURCE_DESCRIPTOR FullDescriptor, TranslatedFull = NULL;
+    PCM_PARTIAL_RESOURCE_DESCRIPTOR ConflictingRange = NULL;
 
     /* The HAL builds its .Raw and .Translated lists entry for entry */
     if (HalTranslatedList && HalTranslatedList->Count == ResourceList->Count)
@@ -671,6 +748,8 @@ IopCheckResourceDescriptor(
             /* Partial resource descriptors can be of variable size (CmResourceTypeDeviceSpecific),
                but only one is allowed and it must be the last one in the list! */
             PCM_PARTIAL_RESOURCE_DESCRIPTOR ResDesc2 = &ResList->PartialDescriptors[ii];
+
+            ConflictingRange = ResDesc2;
 
             /*
              * The HAL reports the processor vectors below PRIMARY_VECTOR_BASE it keeps for
@@ -821,8 +900,9 @@ ByeBye:
 
     if (Result && ConflictingDescriptor)
     {
+        /* The range that is in the way, not the one that was asked about */
         RtlCopyMemory(ConflictingDescriptor,
-                      ResDesc,
+                      ConflictingRange,
                       sizeof(CM_PARTIAL_RESOURCE_DESCRIPTOR));
     }
 
