@@ -167,6 +167,7 @@ extern void func_RegLoadKeyUnloadPool(void);
 extern void func_RegLoadKeyZeroBin(void);
 extern void func_RegLoadKeyZeroCell(void);
 extern void func_RegOpenKeyExW(void);
+extern void func_RegOpenKeyFailed(void);
 extern void func_PerfProvider(void);
 extern void func_RegPerformanceData(void);
 extern void func_InitiateShutdown(void);
@@ -473,6 +474,7 @@ const struct test winetest_testlist[] =
     { "RegRestoreKey", func_RegRestoreKey },
     { "RegQueryInfoKey", func_RegQueryInfoKey },
     { "RegOpenKeyExW", func_RegOpenKeyExW },
+    { "RegOpenKeyFailed", func_RegOpenKeyFailed },
     { "PerfProvider", func_PerfProvider },
     { "RegPerformanceData", func_RegPerformanceData },
     { "InitiateShutdown", func_InitiateShutdown },
