@@ -6,6 +6,7 @@ list(APPEND SOURCE
     DownloadNames.c
     FileDownload.c
     GeckoControl.c
+    HtmlStream.c
     IexploreGecko.c
     InternetShortcut.c
     MRUList.cpp
