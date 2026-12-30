@@ -118,7 +118,6 @@ cdrom.sys    = 1,,,,,,x,4,,,,1,4
 classpnp.sys = 1,,,,,,,4,,,,1,4
 isapnp.sys   = 1,,,,,,x,4,,,,1,4
 kdcom.dll    = 1,,,,,,,2,,,,1,2
-kdvbox.dll   = 1,,,,,,,2,,,,1,2
 disk.sys     = 1,,,,,,x,4,,,,1,4
 floppy.sys   = 1,,,,,,x,4,,,,1,4
 i8042prt.sys = 1,,,,,,,4,,,,1,4
@@ -159,6 +158,11 @@ mountmgr.sys = 1,,,,,,x,4,,,,1,4
 partmgr.sys  = 1,,,,,,x,4,,,,1,4
 wdfldr.sys   = 1,,,,,,,4,,,,1,4
 wdf01000.sys = 1,,,,,,x,4,,,,1,4
+
+; Files that only some builds put on the medium: copied when they are there.
+; kdvbox.dll is built for the WinDbg kernel debugger configuration only.
+[SourceDisksFiles.Optional]
+kdvbox.dll   = 1,,,,,,,2,,,,1,2
 
 [SourceDisksFiles.x86]
 acpi.sys     = 1,,,,,,,4,1,,,1,4

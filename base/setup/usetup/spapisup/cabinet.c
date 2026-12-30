@@ -955,6 +955,16 @@ Validate(VOID)
 #endif
 
 /*
+ * FUNCTION: The size of the file that a search has found
+ */
+ULONG
+CabinetGetFileSize(
+    IN PCAB_SEARCH Search)
+{
+    return Search->File->FileSize;
+}
+
+/*
  * FUNCTION: Extracts a file from the cabinet
  * ARGUMENTS:
  *     Search = Pointer to PCAB_SEARCH structure used to locate the file
@@ -1101,6 +1111,64 @@ CabinetExtractFile(
                                         FILE_OVERWRITE,
                                         FILE_SYNCHRONOUS_IO_ALERT,
                                         NULL, 0);
+
+                /* A read-only, hidden or system file refuses the overwrite: clear its attributes and retry */
+                if (NtStatus == STATUS_ACCESS_DENIED)
+                {
+                    FILE_BASIC_INFORMATION OldBasic = {0};
+
+                    NtStatus = NtCreateFile(&DestFile,
+                                            FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+                                            &ObjectAttributes,
+                                            &IoStatusBlock,
+                                            NULL,
+                                            FILE_ATTRIBUTE_NORMAL,
+                                            0,
+                                            FILE_OPEN,
+                                            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_ALERT,
+                                            NULL, 0);
+                    if (NT_SUCCESS(NtStatus))
+                    {
+                        NtQueryInformationFile(DestFile, &IoStatusBlock, &OldBasic, sizeof(OldBasic),
+                                               FileBasicInformation);
+                        RtlZeroMemory(&FileBasic, sizeof(FileBasic));
+                        FileBasic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+                        NtSetInformationFile(DestFile,
+                                             &IoStatusBlock,
+                                             &FileBasic,
+                                             sizeof(FileBasic),
+                                             FileBasicInformation);
+                        NtClose(DestFile);
+
+                        NtStatus = NtCreateFile(&DestFile,
+                                                GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
+                                                &ObjectAttributes,
+                                                &IoStatusBlock,
+                                                NULL,
+                                                FILE_ATTRIBUTE_NORMAL,
+                                                0,
+                                                FILE_OVERWRITE,
+                                                FILE_SYNCHRONOUS_IO_ALERT,
+                                                NULL, 0);
+
+                        /* The file stays: give it its attributes back */
+                        if (!NT_SUCCESS(NtStatus) && OldBasic.FileAttributes)
+                        {
+                            HANDLE OldFile;
+                            IO_STATUS_BLOCK OldIosb;
+
+                            if (NT_SUCCESS(NtOpenFile(&OldFile, FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+                                                      &ObjectAttributes, &OldIosb,
+                                                      FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                                      FILE_SYNCHRONOUS_IO_NONALERT)))
+                            {
+                                NtSetInformationFile(OldFile, &OldIosb, &OldBasic, sizeof(OldBasic),
+                                                     FileBasicInformation);
+                                NtClose(OldFile);
+                            }
+                        }
+                    }
+                }
 
                 if (!NT_SUCCESS(NtStatus))
                 {

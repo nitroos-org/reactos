@@ -10,7 +10,9 @@ extern void func_GptLayout(void);
 extern void func_IsValidInstallDirectory(void);
 extern void func_KeylessEntries(void);
 extern void func_MbrHomeEntries(void);
+extern void func_RecognizeInstall(void);
 extern void func_UnattendParse(void);
+extern void func_UpgradeTarget(void);
 
 const struct test winetest_testlist[] =
 {
@@ -23,6 +25,8 @@ const struct test winetest_testlist[] =
     { "IsValidInstallDirectory", func_IsValidInstallDirectory },
     { "KeylessEntries", func_KeylessEntries },
     { "MbrHomeEntries", func_MbrHomeEntries },
+    { "RecognizeInstall", func_RecognizeInstall },
     { "UnattendParse", func_UnattendParse },
+    { "UpgradeTarget", func_UpgradeTarget },
     { 0, 0 }
 };

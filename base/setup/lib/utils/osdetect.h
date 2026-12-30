@@ -178,6 +178,46 @@ GetUpdateSystemPartition(
     _In_opt_ PNTOS_INSTALLATION Installation,
     _In_ PPARTENTRY InstallPartition);
 
+/*
+ * Whether the directory SystemRootPath (an NT path) holds an NT installation: its system directories with a
+ * kernel or an ntdll.dll that names its company. Our own kernel is enough when ntdll.dll cannot be read.
+ */
+BOOLEAN
+IsValidNTOSInstallation(
+    IN PUNICODE_STRING SystemRootPath,
+    OUT PUSHORT Machine,
+    OUT PUNICODE_STRING VendorName OPTIONAL);
+
+/*
+ * Whether an installation that a boot store lists may be updated or repaired by this Setup. It is ours when the
+ * kernel and ntdll.dll name ReactOS as their company (one of them may be unreadable, none may name another one),
+ * is of the processor architecture of this Setup, and is not of a later release than this medium. The release of
+ * an installation is the NITRO_RELEASE resource of its kernel; an installation without one, and a development
+ * build on either side, are not ordered and pass.
+ */
+typedef struct _NTOS_IMAGE_FACTS
+{
+    USHORT Machine;     /* 0: not readable as an image */
+    PCWSTR Vendor;      /* the company name of the version resource, NULL or empty: none */
+} NTOS_IMAGE_FACTS, *PNTOS_IMAGE_FACTS;
+
+typedef enum _UPGRADE_TARGET
+{
+    UpgradeTargetAllowed = 0,
+    UpgradeTargetForeign,
+    UpgradeTargetOtherArchitecture,
+    UpgradeTargetNewer
+} UPGRADE_TARGET;
+
+UPGRADE_TARGET
+NTAPI
+CheckUpgradeTarget(
+    _In_ const NTOS_IMAGE_FACTS* Kernel,
+    _In_ const NTOS_IMAGE_FACTS* NtDll,
+    _In_ PCSTR InstalledRelease,
+    _In_ USHORT SetupMachine,
+    _In_ PCSTR MediumRelease);
+
 // EnumerateNTOSInstallations
 PGENERIC_LIST
 NTAPI

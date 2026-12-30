@@ -28,3 +28,11 @@
 
 /* Boot Theme Resources */
 #include "inbv/bootanim.rc"
+
+/* The release this kernel belongs to: Setup does not update an installation of a later release than its medium */
+#include <reactos/buildno.h>
+LANGUAGE 0, 0 /* neutral */
+NITRO_RELEASE RCDATA
+BEGIN
+    NITRO_VERSION_STR "\0"
+END
