@@ -725,6 +725,21 @@ NtGdiOffsetWindowOrgEx(
     return TRUE;
 }
 
+/* lExtent * lNum / lDenom. The product has 32 bits; FALSE if the quotient does not fit into a LONG */
+static
+BOOL
+IntScaleExtent(
+    _In_ LONG lExtent,
+    _In_ LONG lNum,
+    _In_ LONG lDenom,
+    _Out_ PLONG plResult)
+{
+    LONGLONG llResult = (LONGLONG)(LONG)((ULONG)lExtent * (ULONG)lNum) / lDenom;
+
+    *plResult = (LONG)llResult;
+    return *plResult == llResult;
+}
+
 BOOL
 APIENTRY
 NtGdiScaleViewportExtEx(
@@ -753,11 +768,9 @@ NtGdiScaleViewportExtEx(
         if (Xdenom && Ydenom)
         {
             DC_pszlViewportExt(pDC);
-            X = Xnum * pdcattr->szlViewportExt.cx / Xdenom;
-            if (X)
+            if (IntScaleExtent(pdcattr->szlViewportExt.cx, Xnum, Xdenom, &X) && X)
             {
-                Y = Ynum * pdcattr->szlViewportExt.cy / Ydenom;
-                if (Y)
+                if (IntScaleExtent(pdcattr->szlViewportExt.cy, Ynum, Ydenom, &Y) && Y)
                 {
                     pdcattr->szlViewportExt.cx = X;
                     pdcattr->szlViewportExt.cy = Y;
@@ -859,11 +872,9 @@ NtGdiScaleWindowExtEx(
     {
         if (Xdenom && Ydenom)
         {
-            X = Xnum * pdcattr->szlWindowExt.cx / Xdenom;
-            if (X)
+            if (IntScaleExtent(pdcattr->szlWindowExt.cx, Xnum, Xdenom, &X) && X)
             {
-                Y = Ynum * pdcattr->szlWindowExt.cy / Ydenom;
-                if (Y)
+                if (IntScaleExtent(pdcattr->szlWindowExt.cy, Ynum, Ydenom, &Y) && Y)
                 {
                     pdcattr->szlWindowExt.cx = X;
                     pdcattr->szlWindowExt.cy = Y;
