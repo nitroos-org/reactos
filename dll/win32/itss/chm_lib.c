@@ -511,6 +511,7 @@ struct chmFile
     Int32               index_root;
     Int32               index_head;
     UInt32              block_len;     
+    UInt64              num_pages;              /* pages that fit in the file */
 
     UInt64              span;
     struct chmUnitInfo  rt_unit;
@@ -557,10 +558,10 @@ static Int64 _chm_fetch_bytes(struct chmFile *h,
         new_pos.QuadPart = 0;
         SetFilePointerEx( h->fd, new_pos, &old_pos, FILE_CURRENT );
         new_pos.QuadPart = os;
-        SetFilePointerEx( h->fd, new_pos, NULL, FILE_BEGIN );
 
         /* read the data */
-        if (ReadFile(h->fd,
+        if (SetFilePointerEx( h->fd, new_pos, NULL, FILE_BEGIN ) &&
+            ReadFile(h->fd,
                      buf,
                      (DWORD)len,
                      &actualLen,
@@ -663,6 +664,7 @@ struct chmFile *chm_openW(const WCHAR *filename)
 #endif
     struct chmUnitInfo          uiLzxc;
     struct chmLzxcControlData   ctlData;
+    LARGE_INTEGER               fileSize;
 
     /* allocate handle */
     newHandle = HeapAlloc(GetProcessHeap(), 0, sizeof(struct chmFile));
@@ -726,6 +728,17 @@ struct chmFile *chm_openW(const WCHAR *filename)
     newHandle->index_head  = itspHeader.index_head;
     newHandle->block_len   = itspHeader.block_len;
 
+    /* a page has at least its header, and there is one page in the file */
+    if (newHandle->block_len < _CHM_PMGL_LEN || !GetFileSizeEx(newHandle->fd, &fileSize))
+        newHandle->num_pages = 0;
+    else
+        newHandle->num_pages = fileSize.QuadPart / newHandle->block_len;
+    if (!newHandle->num_pages)
+    {
+        chm_close(newHandle);
+        return NULL;
+    }
+
     /* if the index root is -1, this means we don't have any PMGI blocks.
      * as a result, we must use the sole PMGL block as the index root
      */
@@ -775,7 +788,7 @@ struct chmFile *chm_openW(const WCHAR *filename)
     /* read control data */
     if (newHandle->compression_enabled)
     {
-        sremain = (unsigned long)uiLzxc.length;
+        sremain = min(uiLzxc.length, _CHM_LZXC_V2_LEN);
         sbufpos = sbuffer;
         if (chm_retrieve_object(newHandle, &uiLzxc, sbuffer,
                                 0, sremain) != sremain                       ||
@@ -793,6 +806,16 @@ struct chmFile *chm_openW(const WCHAR *filename)
 /*       order to decompress some files.                                  */
             newHandle->reset_blkcount = newHandle->reset_interval / (newHandle->window_size / 2) *
                                         ctlData.windowsPerReset;
+
+            /* the window is a power of two up to 2 MB, a block fits in it */
+            if (newHandle->window_size > 0x200000                                      ||
+                (newHandle->window_size & (newHandle->window_size - 1)) != 0           ||
+                newHandle->reset_table.block_len == 0                                  ||
+                newHandle->reset_table.block_len > newHandle->window_size              ||
+                newHandle->reset_blkcount == 0)
+            {
+                newHandle->compression_enabled = 0;
+            }
         }
     }
 
@@ -874,68 +897,83 @@ void chm_close(struct chmFile *h)
  */
 
 /* skip a compressed dword */
-static void _chm_skip_cword(UChar **pEntry)
+static BOOL _chm_skip_cword(UChar **pEntry, const UChar *end)
 {
-    while (*(*pEntry)++ >= 0x80)
-        ;
+    while (*pEntry < end)
+    {
+        if (*(*pEntry)++ < 0x80)
+            return TRUE;
+    }
+    return FALSE;
 }
 
 /* skip the data from a PMGL entry */
-static void _chm_skip_PMGL_entry_data(UChar **pEntry)
+static BOOL _chm_skip_PMGL_entry_data(UChar **pEntry, const UChar *end)
 {
-    _chm_skip_cword(pEntry);
-    _chm_skip_cword(pEntry);
-    _chm_skip_cword(pEntry);
+    return _chm_skip_cword(pEntry, end) &&
+           _chm_skip_cword(pEntry, end) &&
+           _chm_skip_cword(pEntry, end);
 }
 
 /* parse a compressed dword */
-static UInt64 _chm_parse_cword(UChar **pEntry)
+static BOOL _chm_parse_cword(UChar **pEntry, const UChar *end, UInt64 *value)
 {
     UInt64 accum = 0;
     UChar temp;
-    while ((temp=*(*pEntry)++) >= 0x80)
+    while (*pEntry < end)
     {
-        accum <<= 7;
-        accum += temp & 0x7f;
+        temp = *(*pEntry)++;
+        accum = (accum << 7) + (temp & 0x7f);
+        if (temp < 0x80)
+        {
+            *value = accum;
+            return TRUE;
+        }
     }
 
-    return (accum << 7) + temp;
+    return FALSE;
 }
 
 /* parse a utf-8 string into an ASCII char buffer */
-static BOOL _chm_parse_UTF8(UChar **pEntry, UInt64 count, WCHAR *path)
+static BOOL _chm_parse_UTF8(UChar **pEntry, const UChar *end, UInt64 count, WCHAR *path)
 {
-    DWORD length = MultiByteToWideChar(CP_UTF8, 0, (char *)*pEntry, count, path, CHM_MAX_PATHLEN);
+    DWORD length;
+
+    if (count > end - *pEntry)
+        return FALSE;
+    length = MultiByteToWideChar(CP_UTF8, 0, (char *)*pEntry, count, path, CHM_MAX_PATHLEN);
     path[length] = '\0';
     *pEntry += count;
-    return !!length;
+    return path[0] != '\0';
 }
 
 /* parse a PMGL entry into a chmUnitInfo struct; return 1 on success. */
-static BOOL _chm_parse_PMGL_entry(UChar **pEntry, struct chmUnitInfo *ui)
+static BOOL _chm_parse_PMGL_entry(UChar **pEntry, const UChar *end, struct chmUnitInfo *ui)
 {
-    UInt64 strLen;
+    UInt64 strLen, space;
 
     /* parse str len */
-    strLen = _chm_parse_cword(pEntry);
-    if (strLen > CHM_MAX_PATHLEN)
+    if (! _chm_parse_cword(pEntry, end, &strLen) || strLen > CHM_MAX_PATHLEN)
         return FALSE;
 
     /* parse path */
-    if (! _chm_parse_UTF8(pEntry, strLen, ui->path))
+    if (! _chm_parse_UTF8(pEntry, end, strLen, ui->path))
         return FALSE;
 
     /* parse info */
-    ui->space  = (int)_chm_parse_cword(pEntry);
-    ui->start  = _chm_parse_cword(pEntry);
-    ui->length = _chm_parse_cword(pEntry);
+    if (! _chm_parse_cword(pEntry, end, &space)      ||
+        ! _chm_parse_cword(pEntry, end, &ui->start)  ||
+        ! _chm_parse_cword(pEntry, end, &ui->length))
+        return FALSE;
+    ui->space = (int)space;
     return TRUE;
 }
 
 /* find an exact entry in PMGL; return NULL if we fail */
 static UChar *_chm_find_in_PMGL(UChar *page_buf,
                          UInt32 block_len,
-                         const WCHAR *objPath)
+                         const WCHAR *objPath,
+                         UChar **page_end)
 {
     /* XXX: modify this to do a binary search using the nice index structure
      *      that is provided for us.
@@ -953,22 +991,26 @@ static UChar *_chm_find_in_PMGL(UChar *page_buf,
     hremain = _CHM_PMGL_LEN;
     if (! _unmarshal_pmgl_header(&cur, &hremain, &header))
         return NULL;
+    if (header.free_space > block_len - _CHM_PMGL_LEN)
+        return NULL;
     end = page_buf + block_len - (header.free_space);
+    *page_end = end;
 
     /* now, scan progressively */
     while (cur < end)
     {
         /* grab the name */
         temp = cur;
-        strLen = _chm_parse_cword(&cur);
-        if (! _chm_parse_UTF8(&cur, strLen, buffer))
+        if (! _chm_parse_cword(&cur, end, &strLen)  ||
+            ! _chm_parse_UTF8(&cur, end, strLen, buffer))
             return NULL;
 
         /* check if it is the right name */
         if (! wcsicmp(buffer, objPath))
             return temp;
 
-        _chm_skip_PMGL_entry_data(&cur);
+        if (! _chm_skip_PMGL_entry_data(&cur, end))
+            return NULL;
     }
 
     return NULL;
@@ -987,7 +1029,7 @@ static Int32 _chm_find_in_PMGI(UChar *page_buf,
     int page=-1;
     UChar *end;
     UChar *cur;
-    UInt64 strLen;
+    UInt64 strLen, value;
     WCHAR buffer[CHM_MAX_PATHLEN+1];
 
     /* figure out where to start and end */
@@ -995,14 +1037,16 @@ static Int32 _chm_find_in_PMGI(UChar *page_buf,
     hremain = _CHM_PMGI_LEN;
     if (! _unmarshal_pmgi_header(&cur, &hremain, &header))
         return -1;
+    if (header.free_space > block_len - _CHM_PMGI_LEN)
+        return -1;
     end = page_buf + block_len - (header.free_space);
 
     /* now, scan progressively */
     while (cur < end)
     {
         /* grab the name */
-        strLen = _chm_parse_cword(&cur);
-        if (! _chm_parse_UTF8(&cur, strLen, buffer))
+        if (! _chm_parse_cword(&cur, end, &strLen)  ||
+            ! _chm_parse_UTF8(&cur, end, strLen, buffer))
             return -1;
 
         /* check if it is the right name */
@@ -1010,7 +1054,9 @@ static Int32 _chm_find_in_PMGI(UChar *page_buf,
             return page;
 
         /* load next value for path */
-        page = (int)_chm_parse_cword(&cur);
+        if (! _chm_parse_cword(&cur, end, &value))
+            return -1;
+        page = (int)value;
     }
 
     return page;
@@ -1026,15 +1072,19 @@ int chm_resolve_object(struct chmFile *h,
      */
 
     Int32 curPage;
+    UInt64 pages = 0;
 
     /* buffer to hold whatever page we're looking at */
     UChar *page_buf = HeapAlloc(GetProcessHeap(), 0, h->block_len);
 
+    if (!page_buf)
+        return CHM_RESOLVE_FAILURE;
+
     /* starting page */
     curPage = h->index_root;
 
-    /* until we have either returned or given up */
-    while (curPage != -1)
+    /* until we have either returned or given up; pages can be linked in a circle */
+    while (curPage != -1 && pages++ < h->num_pages)
     {
 
         /* try to fetch the index page */
@@ -1050,17 +1100,18 @@ int chm_resolve_object(struct chmFile *h,
         if (memcmp(page_buf, _chm_pmgl_marker, 4) == 0)
         {
             /* scan block */
+            UChar *end;
             UChar *pEntry = _chm_find_in_PMGL(page_buf,
                                               h->block_len,
-                                              objPath);
-            if (pEntry == NULL)
+                                              objPath,
+                                              &end);
+            /* parse entry and return */
+            if (pEntry == NULL || ! _chm_parse_PMGL_entry(&pEntry, end, ui))
             {
 	        HeapFree(GetProcessHeap(), 0, page_buf);
                 return CHM_RESOLVE_FAILURE;
             }
 
-            /* parse entry and return */
-            _chm_parse_PMGL_entry(&pEntry, ui);
 	    HeapFree(GetProcessHeap(), 0, page_buf);
             return CHM_RESOLVE_SUCCESS;
         }
@@ -1148,19 +1199,47 @@ static BOOL _chm_get_cmpblock_bounds(struct chmFile *h,
     return TRUE;
 }
 
+/* the decoder looks at most this far behind the compressed data */
+#define CHM_INPUT_SLACK 8192
+
+/* fetch the compressed data of a block and decompress it. must have lzx_mutex. */
+static BOOL _chm_decompress_to(struct chmFile *h, UInt64 block, UChar *cbuffer, UChar *lbuffer)
+{
+    UInt64 cmpStart;                                    /* compressed start  */
+    Int64 cmpLen;                                       /* compressed len    */
+
+    if (!_chm_get_cmpblock_bounds(h, block, &cmpStart, &cmpLen)               ||
+        cmpLen < 0 || cmpLen > h->reset_table.block_len + 6144                ||
+        _chm_fetch_bytes(h, cbuffer, cmpStart, cmpLen) != cmpLen)
+        return FALSE;
+    memset(cbuffer + cmpLen, 0, CHM_INPUT_SLACK);
+
+    return LZXdecompress(h->lzx_state, cbuffer, lbuffer, (int)cmpLen,
+                         (int)h->reset_table.block_len) == DECR_OK;
+}
+
+/* the state of the decoder and the slot are of no use after an error */
+static void _chm_forget_block(struct chmFile *h, int indexSlot)
+{
+    h->lzx_last_block = -1;
+    HeapFree(GetProcessHeap(), 0, h->cache_blocks[indexSlot]);
+    h->cache_blocks[indexSlot] = NULL;
+}
+
 /* decompress the block.  must have lzx_mutex. */
 static Int64 _chm_decompress_block(struct chmFile *h,
                                    UInt64 block,
                                    UChar **ubuffer)
 {
     UChar *cbuffer = HeapAlloc( GetProcessHeap(), 0,
-                              ((unsigned int)h->reset_table.block_len + 6144));
-    UInt64 cmpStart;                                    /* compressed start  */
-    Int64 cmpLen;                                       /* compressed len    */
+                              ((unsigned int)h->reset_table.block_len + 6144 + CHM_INPUT_SLACK));
     int indexSlot;                                      /* cache index slot  */
     UChar *lbuffer;                                     /* local buffer ptr  */
     UInt32 blockAlign = (UInt32)(block % h->reset_blkcount); /* reset interval align */
     UInt32 i;                                           /* local loop index  */
+
+    if (!cbuffer)
+        return 0;
 
     /* let the caching system pull its weight! */
     if (block - blockAlign <= h->lzx_last_block  &&
@@ -1198,14 +1277,12 @@ static Int64 _chm_decompress_block(struct chmFile *h,
 #ifdef CHM_DEBUG
                 fprintf(stderr, "Decompressing block #%4d (EXTRA)\n", curBlockIdx);
 #endif
-                if (!_chm_get_cmpblock_bounds(h, curBlockIdx, &cmpStart, &cmpLen) ||
-                    _chm_fetch_bytes(h, cbuffer, cmpStart, cmpLen) != cmpLen      ||
-                    LZXdecompress(h->lzx_state, cbuffer, lbuffer, (int)cmpLen,
-                                  (int)h->reset_table.block_len) != DECR_OK)
+                if (!lbuffer || !_chm_decompress_to(h, curBlockIdx, cbuffer, lbuffer))
                 {
 #ifdef CHM_DEBUG
                     fprintf(stderr, "   (DECOMPRESS FAILED!)\n");
 #endif
+                    _chm_forget_block(h, indexSlot);
                     HeapFree(GetProcessHeap(), 0, cbuffer);
                     return 0;
                 }
@@ -1238,14 +1315,12 @@ static Int64 _chm_decompress_block(struct chmFile *h,
 #ifdef CHM_DEBUG
     fprintf(stderr, "Decompressing block #%4d (REAL )\n", block);
 #endif
-    if (! _chm_get_cmpblock_bounds(h, block, &cmpStart, &cmpLen)          ||
-        _chm_fetch_bytes(h, cbuffer, cmpStart, cmpLen) != cmpLen          ||
-        LZXdecompress(h->lzx_state, cbuffer, lbuffer, (int)cmpLen,
-                      (int)h->reset_table.block_len) != DECR_OK)
+    if (!lbuffer || !_chm_decompress_to(h, block, cbuffer, lbuffer))
     {
 #ifdef CHM_DEBUG
         fprintf(stderr, "   (DECOMPRESS FAILED!)\n");
 #endif
+        _chm_forget_block(h, indexSlot);
         HeapFree(GetProcessHeap(), 0, cbuffer);
         return 0;
     }
@@ -1275,6 +1350,8 @@ static Int64 _chm_decompress_region(struct chmFile *h,
     /* figure out what we need to read */
     nBlock = start / h->reset_table.block_len;
     nOffset = start % h->reset_table.block_len;
+    if (nBlock > INT_MAX)
+        return 0;
     nLen = len;
     if (nLen > (h->reset_table.block_len - nOffset))
         nLen = h->reset_table.block_len - nOffset;
@@ -1302,10 +1379,11 @@ static Int64 _chm_decompress_region(struct chmFile *h,
     }
 
     /* decompress some data */
-    gotLen = _chm_decompress_block(h, nBlock, &ubuffer);
+    gotLen = h->lzx_state ? _chm_decompress_block(h, nBlock, &ubuffer) : 0;
     if (gotLen < nLen)
         nLen = gotLen;
-    memcpy(buf, ubuffer+nOffset, (unsigned int)nLen);
+    if (nLen)
+        memcpy(buf, ubuffer+nOffset, (unsigned int)nLen);
     CHM_RELEASE_LOCK(h->lzx_mutex);
     return nLen;
 }
@@ -1326,7 +1404,7 @@ LONGINT64 chm_retrieve_object(struct chmFile *h,
         return 0;
 
     /* clip length */
-    if (addr + len > ui->length)
+    if (len > ui->length - addr)
         len = ui->length - addr;
 
     /* if the file is uncompressed, it's simple */
@@ -1380,6 +1458,7 @@ BOOL chm_enumerate_dir(struct chmFile *h,
      */
 
     Int32 curPage;
+    UInt64 pages = 0;
 
     /* buffer to hold whatever page we're looking at */
     UChar *page_buf = HeapAlloc(GetProcessHeap(), 0, h->block_len);
@@ -1399,8 +1478,11 @@ BOOL chm_enumerate_dir(struct chmFile *h,
     /* the length of the prefix */
     WCHAR prefixRectified[CHM_MAX_PATHLEN+1];
     int prefixLen;
-    WCHAR lastPath[CHM_MAX_PATHLEN];
+    WCHAR lastPath[CHM_MAX_PATHLEN+1];
     int lastPathLen;
+
+    if (!page_buf)
+        return FALSE;
 
     /* starting page */
     curPage = h->index_head;
@@ -1420,8 +1502,8 @@ BOOL chm_enumerate_dir(struct chmFile *h,
     lastPath[0] = '\0';
     lastPathLen = -1;
 
-    /* until we have either returned or given up */
-    while (curPage != -1)
+    /* until we have either returned or given up; pages can be linked in a circle */
+    while (curPage != -1 && pages++ < h->num_pages)
     {
 
         /* try to fetch the index page */
@@ -1437,7 +1519,8 @@ BOOL chm_enumerate_dir(struct chmFile *h,
         /* figure out start and end for this page */
         cur = page_buf;
         lenRemain = _CHM_PMGL_LEN;
-        if (! _unmarshal_pmgl_header(&cur, &lenRemain, &header))
+        if (! _unmarshal_pmgl_header(&cur, &lenRemain, &header) ||
+            header.free_space > h->block_len - _CHM_PMGL_LEN)
         {
             HeapFree(GetProcessHeap(), 0, page_buf);
             return FALSE;
@@ -1447,7 +1530,7 @@ BOOL chm_enumerate_dir(struct chmFile *h,
         /* loop over this page */
         while (cur < end)
         {
-            if (! _chm_parse_PMGL_entry(&cur, &ui))
+            if (! _chm_parse_PMGL_entry(&cur, end, &ui))
             {
                 HeapFree(GetProcessHeap(), 0, page_buf);
                 return FALSE;
