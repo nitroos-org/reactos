@@ -176,6 +176,7 @@ list(APPEND SOURCE
     RegBigData.c
     RegLoadKey.c
     RegOpenKeyExW.c
+    RegOpenKeyFailed.c
     RegPerformanceData.c
     InitiateShutdown.c
     RegMaxValueDataLen.c
