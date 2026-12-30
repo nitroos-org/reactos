@@ -48,6 +48,7 @@ target_link_libraries(ntdll_crt_test_lib ${PSEH_LIB})
 add_dependencies(ntdll_crt_test_lib psdk)
 
 list(APPEND SOURCE
+    BeepRequests.c
     CrtSecure.c
     PortableOperatingSystem.c
     RtlBitmapRanges.c

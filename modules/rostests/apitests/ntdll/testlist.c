@@ -30,6 +30,7 @@ extern void func_strtoul(void);
 extern void func_wcstoul(void);
 extern void func_wcstombs(void);
 
+extern void func_BeepRequests(void);
 extern void func_CommitCharge(void);
 extern void func_CommitStress(void);
 extern void func_RtlCurrentTransaction(void);
@@ -403,6 +404,7 @@ const struct test winetest_testlist[] =
     { "wcstoul", func_wcstoul },
     { "wcstombs", func_wcstombs },
 
+    { "BeepRequests",                   func_BeepRequests },
     { "CommitCharge",                   func_CommitCharge },
     { "CommitStress",                   func_CommitStress },
     { "RtlCurrentTransaction",          func_RtlCurrentTransaction },

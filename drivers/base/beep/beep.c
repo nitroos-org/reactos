@@ -387,6 +387,10 @@ DriverEntry(IN PDRIVER_OBJECT DriverObject,
     /* Make it use buffered I/O */
     DeviceObject->Flags |= DO_BUFFERED_IO;
 
+    /* BeepStartIo starts the next packet itself. Let the I/O manager start it
+     * after BeepStartIo has returned, not from inside of it. */
+    IoSetStartIoAttributes(DeviceObject, TRUE, FALSE);
+
     /* Setup the Driver Object */
     DriverObject->MajorFunction[IRP_MJ_CREATE] = BeepCreate;
     DriverObject->MajorFunction[IRP_MJ_CLOSE] = BeepClose;
