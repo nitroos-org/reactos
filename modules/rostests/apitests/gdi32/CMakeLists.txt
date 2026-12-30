@@ -162,6 +162,7 @@ list(APPEND SOURCE
     PaletteBrushNoEntries.c
     PathArcRobustness.c
     PenBrushes.c
+    PolyDrawFigures.c
     PolyPatBlt.c
     PolygonRegionBound.c
     ProcessSetupFailure.c

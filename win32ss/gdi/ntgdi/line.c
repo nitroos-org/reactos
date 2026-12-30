@@ -693,6 +693,51 @@ NtGdiLineTo(HDC  hDC,
     return Ret;
 }
 
+/*
+ * The point buffer of GdiPolyDraw: makes sure there is room for cNeeded more points after the cUsed that are
+ * in it. A buffer that is too small is replaced by one of at least twice its size with the same points.
+ * The number of points stays one whose byte size fits 32 bits, which is what the drawing calls the points
+ * are handed to can take (they count in an INT and size their own copy in a ULONG). FALSE: no room can be
+ * made, and the buffer is as it was.
+ */
+#define POLYDRAW_MAX_POINTS ((ULONG)(MAXULONG / sizeof(POINT)))
+
+static
+BOOL
+PolyDrawReserve(
+    _Inout_ PPOINT *ppt,
+    _Inout_ PULONG pcSpace,
+    _In_ ULONG cUsed,
+    _In_ ULONG cNeeded)
+{
+    ULONG cWanted, cNew;
+    SIZE_T cjNew;
+    PPOINT pptNew;
+
+    ASSERT(cUsed <= *pcSpace);
+    if (cNeeded <= *pcSpace - cUsed)
+        return TRUE;
+
+    if (!NT_SUCCESS(RtlULongAdd(cUsed, cNeeded, &cWanted)) || cWanted > POLYDRAW_MAX_POINTS)
+        return FALSE;
+
+    cNew = (*pcSpace > POLYDRAW_MAX_POINTS / 2) ? POLYDRAW_MAX_POINTS : *pcSpace * 2;
+    if (cNew < cWanted)
+        cNew = cWanted;
+    if (!NT_SUCCESS(RtlSIZETMult(cNew, sizeof(POINT), &cjNew)))
+        return FALSE;
+
+    pptNew = ExAllocatePoolWithTag(PagedPool, cjNew, TAG_SHAPE);
+    if (pptNew == NULL)
+        return FALSE;
+
+    RtlCopyMemory(pptNew, *ppt, cUsed * sizeof(POINT));
+    ExFreePoolWithTag(*ppt, TAG_SHAPE);
+    *ppt = pptNew;
+    *pcSpace = cNew;
+    return TRUE;
+}
+
 // FIXME: This function is completely broken
 static
 BOOL
@@ -705,8 +750,10 @@ GdiPolyDraw(
     PDC dc;
     PDC_ATTR pdcattr;
     POINT bzr[4];
-    volatile PPOINT line_pts, line_pts_old, bzr_pts;
-    INT num_pts, num_bzr_pts, space, space_old, size;
+    PPOINT line_pts, bzr_pts;
+    ULONG num_pts, space;
+    SIZE_T cjPoints;
+    INT num_bzr_pts;
     ULONG i;
     BOOL result = FALSE;
 
@@ -727,7 +774,6 @@ GdiPolyDraw(
     }
 
     line_pts = NULL;
-    line_pts_old = NULL;
     bzr_pts = NULL;
 
     {
@@ -758,8 +804,16 @@ GdiPolyDraw(
            }
         }
 
-        space = cCount + 300;
-        line_pts = ExAllocatePoolWithTag(PagedPool, space * sizeof(POINT), TAG_SHAPE);
+        /* Room for the current position and one point per element to begin with. An element can add more
+           than one point (a line that closes its figure adds two, a curve as many as its flattening
+           gives): every point is added through PolyDrawReserve, which makes the room or fails the call */
+        if (!NT_SUCCESS(RtlULongAdd(cCount, 300, &space)) ||
+            space > POLYDRAW_MAX_POINTS ||
+            !NT_SUCCESS(RtlSIZETMult(space, sizeof(POINT), &cjPoints)))
+        {
+            goto Cleanup;
+        }
+        line_pts = ExAllocatePoolWithTag(PagedPool, cjPoints, TAG_SHAPE);
         if (line_pts == NULL)
         {
             result = FALSE;
@@ -777,41 +831,41 @@ GdiPolyDraw(
            {
            case PT_MOVETO:
                if (num_pts >= 2) IntGdiPolyline( dc, line_pts, num_pts );
+               /* The buffer never has less than one point of room */
                num_pts = 0;
                line_pts[num_pts++] = lppt[i];
                break;
            case PT_LINETO:
            case (PT_LINETO | PT_CLOSEFIGURE):
+               if (!PolyDrawReserve(&line_pts, &space, num_pts, 1)) goto Cleanup;
                line_pts[num_pts++] = lppt[i];
                break;
            case PT_BEZIERTO:
+               /* There is always at least one point: the current position or the last move */
                bzr[0].x = line_pts[num_pts - 1].x;
                bzr[0].y = line_pts[num_pts - 1].y;
                RtlCopyMemory( &bzr[1], &lppt[i], 3 * sizeof(POINT) );
 
                if ((bzr_pts = GDI_Bezier( bzr, 4, &num_bzr_pts )))
                {
-                   size = num_pts + (cCount - i) + num_bzr_pts;
-                   if (space < size)
+                   /* The first point of the flattened curve is the one the buffer already ends with */
+                   if (num_bzr_pts > 1)
                    {
-                      space_old = space;
-                      space = size * 2;
-                      line_pts_old = line_pts;
-                      line_pts = ExAllocatePoolWithTag(PagedPool, space * sizeof(POINT), TAG_SHAPE);
-                      if (!line_pts) goto Cleanup;
-                      RtlCopyMemory(line_pts, line_pts_old, space_old * sizeof(POINT));
-                      ExFreePoolWithTag(line_pts_old, TAG_SHAPE);
-                      line_pts_old = NULL;
+                      if (!PolyDrawReserve(&line_pts, &space, num_pts, num_bzr_pts - 1)) goto Cleanup;
+                      RtlCopyMemory( &line_pts[num_pts], &bzr_pts[1], (num_bzr_pts - 1) * sizeof(POINT) );
+                      num_pts += num_bzr_pts - 1;
                    }
-                   RtlCopyMemory( &line_pts[num_pts], &bzr_pts[1], (num_bzr_pts - 1) * sizeof(POINT) );
-                   num_pts += num_bzr_pts - 1;
                    ExFreePoolWithTag(bzr_pts, TAG_BEZIER);
                    bzr_pts = NULL;
                }
                i += 2;
                break;
            }
-           if (lpbTypes[i] & PT_CLOSEFIGURE) line_pts[num_pts++] = line_pts[0];
+           if (lpbTypes[i] & PT_CLOSEFIGURE)
+           {
+               if (!PolyDrawReserve(&line_pts, &space, num_pts, 1)) goto Cleanup;
+               line_pts[num_pts++] = line_pts[0];
+           }
         }
 
         if (num_pts >= 2) IntGdiPolyline( dc, line_pts, num_pts );
@@ -824,11 +878,6 @@ Cleanup:
     if (line_pts != NULL)
     {
         ExFreePoolWithTag(line_pts, TAG_SHAPE);
-    }
-
-    if ((line_pts_old != NULL) && (line_pts_old != line_pts))
-    {
-        ExFreePoolWithTag(line_pts_old, TAG_SHAPE);
     }
 
     if (bzr_pts != NULL)
