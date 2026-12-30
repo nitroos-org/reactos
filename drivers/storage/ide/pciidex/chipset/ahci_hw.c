@@ -1393,6 +1393,23 @@ AtaAhciSaveTaskFile(
     AtaAhciSaveReceivedFisArea(Fis.DeviceToHost, Request);
 }
 
+static
+VOID
+AtaAhciSaveErrorStatus(
+    _Inout_ PATA_DEVICE_REQUEST Request,
+    _In_ ULONG TaskFileData)
+{
+    Request->Output.Status = (TaskFileData & AHCI_PXTFD_STATUS_MASK);
+    Request->Output.Error = (TaskFileData & AHCI_PXTFD_ERROR_MASK) >> AHCI_PXTFD_ERROR_SHIFT;
+
+    /* A device that stopped in the middle of a command may give no reason, the sense data needs one */
+    if ((Request->Output.Status & (IDE_STATUS_BUSY | IDE_STATUS_DRQ)) &&
+        (Request->Output.Error == 0))
+    {
+        Request->Output.Error = IDE_ERROR_COMMAND_ABORTED;
+    }
+}
+
 VOID
 AtaAhciHandleFatalError(
     _In_ PCHANNEL_DATA_AHCI ChanData)
@@ -1400,8 +1417,15 @@ AtaAhciHandleFatalError(
     ULONG CurrentCommandSlot, TaskFileData;
     ULONG i, CmdStatus, SlotsBitmap, FailedSlot;
     PATA_DEVICE_REQUEST Request;
+    BOOLEAN NeedReset;
 
+    /*
+     * The order of the steps is that of AHCI 1.3.1, 6.2.2.1 "Non-Queued Error Recovery" and
+     * 6.2.2.2 "Native Command Queuing Error Recovery": read PxCMD.CCS, clear PxCMD.ST and wait
+     * for PxCMD.CR, clear PxSERR, reset the port if the device still has BSY or DRQ set.
+     */
     Request = NULL;
+    NeedReset = FALSE;
     CurrentCommandSlot = AHCI_PXCMD_CCS(AHCI_PORT_READ(ChanData->IoBase, PxCmdStatus));
 
     /* Clear the ST bit. This also clears PxCI, PxSACT, and PxCMD.CCS */
@@ -1431,9 +1455,9 @@ AtaAhciHandleFatalError(
     TaskFileData = AHCI_PORT_READ(ChanData->IoBase, PxTaskFileData);
     if (TaskFileData & (IDE_STATUS_BUSY | IDE_STATUS_DRQ))
     {
-        /* Put the device to the idle state */
+        /* Only a reset puts the device to the idle state, no command can be issued before it */
         ERR("CH %lu: Busy TFD %08lx\n", ChanData->Channel, TaskFileData);
-        goto Done;
+        NeedReset = TRUE;
     }
 
     /* Clear errors */
@@ -1443,7 +1467,8 @@ AtaAhciHandleFatalError(
     /* NCQ recovery is needed */
     if (ChanData->ActiveQueuedSlotsBitmap != 0)
     {
-        AtaAhciStartCommandListProcess(ChanData);
+        if (!NeedReset)
+            AtaAhciStartCommandListProcess(ChanData);
 
         /* Find some active command */
         NT_VERIFY(_BitScanForward(&FailedSlot, ChanData->ActiveQueuedSlotsBitmap) != 0);
@@ -1452,6 +1477,13 @@ AtaAhciHandleFatalError(
         ASSERT(Request);
         ASSERT(Request->Slot == FailedSlot);
         ASSERT(Request->Flags & REQUEST_FLAG_NCQ);
+
+        /*
+         * The device tells in its error log which command failed, the port driver reads it.
+         * The log does not outlive a reset: SRB_STATUS_BUS_RESET says that there is none to read.
+         */
+        Request->SrbStatus = NeedReset ? SRB_STATUS_BUS_RESET : SRB_STATUS_ERROR;
+        AtaAhciSaveErrorStatus(Request, TaskFileData);
         goto Done;
     }
 
@@ -1483,7 +1515,8 @@ AtaAhciHandleFatalError(
         goto Done;
     }
 
-    AtaAhciStartCommandListProcess(ChanData);
+    if (!NeedReset)
+        AtaAhciStartCommandListProcess(ChanData);
 
     NT_VERIFY(_BitScanForward(&FailedSlot, SlotsBitmap) != 0);
 
@@ -1493,8 +1526,7 @@ AtaAhciHandleFatalError(
 
     /* Save the error */
     Request->SrbStatus = SRB_STATUS_ERROR;
-    Request->Output.Status = (TaskFileData & AHCI_PXTFD_STATUS_MASK);
-    Request->Output.Error = (TaskFileData & AHCI_PXTFD_ERROR_MASK) >> AHCI_PXTFD_ERROR_SHIFT;
+    AtaAhciSaveErrorStatus(Request, TaskFileData);
 
     /* Save the current task file for the "ATA LBA field" (SAT-6 11.7) */
     if (!(Request->Device->TransportFlags & DEVICE_IS_ATAPI) ||
@@ -1504,8 +1536,10 @@ AtaAhciHandleFatalError(
     }
 
 Done:
-    /* Request arbitration from the port worker */
-    ChanData->PortNotification(AtaRequestFailed, ChanData->PortContext, Request);
+    /* Request arbitration from the port worker. The port is always reset when the request is not known */
+    ChanData->PortNotification(NeedReset ? AtaRequestFailedNeedReset : AtaRequestFailed,
+                               ChanData->PortContext,
+                               Request);
 }
 
 VOID
