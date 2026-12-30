@@ -586,6 +586,7 @@ MsafdDoRecv(
         if (lpCompletionRoutine)
         {
             RecvInfo.AfdFlags |= AFD_SKIP_FIO;
+            MsafdStayLoaded();
             APCFunction = &MsafdRecvAPC;
             APCContext = HeapAlloc(GlobalHeap, 0, sizeof(*APCContext));
             if (!APCContext)
@@ -946,6 +947,7 @@ MsafdDoRecvFrom(
         if (lpCompletionRoutine)
         {
             RecvInfo.Udp.AfdFlags |= AFD_SKIP_FIO;
+            MsafdStayLoaded();
             APCFunction = &MsafdRecvAPC;
             APCContext = HeapAlloc(GlobalHeap, 0, sizeof(*APCContext));
             if (!APCContext)
@@ -1327,6 +1329,7 @@ MsafdDoSend(
         if (lpCompletionRoutine)
         {
             SendInfo.AfdFlags |= AFD_SKIP_FIO;
+            MsafdStayLoaded();
             APCFunction = &MsafdSendAPC;
             APCContext = HeapAlloc(GlobalHeap, 0, sizeof(*APCContext));
             if (!APCContext)
@@ -1656,6 +1659,7 @@ MsafdDoSendTo(
         if (lpCompletionRoutine)
         {
             SendInfo.AfdFlags |= AFD_SKIP_FIO;
+            MsafdStayLoaded();
             APCFunction = &MsafdSendAPC;
             APCContext = HeapAlloc(GlobalHeap, 0, sizeof(*APCContext));
             if (!APCContext)

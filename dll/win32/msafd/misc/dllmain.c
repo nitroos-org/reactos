@@ -3058,6 +3058,7 @@ MsafdDoConnect(
             goto Leave;
         }
         APCContext->lpSocket = Handle;
+        MsafdStayLoaded();
         APCFunction = &MsafdConnectAPC;
 
         IOSB = &APCContext->IoStatusBlock;
@@ -5507,6 +5508,7 @@ GetSocketInformation(PSOCKET_INFORMATION Socket,
         APCContext->lpCompletionRoutine = CompletionRoutine;
         APCContext->lpOverlapped = Overlapped;
         APCContext->lpInfoData = InfoData;
+        MsafdStayLoaded();
         APCFunction = &MsafdInfoAPC;
 
         if (!CompletionRoutine)
@@ -5662,6 +5664,7 @@ SetSocketInformation(PSOCKET_INFORMATION Socket,
             APCContext->lpCompletionRoutine = CompletionRoutine;
             APCContext->lpOverlapped = Overlapped;
             APCContext->lpInfoData = InfoData;
+            MsafdStayLoaded();
             APCFunction = &MsafdInfoAPC;
         }
 
@@ -6093,6 +6096,24 @@ int CreateContext(PSOCKET_INFORMATION Socket)
     return Status == STATUS_SUCCESS ? NO_ERROR : SOCKET_ERROR;
 }
 
+/*
+ * The async thread never ends and a queued APC cannot be taken back, and both run code of this DLL: once either exists, a
+ * FreeLibrary (the last WSACleanup unloads the provider) must leave the DLL mapped.
+ */
+VOID MsafdStayLoaded(VOID)
+{
+    static BOOLEAN Pinned;
+    HMODULE Module;
+
+    if (!Pinned &&
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                           (LPCWSTR)MsafdStayLoaded,
+                           &Module))
+    {
+        Pinned = TRUE;
+    }
+}
+
 BOOLEAN SockCreateOrReferenceAsyncThread(VOID)
 {
     HANDLE hAsyncThread;
@@ -6137,6 +6158,7 @@ BOOLEAN SockCreateOrReferenceAsyncThread(VOID)
                            FALSE);
 
     /* Create the Async Thread */
+    MsafdStayLoaded();
     hAsyncThread = CreateThread(NULL,
                                 0,
                                 SockAsyncThread,
