@@ -1570,11 +1570,12 @@ static void ME_RTFReadHook(RTF_Info *info)
         case rtfEndGroup:
         {
           RTFFlushOutputBuffer(info);
-          info->stackTop--;
-          if (info->stackTop <= 0)
+          /* The end of the outermost group is the end of the text. No group is open before the first "{". */
+          if (info->stackTop <= 1)
             info->rtfClass = rtfEOF;
-          if (info->stackTop < 0)
+          if (info->stackTop <= 0)
             return;
+          info->stackTop--;
 
           ME_ReleaseStyle(info->style);
           info->style = info->stack[info->stackTop].style;

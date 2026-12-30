@@ -962,6 +962,10 @@ static void ReadFontTbl(RTF_Info *info)
  */
 	RTFRouteToken (info);	/* feed "}" back to router */
 
+	/* the table can end with the outermost group, nothing is read after that */
+	if (info->rtfClass == rtfEOF)
+		return;
+
         /* Set default font */
 	info->rtfClass = rtfControl;
 	info->rtfMajor = rtfCharAttr;
@@ -1085,6 +1089,8 @@ static void ReadStyleSheet(RTF_Info *info)
 					RTFGetToken(info);
 					ERR("skipping optional destination\n");
 					RTFSkipGroup(info);
+					if (info->rtfClass == rtfEOF)
+						break;
 					info->rtfClass = rtfGroup;
 					info->rtfMajor = rtfEndGroup;
 					real_style = FALSE;
