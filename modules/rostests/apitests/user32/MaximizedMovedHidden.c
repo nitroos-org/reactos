@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     Tests for where a maximized window goes that SetWindowPos moved
+ * PURPOSE:     Tests for where a maximized window goes that SetWindowPos or MoveWindow moved
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -134,7 +134,7 @@ START_TEST(MaximizedMovedHidden)
 {
     WINDOWPLACEMENT wp = { sizeof(wp) };
     WNDCLASSW wc = { 0 };
-    RECT Full, Placed;
+    RECT Full, Placed, Normal = { 100, 100, 500, 400 };
     HWND hwnd;
 
     wc.lpfnWndProc = MovedProc;
@@ -171,6 +171,11 @@ START_TEST(MaximizedMovedHidden)
         OffsetRect(&Placed, Work.left, Work.top);
     }
     Finish(hwnd, "placement", &Full, -1, -1, &Placed, &Full, -1, -1);
+
+    /* MoveWindow counts as such a move */
+    hwnd = CreateMoved(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE);
+    MoveWindow(hwnd, MOVED_X, MOVED_Y, MOVED_CX, MOVED_CY, FALSE);
+    Finish(hwnd, "MoveWindow", &Full, -1, -1, &Normal, &Full, -1, -1);
 
     UnregisterClassW(L"MaximizedMovedHidden", GetModuleHandleW(NULL));
 }

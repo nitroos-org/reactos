@@ -575,7 +575,7 @@ IntOnPrimaryMonitor(PWND Wnd)
    return UserMonitorFromRect((PRECTL)&Wnd->rcWindow, MONITOR_DEFAULTTOPRIMARY) == UserGetPrimaryMonitor();
 }
 
-/* SetWindowPos has been called for Wnd, which was at Old and had OldStyle before */
+/* SetWindowPos or MoveWindow has been called for Wnd, which was at Old and had OldStyle before */
 static VOID
 IntNoteMaximizedMove(PWND Wnd, const RECT *Old, LONG OldStyle)
 {
@@ -637,7 +637,8 @@ WinPosInitInternalPos(PWND Wnd, RECTL *RestoreRect)
 
       if ( Wnd->spwndParent == Wnd->head.rpdesk->pDeskInfo->spwnd )
       {
-         /* A window that SetWindowPos moved away keeps that position, also one that covers its monitor */
+         /* A window that SetWindowPos or MoveWindow moved away keeps that position, also one that covers its
+            monitor */
          if ((Wnd->state & WNDS_MAXIMIZESTOMONITOR) && !Wnd->MaxMoved)
          {
             Wnd->InternalPos.flags &= ~WPF_MAXINIT;
@@ -4121,7 +4122,7 @@ co_WinPosShowWindow(PWND Wnd, INT Cmd)
                   return TRUE;
                }
                /* A hidden maximized window is maximized again, as on Windows: one that still covers the work
-                  area, or that SetWindowPos moved while it was hidden. Others stay where they are */
+                  area, or that SetWindowPos or MoveWindow moved while it was hidden. Others stay where they are */
                if (!(style & WS_MINIMIZE) && IntHasKnownMaximize(Wnd) &&
                    (Wnd->MaxMovedHidden || (!Wnd->MaxMoved && IntCoversWorkArea(Wnd))))
                   Swp |= co_WinPosMinMaximize(Wnd, SW_MAXIMIZE, &NewPos) | SWP_FRAMECHANGED;
@@ -5104,8 +5105,8 @@ IntUserSetWindowPos(
    OldRect = Window->rcWindow;
    OldStyle = Window->style;
    ret = co_WinPosSetWindowPos(Window, hWndInsertAfter, X, Y, cx, cy, (uFlags & ~SWP_GROUPNOTICE) | SWP_GROUPNOTICE);
-   /* bRefuseOrphan tells SetWindowPos from MoveWindow, for which nothing is noted */
-   if (ret && bRefuseOrphan && !(Window->state & WNDS_DESTROYED))
+   /* SetWindowPos and MoveWindow */
+   if (ret && !(Window->state & WNDS_DESTROYED))
       IntNoteMaximizedMove(Window, &OldRect, OldStyle);
    UserDerefObjectCo(Window);
 
