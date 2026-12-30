@@ -6,7 +6,7 @@
  *
  * The file type is our own (HKCU\Software\Classes\.os2wifx). Its program is user32's GUI test child: in the mode
  * "ddeserve" it is a DDE server that writes the text it gets to a result file and ends, in the mode "late" it has a
- * window and no DDE name. On an amd64 image it is the PE32 build.
+ * window and no DDE name, in the mode "exit" it ends. On an amd64 image it is the PE32 build.
  */
 
 #include "shelltest.h"
@@ -16,6 +16,7 @@
 
 #define TYPE_KEY L"Software\\Classes\\Os2WifxFile"
 #define EXT_KEY L"Software\\Classes\\.os2wifx"
+#define NO_VALUE L"key without a value"
 
 static WCHAR s_Server[MAX_PATH], s_File[MAX_PATH], s_Result[MAX_PATH];
 
@@ -26,7 +27,8 @@ static LONG SetKey(LPCWSTR Key, LPCWSTR Value)
 
     if (r == ERROR_SUCCESS)
     {
-        r = RegSetValueExW(hKey, NULL, 0, REG_SZ, (const BYTE *)Value, (DWORD)(wcslen(Value) + 1) * sizeof(WCHAR));
+        if (Value)
+            r = RegSetValueExW(hKey, NULL, 0, REG_SZ, (const BYTE *)Value, (DWORD)(wcslen(Value) + 1) * sizeof(WCHAR));
         RegCloseKey(hKey);
     }
     return r;
@@ -80,7 +82,7 @@ static void Test(LPCWSTR pszMode, LPCWSTR pszIfExec, BOOL bRunning, LPCWSTR pszE
     SetKey(TYPE_KEY L"\\shell\\open\\ddeexec\\application", L"Os2WfiiDde");
     SetKey(TYPE_KEY L"\\shell\\open\\ddeexec\\topic", L"system");
     if (pszIfExec)
-        SetKey(TYPE_KEY L"\\shell\\open\\ddeexec\\ifexec", pszIfExec);
+        SetKey(TYPE_KEY L"\\shell\\open\\ddeexec\\ifexec", wcscmp(pszIfExec, NO_VALUE) ? pszIfExec : NULL);
 
     if (bRunning)
     {
@@ -167,6 +169,13 @@ START_TEST(ShellExecuteIfExec)
     /* The started program is no server: the open has worked all the same */
     Test(L"late", L"[cmd]", FALSE, NULL);
     Test(L"late", L"[]", FALSE, NULL);
+    /* Without an ifexec text too */
+    Test(L"late", NULL, FALSE, NULL);
+    Test(L"late", L"", FALSE, NULL);
+    Test(L"late", NO_VALUE, FALSE, NULL);
+    /* The program ends without a window */
+    Test(L"exit", NULL, FALSE, NULL);
+    Test(L"exit", L"", FALSE, NULL);
 
     SHDeleteKeyW(HKEY_CURRENT_USER, TYPE_KEY);
     SHDeleteKeyW(HKEY_CURRENT_USER, EXT_KEY);
