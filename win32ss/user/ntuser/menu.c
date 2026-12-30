@@ -161,7 +161,7 @@ static BOOL FASTCALL MENU_LetGoEndsMenu(PMENU Menu)
 
 /* The holder lets go of a menu it held with UserRefObjectCo (Co set) or with UserReferenceObject (cleanup of a thread
    that ended). The last holder of a menu that was destroyed meanwhile destroys it, as the window destroy would have. */
-static VOID FASTCALL MENU_LetGoOfMenu(PMENU Menu, BOOL Co)
+VOID FASTCALL MENU_LetGoOfMenu(PMENU Menu, BOOL Co)
 {
     BOOL Ends = MENU_LetGoEndsMenu(Menu);
 
@@ -1786,7 +1786,9 @@ IntEnableMenuItem(PMENU MenuObject, UINT uIDEnableItem, UINT uEnable)
         case SC_MOVE:
         case SC_RESTORE:
         case SC_SIZE:
-	if (MenuObject->fFlags & MNF_SYSSUBMENU && MenuObject->spwndNotify != 0)
+	/* The menu does not hold the window: it can have outlived it */
+	if (MenuObject->fFlags & MNF_SYSSUBMENU && UserIsObjectAddress(MenuObject->spwndNotify, TYPE_WINDOW) &&
+	    VerifyWnd(MenuObject->spwndNotify))
 	{
             //RECTL rc = MenuObject->spwndNotify->rcWindow;
 
@@ -1908,12 +1910,23 @@ co_IntGetSubMenu(
 /***********************************************************************
  *           MenuInitSysMenuPopup
  *
- * Grey the appropriate items in System menu.
+ * Grey the appropriate items in System menu. The caption is painted again for a changed item, which can send a message:
+ * FALSE if the window or the menu is gone after it. The caller holds the window and the menu if it uses them.
  */
-void FASTCALL MENU_InitSysMenuPopup(PMENU menu, DWORD style, DWORD clsStyle, LONG HitTest )
+BOOL FASTCALL MENU_InitSysMenuPopup(PMENU menu, PWND pWnd, LONG HitTest)
 {
-    BOOL gray;
+    BOOL gray, Result;
     UINT DefItem;
+    DWORD style, clsStyle;
+    USER_REFERENCE_ENTRY MenuRef, WndRef;
+
+    if (!VerifyWnd(pWnd))
+        return FALSE;
+    style = pWnd->style;
+    clsStyle = pWnd->pcls->style;
+
+    UserRefObjectCo(pWnd, &WndRef);
+    UserRefObjectCo(menu, &MenuRef);
 
     gray = !(style & WS_THICKFRAME) || (style & (WS_MAXIMIZE | WS_MINIMIZE));
     IntEnableMenuItem( menu, SC_SIZE, (gray ? MF_GRAYED : MF_ENABLED) );
@@ -1937,6 +1950,11 @@ void FASTCALL MENU_InitSysMenuPopup(PMENU menu, DWORD style, DWORD clsStyle, LON
     else DefItem = SC_CLOSE;
 
     UserSetMenuDefaultItem(menu, DefItem, MF_BYCOMMAND);
+
+    Result = VerifyWnd(pWnd) && !MENU_IsGone(menu) && !UserObjectDestroyPending(menu);
+    MENU_LetGoOfMenu(menu, TRUE);
+    UserDerefObjectCo(pWnd);
+    return Result;
 }
 
 
@@ -4109,9 +4127,19 @@ static PMENU FASTCALL MENU_ShowSubPopup(PWND WndOwner, PMENU Menu, BOOL SelectFi
 
   if (IS_SYSTEM_MENU(Menu) && !(Menu->fFlags & MNF_POPUP))
   {
-      MENU_InitSysMenuPopup(Item->spSubMenu, pWnd->style, pWnd->pcls->style, HTSYSMENU);
+      BOOL Gone;
 
-      NC_GetSysPopupPos(pWnd, &Rect);
+      if (!pWnd) return Menu;
+      UserRefObjectCo(pWnd, &WndRef);
+      Gone = !MENU_InitSysMenuPopup(Item->spSubMenu, pWnd, HTSYSMENU);
+      if (!Gone) NC_GetSysPopupPos(pWnd, &Rect);
+      UserDerefObjectCo(pWnd);
+      if (Gone) return Menu;
+
+      /* the window can have changed the items */
+      Item = MENU_RetakeItem(Menu, Index);
+      if (!Item || !(Item->spSubMenu)) return Menu;
+
       /* Ensure we do not overlap this */
       ParentRect = Rect;
       if (Flags & TPM_LAYOUTRTL) Rect.left = Rect.right;
@@ -5468,14 +5496,16 @@ static BOOL FASTCALL MENU_ExitTracking(PWND pWnd, BOOL bPopup, UINT wFlags)
  */
 VOID MENU_TrackMouseMenuBar( PWND pWnd, ULONG ht, POINT pt)
 {
-    PMENU pMenu = (ht == HTSYSMENU) ? IntGetSystemMenu(pWnd, FALSE) : IntGetMenu( UserHMGetHandle(pWnd) ); // See 74276 and CORE-12801
+    PMENU pMenu;
     UINT wFlags = TPM_BUTTONDOWN | TPM_LEFTALIGN | TPM_LEFTBUTTON | TPM_VERTICAL;
     USER_REFERENCE_ENTRY MenuRef, WndRef;
 
     TRACE("wnd=%p ht=0x%04x (%ld,%ld)\n", pWnd, ht, pt.x, pt.y);
 
-    /* The window is held for the whole function: the notifications of the tracking can destroy it */
+    /* The window is held for the whole function: the notifications of the tracking can destroy it, and so can the callback
+       that loads the system menu */
     UserRefObjectCo(pWnd, &WndRef);
+    pMenu = (ht == HTSYSMENU) ? IntGetSystemMenu(pWnd, FALSE) : IntGetMenu( UserHMGetHandle(pWnd) ); // See 74276 and CORE-12801
     if (pWnd->ExStyle & WS_EX_LAYOUTRTL) wFlags |= TPM_LAYOUTRTL;
     if (VerifyMenu(pMenu))
     {
@@ -5634,7 +5664,7 @@ IntTrackPopupMenuEx(
        }
 
        if (menu->fFlags & MNF_SYSMENU)
-          MENU_InitSysMenuPopup( menu, pWnd->style, pWnd->pcls->style, HTSYSMENU);
+          MENU_InitSysMenuPopup(menu, pWnd, HTSYSMENU);
 
        if (VerifyWnd(pWnd) &&
            MENU_ShowPopup(pWnd, menu, 0, wFlags | TPM_POPUPMENU, x, y, lpTpm ? &lpTpm->rcExclude : NULL))
@@ -6400,13 +6430,64 @@ IntGetMenuItemRect(
    return TRUE;
 }
 
-PMENU FASTCALL MENU_GetSystemMenu(PWND Window, PMENU Popup)
+/* Loads the system menu of user32 with a callback to user mode and gives it the bitmaps of the caption buttons. Nothing of the
+   window is used after the callback: the caller holds the window and looks at it again. The result is a menu of the
+   running process, which the caller destroys */
+static PMENU
+co_MENU_LoadSystemMenu(_In_ PWND Window)
 {
-   PMENU Menu, NewMenu = NULL, SysMenu = NULL;
-   HMENU hSysMenu, hNewMenu = NULL;
-   ROSMENUITEMINFO ItemInfoSet = {0};
+   PPROCESSINFO ppi = GetW32ProcessInfo();
    ROSMENUITEMINFO ItemInfo = {0};
    UNICODE_STRING MenuName;
+   HMENU hMenu;
+   PMENU Menu;
+
+   if (Window->ExStyle & WS_EX_MDICHILD)
+      RtlInitUnicodeString(&MenuName, L"SYSMENUMDI");
+   else
+      RtlInitUnicodeString(&MenuName, L"SYSMENU");
+
+   hMenu = co_IntCallLoadMenu(IntGetClientModule(ppi), &MenuName);
+   if (!hMenu)
+   {
+      ERR("No Menu!!\n");
+      return NULL;
+   }
+
+   /* The handle comes from user mode. The menu is changed and destroyed: only a menu of this process that nobody
+      uses is taken */
+   Menu = UserGetMenuObject(hMenu);
+   if (!Menu)
+      return NULL;
+   if (UserGetHandleOwner(hMenu) != ppi || Menu->head.cLockObj > 1 || Menu->hWnd)
+   {
+      WARN("Menu %p is not a new menu of the process\n", hMenu);
+      return NULL;
+   }
+
+   Menu->fFlags |= MNS_CHECKORBMP | MNF_SYSMENU | MNF_POPUP;
+
+   ItemInfo.cbSize = sizeof(MENUITEMINFOW);
+   ItemInfo.fMask = MIIM_BITMAP;
+   ItemInfo.hbmpItem = HBMMENU_POPUP_CLOSE;
+   IntMenuItemInfo(Menu, SC_CLOSE, FALSE, &ItemInfo, TRUE, NULL);
+   ItemInfo.hbmpItem = HBMMENU_POPUP_RESTORE;
+   IntMenuItemInfo(Menu, SC_RESTORE, FALSE, &ItemInfo, TRUE, NULL);
+   ItemInfo.hbmpItem = HBMMENU_POPUP_MAXIMIZE;
+   IntMenuItemInfo(Menu, SC_MAXIMIZE, FALSE, &ItemInfo, TRUE, NULL);
+   ItemInfo.hbmpItem = HBMMENU_POPUP_MINIMIZE;
+   IntMenuItemInfo(Menu, SC_MINIMIZE, FALSE, &ItemInfo, TRUE, NULL);
+
+   return Menu;
+}
+
+/* Makes the system menu of a window with the given popup. No callback: the window and the popup stay as they are */
+static PMENU
+MENU_CreateSystemMenu(_In_ PWND Window, _In_ PMENU Popup)
+{
+   PMENU SysMenu;
+   HMENU hSysMenu;
+   ROSMENUITEMINFO ItemInfo = {0};
 
    hSysMenu = UserCreateMenu(Window->head.rpdesk, FALSE);
    if (NULL == hSysMenu)
@@ -6423,87 +6504,68 @@ PMENU FASTCALL MENU_GetSystemMenu(PWND Window, PMENU Popup)
    SysMenu->fFlags |= MNF_SYSMENU;
    SysMenu->hWnd = UserHMGetHandle(Window);
 
-   if (!Popup)
+   Popup->fFlags |= MNF_SYSMENU | MNF_POPUP;
+
+   if (Window->pcls->style & CS_NOCLOSE)
+      IntRemoveMenuItem(Popup, SC_CLOSE, MF_BYCOMMAND, TRUE);
+
+   ItemInfo.cbSize = sizeof(MENUITEMINFOW);
+   ItemInfo.fMask = MIIM_FTYPE | MIIM_STRING | MIIM_STATE | MIIM_SUBMENU;
+   ItemInfo.fType = MF_POPUP;
+   ItemInfo.fState = MFS_ENABLED;
+   ItemInfo.dwTypeData = NULL;
+   ItemInfo.cch = 0;
+   ItemInfo.hSubMenu = UserHMGetHandle(Popup);
+   if (!IntInsertMenuItem(SysMenu, (UINT) -1, TRUE, &ItemInfo, NULL))
    {
-      //hNewMenu = co_IntLoadSysMenuTemplate();
-      if ( Window->ExStyle & WS_EX_MDICHILD )
-      {
-         RtlInitUnicodeString( &MenuName, L"SYSMENUMDI");
-         hNewMenu = co_IntCallLoadMenu( IntGetClientModule(GetW32ProcessInfo()), &MenuName);
-      }
-      else
-      {
-         RtlInitUnicodeString( &MenuName, L"SYSMENU");
-         hNewMenu = co_IntCallLoadMenu( IntGetClientModule(GetW32ProcessInfo()), &MenuName);
-         //ERR("%wZ\n",&MenuName);
-      }
-      if (!hNewMenu)
-      {
-         ERR("No Menu!!\n");
-         IntDestroyMenuObject(SysMenu, FALSE);
-         return NULL;
-      }
-      Menu = UserGetMenuObject(hNewMenu);
-      if (!Menu)
-      {
-         IntDestroyMenuObject(SysMenu, FALSE);
-         return NULL;
-      }
-
-      // Do the rest in here.
-
-      Menu->fFlags |= MNS_CHECKORBMP | MNF_SYSMENU  | MNF_POPUP;
-
-      ItemInfoSet.cbSize = sizeof( MENUITEMINFOW);
-      ItemInfoSet.fMask = MIIM_BITMAP;
-      ItemInfoSet.hbmpItem = HBMMENU_POPUP_CLOSE;
-      IntMenuItemInfo(Menu, SC_CLOSE, FALSE, &ItemInfoSet, TRUE, NULL);
-      ItemInfoSet.hbmpItem = HBMMENU_POPUP_RESTORE;
-      IntMenuItemInfo(Menu, SC_RESTORE, FALSE, &ItemInfoSet, TRUE, NULL);
-      ItemInfoSet.hbmpItem = HBMMENU_POPUP_MAXIMIZE;
-      IntMenuItemInfo(Menu, SC_MAXIMIZE, FALSE, &ItemInfoSet, TRUE, NULL);
-      ItemInfoSet.hbmpItem = HBMMENU_POPUP_MINIMIZE;
-      IntMenuItemInfo(Menu, SC_MINIMIZE, FALSE, &ItemInfoSet, TRUE, NULL);
-
-      NewMenu = IntCloneMenu(Menu);
-      if (NewMenu == NULL)
-      {
-         IntDestroyMenuObject(Menu, FALSE);
-         IntDestroyMenuObject(SysMenu, FALSE);
-         return NULL;
-      }
-
-      IntReleaseMenuObject(NewMenu);
-      UserSetMenuDefaultItem(NewMenu, SC_CLOSE, FALSE);
-
-      IntDestroyMenuObject(Menu, FALSE);
+      IntDestroyMenuObject(SysMenu, FALSE);
+      return NULL;
    }
-   else
-   {
-      NewMenu = Popup;
-   }
-   if (NewMenu)
-   {
-      NewMenu->fFlags |= MNF_SYSMENU | MNF_POPUP;
 
-      if (Window->pcls->style & CS_NOCLOSE)
-         IntRemoveMenuItem(NewMenu, SC_CLOSE, MF_BYCOMMAND, TRUE);
-
-      ItemInfo.cbSize = sizeof(MENUITEMINFOW);
-      ItemInfo.fMask = MIIM_FTYPE | MIIM_STRING | MIIM_STATE | MIIM_SUBMENU;
-      ItemInfo.fType = MF_POPUP;
-      ItemInfo.fState = MFS_ENABLED;
-      ItemInfo.dwTypeData = NULL;
-      ItemInfo.cch = 0;
-      ItemInfo.hSubMenu = UserHMGetHandle(NewMenu);
-      IntInsertMenuItem(SysMenu, (UINT) -1, TRUE, &ItemInfo, NULL);
-
-      return SysMenu;
-   }
-   ERR("failed to load system menu!\n");
-   return NULL;
+   return SysMenu;
 }
 
+/* Gives a window its own system menu, a copy of the one of user32. FALSE if the window is gone after the callback:
+   it can be freed memory when this returns */
+static BOOL
+co_MENU_LoadWindowSystemMenu(_Inout_ PWND Window)
+{
+   PMENU Template, Popup, Menu;
+   USER_REFERENCE_ENTRY Ref;
+   BOOL Alive;
+
+   UserRefObjectCo(Window, &Ref);
+   Template = co_MENU_LoadSystemMenu(Window);
+
+   /* The window can be gone after the callback, or have got a system menu in it */
+   Alive = VerifyWnd(Window) != NULL;
+   if (Alive)
+   {
+      Menu = Window->SystemMenu ? UserGetMenuObject(Window->SystemMenu) : NULL;
+      if (!Menu || (Menu->fFlags & MNF_SYSDESKMN))
+      {
+         Menu = NULL;
+         Popup = Template ? IntCloneMenu(Template) : NULL;
+         if (Popup)
+         {
+            IntReleaseMenuObject(Popup);
+            UserSetMenuDefaultItem(Popup, SC_CLOSE, FALSE);
+            Menu = MENU_CreateSystemMenu(Window, Popup);
+            if (!Menu)
+               IntDestroyMenuObject(Popup, FALSE);
+         }
+         Window->SystemMenu = Menu ? UserHMGetHandle(Menu) : NULL;
+      }
+   }
+
+   if (Template)
+      IntDestroyMenuObject(Template, FALSE);
+   UserDerefObjectCo(Window);
+   return Alive;
+}
+
+/* A callback to user mode when the window has no system menu yet. The caller holds the window if it uses it afterwards;
+   the window can be gone then, and the result is NULL */
 PMENU FASTCALL
 IntGetSystemMenu(PWND Window, BOOL bRevert)
 {
@@ -6526,8 +6588,8 @@ IntGetSystemMenu(PWND Window, BOOL bRevert)
       Menu = Window->SystemMenu ? UserGetMenuObject(Window->SystemMenu) : NULL;
       if ((!Menu || Menu->fFlags & MNF_SYSDESKMN) && Window->style & WS_SYSMENU)
       {
-         Menu = MENU_GetSystemMenu(Window, NULL);
-         Window->SystemMenu = Menu ? UserHMGetHandle(Menu) : NULL;
+         if (!co_MENU_LoadWindowSystemMenu(Window))
+            return NULL;
       }
    }
 
@@ -6564,7 +6626,7 @@ IntSetSystemMenu(PWND Window, PMENU Menu)
       }
    }
 
-   OldMenu = MENU_GetSystemMenu(Window, Menu);
+   OldMenu = Menu ? MENU_CreateSystemMenu(Window, Menu) : NULL;
    if (OldMenu)
    {  // Use spmenuSys too!
       Window->SystemMenu = UserHMGetHandle(OldMenu);
@@ -7117,6 +7179,8 @@ NtUserGetMenuBarInfo(
         if (!(pWnd->style & WS_SYSMENU))
             goto Cleanup; // Return FALSE
         Menu = IntGetSystemMenu(pWnd, FALSE);
+        if (!Menu)
+            goto Cleanup; // Return FALSE
         hMenu = UserHMGetHandle(Menu);
         break;
     default:

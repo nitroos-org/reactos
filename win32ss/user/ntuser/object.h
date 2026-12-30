@@ -31,6 +31,7 @@ BOOL FASTCALL UserObjectDestroyPending(PVOID);
 HANDLE_TYPE FASTCALL UserObjectType(PVOID);
 BOOL FASTCALL UserMarkHandleGranted(HANDLE);
 PPROCESSINFO FASTCALL UserGetHandleOwner(HANDLE);
+BOOL FASTCALL UserIsObjectAddress(_In_opt_ PVOID, _In_ HANDLE_TYPE);
 void DbgUserDumpHandleTable();
 PVOID FASTCALL ValidateHandle(HANDLE handle, HANDLE_TYPE type);
 BOOLEAN UserDestroyObjectsForOwner(PUSER_HANDLE_TABLE Table, PVOID Owner);

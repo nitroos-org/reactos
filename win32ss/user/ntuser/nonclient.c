@@ -985,7 +985,7 @@ UserDrawCaptionButton(PWND pWnd, LPRECT Rect, DWORD Style, DWORD ExStyle, HDC hD
 {
    RECT TempRect;
 
-   if (!(Style & WS_SYSMENU))
+   if (!(Style & WS_SYSMENU) || !VerifyWnd(pWnd))
    {
       return;
    }
@@ -1037,6 +1037,8 @@ UserDrawCaptionButton(PWND pWnd, LPRECT Rect, DWORD Style, DWORD ExStyle, HDC hD
       }
       case DFCS_CAPTIONCLOSE:
       {
+          /* The window can be gone when the system menu was loaded: only the caller knows whether it is held */
+          BOOL NoClose = !!(pWnd->pcls->style & CS_NOCLOSE);
           PMENU pSysMenu = IntGetSystemMenu(pWnd, FALSE);
           UINT MenuState = IntGetMenuState(pSysMenu ? UserHMGetHandle(pSysMenu) : NULL, SC_CLOSE, MF_BYCOMMAND); /* in case of error MenuState==0xFFFFFFFF */
 
@@ -1056,7 +1058,7 @@ UserDrawCaptionButton(PWND pWnd, LPRECT Rect, DWORD Style, DWORD ExStyle, HDC hD
 
          DrawFrameControl(hDC, &TempRect, DFC_CAPTION,
                           (DFCS_CAPTIONCLOSE | (bDown ? DFCS_PUSHED : 0) |
-                          ((!(MenuState & (MF_GRAYED|MF_DISABLED)) && !(pWnd->pcls->style & CS_NOCLOSE)) ? 0 : DFCS_INACTIVE)));
+                          ((!(MenuState & (MF_GRAYED|MF_DISABLED)) && !NoClose) ? 0 : DFCS_INACTIVE)));
          break;
       }
    }
@@ -1170,10 +1172,14 @@ VOID UserDrawCaptionBar(
    BOOL Gradient = FALSE;
    PCURICON_OBJECT pIcon = NULL;
    INT SavedDC;
+   USER_REFERENCE_ENTRY Ref;
 
    if (!(Flags & DC_NOVISIBLE) && !IntIsWindowVisible(pWnd)) return;
 
    TRACE("UserDrawCaptionBar: pWnd %p, hDc %p, Flags 0x%x.\n", pWnd, hDC, Flags);
+
+   /* The system menu is loaded with a callback when the window has none yet */
+   UserRefObjectCo(pWnd, &Ref);
 
    Style = pWnd->style;
    ExStyle = pWnd->ExStyle;
@@ -1270,7 +1276,7 @@ VOID UserDrawCaptionBar(
       }
    }
 
-   if (!(Style & WS_MINIMIZE))
+   if (!(Style & WS_MINIMIZE) && VerifyWnd(pWnd))
    {
       /* Draw menu bar */
       if (pWnd->state & WNDS_HASMENU && pWnd->IDMenu) // Should be pWnd->spmenu
@@ -1292,6 +1298,7 @@ VOID UserDrawCaptionBar(
 
    if (SavedDC)
       NtGdiRestoreDC(hDC, SavedDC);
+   UserDerefObjectCo(pWnd);
 }
 
 // Note from Wine:
@@ -1324,6 +1331,7 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
    RECT WindowRect, CurrentRect, TempRect;
    BOOL Active = FALSE;
    INT SavedDC;
+   USER_REFERENCE_ENTRY Ref, ParentRef;
 
    /* DC_NOVISIBLE: print the frame of a hidden window too (WM_PRINT) */
    if ((Flags == -1 || !(Flags & DC_NOVISIBLE)) && !IntIsWindowVisible(pWnd))
@@ -1333,11 +1341,15 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
         IntEqualRect(&pWnd->rcWindow, &pWnd->rcClient) )
       return 0;
 
+   /* The messages below and the loading of the system menu can destroy the window and its parent */
+   UserRefObjectCo(pWnd, &Ref);
+
    Style = pWnd->style;
 
    TRACE("DefWndNCPaint: pWnd %p, hDc %p, Active %s.\n", pWnd, hDC, Flags & DC_ACTIVE ? "TRUE" : "FALSE");
 
    Parent = IntGetParent(pWnd);
+   if (Parent) UserRefObjectCo(Parent, &ParentRef);
    ExStyle = pWnd->ExStyle;
 
    if (Flags == -1) // NC paint mode.
@@ -1467,7 +1479,7 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
       }
    }
 
-   if (!(Style & WS_MINIMIZE))
+   if (!(Style & WS_MINIMIZE) && VerifyWnd(pWnd))
    {
      /* Draw menu bar */
      if (pWnd->state & WNDS_HASMENU && pWnd->IDMenu) // Should be pWnd->spmenu
@@ -1491,7 +1503,11 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
      }
 
      /* Draw the scrollbars */
-     if ((Style & WS_VSCROLL) && (Style & WS_HSCROLL) &&
+     if (!VerifyWnd(pWnd))
+     {
+        /* gone: owner drawn menu items are drawn with a message */
+     }
+     else if ((Style & WS_VSCROLL) && (Style & WS_HSCROLL) &&
          IntIsScrollBarVisible(pWnd, OBJID_VSCROLL) && IntIsScrollBarVisible(pWnd, OBJID_HSCROLL))
      {
         RECT ParentClientRect;
@@ -1535,6 +1551,9 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
 
    if (SavedDC)
       NtGdiRestoreDC(hDC, SavedDC);
+
+   if (Parent) UserDerefObjectCo(Parent);
+   UserDerefObjectCo(pWnd);
 
    return 0; // For WM_NCPAINT message, return 0.
 }
@@ -1748,8 +1767,12 @@ NC_DoButton(PWND pWnd, WPARAM wParam, LPARAM lParam)
       case HTCLOSE:
          SysMenu = IntGetSystemMenu(pWnd, FALSE);
          MenuState = IntGetMenuState(SysMenu ? UserHMGetHandle(SysMenu) : NULL, SC_CLOSE, MF_BYCOMMAND); /* in case of error MenuState==0xFFFFFFFF */
-         if (!(Style & WS_SYSMENU) || (MenuState & (MF_GRAYED|MF_DISABLED)) || (pWnd->pcls->style & CS_NOCLOSE))
+         /* The window can be gone when its system menu was loaded */
+         if (!VerifyWnd(pWnd) ||
+             !(Style & WS_SYSMENU) || (MenuState & (MF_GRAYED|MF_DISABLED)) || (pWnd->pcls->style & CS_NOCLOSE))
+         {
             return;
+         }
          ButtonType = DFCS_CAPTIONCLOSE;
          SCMsg = SC_CLOSE;
          break;
@@ -1778,6 +1801,8 @@ NC_DoButton(PWND pWnd, WPARAM wParam, LPARAM lParam)
     * looks like a good place for now...
     */
    co_IntUpdateWindows(pWnd, RDW_ALLCHILDREN, FALSE);
+   if (!VerifyWnd(pWnd))
+      return;
 
    WindowDC = UserGetWindowDC(pWnd);
    UserDrawCaptionButtonWnd(pWnd, WindowDC, TRUE, ButtonType);
@@ -1789,7 +1814,7 @@ NC_DoButton(PWND pWnd, WPARAM wParam, LPARAM lParam)
       if (!co_IntGetPeekMessage(&Msg, 0, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE, TRUE)) break;
       if (IntCallMsgFilter( &Msg, MSGF_MAX )) continue;
 
-      if (Msg.message == WM_LBUTTONUP)
+      if (Msg.message == WM_LBUTTONUP || !VerifyWnd(pWnd))
          break;
 
       if (Msg.message != WM_MOUSEMOVE)
@@ -1799,6 +1824,13 @@ NC_DoButton(PWND pWnd, WPARAM wParam, LPARAM lParam)
       Pressed = (GetNCHitEx(pWnd, Msg.pt) == wParam);
       if (Pressed != OldState)
          UserDrawCaptionButtonWnd(pWnd, WindowDC, Pressed, ButtonType);
+   }
+
+   /* The window went while the button was down: its capture went with it */
+   if (!VerifyWnd(pWnd))
+   {
+      UserReleaseDC(pWnd, WindowDC, FALSE);
+      return;
    }
 
    if (Pressed)
@@ -1872,7 +1904,12 @@ NC_HandleNCLButtonDown(PWND pWnd, WPARAM wParam, LPARAM lParam)
         case HTMAXBUTTON:
         case HTCLOSE:
         {
+          USER_REFERENCE_ENTRY Ref;
+
+          /* The messages while the button is down can destroy the window */
+          UserRefObjectCo(pWnd, &Ref);
           NC_DoButton(pWnd, wParam, lParam);
+          UserDerefObjectCo(pWnd);
           break;
         }
         case HTLEFT:
