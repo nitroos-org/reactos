@@ -25,6 +25,7 @@ extern void func_InqAuthInfoRows(void);
 extern void func_interface_access(void);
 extern void func_negotiate_auth(void);
 extern void func_ntlm_auth(void);
+extern void func_PartialBinding(void);
 extern void func_PduAuthLenBounds(void);
 extern void func_primitive_handle(void);
 extern void func_FirstPipeInstance(void);
@@ -64,6 +65,7 @@ const struct test winetest_testlist[] =
     { "interface_access", func_interface_access },
     { "negotiate_auth", func_negotiate_auth },
     { "ntlm_auth", func_ntlm_auth },
+    { "PartialBinding", func_PartialBinding },
     { "PduAuthLenBounds", func_PduAuthLenBounds },
     { "primitive_handle", func_primitive_handle },
     { "FirstPipeInstance", func_FirstPipeInstance },
