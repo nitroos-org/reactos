@@ -759,6 +759,8 @@ static int QTMfdi_init(int window, int level, fdi_decomp_state *decomp_state) {
   }
   QTM(window_size) = wndsize;
   QTM(window_posn) = 0;
+  /* a match can reach places that nothing was written to yet */
+  memset(QTM(window), 0, wndsize);
 
   /* initialize static slot/extrabits tables */
   for (i = 0, j = 0; i < 27; i++) {
@@ -822,6 +824,8 @@ static int LZXfdi_init(int window, fdi_decomp_state *decomp_state) {
     LZX(actual_size) = wndsize;
   }
   LZX(window_size) = wndsize;
+  /* a match can reach places that nothing was written to yet */
+  memset(LZX(window), 0, wndsize);
 
   /* initialize static tables */
   memcpy(CAB(extra_bits), bits, sizeof(bits));
@@ -1324,7 +1328,10 @@ static cab_LONG fdi_Zipinflate_dynamic(fdi_decomp_state *decomp_state)
       j = 3 + (b & 3);
       ZIPDUMPBITS(2)
       if((cab_ULONG)i + j > n)
+      {
+        fdi_Ziphuft_free(CAB(fdi), tl);
         return 1;
+      }
       while (j--)
         ll[i++] = l;
     }
@@ -1334,7 +1341,10 @@ static cab_LONG fdi_Zipinflate_dynamic(fdi_decomp_state *decomp_state)
       j = 3 + (b & 7);
       ZIPDUMPBITS(3)
       if ((cab_ULONG)i + j > n)
+      {
+        fdi_Ziphuft_free(CAB(fdi), tl);
         return 1;
+      }
       while (j--)
         ll[i++] = 0;
       l = 0;
@@ -1345,7 +1355,10 @@ static cab_LONG fdi_Zipinflate_dynamic(fdi_decomp_state *decomp_state)
       j = 11 + (b & 0x7f);
       ZIPDUMPBITS(7)
       if ((cab_ULONG)i + j > n)
+      {
+        fdi_Ziphuft_free(CAB(fdi), tl);
         return 1;
+      }
       while (j--)
         ll[i++] = 0;
       l = 0;
@@ -1377,13 +1390,12 @@ static cab_LONG fdi_Zipinflate_dynamic(fdi_decomp_state *decomp_state)
   }
 
   /* decompress until an end-of-block code */
-  if(fdi_Zipinflate_codes(tl, td, bl, bd, decomp_state))
-    return 1;
+  i = fdi_Zipinflate_codes(tl, td, bl, bd, decomp_state);
 
   /* free the decoding tables, return */
   fdi_Ziphuft_free(CAB(fdi), tl);
   fdi_Ziphuft_free(CAB(fdi), td);
-  return 0;
+  return i;
 }
 
 /*****************************************************
