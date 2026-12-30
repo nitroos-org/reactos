@@ -328,14 +328,22 @@ static HRESULT SAFEARRAY_DestroyData(SAFEARRAY *psa, ULONG ulStartCell)
 
     ulCellCount -= ulStartCell;
 
+    /* Releasing a cell runs code that may reach this array again. The lock
+       keeps that code from freeing the data or the descriptor under the loop */
+    InterlockedIncrement((LONG*)&psa->cLocks);
+
     if (psa->fFeatures & (FADF_UNKNOWN|FADF_DISPATCH))
     {
       LPUNKNOWN *lpUnknown = (LPUNKNOWN *)psa->pvData + ulStartCell;
 
       while(ulCellCount--)
       {
-        if (*lpUnknown)
-          IUnknown_Release(*lpUnknown);
+        IUnknown *unknown = *lpUnknown;
+
+        /* Empty the cell first: the code that runs on the release may look at it */
+        *lpUnknown = NULL;
+        if (unknown)
+          IUnknown_Release(unknown);
         lpUnknown++;
       }
     }
@@ -376,6 +384,8 @@ static HRESULT SAFEARRAY_DestroyData(SAFEARRAY *psa, ULONG ulStartCell)
         lpVariant++;
       }
     }
+
+    InterlockedDecrement((LONG*)&psa->cLocks);
   }
   return S_OK;
 }
@@ -466,11 +476,13 @@ static HRESULT SAFEARRAY_CopyData(SAFEARRAY *psa, SAFEARRAY *dest)
       /* release old iface, addref new one */
       while (ulCellCount--)
       {
-          if (*dest_unk)
-              IUnknown_Release(*dest_unk);
+          IUnknown *old = *dest_unk;
+
           *dest_unk = *src_unk;
           if (*dest_unk)
               IUnknown_AddRef(*dest_unk);
+          if (old)
+              IUnknown_Release(old);
           src_unk++;
           dest_unk++;
       }
@@ -947,11 +959,14 @@ HRESULT WINAPI SafeArrayPutElement(SAFEARRAY *psa, LONG *rgIndices, void *pvData
         IUnknown  *lpUnknown = pvData;
         IUnknown **lpDest = lpvDest;
 
+        IUnknown *old = *lpDest;
+
         if (lpUnknown)
           IUnknown_AddRef(lpUnknown);
-        if (*lpDest)
-          IUnknown_Release(*lpDest);
+        /* The cell holds the new object before the old one is released */
         *lpDest = lpUnknown;
+        if (old)
+          IUnknown_Release(old);
       }
       else if (psa->fFeatures & FADF_RECORD)
       {
@@ -1359,6 +1374,7 @@ HRESULT WINAPI SafeArrayDestroyData(SAFEARRAY *psa)
 HRESULT WINAPI SafeArrayCopyData(SAFEARRAY *psaSource, SAFEARRAY *psaTarget)
 {
   int dim;
+  HRESULT hr;
 
   TRACE("(%p,%p)\n", psaSource, psaTarget);
   
@@ -1373,7 +1389,14 @@ HRESULT WINAPI SafeArrayCopyData(SAFEARRAY *psaSource, SAFEARRAY *psaTarget)
        psaTarget->rgsabound[dim].cElements)
       return E_INVALIDARG;
 
-  return SAFEARRAY_CopyData(psaSource, psaTarget);
+  /* Releasing the old target cells runs code that may reach either array
+     again; neither may be freed while the cells are being copied */
+  InterlockedIncrement((LONG*)&psaSource->cLocks);
+  InterlockedIncrement((LONG*)&psaTarget->cLocks);
+  hr = SAFEARRAY_CopyData(psaSource, psaTarget);
+  InterlockedDecrement((LONG*)&psaTarget->cLocks);
+  InterlockedDecrement((LONG*)&psaSource->cLocks);
+  return hr;
 }
 
 /************************************************************************
