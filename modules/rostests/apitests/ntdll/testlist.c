@@ -164,6 +164,7 @@ extern void func_NtSetIoCompletionEx(void);
 extern void func_NtRemoveIoCompletionTerminate(void);
 extern void func_NtQueryObjectHandleFlags(void);
 extern void func_NtQueryObjectLongName(void);
+extern void func_NtQueryOutputPointers(void);
 extern void func_NtOpenKeyTransacted(void);
 extern void func_NtQuerySecurityObject(void);
 extern void func_NtQuerySection(void);
@@ -538,6 +539,7 @@ const struct test winetest_testlist[] =
     { "NtRemoveIoCompletionTerminate",  func_NtRemoveIoCompletionTerminate },
     { "NtQueryObjectHandleFlags",       func_NtQueryObjectHandleFlags },
     { "NtQueryObjectLongName",          func_NtQueryObjectLongName },
+    { "NtQueryOutputPointers",          func_NtQueryOutputPointers },
     { "NtOpenKeyTransacted",           func_NtOpenKeyTransacted },
     { "NtQuerySecurityObject", func_NtQuerySecurityObject },
     { "NtQuerySection",                 func_NtQuerySection },
