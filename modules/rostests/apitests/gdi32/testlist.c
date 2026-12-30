@@ -163,6 +163,7 @@ extern void func_PaletteBrushNoEntries(void);
 extern void func_PathAllocFailure(void);
 extern void func_PathArcRobustness(void);
 extern void func_PathPolyBezierTo(void);
+extern void func_PolyDrawFigures(void);
 extern void func_PolyPatBlt(void);
 extern void func_PolygonRegionBound(void);
 extern void func_ProcessSetupFailure(void);
@@ -380,6 +381,7 @@ const struct test winetest_testlist[] =
     { "PathAllocFailure", func_PathAllocFailure },
     { "PathArcRobustness", func_PathArcRobustness },
     { "PathPolyBezierTo", func_PathPolyBezierTo },
+    { "PolyDrawFigures", func_PolyDrawFigures },
     { "PolyPatBlt", func_PolyPatBlt },
     { "PolygonRegionBound", func_PolygonRegionBound },
     { "ProcessSetupFailure", func_ProcessSetupFailure },

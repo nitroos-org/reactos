@@ -341,6 +341,70 @@ static void TestLevels(UINT Objects, UINT Templates, HRESULT Expected)
     winetest_pop_context();
 }
 
+/* Members that are templates themselves. The members around them keep their names, places and sizes */
+static void TestInnerTemplates(void)
+{
+    static const DWORD Single[] = { 2, 5, 6, 10, 11, 4 };
+    static const DWORD Faces[] = { 2, 1, 7, 2, 8, 9, 3 };
+    static const DWORD Levels[] = { 1, 2, 20, 21, 30, 40, 50 };
+    static const DWORD Empty[] = { 1, 5 };
+
+    Start(FALSE);
+    Add("template V { " ID " DWORD x; DWORD y; }\n"
+        "template T { " ID " DWORD n; V v; array DWORD a[n]; DWORD z; }\n"
+        "T { 2; 5; 6;; 10, 11; 4; }\n");
+    if (Open(__LINE__, DXFILE_OK))
+    {
+        CheckData(__LINE__, NULL, Single, 6);
+        CheckData(__LINE__, "n", Single, 1);
+        CheckData(__LINE__, "v", Single + 1, 2);
+        CheckData(__LINE__, "a", Single + 3, 2);
+        CheckData(__LINE__, "z", Single + 5, 1);
+    }
+    Close();
+
+    /* As the faces of a mesh: an array of objects, each with a size and an array */
+    Start(FALSE);
+    Add("template F { " ID " DWORD k; array DWORD i[k]; }\n"
+        "template T { " ID " DWORD n; array F f[n]; DWORD z; }\n"
+        "T { 2; 1; 7;, 2; 8, 9;; 3; }\n");
+    if (Open(__LINE__, DXFILE_OK))
+    {
+        CheckData(__LINE__, NULL, Faces, 7);
+        CheckData(__LINE__, "n", Faces, 1);
+        CheckData(__LINE__, "f", Faces + 1, 5);
+        CheckData(__LINE__, "z", Faces + 6, 1);
+    }
+    Close();
+
+    /* Two levels */
+    Start(FALSE);
+    Add("template F { " ID " DWORD k; array DWORD i[k]; }\n"
+        "template G { " ID " F f; DWORD g; }\n"
+        "template T { " ID " DWORD n; G g; array DWORD a[n]; DWORD z; }\n"
+        "T { 1; 2; 20, 21;; 30;; 40; 50; }\n");
+    if (Open(__LINE__, DXFILE_OK))
+    {
+        CheckData(__LINE__, NULL, Levels, 7);
+        CheckData(__LINE__, "n", Levels, 1);
+        CheckData(__LINE__, "g", Levels + 1, 4);
+        CheckData(__LINE__, "a", Levels + 5, 1);
+        CheckData(__LINE__, "z", Levels + 6, 1);
+    }
+    Close();
+
+    /* An inner object that has nothing in it */
+    Start(FALSE);
+    Add("template S { " ID " array DWORD q[0]; }\n"
+        "template T { " ID " DWORD n; S s; array DWORD a[n]; }\nT { 1; 5; }\n");
+    if (Open(__LINE__, DXFILE_OK))
+    {
+        CheckData(__LINE__, NULL, Empty, 2);
+        CheckData(__LINE__, "a", Empty + 1, 1);
+    }
+    Close();
+}
+
 /* Files that fit into all limits */
 static void TestSmall(void)
 {
@@ -425,10 +489,9 @@ static void TestLarge(void)
     Add("template T { " ID " DWORD a; [...] }\nT x { 1; { x } { x } { x } { y } }\n");
     Check(__LINE__, DXFILEERR_PARSEERROR);
 
-    /* The first member of S takes the place of n, and there is nothing behind it */
+    /* The size of an array is in an array */
     Start(FALSE);
-    Add("template S { " ID " array DWORD q[0]; }\n"
-        "template T { " ID " DWORD n; S s; array DWORD a[n]; }\nT { 1; 5; }\n");
+    Add("template T { " ID " array DWORD n[0]; array DWORD a[n]; }\nT { 5; }\n");
     Check(__LINE__, DXFILEERR_PARSEERROR);
 
     /* An identifier without an end, at the end of the file */
@@ -467,6 +530,7 @@ START_TEST(ModelFile)
     VirtualProtect(s_Pages + FILE_SIZE, 0x1000, PAGE_NOACCESS, &Old);
 
     TestSmall();
+    TestInnerTemplates();
     TestLarge();
     VirtualFree(s_Pages, 0, MEM_RELEASE);
 }

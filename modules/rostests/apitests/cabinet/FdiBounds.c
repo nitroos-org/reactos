@@ -230,6 +230,39 @@ static void ZipStored(const UCHAR *Data, UINT Length, BOOL Last)
         ZipBits(*Data++, 8);
 }
 
+/* A last block with codes of its own: a space (0), length 3 (11), the end (10), and distance 1 (0).
+   With all distances the last one of the 32 is 1 */
+static void ZipSpaces(BOOL AllDistances)
+{
+    ZipBits(1, 1);
+    ZipBits(2, 2);
+    ZipBits(1, 5);                      /* 258 literals and lengths */
+    ZipBits(AllDistances ? 31 : 0, 5);  /* 32 distances or one */
+    ZipBits(14, 4);
+    ZipBits(0, 3 * 2);
+    ZipBits(1, 3);                      /* 18, a run of zeros: code 0 */
+    ZipBits(0, 3 * 12);
+    ZipBits(2, 3);                      /* 2: code 11 */
+    ZipBits(0, 3);
+    ZipBits(2, 3);                      /* 1: code 10 */
+    ZipCode(0, 1);
+    ZipBits(32 - 11, 7);
+    ZipCode(2, 2);                      /* the space has one bit */
+    ZipCode(0, 1);
+    ZipBits(138 - 11, 7);
+    ZipCode(0, 1);
+    ZipBits(85 - 11, 7);
+    ZipCode(3, 2);                      /* the end has two */
+    ZipCode(3, 2);                      /* length 3 too */
+    ZipCode(2, 2);                      /* the first distance has one */
+    if (AllDistances)
+    {
+        ZipCode(0, 1);
+        ZipBits(30 - 11, 7);
+        ZipCode(2, 2);
+    }
+}
+
 static void TestZip(void)
 {
     UINT i;
@@ -293,32 +326,52 @@ static void TestZip(void)
     for (i = 0; i < 2; i++)
     {
         ZipStart(&s_Blocks[0], 4);
-        ZipBits(1, 1);
-        ZipBits(2, 2);
-        ZipBits(1, 5);                  /* 258 literals and lengths */
-        ZipBits(0, 5);                  /* one distance */
-        ZipBits(14, 4);
-        ZipBits(0, 3 * 2);
-        ZipBits(1, 3);                  /* 18, a run of zeros: code 0 */
-        ZipBits(0, 3 * 12);
-        ZipBits(2, 3);                  /* 2: code 11 */
-        ZipBits(0, 3);
-        ZipBits(2, 3);                  /* 1: code 10 */
-        ZipCode(0, 1);
-        ZipBits(32 - 11, 7);
-        ZipCode(2, 2);                  /* the space has one bit: 0 */
-        ZipCode(0, 1);
-        ZipBits(138 - 11, 7);
-        ZipCode(0, 1);
-        ZipBits(85 - 11, 7);
-        ZipCode(3, 2);                  /* the end has two: 10 */
-        ZipCode(3, 2);                  /* length 3 too: 11 */
-        ZipCode(2, 2);                  /* the distance has one: 0 */
+        ZipSpaces(FALSE);
         ZipCode(0, 1);
         ZipCode(3, 2);
         ZipCode(i, 1);
         ZipCode(2, 2);
         Extract(__LINE__, 1, s_Blocks, 1, i ? NULL : (const UCHAR *)"    ");
+    }
+
+    /* The same with all 32 distance codes, of which the first and the last one have a bit. The last two have no distance */
+    for (i = 0; i < 2; i++)
+    {
+        ZipStart(&s_Blocks[0], 4);
+        ZipSpaces(TRUE);
+        ZipCode(0, 1);
+        ZipCode(3, 2);
+        ZipCode(i, 1);
+        ZipCode(2, 2);
+        Extract(__LINE__, 1, s_Blocks, 1, i ? NULL : (const UCHAR *)"    ");
+    }
+
+    /* Coded bytes, stored bytes, and empty blocks: whole, and with the data ending too early */
+    for (i = 0; i < 2; i++)
+    {
+        UINT k;
+
+        memset(s_Plain, ' ', 8000);
+        ZipStart(&s_Blocks[0], 8000);
+        ZipSpaces(FALSE);
+        for (k = 0; k < 8000; k++)
+            ZipCode(0, 1);
+        ZipCode(2, 2);
+        s_Blocks[0].Length -= i * 500;
+        Extract(__LINE__, 1, s_Blocks, 1, i ? NULL : s_Plain);
+
+        FillPlain();
+        ZipStart(&s_Blocks[0], 4000);
+        ZipStored(s_Plain, 4000, TRUE);
+        s_Blocks[0].Length -= i * 100;
+        Extract(__LINE__, 1, s_Blocks, 1, i ? NULL : s_Plain);
+
+        ZipStart(&s_Blocks[0], 100);
+        for (k = 0; k < 1000; k++)
+            ZipStored(NULL, 0, FALSE);
+        if (!i)
+            ZipStored(s_Plain, 100, TRUE);
+        Extract(__LINE__, 1, s_Blocks, 1, i ? NULL : s_Plain);
     }
 }
 
@@ -505,6 +558,19 @@ static void TestLzx(void)
     }
     LzxLiterals(s_Plain, 20000);
     Extract(__LINE__, Compression, s_Blocks, 2, NULL);
+
+    /* The data ends in the middle of the literals */
+    for (i = 0; i < 4; i++)
+    {
+        s_Aligned = i >> 1;
+        LzxFrame(&s_Blocks[0], 20000);
+        LzxBits(0, 1);
+        LzxBlock(20000);
+        LzxLiterals(s_Plain, 20000);
+        s_Blocks[0].Length -= (i & 1) * 10000;
+        Extract(__LINE__, Compression, s_Blocks, 1, i & 1 ? NULL : s_Plain);
+    }
+    s_Aligned = FALSE;
 
     /* More than a frame may have */
     LzxFrame(&s_Blocks[0], BLOCK + 1);
@@ -739,6 +805,18 @@ static void TestQuantum(void)
         QuantumEnd(&s_Blocks[1], 1024);
         Extract(__LINE__, Compression, s_Blocks, 2, i & 1 ? NULL : s_Plain);
         winetest_pop_context();
+    }
+
+    /* The data ends in the middle of the literals */
+    for (i = 0; i < 2; i++)
+    {
+        FillPlain();
+        QuantumStart();
+        QuantumFrame();
+        QuantumLiterals(s_Plain, 1024);
+        QuantumEnd(&s_Blocks[0], 1024);
+        s_Blocks[0].Length -= i * 400;
+        Extract(__LINE__, Compression, s_Blocks, 1, i ? NULL : s_Plain);
     }
 
     /* More than a frame may have, in a window that is large enough */

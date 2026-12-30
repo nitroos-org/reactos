@@ -184,15 +184,16 @@ START_TEST(MsZip)
 
     /* Codes of their own, two bytes: two literals with one bit, and
        0: one distance, no match uses it; the parser skips the two zeros  1: three distances that cannot be
-       2: a match with the one distance   3: a match with the code that has no distance */
-    for (i = 0; i < 4; i++)
+       2: a match with the one distance   3: a match with the code that has no distance
+       4, 5: the same with 32 distances, of which the first and the last one have a bit; the last two are none */
+    for (i = 0; i < 6; i++)
     {
         winetest_push_context("codes %u", i);
         ZipStart(&s_Blocks[0], 2);
         ZipBits(1, 1);
         ZipBits(2, 2);
         ZipBits(i >= 2, 5);             /* 257 or 258 literals and lengths */
-        ZipBits(i == 1 ? 2 : 0, 5);     /* distances */
+        ZipBits(i >= 4 ? 31 : i == 1 ? 2 : 0, 5);     /* distances */
         ZipBits(14, 4);
         ZipBits(0, 3 * 2);
         ZipBits(1, 3);                  /* 18, a run of zeros: code 1 */
@@ -225,13 +226,19 @@ START_TEST(MsZip)
             ZipCode(3, 2);              /* the end has two: 10 */
             ZipCode(3, 2);              /* length 3 too: 11 */
             ZipCode(2, 2);              /* distance 1 has one bit: 0 */
+            if (i >= 4)
+            {
+                ZipCode(0, 1);
+                ZipBits(30 - 11, 7);
+                ZipCode(2, 2);
+            }
             s_Blocks[0].Expanded = 4;
             ZipCode(0, 1);              /* a space, three more */
             ZipCode(3, 2);
-            ZipCode(i == 3, 1);
+            ZipCode(i == 3 || i == 5, 1);
             ZipCode(2, 2);
         }
-        Register(__LINE__, 1, 16 + s_Blocks[0].Expanded, 0, i == 1 || i == 3 ? DXFILEERR_BADALLOC : DXFILE_OK);
+        Register(__LINE__, 1, 16 + s_Blocks[0].Expanded, 0, i == 1 || i == 3 || i == 5 ? DXFILEERR_BADALLOC : DXFILE_OK);
         winetest_pop_context();
     }
 }

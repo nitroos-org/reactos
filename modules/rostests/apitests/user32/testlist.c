@@ -174,6 +174,7 @@ extern void func_UserLowsBatch(void);
 extern void func_HookChainUnhookUaf(void);
 extern void func_ForegroundIdleHook(void);
 extern void func_HookFamilies(void);
+extern void func_DebugHookType(void);
 extern void func_HookChainRecords(void);
 extern void func_KernelProcWindowText(void);
 extern void func_GlobalHookModule(void);
@@ -593,6 +594,7 @@ const struct test winetest_testlist[] =
     { "HookChainUnhookUaf", func_HookChainUnhookUaf },
     { "ForegroundIdleHook", func_ForegroundIdleHook },
     { "HookFamilies", func_HookFamilies },
+    { "DebugHookType", func_DebugHookType },
     { "HookChainRecords", func_HookChainRecords },
     { "KernelProcWindowText", func_KernelProcWindowText },
     { "GlobalHookModule", func_GlobalHookModule },

@@ -733,7 +733,7 @@ static INT iTheId = -2; // Set it out of range.
  * CBT_CREATEWND pointing at them). The lParam of the debug record of any other hook is not passed on: zero.
  * wow64win converts the same records.
  */
-static UINT
+UINT
 IntDebugHookRecordSize(INT HookId, INT Code, LPARAM lParam)
 {
     if (!lParam)

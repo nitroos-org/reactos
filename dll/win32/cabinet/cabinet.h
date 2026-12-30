@@ -127,6 +127,7 @@ struct ZIPstate {
     cab_ULONG v[ZIPN_MAX];      /* values in order of bit length */
     cab_ULONG x[ZIPBMAX+1];     /* bit offsets, then code stack */
     cab_UBYTE *inpos;
+    const cab_UBYTE *inend;     /* behind the data of the block */
 };
   
 /* Quantum stuff */
@@ -475,10 +476,10 @@ static const cab_UWORD Zipcplext[] = /* Extra bits for literal codes 257..285 */
   4, 5, 5, 5, 5, 0, 99, 99}; /* 99==invalid */                                     \
 static const cab_UWORD Zipcpdist[] = /* Copy offsets for distance codes 0..29 */   \
 { 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385,             \
-513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};          \
+513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577, 0, 0};    \
 static const cab_UWORD Zipcpdext[] = /* Extra bits for distance codes */           \
 { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10,            \
-10, 11, 11, 12, 12, 13, 13};                                                       \
+10, 11, 11, 12, 12, 13, 13, 99, 99}; /* 99==invalid */                             \
 /* And'ing with Zipmask[n] masks the lower n bits */                               \
 static const cab_UWORD Zipmask[17] = {                                             \
  0x0000, 0x0001, 0x0003, 0x0007, 0x000f, 0x001f, 0x003f, 0x007f, 0x00ff,           \

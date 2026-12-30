@@ -508,11 +508,22 @@ co_IntCallDebugHook(PHOOK Hook,
                   BOOL Ansi)
 {
     LRESULT lResult = 0;
-    ULONG Size;
+    ULONG Size, RecordSize;
     DEBUGHOOKINFO Debug;
     PVOID HooklParam = NULL;
     USER_HELD_POOL_ENTRY HeldParam;
     BOOL BadChk = FALSE;
+    INT HookType = (INT)wParam;
+
+    /* wParam is the type of the hook the record is for. It is taken as one INT, here and in the callback code
+       (co_IntCallHookProcEx), so that both choose the same record for it. A value that is not a hook type is
+       refused and the next hook is not called: outside the range of the types, or with an upper half that is
+       neither empty nor the sign of the lower half. */
+    if ((wParam != (WPARAM)(LONG_PTR)HookType && wParam != (WPARAM)(ULONG)HookType) ||
+        HookType < WH_MINHOOK || HookType > WH_MAXHOOK)
+    {
+        return lResult;
+    }
 
     if (lParam)
     {
@@ -545,7 +556,7 @@ co_IntCallDebugHook(PHOOK Hook,
        pointers in a CWPSTRUCT or CWPRETSTRUCT go on as values, as on Windows (measured: the next debug hook gets
        the caller's lParam as it is, also a pointer); win32k does not follow them (co_HOOK_CallDebugHookNext). The
        CBT_CREATEWND goes with a copy of its CREATESTRUCT, which the debug call carries as for the first hook */
-    switch (wParam)
+    switch (HookType)
     {
         case WH_CBT:
         {
@@ -612,6 +623,18 @@ co_IntCallDebugHook(PHOOK Hook,
             Size = sizeof(LPARAM);
     }
 
+    /* The callback code copies a record from Debug.lParam for some types, without a probe: it is given the copy
+       made below and nothing else. Should it ever want a record where no copy is made here, or a longer one,
+       the call ends here. (The record of HCBT_CREATEWND is read in two parts, both in the copy.) */
+    RecordSize = IntDebugHookRecordSize(HookType, Debug.code, Debug.lParam);
+    if (RecordSize != 0 &&
+        (Size <= sizeof(LPARAM) ||
+         (RecordSize > Size && !(HookType == WH_CBT && Debug.code == HCBT_CREATEWND))))
+    {
+        ERR("HOOK WH_DEBUG: no captured record for hook type %d code %d\n", HookType, Debug.code);
+        return lResult;
+    }
+
     if (Size > sizeof(LPARAM) && Debug.lParam)
     {
         HooklParam = ExAllocatePoolWithTag(NonPagedPool, Size, TAG_HOOK);
@@ -623,7 +646,7 @@ co_IntCallDebugHook(PHOOK Hook,
     {
         _SEH2_TRY
         {
-            if (wParam == WH_CBT && Debug.code == HCBT_CREATEWND)
+            if (HookType == WH_CBT && Debug.code == HCBT_CREATEWND)
             {
                 CBT_CREATEWNDW *Cbt = HooklParam;
                 CREATESTRUCTW *Cs = (CREATESTRUCTW *)(Cbt + 1);

@@ -61,6 +61,11 @@ smb2_decode_file_basic_info(struct smb2_context *smb2,
 {
         uint64_t t;
 
+        /* NitroOS: the whole structure or nothing */
+        if (vec->len < 40) {
+                return -1;
+        }
+
         smb2_get_uint64(vec, 0, &t);
         smb2_win_to_timeval(t, &fs->creation_time);
         fs->creation_time_raw = t;
@@ -156,6 +161,11 @@ smb2_decode_file_standard_info(struct smb2_context *smb2,
                                struct smb2_file_standard_info *fs,
                                struct smb2_iovec *vec)
 {
+        /* NitroOS: the whole structure or nothing */
+        if (vec->len < 24) {
+                return -1;
+        }
+
         smb2_get_uint64(vec, 0, &fs->allocation_size);
         smb2_get_uint64(vec, 8, &fs->end_of_file);
         smb2_get_uint32(vec, 16, &fs->number_of_links);
@@ -213,6 +223,19 @@ smb2_decode_file_stream_info(struct smb2_context *smb2,
                 if (fs->stream_name_length > 0) {
                         /* The name follows the fixed part of the entry. */
                         avail = vec->len - offset - 24;
+                        /* NitroOS: the name ends before the next entry and
+                         * inside the reply; only a reply the server cut off
+                         * may end inside a name.
+                         */
+                        if (next_offset ?
+                            (next_offset < 24 ||
+                             fs->stream_name_length > next_offset - 24) :
+                            (fs->stream_name_length > avail &&
+                             smb2->hdr.status != SMB2_STATUS_BUFFER_OVERFLOW)) {
+                                smb2_set_error(smb2, "Stream name does not "
+                                               "fit into its entry");
+                                return -1;
+                        }
                         name_len = (fs->stream_name_length > avail) ?
                                 (int)avail : (int)fs->stream_name_length;
                         if (name_len > 0) {
@@ -370,6 +393,11 @@ smb2_decode_file_position_info(struct smb2_context *smb2,
                                struct smb2_file_position_info *fs,
                                struct smb2_iovec *vec)
 {
+        /* NitroOS: the whole structure or nothing */
+        if (vec->len < 8) {
+                return -1;
+        }
+
         smb2_get_uint64(vec, 0, &fs->current_byte_offset);
         return 0;
 }
