@@ -18,6 +18,7 @@
     static const CLSID name = { a, b, c, { d0, d1, d2, d3, d4, d5, d6, d7 } }
 
 DEFINE_CLSID(TEST_SAXXMLReader30, 0x3124C396, 0xFB13, 0x4836, 0xA6, 0xAD, 0x13, 0x17, 0xF1, 0x71, 0x36, 0x88);
+DEFINE_CLSID(TEST_SAXXMLReader40, 0x7C6E29BC, 0x8B8B, 0x4C3D, 0x85, 0x9E, 0xAF, 0x6C, 0xD1, 0x58, 0xBE, 0x0F);
 DEFINE_CLSID(TEST_SAXXMLReader60, 0x88D96A0C, 0xF192, 0x11D4, 0xA6, 0x5F, 0x00, 0x40, 0x96, 0x32, 0x51, 0xE5);
 DEFINE_CLSID(TEST_ISAXXMLReader, 0xA4F96ED0, 0xF829, 0x476E, 0x81, 0xC0, 0xCD, 0xC7, 0xBD, 0x2A, 0x08, 0x02);
 DEFINE_CLSID(TEST_ISAXContentHandler, 0x1545CDFA, 0x9E4E, 0x4497, 0xA8, 0xA4, 0x2B, 0xF7, 0xD0, 0x11, 0x2C, 0x44);
@@ -62,12 +63,29 @@ static HRESULT STDMETHODCALLTYPE Handler_endPrefixMapping(ISAXContentHandler *Th
 static HRESULT STDMETHODCALLTYPE Handler_startElement(ISAXContentHandler *This, const WCHAR *Uri, int UriLength,
         const WCHAR *Name, int NameLength, const WCHAR *QName, int QNameLength, ISAXAttributes *Attributes)
 {
+    static const INT Lengths[] = { 1, 10, -1, 0 };
     HRESULT hr, hrExpected;
     const WCHAR *Value, *Type;
     INT Index, Expected, Length;
     UINT i;
 
     s_Elements++;
+
+    /* No text, but a length: refused before anything is read. 4.0 refuses it without a length too */
+    for (i = 0; i < (s_Version == 4 ? 4 : 3); i++)
+    {
+        winetest_push_context("%u.0, length %d", s_Version, Lengths[i]);
+        hr = ISAXAttributes_getIndexFromName(Attributes, NULL, Lengths[i], L"a", 1, &Index);
+        ok(hr == E_POINTER, "getIndexFromName returned 0x%lx\n", hr);
+        hr = ISAXAttributes_getValueFromName(Attributes, NULL, Lengths[i], L"a", 1, &Value, &Length);
+        ok(hr == E_POINTER, "getValueFromName returned 0x%lx\n", hr);
+        hr = ISAXAttributes_getTypeFromName(Attributes, NULL, Lengths[i], L"a", 1, &Type, &Length);
+        ok(hr == E_POINTER, "getTypeFromName returned 0x%lx\n", hr);
+        winetest_pop_context();
+    }
+    if (s_Version == 4)
+        return S_OK;
+
     for (i = 0; i < _countof(Tests); i++)
     {
         winetest_push_context("%u.0, %S, %S", s_Version, Tests[i].Uri ? Tests[i].Uri : L"(none)", Tests[i].Name);
@@ -116,6 +134,12 @@ static void TestReader(REFCLSID Clsid, UINT Version)
     HRESULT hr;
 
     hr = CoCreateInstance(Clsid, NULL, CLSCTX_INPROC_SERVER, &TEST_ISAXXMLReader, (void **)&Reader);
+    if (Version == 4 && hr == REGDB_E_CLASSNOTREG)
+    {
+        /* A 32-bit program on a 64-bit system */
+        skip("No 4.0\n");
+        return;
+    }
     ok(hr == S_OK, "%u.0: CoCreateInstance returned 0x%lx\n", Version, hr);
     if (hr != S_OK)
         return;
@@ -138,6 +162,7 @@ START_TEST(SaxAttributes)
     hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     ok(SUCCEEDED(hr), "CoInitializeEx returned 0x%lx\n", hr);
     TestReader(&TEST_SAXXMLReader30, 3);
+    TestReader(&TEST_SAXXMLReader40, 4);
     TestReader(&TEST_SAXXMLReader60, 6);
     CoUninitialize();
 }
