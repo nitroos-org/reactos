@@ -446,6 +446,7 @@ struct smb2_pdu {
         /* Data we need to retain between request/reply for QUERY INFO */
         uint8_t info_type;
         uint8_t file_info_class;
+        uint32_t query_info_max_length; /* NitroOS: OutputBufferLength */
 
         /* Data we need to retain between request/reply for IOCTL, since
          * some ctl codes report errors using the IOCTL reply format
