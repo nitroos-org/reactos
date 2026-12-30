@@ -310,7 +310,11 @@ typedef struct _AFD_FCB {
     PKEVENT EventSelect;
     DWORD EventSelectTriggers;
     DWORD EventSelectDisabled;
+    /* The transport of the socket, settled when the socket is created (AfdResolveTransport): the device object,
+       referenced, and its own name in the object namespace followed by the file part the creator named. Every
+       later open is of this name and must end on this device. */
     UNICODE_STRING TdiDeviceName;
+    PDEVICE_OBJECT TdiDeviceObject;
     PVOID Context;
     DWORD PollState;
     NTSTATUS PollStatus[FD_MAX_EVENTS];

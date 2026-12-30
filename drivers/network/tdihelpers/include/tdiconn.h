@@ -19,6 +19,8 @@ NTSTATUS TdiBuildNullConnectionInfo(PTDI_CONNECTION_INFORMATION * ConnectionInfo
 
 /* tdi.c */
 
+BOOLEAN TdiIsTransportFileObject(PFILE_OBJECT FileObject);
+
 NTSTATUS TdiOpenAddressFile(PUNICODE_STRING DeviceName,
     PTRANSPORT_ADDRESS Name,
     ULONG ShareType,
