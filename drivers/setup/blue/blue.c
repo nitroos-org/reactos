@@ -1726,6 +1726,7 @@ DriverEntry(
     PDEVICE_OBJECT DeviceObject;
     UNICODE_STRING DeviceName = RTL_CONSTANT_STRING(L"\\Device\\BlueScreen");
     UNICODE_STRING SymlinkName = RTL_CONSTANT_STRING(L"\\??\\BlueScreen");
+    UNICODE_STRING Sddl = RTL_CONSTANT_STRING(SDDL_DEVOBJ_SYS_ALL_ADM_ALL);
 
     DPRINT("Screen Driver 0.0.6\n");
 
@@ -1735,13 +1736,17 @@ DriverEntry(
     DriverObject->MajorFunction[IRP_MJ_WRITE]  = ScrWrite;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = ScrIoControl;
 
-    Status = IoCreateDevice(DriverObject,
-                            sizeof(DEVICE_EXTENSION),
-                            &DeviceName,
-                            FILE_DEVICE_SCREEN,
-                            FILE_DEVICE_SECURE_OPEN,
-                            TRUE,
-                            &DeviceObject);
+    /* Whoever opens the device takes the display: only the console server, the text-mode setup (both SYSTEM)
+     * and the administrators do */
+    Status = IoCreateDeviceSecure(DriverObject,
+                                  sizeof(DEVICE_EXTENSION),
+                                  &DeviceName,
+                                  FILE_DEVICE_SCREEN,
+                                  FILE_DEVICE_SECURE_OPEN,
+                                  TRUE,
+                                  &Sddl,
+                                  NULL,
+                                  &DeviceObject);
     if (!NT_SUCCESS(Status))
     {
         return Status;

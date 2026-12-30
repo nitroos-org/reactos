@@ -10,6 +10,7 @@
 #define _BLUE_PCH_
 
 #include <ntifs.h>
+#include <wdmsec.h>
 
 #define TAG_BLUE    'EULB'
 

@@ -419,6 +419,74 @@ TestResetWhileWriting(void)
     trace("%lu writes during %lu resets\n", Writes, i);
 }
 
+/* An impersonation token of a standard user, made from the test's own; NULL if the test runs as SYSTEM */
+static
+HANDLE
+MakeStandardToken(void)
+{
+    BYTE Admins[SECURITY_MAX_SID_SIZE], UserBuffer[256];
+    PTOKEN_USER User = (PTOKEN_USER)UserBuffer;
+    HANDLE Self, Restricted = NULL, Token = NULL;
+    SID_AND_ATTRIBUTES Disable;
+    DWORD Size;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &Self))
+        return NULL;
+    if (GetTokenInformation(Self, TokenUser, UserBuffer, sizeof(UserBuffer), &Size) &&
+        !IsWellKnownSid(User->User.Sid, WinLocalSystemSid))
+    {
+        Size = sizeof(Admins);
+        CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, Admins, &Size);
+        Disable.Sid = Admins;
+        Disable.Attributes = 0;
+        if (CreateRestrictedToken(Self, DISABLE_MAX_PRIVILEGE, 1, &Disable, 0, NULL, 0, NULL, &Restricted))
+        {
+            DuplicateTokenEx(Restricted, TOKEN_QUERY | TOKEN_IMPERSONATE, NULL, SecurityImpersonation,
+                             TokenImpersonation, &Token);
+            CloseHandle(Restricted);
+        }
+    }
+    CloseHandle(Self);
+    return Token;
+}
+
+static
+void
+TestStandardUser(void)
+{
+    static const ACCESS_MASK Accesses[] =
+    {
+        GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, GENERIC_READ, GENERIC_WRITE, GENERIC_EXECUTE,
+        FILE_READ_ATTRIBUTES, READ_CONTROL, SYNCHRONIZE
+    };
+    NTSTATUS Statuses[RTL_NUMBER_OF(Accesses)];
+    HANDLE Token, Handle;
+    ULONG i;
+    BOOL Ret;
+
+    Token = MakeStandardToken();
+    if (!Token)
+    {
+        skip("No standard user token (error %lu, or the test runs as SYSTEM)\n", GetLastError());
+        return;
+    }
+    Ret = ImpersonateLoggedOnUser(Token);
+    ok(Ret, "ImpersonateLoggedOnUser failed: %lu\n", GetLastError());
+    if (Ret)
+    {
+        for (i = 0; i < RTL_NUMBER_OF(Accesses); i++)
+        {
+            Statuses[i] = OpenScreen(Accesses[i], &Handle);
+            if (NT_SUCCESS(Statuses[i]))
+                NtClose(Handle);
+        }
+        RevertToSelf();
+        for (i = 0; i < RTL_NUMBER_OF(Accesses); i++)
+            ok(Statuses[i] == STATUS_ACCESS_DENIED, "Access 0x%lx: 0x%lx\n", Accesses[i], Statuses[i]);
+    }
+    CloseHandle(Token);
+}
+
 START_TEST(BlueScreen)
 {
     CONSOLE_SCREEN_BUFFER_INFO Info;
@@ -433,6 +501,14 @@ START_TEST(BlueScreen)
         skip("The text screen is not there, or in use: 0x%lx\n", Status);
         return;
     }
+
+    /* The device is exclusive: nobody else may hold it while a standard user tries */
+    NtClose(Screen);
+    TestStandardUser();
+    Status = OpenScreen(FILE_READ_DATA | FILE_WRITE_DATA, &Screen);
+    ok(Status == STATUS_SUCCESS, "Second open: 0x%lx\n", Status);
+    if (!NT_SUCCESS(Status))
+        return;
 
     TestQueries();
 
