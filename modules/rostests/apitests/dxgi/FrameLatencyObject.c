@@ -270,17 +270,20 @@ static void TestPicture(void)
     FreeChain(SwapChain);
 }
 
-/* The flag is accepted. What the object of a composition swap chain does is not known from Windows. */
-static void TestComposition(void)
+/* A swap chain without a window answers in the same way */
+static void TestComposition(DXGI_SWAP_EFFECT Effect, UINT Flags)
 {
     IDXGISwapChain2 *SwapChain = NULL;
     IDXGISwapChain1 *SwapChain1;
     DXGI_SWAP_CHAIN_DESC1 Desc;
+    UINT Latency = 0xdeadbeef;
     HANDLE Object;
     HRESULT hr;
+    UINT i;
 
     FillCompositionDesc(&Desc, 64, 32);
-    Desc.Flags = WAITABLE;
+    Desc.SwapEffect = Effect;
+    Desc.Flags = Flags;
     hr = IDXGIFactory2_CreateSwapChainForComposition(g_Factory, (IUnknown *)g_Device, &Desc, NULL, &SwapChain1);
     ok(hr == S_OK, "CreateSwapChainForComposition returned %08lx\n", hr);
     if (FAILED(hr))
@@ -290,14 +293,41 @@ static void TestComposition(void)
     IDXGISwapChain1_Release(SwapChain1);
     if (FAILED(hr))
         return;
+    memset(&Desc, 0, sizeof(Desc));
+    hr = IDXGISwapChain2_GetDesc1(SwapChain, &Desc);
+    ok(hr == S_OK, "GetDesc1 returned %08lx\n", hr);
+    ok(Desc.Flags == Flags, "flags %x, expected %x\n", Desc.Flags, Flags);
     Object = IDXGISwapChain2_GetFrameLatencyWaitableObject(SwapChain);
-    trace("object %p\n", Object);
+    ok(!Object == !Flags, "flags %x: object %p\n", Flags, Object);
+    if (Flags)
+    {
+        CheckLatency(SwapChain, 1);
+    }
+    else
+    {
+        hr = IDXGISwapChain2_GetMaximumFrameLatency(SwapChain, &Latency);
+        ok(hr == DXGI_ERROR_INVALID_CALL, "GetMaximumFrameLatency returned %08lx\n", hr);
+        ok(Latency == 0xdeadbeef, "latency %u\n", Latency);
+    }
+    if (Object)
+        CheckFrames(Object, 1);
+    hr = IDXGISwapChain2_SetMaximumFrameLatency(SwapChain, 2);
+    ok(hr == (Flags ? S_OK : DXGI_ERROR_INVALID_CALL), "SetMaximumFrameLatency returned %08lx\n", hr);
+    if (Object)
+        CheckFrames(Object, 1);
+    for (i = 0; i < 2; i++)
+    {
+        hr = IDXGISwapChain2_Present(SwapChain, 0, 0);
+        ok(hr == S_OK, "Present returned %08lx\n", hr);
+        if (Object)
+            CheckFrames(Object, 1);
+    }
+    hr = IDXGISwapChain2_ResizeBuffers(SwapChain, 2, 32, 32, DXGI_FORMAT_UNKNOWN, Flags ^ WAITABLE);
+    ok(hr == E_INVALIDARG, "ResizeBuffers returned %08lx\n", hr);
+    hr = IDXGISwapChain2_ResizeBuffers(SwapChain, 2, 32, 32, DXGI_FORMAT_UNKNOWN, Flags);
+    ok(hr == S_OK, "ResizeBuffers returned %08lx\n", hr);
     if (Object)
         CloseHandle(Object);
-    hr = IDXGISwapChain2_Present(SwapChain, 0, 0);
-    ok(hr == S_OK, "Present returned %08lx\n", hr);
-    hr = IDXGISwapChain2_ResizeBuffers(SwapChain, 2, 32, 32, DXGI_FORMAT_UNKNOWN, WAITABLE);
-    ok(hr == S_OK, "ResizeBuffers returned %08lx\n", hr);
     FreeChain(SwapChain);
 }
 
@@ -328,7 +358,9 @@ START_TEST(FrameLatencyObject)
         TestPicture();
         TestFrames(DXGI_SWAP_EFFECT_FLIP_DISCARD);
         TestFrames(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL);
-        TestComposition();
+        TestComposition(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, 0);
+        TestComposition(DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, WAITABLE);
+        TestComposition(DXGI_SWAP_EFFECT_FLIP_DISCARD, WAITABLE);
         DestroyWindow(g_Window);
         IDXGIFactory2_Release(g_Factory);
     }
