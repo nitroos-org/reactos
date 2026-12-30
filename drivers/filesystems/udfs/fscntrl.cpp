@@ -1694,50 +1694,58 @@ UDFIsPathnameValid(
     PEXTENDED_IO_STACK_LOCATION IrpSp = (PEXTENDED_IO_STACK_LOCATION)IoGetCurrentIrpStackLocation( Irp );
     NTSTATUS                    RC;
     PPATHNAME_BUFFER            PathnameBuffer;
-    UNICODE_STRING              PathName;
     UNICODE_STRING              CurName;
-    PWCHAR                      TmpBuffer;
+    PWCHAR                      Name;
+    PWCHAR                      End;
+    ULONG                       InputBufferLength;
 
     UDFPrint(("UDFIsPathnameValid\n"));
 
+    Irp->IoStatus.Information = 0;
+
     // Extract the pathname
     PathnameBuffer = (PPATHNAME_BUFFER)Irp->AssociatedIrp.SystemBuffer;
-    PathName.Buffer = PathnameBuffer->Name;
-    PathName.Length = (USHORT)PathnameBuffer->PathNameLength;
+    InputBufferLength = IrpSp->Parameters.FileSystemControl.InputBufferLength;
 
-    _SEH2_TRY {
-        //  Check for an invalid buffer
-        if (FIELD_OFFSET(PATHNAME_BUFFER, Name[0]) + PathnameBuffer->PathNameLength >
-            IrpSp->Parameters.FileSystemControl.InputBufferLength) {
-            try_return( RC = STATUS_INVALID_PARAMETER);
+    //  The name must lie inside the buffer
+    if (!PathnameBuffer ||
+        InputBufferLength < (ULONG)FIELD_OFFSET(PATHNAME_BUFFER, Name[0]) ||
+        PathnameBuffer->PathNameLength > InputBufferLength - FIELD_OFFSET(PATHNAME_BUFFER, Name[0])) {
+
+        Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Name = PathnameBuffer->Name;
+    End = Name + PathnameBuffer->PathNameLength / sizeof(WCHAR);
+    RC = STATUS_SUCCESS;
+
+    while (NT_SUCCESS(RC)) {
+        // get next path part...
+        while (Name < End && *Name == L'\\')
+            Name++;
+        CurName.Buffer = Name;
+        if (Name < End && *Name == L':') {
+            Name++;
+        } else {
+            while (Name < End && *Name != L'\\' && *Name != L':' && *Name)
+                Name++;
         }
-        while (TRUE) {
-            // get next path part...
-            TmpBuffer = PathName.Buffer;
-            PathName.Buffer = UDFDissectName(PathName.Buffer,&(CurName.Length) );
-            PathName.Length -= (USHORT)((ULONG_PTR)(PathName.Buffer) - (ULONG_PTR)TmpBuffer);
-            CurName.Buffer = PathName.Buffer - CurName.Length;
-            CurName.Length *= sizeof(WCHAR);
-            CurName.MaximumLength -= CurName.Length;
+        if (Name == CurName.Buffer)
+            break;
 
-            if (CurName.Length) {
-                // check path fragment size
-                if (CurName.Length > UDF_NAME_LEN*sizeof(WCHAR)) {
-                    try_return(RC = STATUS_OBJECT_NAME_INVALID);
-                }
-                if (!UDFIsNameValid(&CurName, NULL, NULL)) {
-                    try_return(RC = STATUS_OBJECT_NAME_INVALID);
-                }
-            } else {
-                try_return(RC = STATUS_SUCCESS);
-            }
+        // check path fragment size
+        if (Name - CurName.Buffer > UDF_NAME_LEN) {
+            RC = STATUS_OBJECT_NAME_INVALID;
+            break;
         }
-try_exit:   NOTHING;
-    } _SEH2_FINALLY {
-        Irp->IoStatus.Information = 0;
-        Irp->IoStatus.Status = RC;
-    } _SEH2_END;
+        CurName.Length = (USHORT)((Name - CurName.Buffer) * sizeof(WCHAR));
+        CurName.MaximumLength = CurName.Length;
+        if (!UDFIsNameValid(&CurName, NULL, NULL))
+            RC = STATUS_OBJECT_NAME_INVALID;
+    }
 
+    Irp->IoStatus.Status = RC;
     return RC;
 } // end UDFIsPathnameValid()
 
@@ -2335,9 +2343,7 @@ UDFGetRetrievalPointers(
         _SEH2_TRY {
 
             if (Irp->RequestorMode != KernelMode) {
-                ProbeForRead( IrpSp->Parameters.FileSystemControl.Type3InputBuffer,
-                              InputBufferLength,
-                              sizeof(UCHAR) );
+                ProbeForRead( InputBuffer, sizeof(STARTING_VCN_INPUT_BUFFER), sizeof(UCHAR) );
                 ProbeForWrite( OutputBuffer, OutputBufferLength, sizeof(UCHAR) );
             }
             StartingVcn = InputBuffer->StartingVcn;
@@ -2384,6 +2390,9 @@ UDFGetRetrievalPointers(
         if(!NT_SUCCESS(RC))
             try_return(RC);
 
+        //  The caller can take its buffer away at any time
+        _SEH2_TRY {
+
         OutputBuffer->ExtentCount = SubExtInfoSz;
         OutputBuffer->StartingVcn = StartingVcn;
         for(i=0; i<SubExtInfoSz; i++) {
@@ -2406,6 +2415,14 @@ UDFGetRetrievalPointers(
             StartingVcn.QuadPart += SubMapping[i].extLength   >> LBSh;
             OutputBuffer->Extents[i].NextVcn = StartingVcn;
         }
+
+        } _SEH2_EXCEPT(Irp->RequestorMode != KernelMode ? EXCEPTION_EXECUTE_HANDLER: EXCEPTION_CONTINUE_SEARCH) {
+
+            RC = _SEH2_GetExceptionCode();
+            RC = FsRtlIsNtstatusExpected(RC) ?
+                              RC : STATUS_INVALID_USER_BUFFER;
+            try_return(RC);
+        } _SEH2_END;
 
         Irp->IoStatus.Information = FIELD_OFFSET(RETRIEVAL_POINTERS_BUFFER, Extents[0]) + i * sizeof(LARGE_INTEGER) * 2;
 
