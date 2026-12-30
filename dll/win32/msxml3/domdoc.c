@@ -2017,6 +2017,32 @@ static HRESULT WINAPI domdoc_setProperty(IXMLDOMDocument3 *iface, BSTR p, VARIAN
         return xpath_parse_selection_namespaces(properties->namespaces.value, properties);
     }
 
+    if (!wcscmp(p, L"MultipleErrorMessages"))
+    {
+        if (properties->version < MSXML6)
+            return E_FAIL;
+
+        if (FAILED(hr = variant_get_bool_property(&value, &b)))
+            return hr;
+
+        properties->multiple_error_messages = b != VARIANT_FALSE;
+        return S_OK;
+    }
+
+    if (!wcsicmp(p, L"UseInlineSchema") && properties->version != MSXML4)
+    {
+        if (properties->version < MSXML6)
+            return E_FAIL;
+
+        if (FAILED(hr = variant_get_bool_property(&value, &b)))
+            return hr;
+
+        if (b != VARIANT_FALSE)
+            FIXME("Inline schemas are not used.\n");
+        properties->use_inline_schema = b != VARIANT_FALSE;
+        return S_OK;
+    }
+
     if (wcsicmp(p, L"ValidateOnParse") == 0)
     {
         if (properties->version < MSXML4)
@@ -2185,6 +2211,20 @@ static HRESULT WINAPI domdoc_getProperty(IXMLDOMDocument3 *iface, BSTR p, VARIAN
 
         V_VT(var) = VT_BOOL;
         V_BOOL(var) = properties->normalize_attribute_values ? VARIANT_TRUE : VARIANT_FALSE;
+        return S_OK;
+    }
+
+    if (!wcscmp(p, L"MultipleErrorMessages") && properties->version >= MSXML6)
+    {
+        V_VT(var) = VT_BOOL;
+        V_BOOL(var) = properties->multiple_error_messages ? VARIANT_TRUE : VARIANT_FALSE;
+        return S_OK;
+    }
+
+    if (!wcsicmp(p, L"UseInlineSchema") && properties->version >= MSXML6)
+    {
+        V_VT(var) = VT_BOOL;
+        V_BOOL(var) = properties->use_inline_schema ? VARIANT_TRUE : VARIANT_FALSE;
         return S_OK;
     }
 

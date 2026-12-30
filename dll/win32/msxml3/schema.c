@@ -237,6 +237,10 @@ static void LIBXML2_LOG_CALLBACK validate_warning(void* ctx, char const* msg, ..
 
 static void validate_serror(void* ctx, const xmlError* err)
 {
+    LONG *errors = ctx;
+
+    if (errors && err->level >= XML_ERR_ERROR)
+        ++*errors;
     LIBXML2_CALLBACK_SERROR(Schema_validate_tree, err);
 }
 
@@ -251,7 +255,7 @@ static const struct enumvariant_funcs schemacache_enumvariant = {
     NULL
 };
 
-static inline HRESULT Schema_validate_tree(xmlSchemaPtr schema, xmlNodePtr tree)
+static inline HRESULT Schema_validate_tree(xmlSchemaPtr schema, xmlNodePtr tree, LONG *errors)
 {
     xmlSchemaValidCtxtPtr svctx;
     int err;
@@ -259,7 +263,7 @@ static inline HRESULT Schema_validate_tree(xmlSchemaPtr schema, xmlNodePtr tree)
     TRACE("(%p, %p)\n", schema, tree);
     svctx = xmlSchemaNewValidCtxt(schema);
     xmlSchemaSetValidErrors(svctx, validate_error, validate_warning, NULL);
-    xmlSchemaSetValidStructuredErrors(svctx, validate_serror, NULL);
+    xmlSchemaSetValidStructuredErrors(svctx, validate_serror, errors);
 
     if (tree->type == XML_DOCUMENT_NODE)
         err = xmlSchemaValidateDoc(svctx, (xmlDocPtr)tree);
@@ -585,7 +589,7 @@ HRESULT dt_validate(XDR_DT dt, const WCHAR *contentW)
                 xmlSetNs(node, ns);
                 xmlDocSetRootElement(tmp_doc, node);
 
-                hr = Schema_validate_tree(datatypes_schema, (xmlNodePtr)tmp_doc);
+                hr = Schema_validate_tree(datatypes_schema, (xmlNodePtr)tmp_doc, NULL);
                 xmlFreeDoc(tmp_doc);
 
                 free(content);
@@ -2234,7 +2238,8 @@ static inline xmlNodePtr lookup_schema_element(xmlSchemaPtr schema, const xmlCha
     return (decl != NULL)? decl->node : NULL;
 }
 
-HRESULT SchemaCache_validate_tree(IXMLDOMSchemaCollection2* iface, xmlNodePtr tree)
+/* errors counts what is wrong in the tree */
+HRESULT SchemaCache_validate_tree(IXMLDOMSchemaCollection2* iface, xmlNodePtr tree, LONG *errors)
 {
     schema_cache* This = impl_from_IXMLDOMSchemaCollection2(iface);
     cache_entry *entry;
@@ -2257,7 +2262,7 @@ HRESULT SchemaCache_validate_tree(IXMLDOMSchemaCollection2* iface, xmlNodePtr tr
     /* TODO: if the ns is not in the cache, and it's a URL,
      *       do we try to load from that? */
     if (entry && entry->schema)
-        hr = Schema_validate_tree(entry->schema, tree);
+        hr = Schema_validate_tree(entry->schema, tree, errors);
     else
         WARN("no schema found for xmlns=%s\n", get_node_nsURI(tree));
 
