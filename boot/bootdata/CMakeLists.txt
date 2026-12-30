@@ -171,7 +171,6 @@ set(dir_startmenu_admintools    "${dir_startmenu_programs}/Administrative Tools"
 set(dir_startmenu_accessories   "${dir_startmenu_programs}/Accessories")
 set(dir_startmenu_games         "${dir_startmenu_programs}/Games")
 set(dir_startmenu_accessibility "${dir_startmenu_accessories}/Accessibility")
-set(dir_startmenu_comms         "${dir_startmenu_accessories}/Communications")
 set(dir_startmenu_entertainment "${dir_startmenu_accessories}/Entertainment")
 set(dir_startmenu_systemtools   "${dir_startmenu_accessories}/System Tools")
 set(dir_quicklaunch             "Users/Default/AppData/Roaming/Microsoft/Internet Explorer/Quick Launch")
@@ -221,10 +220,6 @@ add_livecd_shortcut("Magnify"
 add_livecd_shortcut("On-Screen Keyboard"
     "shell:system\\osk.exe" ICON_INDEX 0
     DESTINATION "${dir_startmenu_accessibility}")
-add_livecd_shortcut("Remote Desktop Connection"
-    "shell:system\\mstsc.exe" ICON_INDEX 0
-    WORKDIR "${envvar_homedrive}${envvar_homepath}"
-    DESTINATION "${dir_startmenu_comms}")
 add_livecd_shortcut("Multimedia Player"
     "shell:system\\mplay32.exe" ICON_INDEX 0
     WORKDIR "${envvar_homedrive}${envvar_homepath}"
