@@ -4,7 +4,7 @@
  * FILE:            drivers/dd/serial/circularbuffer.c
  * PURPOSE:         Operations on a circular buffer
  *
- * PROGRAMMERS:     Hervé Poussineau (hpoussin@reactos.org)
+ * PROGRAMMERS:     HervÃ© Poussineau (hpoussin@reactos.org)
  */
 
 #include "serial.h"
@@ -93,6 +93,7 @@ IncreaseCircularBufferSize(
 	IN ULONG NewBufferSize)
 {
 	PUCHAR NewBuffer;
+	ULONG Count, UpToEnd;
 
 	TRACE_(SERIAL, "IncreaseCircularBufferSize(pBuffer %p, NewBufferSize %lu)\n", pBuffer, NewBufferSize);
 	ASSERT(pBuffer);
@@ -105,9 +106,19 @@ IncreaseCircularBufferSize(
 	NewBuffer = (PUCHAR)ExAllocatePoolWithTag(NonPagedPool, NewBufferSize * sizeof(UCHAR), SERIAL_TAG);
 	if (!NewBuffer)
 		return STATUS_INSUFFICIENT_RESOURCES;
-	RtlCopyMemory(NewBuffer, pBuffer->Buffer, pBuffer->Length * sizeof(UCHAR));
+
+	/* Move the bytes that wait in the old buffer to the start of the new one, oldest first.
+	 * The positions are taken modulo the length, so bytes that wrap around the end of the
+	 * old buffer would not be found again at the same positions in a longer one */
+	Count = GetNumberOfElementsInCircularBuffer(pBuffer);
+	UpToEnd = min(Count, pBuffer->Length - pBuffer->ReadPosition);
+	RtlCopyMemory(NewBuffer, pBuffer->Buffer + pBuffer->ReadPosition, UpToEnd);
+	RtlCopyMemory(NewBuffer + UpToEnd, pBuffer->Buffer, Count - UpToEnd);
+
 	ExFreePoolWithTag(pBuffer->Buffer, SERIAL_TAG);
 	pBuffer->Buffer = NewBuffer;
 	pBuffer->Length = NewBufferSize;
+	pBuffer->ReadPosition = 0;
+	pBuffer->WritePosition = Count;
 	return STATUS_SUCCESS;
 }
