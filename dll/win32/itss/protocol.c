@@ -199,7 +199,7 @@ static void remove_dot_segments(WCHAR *path) {
             if(in[1] != '.' || (in[2] && in[2] != '/'))
                 break;
 
-            in += *in ? 3 : 2;
+            in += in[2] ? 3 : 2;
 
             /* Find the slash preceding out pointer and move out pointer to it */
             if(out > path+1 && *--out == '/')
