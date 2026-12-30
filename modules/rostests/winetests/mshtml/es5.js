@@ -17,6 +17,7 @@
  */
 
 var E_INVALIDARG = 0x80070057;
+var E_OUTOFMEMORY = 0x8007000e;
 var JS_E_PROP_DESC_MISMATCH = 0x800a01bd;
 var JS_E_INVALID_ACTION = 0x800a01bd;
 var JS_E_NUMBER_EXPECTED = 0x800a1389;
@@ -2296,6 +2297,33 @@ sync_test("ArrayBuffers & Views", function() {
         }catch(ex) {
             var n = ex.number >>> 0;
             ok(n === JS_E_TYPEDARRAY_INVALID_OFFSLEN, "new " + name + "(buf, 36) threw " + n);
+        }
+        /* lengths whose size in bytes does not fit into 32 bits */
+        [ 34 / typeSz + 1, 0x100000000 / typeSz, 0x100000000 / typeSz + 1, 0x80000000, 0x80000001, 0xffffffff, 0x100000000 ].forEach(function(len) {
+            [ 0, 8 ].forEach(function(offs) {
+                try {
+                    new constr(buf, offs, len);
+                    ok(false, "new " + name + "(buf, " + offs + ", " + len + ") did not throw exception");
+                }catch(ex) {
+                    var n = ex.number >>> 0;
+                    ok(n === JS_E_TYPEDARRAY_INVALID_OFFSLEN, "new " + name + "(buf, " + offs + ", " + len + ") threw " + n);
+                }
+            });
+        });
+        ok(new constr(buf, 8, 24 / typeSz).length === 24 / typeSz, "new " + name + "(buf, 8, " + 24 / typeSz + ") has a wrong length");
+        if(typeSz > 1) {
+            [ 0x100000000 / typeSz + 1, Math.floor(0x155555558 / typeSz), 0x80000001, 0xffffffff ].forEach(function(len) {
+                var read = false, src = { length: len };
+                Object.defineProperty(src, "0", { get: function() { read = true; throw 1; } });
+                try {
+                    new constr(src);
+                    ok(false, "new " + name + "({length: " + len + "}) did not throw exception");
+                }catch(ex) {
+                    var n = ex.number >>> 0;
+                    ok(n === E_OUTOFMEMORY, "new " + name + "({length: " + len + "}) threw " + n);
+                }
+                ok(!read, "new " + name + "({length: " + len + "}) read an element");
+            });
         }
         try {
             new constr(buf, 32, 4);
