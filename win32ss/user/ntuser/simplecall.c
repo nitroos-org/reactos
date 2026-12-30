@@ -503,6 +503,15 @@ NtUserCallOneParam(
            break;
 
         case ONEPARAM_ROUTINE_CREATESYSTEMTHREADS:
+            /* A thread becomes the raw input thread, the desktop thread or the ghost thread of the session
+               here: only a thread of the subsystem process, which is the one asked to make it
+               (UserCreateSystemThread). Anyone else is refused before the pending threads are looked at. */
+            if (gpepCSRSS == NULL || PsGetCurrentProcess() != gpepCSRSS)
+            {
+                EngSetLastError(ERROR_ACCESS_DENIED);
+                Result = 0;
+                break;
+            }
             Result = UserSystemThreadProc(Param);
             break;
 
