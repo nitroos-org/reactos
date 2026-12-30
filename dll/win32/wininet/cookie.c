@@ -1085,14 +1085,11 @@ DWORD set_cookie(substr_t domain, substr_t path, substr_t name, substr_t data, D
             TRACE("Parsing new path %s\n", debugstr_wn(path.str, path.len));
         }else if(data.len >= (len = ARRAY_SIZE(szExpires)) && !wcsnicmp(data.str, szExpires, len)) {
             SYSTEMTIME st;
-            WCHAR buf[128];
 
             substr_skip(&data, len);
 
-            if(end_ptr > data.str && (end_ptr - data.str < ARRAY_SIZE(buf) - 1)) {
-                memcpy(buf, data.str, data.len*sizeof(WCHAR));
-                buf[data.len] = 0;
-
+            /* The value of the attribute, not the text behind it, is limited in length */
+            if(end_ptr > data.str && end_ptr - data.str < 127) {
                 if (InternetTimeToSystemTimeW(data.str, &st, 0)) {
                     SystemTimeToFileTime(&st, &expiry);
 
