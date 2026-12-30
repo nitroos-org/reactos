@@ -16,6 +16,8 @@ add_rpc_files(client call_attributes.idl)
 add_rpc_files(server call_attributes.idl)
 add_rpc_files(client corr_check.idl)
 add_rpc_files(server corr_check.idl)
+add_rpc_files(client full_pointer_ids.idl)
+add_rpc_files(server full_pointer_ids.idl)
 set(IDL_FLAGS ${OLD_IDL_FLAGS})
 
 list(APPEND SOURCE
@@ -37,6 +39,8 @@ list(APPEND SOURCE
     ExplicitCredentials.c
     FirstConnectBusy.c
     FragmentHeaders.c
+    full_pointer_ids_srv.c
+    FullPointerIds.c
     generic_handle.c
     generic_handle_srv.c
     GetBufferFailure.c
@@ -70,6 +74,8 @@ list(APPEND SOURCE
     ${CMAKE_CURRENT_BINARY_DIR}/call_attributes_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/corr_check_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/corr_check_s.c
+    ${CMAKE_CURRENT_BINARY_DIR}/full_pointer_ids_c.c
+    ${CMAKE_CURRENT_BINARY_DIR}/full_pointer_ids_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/generic_handle_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/generic_handle_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/interface_access_c.c
