@@ -8,7 +8,6 @@ add_definitions(
 spec2def(libtiff.dll libtiff.spec ADD_IMPORTLIB)
 
 list(APPEND SOURCE
-    #mkg3states.c
     tif_aux.c
     tif_close.c
     tif_codec.c
