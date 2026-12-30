@@ -967,6 +967,55 @@ static void TestView(void)
     DeleteText(L"view.xsl");
 }
 
+/* A character without a place in the code page is converted by the system, not written as a reference */
+static void TestEncoding(void)
+{
+    static const struct
+    {
+        PCWSTR Name;
+        CHAR Expected[3];
+    } Tests[] =
+    {
+        { L"windows-1252", "\xe9?" },
+        { L"Windows-1252", "\xe9?" },
+        { L"windows-1250", "\xe9\x9b" },
+        { L"iso8859-1", "\xe9?" },
+    };
+    IXMLDOMDocument2 *Doc, *Sheet;
+    WCHAR Text[512];
+    LARGE_INTEGER Zero;
+    IStream *Stream;
+    CHAR Buffer[64];
+    ULONG Size;
+    VARIANT Var;
+    HRESULT hr;
+    UINT i;
+
+    Zero.QuadPart = 0;
+    for (i = 0; i < _countof(Tests); i++)
+    {
+        wsprintfW(Text, L"<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>"
+                        L"<xsl:output method='text' encoding='%s'/>"
+                        L"<xsl:template match='/'><xsl:value-of select='r'/></xsl:template></xsl:stylesheet>", Tests[i].Name);
+        Sheet = NewDocument(ClsidOf(3), Text);
+        Doc = NewDocument(ClsidOf(3), L"<r>\x00e9\x2192</r>");
+        hr = CreateStreamOnHGlobal(NULL, TRUE, &Stream);
+        ok(hr == S_OK, "CreateStreamOnHGlobal returned 0x%lx\n", hr);
+        V_VT(&Var) = VT_UNKNOWN;
+        V_UNKNOWN(&Var) = (IUnknown *)Stream;
+        hr = IXMLDOMDocument2_transformNodeToObject(Doc, (IXMLDOMNode *)Sheet, Var);
+        ok(hr == S_OK, "%S: transformNodeToObject returned 0x%lx\n", Tests[i].Name, hr);
+        IStream_Seek(Stream, Zero, STREAM_SEEK_SET, NULL);
+        Size = 0;
+        IStream_Read(Stream, Buffer, sizeof(Buffer), &Size);
+        ok(Size == 2 && !memcmp(Buffer, Tests[i].Expected, Size), "%S: %lu bytes, %.*s\n",
+           Tests[i].Name, Size, (int)Size, Buffer);
+        IStream_Release(Stream);
+        IXMLDOMDocument2_Release(Doc);
+        IXMLDOMDocument2_Release(Sheet);
+    }
+}
+
 START_TEST(XsltPolicy)
 {
     WCHAR Temp[MAX_PATH];
@@ -1011,6 +1060,7 @@ START_TEST(XsltPolicy)
     TestRead();
     TestDefaults();
     TestView();
+    TestEncoding();
 
     ok(CountEntries() == 0, "%d entries in the directory\n", CountEntries());
     ok(RemoveDirectoryW(s_Dir), "RemoveDirectoryW failed %lu\n", GetLastError());

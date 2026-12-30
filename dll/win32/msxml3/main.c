@@ -312,37 +312,52 @@ static int utf8_to_win1258(unsigned char *out, int *outlen, const unsigned char 
     return from_utf8(1258, out, outlen, in, inlen);
 }
 
+static struct
+{
+    const char *encoding;
+    xmlCharEncodingInputFunc input;
+    xmlCharEncodingOutputFunc output;
+    xmlCharEncodingHandlerPtr handler;
+} char_encoders[] =
+{
+    { "gbk",          gbk_to_utf8,       utf8_to_gbk       },
+    { "iso8859-1",    iso8859_1_to_utf8, utf8_to_iso8859_1 },
+    { "windows-1250", win1250_to_utf8,   utf8_to_win1250   },
+    { "windows-1251", win1251_to_utf8,   utf8_to_win1251   },
+    { "windows-1252", win1252_to_utf8,   utf8_to_win1252   },
+    { "windows-1253", win1253_to_utf8,   utf8_to_win1253   },
+    { "windows-1254", win1254_to_utf8,   utf8_to_win1254   },
+    { "windows-1255", win1255_to_utf8,   utf8_to_win1255   },
+    { "windows-1256", win1256_to_utf8,   utf8_to_win1256   },
+    { "windows-1257", win1257_to_utf8,   utf8_to_win1257   },
+    { "windows-1258", win1258_to_utf8,   utf8_to_win1258   }
+};
+
 static void init_char_encoders(void)
 {
-    static const struct
-    {
-        const char *encoding;
-        xmlCharEncodingInputFunc input;
-        xmlCharEncodingOutputFunc output;
-    } encoder[] =
-    {
-        { "gbk",          gbk_to_utf8,       utf8_to_gbk       },
-        { "iso8859-1",    iso8859_1_to_utf8, utf8_to_iso8859_1 },
-        { "windows-1250", win1250_to_utf8,   utf8_to_win1250   },
-        { "windows-1251", win1251_to_utf8,   utf8_to_win1251   },
-        { "windows-1252", win1252_to_utf8,   utf8_to_win1252   },
-        { "windows-1253", win1253_to_utf8,   utf8_to_win1253   },
-        { "windows-1254", win1254_to_utf8,   utf8_to_win1254   },
-        { "windows-1255", win1255_to_utf8,   utf8_to_win1255   },
-        { "windows-1256", win1256_to_utf8,   utf8_to_win1256   },
-        { "windows-1257", win1257_to_utf8,   utf8_to_win1257   },
-        { "windows-1258", win1258_to_utf8,   utf8_to_win1258   }
-    };
     int i;
 
-    for (i = 0; i < ARRAY_SIZE(encoder); i++)
+    for (i = 0; i < ARRAY_SIZE(char_encoders); i++)
     {
-        if (!xmlFindCharEncodingHandler(encoder[i].encoding))
-        {
-            TRACE("Adding %s encoding handler\n", encoder[i].encoding);
-            xmlNewCharEncodingHandler(encoder[i].encoding, encoder[i].input, encoder[i].output);
-        }
+        TRACE("Adding %s encoding handler\n", char_encoders[i].encoding);
+        char_encoders[i].handler = xmlNewCharEncodingHandler(char_encoders[i].encoding,
+                char_encoders[i].input, char_encoders[i].output);
     }
+}
+
+/* libxml2 prefers its own handler for the encodings it knows. It writes a character
+   that is not in the code page as a reference, the handlers here use the system conversion. */
+xmlCharEncodingHandlerPtr get_output_encoder(const char *encoding)
+{
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(char_encoders); i++)
+    {
+        if (char_encoders[i].handler && !xmlStrcasecmp((const xmlChar *)encoding, (const xmlChar *)char_encoders[i].encoding))
+            return char_encoders[i].handler;
+    }
+
+    return xmlFindCharEncodingHandler(encoding);
 }
 
 const CLSID* DOMDocument_version(MSXML_VERSION v)

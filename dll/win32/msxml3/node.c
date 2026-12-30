@@ -2556,7 +2556,7 @@ static HRESULT node_transform_write_to_stream(xsltStylesheetPtr style, xmlDocPtr
     if (!encoding)
         encoding = utf16;
 
-    output = xmlOutputBufferCreateIO(transform_to_stream_write, NULL, stream, xmlFindCharEncodingHandler((const char*)encoding));
+    output = xmlOutputBufferCreateIO(transform_to_stream_write, NULL, stream, get_output_encoder((const char*)encoding));
     if (!output)
         return E_OUTOFMEMORY;
 
