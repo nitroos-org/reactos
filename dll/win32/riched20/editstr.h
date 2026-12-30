@@ -392,6 +392,7 @@ typedef struct tagME_TextEditor
   unsigned int bEmulateVersion10 : 1;
   unsigned int in_place_active : 1;
   unsigned int have_texthost2 : 1;
+  unsigned int refuse_deep_tables : 1; /* rtf with a cell above MAX_TABLE_NESTING is an error */
   ME_TextBuffer *pBuffer;
   ME_Cursor *pCursors;
 #ifdef __REACTOS__

@@ -870,12 +870,15 @@ static const char *get_msg_name( UINT msg )
 static BOOL create_windowed_editor( HWND hwnd, CREATESTRUCTW *create, BOOL emulate_10 )
 {
     struct host *host = host_create( hwnd, create, emulate_10 );
+    WCHAR class[32];
     IUnknown *unk;
     HRESULT hr;
 
     if (!host) return FALSE;
 
-    hr = create_text_services( NULL, (ITextHost *)&host->ITextHost_iface, &unk, emulate_10 );
+    if (!GetClassNameW( hwnd, class, ARRAY_SIZE(class) )) class[0] = 0;
+    hr = create_text_services( NULL, (ITextHost *)&host->ITextHost_iface, &unk, emulate_10,
+                               !wcsicmp( class, MSFTEDIT_CLASS ) );
     if (FAILED( hr ))
     {
         ITextHost2_Release( &host->ITextHost_iface );
