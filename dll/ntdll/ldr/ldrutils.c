@@ -106,6 +106,32 @@ LdrpCallInitRoutine(IN PDLL_INIT_ROUTINE EntryPoint,
     return EntryPoint(BaseAddress, Reason, Context);
 }
 
+/* The name of an imported module as LdrpLoadImportModule looks it up: with the default extension when it has none.
+   A count of the imports by another name than the one they were loaded by would miss the module */
+static
+NTSTATUS
+LdrpImportNameToUnicode(
+    _Inout_ PUNICODE_STRING Name,
+    _In_ PANSI_STRING ImportName)
+{
+    const WCHAR *p;
+    NTSTATUS Status;
+
+    Status = RtlAnsiStringToUnicodeString(Name, ImportName, FALSE);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    for (p = Name->Buffer + Name->Length / sizeof(WCHAR); p > Name->Buffer && p[-1] != L'\\'; p--)
+    {
+        if (p[-1] == L'.')
+            return STATUS_SUCCESS;
+    }
+
+    if (Name->Length + LdrApiDefaultExtension.Length + sizeof(UNICODE_NULL) > Name->MaximumLength)
+        return STATUS_NAME_TOO_LONG;
+    return RtlAppendUnicodeStringToString(Name, &LdrApiDefaultExtension);
+}
+
 /* NOTE: This function is broken */
 VOID
 NTAPI
@@ -188,7 +214,7 @@ LdrpUpdateLoadCount3(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
                 ImportName = (LPSTR)FirstEntry + BoundEntry->OffsetModuleName;
 
                 RtlInitAnsiString(&ImportNameAnsi, ImportName);
-                Status = RtlAnsiStringToUnicodeString(ImportNameUnic, &ImportNameAnsi, FALSE);
+                Status = LdrpImportNameToUnicode(ImportNameUnic, &ImportNameAnsi);
 
                 if (NT_SUCCESS(Status))
                 {
@@ -263,7 +289,7 @@ LdrpUpdateLoadCount3(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
                     ImportName = (LPSTR)FirstEntry + NewImportForwarder->OffsetModuleName;
 
                     RtlInitAnsiString(&ImportNameAnsi, ImportName);
-                    Status = RtlAnsiStringToUnicodeString(ImportNameUnic, &ImportNameAnsi, FALSE);
+                    Status = LdrpImportNameToUnicode(ImportNameUnic, &ImportNameAnsi);
                     if (NT_SUCCESS(Status))
                     {
                         RedirectedDll = FALSE;
@@ -362,7 +388,7 @@ LdrpUpdateLoadCount3(IN PLDR_DATA_TABLE_ENTRY LdrEntry,
                 ImportName = (PSZ)((ULONG_PTR)LdrEntry->DllBase + ImportEntry->Name);
 
                 RtlInitAnsiString(&ImportNameAnsi, ImportName);
-                Status = RtlAnsiStringToUnicodeString(ImportNameUnic, &ImportNameAnsi, FALSE);
+                Status = LdrpImportNameToUnicode(ImportNameUnic, &ImportNameAnsi);
                 if (NT_SUCCESS(Status))
                 {
                     RedirectedDll = FALSE;
@@ -2554,6 +2580,11 @@ lookinhash:
     if (Flag  /* the second check is a hack */ && !RedirectedDll)
     {
         /* FIXME: if we get redirected dll it means that we also get a full path so we need to find its filename for the hash lookup */
+
+        /* An import may name its DLL by a full path: the module loaded from there is the one it means. The hash
+           table knows base names only */
+        if (LdrpFindLoadedDllByFullPath(DllName, LdrEntry))
+            return TRUE;
 
         /* Get hash index */
         HashIndex = LDR_GET_HASH_ENTRY(DllName->Buffer[0]);
