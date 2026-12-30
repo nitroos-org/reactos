@@ -29,6 +29,7 @@
 
 #include "wine/debug.h"
 #include "winhttp_private.h"
+#include "certerrors.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(winhttp);
 
@@ -126,42 +127,7 @@ static DWORD netconn_verify_cert( PCCERT_CONTEXT cert, WCHAR *server, DWORD secu
                                    NULL, &chain );
     if (ret)
     {
-        if (chain->TrustStatus.dwErrorStatus)
-        {
-            static const DWORD supportedErrors =
-                CERT_TRUST_IS_NOT_TIME_VALID |
-                CERT_TRUST_IS_UNTRUSTED_ROOT |
-                CERT_TRUST_IS_NOT_VALID_FOR_USAGE;
-
-            if (chain->TrustStatus.dwErrorStatus & CERT_TRUST_IS_NOT_TIME_VALID)
-            {
-                if (!(security_flags & SECURITY_FLAG_IGNORE_CERT_DATE_INVALID))
-                    err = ERROR_WINHTTP_SECURE_CERT_DATE_INVALID;
-            }
-            else if ((chain->TrustStatus.dwErrorStatus &
-                      CERT_TRUST_IS_UNTRUSTED_ROOT) ||
-                     (chain->TrustStatus.dwErrorStatus &
-                      CERT_TRUST_IS_PARTIAL_CHAIN))
-            {
-                if (!(security_flags & SECURITY_FLAG_IGNORE_UNKNOWN_CA))
-                    err = ERROR_WINHTTP_SECURE_INVALID_CA;
-            }
-            else if ((chain->TrustStatus.dwErrorStatus &
-                      CERT_TRUST_IS_OFFLINE_REVOCATION) ||
-                     (chain->TrustStatus.dwErrorStatus &
-                      CERT_TRUST_REVOCATION_STATUS_UNKNOWN))
-                err = ERROR_WINHTTP_SECURE_CERT_REV_FAILED;
-            else if (chain->TrustStatus.dwErrorStatus & CERT_TRUST_IS_REVOKED)
-                err = ERROR_WINHTTP_SECURE_CERT_REVOKED;
-            else if (chain->TrustStatus.dwErrorStatus &
-                CERT_TRUST_IS_NOT_VALID_FOR_USAGE)
-            {
-                if (!(security_flags & SECURITY_FLAG_IGNORE_CERT_WRONG_USAGE))
-                    err = ERROR_WINHTTP_SECURE_CERT_WRONG_USAGE;
-            }
-            else if (chain->TrustStatus.dwErrorStatus & ~supportedErrors)
-                err = ERROR_WINHTTP_SECURE_INVALID_CERT;
-        }
+        err = winhttp_chain_error( chain->TrustStatus.dwErrorStatus, security_flags );
         if (!err)
         {
             CERT_CHAIN_POLICY_PARA policyPara;
@@ -169,9 +135,9 @@ static DWORD netconn_verify_cert( PCCERT_CONTEXT cert, WCHAR *server, DWORD secu
             CERT_CHAIN_POLICY_STATUS policyStatus;
             CERT_CHAIN_CONTEXT chainCopy;
 
-            /* Clear chain->TrustStatus.dwErrorStatus so
-             * CertVerifyCertificateChainPolicy will verify additional checks
-             * rather than stopping with an existing, ignored error.
+            /* Every error bit left here is one the caller asked to ignore. Clear them
+             * so that CertVerifyCertificateChainPolicy verifies the additional checks
+             * rather than stopping with an ignored error.
              */
             memcpy(&chainCopy, chain, sizeof(chainCopy));
             chainCopy.TrustStatus.dwErrorStatus = 0;
