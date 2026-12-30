@@ -2890,6 +2890,168 @@ static void test_gc(void)
     IActiveScriptParse_Release(parser);
 }
 
+/* Class_Terminate runs for each object when the engine closes, whatever the others release */
+static void test_close_with_objects(void)
+{
+    static const WCHAR * const sources[] =
+    {
+        /* the first one releases the others */
+        L"Class C\n"
+        "    Public other\n"
+        "    Private Sub Class_Terminate\n"
+        "        Set x = Nothing\n"
+        "        Set y = Nothing\n"
+        "        Set z = Nothing\n"
+        "        other = Empty\n"
+        "        count = count + 1\n"
+        "        If count = 3 Then Call reportSuccess()\n"
+        "    End Sub\n"
+        "End Class\n"
+        "Dim x, y, z, count\n"
+        "Set x = New C\n"
+        "Set y = New C\n"
+        "Set z = New C\n",
+        /* a ring */
+        L"Class C\n"
+        "    Public other\n"
+        "    Private Sub Class_Terminate\n"
+        "        Set other = Nothing\n"
+        "        count = count + 1\n"
+        "        If count = 3 Then Call reportSuccess()\n"
+        "    End Sub\n"
+        "End Class\n"
+        "Dim x, y, z, count\n"
+        "Set x = New C\n"
+        "Set y = New C\n"
+        "Set z = New C\n"
+        "Set x.other = y\n"
+        "Set y.other = z\n"
+        "Set z.other = x\n",
+        /* the first one has the last reference to the second one */
+        L"Class C\n"
+        "    Public other\n"
+        "    Private Sub Class_Terminate\n"
+        "        Set x = Nothing\n"
+        "        count = count + 1\n"
+        "        If count = 2 Then Call reportSuccess()\n"
+        "    End Sub\n"
+        "End Class\n"
+        "Dim x, count\n"
+        "Set x = New C\n"
+        "Set x.other = New C\n",
+        /* objects can't be created anymore */
+        L"Class C\n"
+        "    Private Sub Class_Terminate\n"
+        "        On Error Resume Next\n"
+        "        Set z = New C\n"
+        "        If Err.Number = 70 Then count = count + 1\n"
+        "        If count = 2 Then Call reportSuccess()\n"
+        "    End Sub\n"
+        "End Class\n"
+        "Dim x, y, z, count\n"
+        "Set x = New C\n"
+        "Set y = New C\n",
+    };
+    IActiveScriptParse *parser;
+    IActiveScript *engine;
+    unsigned int i;
+    HRESULT hres;
+    BSTR src;
+
+    strict_dispid_check = FALSE;
+
+    for (i = 0; i < ARRAY_SIZE(sources); i++)
+    {
+        winetest_push_context("%u", i);
+        engine = create_and_init_script(SCRIPTITEM_GLOBALMEMBERS, TRUE);
+        if (!engine)
+        {
+            winetest_pop_context();
+            return;
+        }
+
+        hres = IActiveScript_QueryInterface(engine, &IID_IActiveScriptParse, (void**)&parser);
+        ok(hres == S_OK, "Could not get IActiveScriptParse: %08lx\n", hres);
+        src = SysAllocString(sources[i]);
+        hres = IActiveScriptParse_ParseScriptText(parser, src, NULL, NULL, NULL, 0, 0, 0, NULL, NULL);
+        ok(hres == S_OK, "ParseScriptText failed: %08lx\n", hres);
+        SysFreeString(src);
+
+        SET_EXPECT(global_success_d);
+        SET_EXPECT(global_success_i);
+        hres = IActiveScript_Close(engine);
+        ok(hres == S_OK, "Close failed: %08lx\n", hres);
+        CHECK_CALLED(global_success_d);
+        CHECK_CALLED(global_success_i);
+        ok(HeapValidate(GetProcessHeap(), 0, NULL), "The heap is damaged\n");
+
+        IActiveScriptParse_Release(parser);
+        IActiveScript_Release(engine);
+        winetest_pop_context();
+    }
+}
+
+/* An object lives longer than its engine, another engine calls it by name */
+static void test_object_of_closed_engine(void)
+{
+    static const WCHAR callsource[] =
+        L"Function CallIt(o)\n"
+        "    On Error Resume Next\n"
+        "    o.Method\n"
+        "    CallIt = Err.Number <> 0\n"
+        "End Function\n";
+    static const WCHAR objsource[] =
+        L"Class C\n"
+        "    Public Sub Method\n"
+        "    End Sub\n"
+        "End Class\n"
+        "Function Make\n"
+        "    Set Make = New C\n"
+        "End Function\n";
+    IActiveScript *engines[2];
+    IActiveScriptParse *parser;
+    DISPPARAMS dp = {0};
+    VARIANT obj, res;
+    IDispatch *disp;
+    WCHAR *name;
+    HRESULT hres;
+    DISPID id;
+    int i;
+
+    V_VT(&obj) = VT_EMPTY;
+    for (i = 0; i < 2; i++)
+    {
+        engines[i] = create_and_init_script(0, TRUE);
+        if (!engines[i])
+            return;
+        hres = IActiveScript_QueryInterface(engines[i], &IID_IActiveScriptParse, (void**)&parser);
+        ok(hres == S_OK, "Could not get IActiveScriptParse: %08lx\n", hres);
+        hres = IActiveScriptParse_ParseScriptText(parser, i ? callsource : objsource, NULL, NULL, NULL, 0, 0, 0, NULL, NULL);
+        ok(hres == S_OK, "ParseScriptText failed: %08lx\n", hres);
+        IActiveScriptParse_Release(parser);
+        hres = IActiveScript_GetScriptDispatch(engines[i], NULL, &disp);
+        ok(hres == S_OK, "GetScriptDispatch failed: %08lx\n", hres);
+        name = i ? (WCHAR *)L"CallIt" : (WCHAR *)L"Make";
+        hres = IDispatch_GetIDsOfNames(disp, &IID_NULL, &name, 1, 0, &id);
+        ok(hres == S_OK, "GetIDsOfNames failed: %08lx\n", hres);
+        V_VT(&res) = VT_EMPTY;
+        dp.rgvarg = &obj;
+        dp.cArgs = i;
+        hres = IDispatch_Invoke(disp, id, &IID_NULL, 0, DISPATCH_METHOD|DISPATCH_PROPERTYGET, &dp, &res, NULL, NULL);
+        ok(hres == S_OK, "Invoke failed: %08lx\n", hres);
+        IDispatch_Release(disp);
+        if (!i)
+        {
+            ok(V_VT(&res) == VT_DISPATCH, "V_VT = %d\n", V_VT(&res));
+            obj = res;
+            close_script(engines[0]);
+        }
+    }
+    ok(V_VT(&res) == VT_BOOL && V_BOOL(&res), "The call did not fail\n");
+    VariantClear(&obj);
+    close_script(engines[1]);
+}
+
 static void test_parse_errors(void)
 {
     static const struct
@@ -4815,9 +4977,12 @@ static void run_tests(void)
     run_from_res("regexp.vbs");
     run_from_res("error.vbs");
     run_from_res("noexplicit.vbs");
+    run_from_res("values.vbs");
 
     test_procedures();
     test_gc();
+    test_close_with_objects();
+    test_object_of_closed_engine();
     test_msgbox();
     test_named_item_builtin_shadowing();
     test_isexpression();
