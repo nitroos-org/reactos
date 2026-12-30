@@ -118,15 +118,17 @@ NTAPI
 BeepCancel(IN PDEVICE_OBJECT DeviceObject,
            IN PIRP Irp)
 {
-    /* Check if this is the current request */
+    /* Check if this is the current request. BeepStartIo and BeepCleanup remove the cancel
+     * routine of a request they take, so nobody else works on this one. */
     if (Irp == DeviceObject->CurrentIrp)
     {
-        /* Clear it */
+        /* Clear it, BeepStartIo does not touch the request any more */
         DeviceObject->CurrentIrp = NULL;
 
         /* Release the cancel lock and start the next packet */
-        IoReleaseCancelSpinLock(Irp->CancelIrql);
+        IoReleaseCancelSpinLock(DISPATCH_LEVEL);
         IoStartNextPacket(DeviceObject, TRUE);
+        KeLowerIrql(Irp->CancelIrql);
     }
     else
     {
@@ -148,50 +150,60 @@ NTAPI
 BeepCleanup(IN PDEVICE_OBJECT DeviceObject,
             IN PIRP Irp)
 {
-    KIRQL OldIrql, CancelIrql;
-    PKDEVICE_QUEUE_ENTRY Packet;
-    PIRP CurrentIrp;
+    PFILE_OBJECT FileObject = IoGetCurrentIrpStackLocation(Irp)->FileObject;
+    PLIST_ENTRY ListHead = &DeviceObject->DeviceQueue.DeviceListHead;
+    BOOLEAN StartNext = FALSE;
+    LIST_ENTRY CancelList;
+    PLIST_ENTRY Entry;
+    KIRQL OldIrql;
+    PIRP QueuedIrp;
 
-    /* Raise IRQL and acquire the cancel lock */
-    KeRaiseIrql(DISPATCH_LEVEL, &OldIrql);
-    IoAcquireCancelSpinLock(&CancelIrql);
+    InitializeListHead(&CancelList);
 
-    /* Get the current IRP */
-    CurrentIrp = DeviceObject->CurrentIrp;
-    DeviceObject->CurrentIrp = NULL;
-    while (CurrentIrp)
+    /* The cancel lock protects the current request and, because every packet of this device
+     * is cancelable, the queue */
+    IoAcquireCancelSpinLock(&OldIrql);
+
+    /* Take the current request if it belongs to this file and BeepStartIo does not have it yet */
+    QueuedIrp = DeviceObject->CurrentIrp;
+    if (QueuedIrp && IoGetCurrentIrpStackLocation(QueuedIrp)->FileObject == FileObject)
     {
-        /* Clear its cancel routine */
-        (VOID)IoSetCancelRoutine(CurrentIrp, NULL);
+        (VOID)IoSetCancelRoutine(QueuedIrp, NULL);
+        DeviceObject->CurrentIrp = NULL;
+        InsertTailList(&CancelList, &QueuedIrp->Tail.Overlay.ListEntry);
+        StartNext = TRUE;
+    }
 
-        /* Cancel the IRP */
-        CurrentIrp->IoStatus.Status = STATUS_CANCELLED;
-        CurrentIrp->IoStatus.Information = 0;
+    /* Take the queued requests of this file */
+    Entry = ListHead->Flink;
+    while (Entry != ListHead)
+    {
+        QueuedIrp = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.DeviceQueueEntry.DeviceListEntry);
+        Entry = Entry->Flink;
 
-        /* Release the cancel lock and complete it */
-        IoReleaseCancelSpinLock(CancelIrql);
-        IoCompleteRequest(CurrentIrp, IO_NO_INCREMENT);
-
-        /* Reacquire the lock and get the next queue packet */
-        IoAcquireCancelSpinLock(&CancelIrql);
-        Packet = KeRemoveDeviceQueue(&DeviceObject->DeviceQueue);
-        if (Packet)
+        if (IoGetCurrentIrpStackLocation(QueuedIrp)->FileObject == FileObject)
         {
-            /* Get the IRP */
-            CurrentIrp = CONTAINING_RECORD(Packet,
-                                           IRP,
-                                           Tail.Overlay.DeviceQueueEntry);
-        }
-        else
-        {
-            /* No more IRPs */
-            CurrentIrp = NULL;
+            (VOID)IoSetCancelRoutine(QueuedIrp, NULL);
+            KeRemoveEntryDeviceQueue(&DeviceObject->DeviceQueue,
+                                     &QueuedIrp->Tail.Overlay.DeviceQueueEntry);
+            InsertTailList(&CancelList, &QueuedIrp->Tail.Overlay.ListEntry);
         }
     }
 
-    /* Release lock and go back to low IRQL */
-    IoReleaseCancelSpinLock(CancelIrql);
+    /* Release the lock, and go on with the requests of the other files */
+    IoReleaseCancelSpinLock(DISPATCH_LEVEL);
+    if (StartNext) IoStartNextPacket(DeviceObject, TRUE);
     KeLowerIrql(OldIrql);
+
+    /* Complete the requests of this file */
+    while (!IsListEmpty(&CancelList))
+    {
+        Entry = RemoveHeadList(&CancelList);
+        QueuedIrp = CONTAINING_RECORD(Entry, IRP, Tail.Overlay.ListEntry);
+        QueuedIrp->IoStatus.Status = STATUS_CANCELLED;
+        QueuedIrp->IoStatus.Information = 0;
+        IoCompleteRequest(QueuedIrp, IO_NO_INCREMENT);
+    }
 
     /* Complete the IRP */
     Irp->IoStatus.Status = STATUS_SUCCESS;
@@ -303,25 +315,33 @@ BeepStartIo(IN PDEVICE_OBJECT DeviceObject,
     PIO_STACK_LOCATION IoStack;
     PBEEP_SET_PARAMETERS BeepParam;
     LARGE_INTEGER DueTime;
+    BOOLEAN Cancelled;
     NTSTATUS Status;
 
-    /* Acquire the cancel lock and make sure the IRP is valid */
+    /* Acquire the cancel lock and make sure the IRP is still the current one */
     IoAcquireCancelSpinLock(&CancelIrql);
-    if (!Irp)
+    if (!Irp || Irp != DeviceObject->CurrentIrp)
     {
-        /* It's not, release the lock and quit */
+        /* It was cancelled and may be gone. The one who took it starts the next packet. */
         IoReleaseCancelSpinLock(CancelIrql);
         return;
     }
 
-    /* Remove the cancel routine and release the lock */
+    /* Take the request: from here on a cancel and a cleanup do not find it */
     (VOID)IoSetCancelRoutine(Irp, NULL);
+    DeviceObject->CurrentIrp = NULL;
+    Cancelled = Irp->Cancel;
     IoReleaseCancelSpinLock(CancelIrql);
 
     /* Get the I/O Stack and make sure the request is valid */
     BeepParam = (PBEEP_SET_PARAMETERS)Irp->AssociatedIrp.SystemBuffer;
     IoStack = IoGetCurrentIrpStackLocation(Irp);
-    if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_BEEP_SET)
+    if (Cancelled)
+    {
+        /* It was cancelled before it had a cancel routine */
+        Status = STATUS_CANCELLED;
+    }
+    else if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_BEEP_SET)
     {
         /* Check if we have an active timer */
         if (DeviceExtension->TimerActive)
