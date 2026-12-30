@@ -13958,6 +13958,426 @@ static void test_custom_user_agent(IHTMLDocument2 *doc)
     IOmNavigator_Release(navigator);
 }
 
+/* An object that uses the place it was stored in when its last reference is released there */
+struct stored_obj {
+    IDispatch IDispatch_iface;
+    LONG ref;
+    void (*use_place)(struct stored_obj*);
+    void *owner;
+    DISPID id;
+    HRESULT get_hres;
+    VARIANT seen;
+};
+
+static struct stored_obj *stored_obj_from_IDispatch(IDispatch *iface)
+{
+    return CONTAINING_RECORD(iface, struct stored_obj, IDispatch_iface);
+}
+
+static HRESULT WINAPI stored_obj_QueryInterface(IDispatch *iface, REFIID riid, void **ppv)
+{
+    if(IsEqualGUID(&IID_IUnknown, riid) || IsEqualGUID(&IID_IDispatch, riid)) {
+        *ppv = iface;
+        IDispatch_AddRef(iface);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI stored_obj_AddRef(IDispatch *iface)
+{
+    return InterlockedIncrement(&stored_obj_from_IDispatch(iface)->ref);
+}
+
+static ULONG WINAPI stored_obj_Release(IDispatch *iface)
+{
+    struct stored_obj *This = stored_obj_from_IDispatch(iface);
+    LONG ref = InterlockedDecrement(&This->ref);
+
+    ok(ref >= 0, "ref = %ld\n", ref);
+    if(!ref && This->use_place)
+        This->use_place(This);
+    return ref;
+}
+
+static HRESULT WINAPI stored_obj_GetTypeInfoCount(IDispatch *iface, UINT *cnt)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI stored_obj_GetTypeInfo(IDispatch *iface, UINT idx, LCID lcid, ITypeInfo **ret)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI stored_obj_GetIDsOfNames(IDispatch *iface, REFIID riid, LPOLESTR *names, UINT cnt,
+        LCID lcid, DISPID *ids)
+{
+    return DISP_E_UNKNOWNNAME;
+}
+
+static HRESULT WINAPI stored_obj_Invoke(IDispatch *iface, DISPID id, REFIID riid, LCID lcid, WORD flags,
+        DISPPARAMS *dp, VARIANT *res, EXCEPINFO *ei, UINT *err)
+{
+    struct stored_obj *This = stored_obj_from_IDispatch(iface);
+
+    ok(id == DISPID_VALUE, "id = %ld\n", id);
+    /* the property that holds this object gets another value while the object is called */
+    if(This->owner) {
+        DISPID propput = DISPID_PROPERTYPUT;
+        VARIANT v;
+        DISPPARAMS put = {&v, &propput, 1, 1};
+        HRESULT hres;
+
+        V_VT(&v) = VT_I4;
+        V_I4(&v) = 5;
+        hres = IDispatchEx_InvokeEx((IDispatchEx*)This->owner, This->id, 0, DISPATCH_PROPERTYPUT, &put, NULL, NULL, NULL);
+        ok(hres == S_OK, "InvokeEx failed: %08lx\n", hres);
+        ok(This->ref > 0, "the called object was released, ref = %ld\n", This->ref);
+    }
+    if(res) {
+        V_VT(res) = VT_I4;
+        V_I4(res) = 11;
+    }
+    return S_OK;
+}
+
+static const IDispatchVtbl stored_obj_vtbl = {
+    stored_obj_QueryInterface,
+    stored_obj_AddRef,
+    stored_obj_Release,
+    stored_obj_GetTypeInfoCount,
+    stored_obj_GetTypeInfo,
+    stored_obj_GetIDsOfNames,
+    stored_obj_Invoke
+};
+
+static VARIANT init_stored_obj(struct stored_obj *obj, void (*use_place)(struct stored_obj*), void *owner, DISPID id)
+{
+    VARIANT v;
+
+    memset(obj, 0, sizeof(*obj));
+    obj->IDispatch_iface.lpVtbl = &stored_obj_vtbl;
+    obj->ref = 1;
+    obj->use_place = use_place;
+    obj->owner = owner;
+    obj->id = id;
+    obj->get_hres = E_PENDING;
+    V_VT(&obj->seen) = VT_ERROR;
+
+    V_VT(&v) = VT_DISPATCH;
+    V_DISPATCH(&v) = &obj->IDispatch_iface;
+    return v;
+}
+
+#define put_prop(a,b,c) _put_prop(__LINE__,a,b,c)
+static void _put_prop(unsigned line, IDispatchEx *dispex, DISPID id, VARIANT v)
+{
+    DISPID propput = DISPID_PROPERTYPUT;
+    DISPPARAMS dp = {&v, &propput, 1, 1};
+    HRESULT hres;
+
+    hres = IDispatchEx_InvokeEx(dispex, id, 0, DISPATCH_PROPERTYPUT, &dp, NULL, NULL, NULL);
+    ok_(__FILE__,line)(hres == S_OK, "InvokeEx failed: %08lx\n", hres);
+}
+
+static HRESULT get_prop(IDispatchEx *dispex, DISPID id, VARIANT *v)
+{
+    DISPPARAMS dp = {NULL};
+
+    V_VT(v) = VT_EMPTY;
+    return IDispatchEx_InvokeEx(dispex, id, 0, DISPATCH_PROPERTYGET, &dp, v, NULL, NULL);
+}
+
+static VARIANT int_variant(int i)
+{
+    VARIANT v;
+    V_VT(&v) = VT_I4;
+    V_I4(&v) = i;
+    return v;
+}
+
+#define test_int_prop(a,b,c) _test_int_prop(__LINE__,a,b,c)
+static void _test_int_prop(unsigned line, IDispatchEx *dispex, DISPID id, int ex)
+{
+    VARIANT v;
+    HRESULT hres;
+
+    hres = get_prop(dispex, id, &v);
+    ok_(__FILE__,line)(hres == S_OK, "InvokeEx failed: %08lx\n", hres);
+    ok_(__FILE__,line)(V_VT(&v) == VT_I4 && V_I4(&v) == ex, "got %s, expected %d\n", wine_dbgstr_variant(&v), ex);
+    VariantClear(&v);
+}
+
+#define ensure_prop(a,b) _ensure_prop(__LINE__,a,b)
+static DISPID _ensure_prop(unsigned line, IDispatchEx *dispex, const WCHAR *name)
+{
+    BSTR str = SysAllocString(name);
+    DISPID id = 0;
+    HRESULT hres;
+
+    hres = IDispatchEx_GetDispID(dispex, str, fdexNameCaseSensitive|fdexNameEnsure, &id);
+    ok_(__FILE__,line)(hres == S_OK, "GetDispID(%s) failed: %08lx\n", wine_dbgstr_w(name), hres);
+    SysFreeString(str);
+    return id;
+}
+
+/* reads the property, writes it, and makes the owner get more properties */
+static void use_property(struct stored_obj *obj)
+{
+    IDispatchEx *dispex = obj->owner;
+    WCHAR name[24];
+    int i;
+
+    obj->get_hres = get_prop(dispex, obj->id, &obj->seen);
+    put_prop(dispex, obj->id, int_variant(7));
+    for(i = 0; i < 100; i++) {
+        wsprintfW(name, L"more%p_%d", obj, i);
+        put_prop(dispex, ensure_prop(dispex, name), int_variant(i));
+    }
+}
+
+static void use_onclick(struct stored_obj *obj)
+{
+    VARIANT v;
+    HRESULT hres;
+
+    obj->get_hres = IHTMLElement_get_onclick((IHTMLElement*)obj->owner, &obj->seen);
+    V_VT(&v) = VT_NULL;
+    hres = IHTMLElement_put_onclick((IHTMLElement*)obj->owner, v);
+    ok(hres == S_OK, "put_onclick failed: %08lx\n", hres);
+}
+
+static void use_performance(struct stored_obj *obj)
+{
+    HRESULT hres;
+
+    obj->get_hres = IHTMLWindow7_get_performance((IHTMLWindow7*)obj->owner, &obj->seen);
+    hres = IHTMLWindow7_put_performance((IHTMLWindow7*)obj->owner, int_variant(7));
+    ok(hres == S_OK, "put_performance failed: %08lx\n", hres);
+}
+
+static void use_node_value(struct stored_obj *obj)
+{
+    HRESULT hres;
+
+    obj->get_hres = IHTMLDOMAttribute_get_nodeValue((IHTMLDOMAttribute*)obj->owner, &obj->seen);
+    hres = IHTMLDOMAttribute_put_nodeValue((IHTMLDOMAttribute*)obj->owner, int_variant(7));
+    ok(hres == S_OK, "put_nodeValue failed: %08lx\n", hres);
+}
+
+static void use_listeners(struct stored_obj *obj)
+{
+    BSTR type = SysAllocString(L"click");
+
+    obj->get_hres = IEventTarget_removeEventListener((IEventTarget*)obj->owner, type, &obj->IDispatch_iface, VARIANT_FALSE);
+    SysFreeString(type);
+}
+
+#define test_seen_int(a,b) _test_seen_int(__LINE__,a,b)
+static void _test_seen_int(unsigned line, struct stored_obj *obj, int ex)
+{
+    ok_(__FILE__,line)(!obj->ref, "ref = %ld\n", obj->ref);
+    ok_(__FILE__,line)(obj->get_hres == S_OK, "get returned %08lx\n", obj->get_hres);
+    ok_(__FILE__,line)(V_VT(&obj->seen) == VT_I4 && V_I4(&obj->seen) == ex, "saw %s, expected %d\n",
+                       wine_dbgstr_variant(&obj->seen), ex);
+}
+
+static void test_stored_properties(IHTMLDocument2 *doc, BOOL delete_member)
+{
+    struct stored_obj obj;
+    IHTMLElement *elem;
+    IDispatchEx *dispex;
+    VARIANT_BOOL b;
+    DISPID id;
+    VARIANT v;
+    BSTR str;
+    HRESULT hres;
+
+    hres = IHTMLDocument2_get_body(doc, &elem);
+    ok(hres == S_OK, "get_body failed: %08lx\n", hres);
+    dispex = get_dispex_iface((IUnknown*)elem);
+
+    /* a property that was added to the element gets another value */
+    id = ensure_prop(dispex, L"ownProp");
+    v = init_stored_obj(&obj, use_property, dispex, id);
+    put_prop(dispex, id, v);
+    IDispatch_Release(&obj.IDispatch_iface);
+    ok(obj.ref == 1, "ref = %ld\n", obj.ref);
+    put_prop(dispex, id, int_variant(1));
+    test_seen_int(&obj, 1);
+    test_int_prop(dispex, id, 7);
+
+    /* it is removed */
+    id = ensure_prop(dispex, L"ownProp2");
+    v = init_stored_obj(&obj, use_property, dispex, id);
+    put_prop(dispex, id, v);
+    IDispatch_Release(&obj.IDispatch_iface);
+    str = SysAllocString(L"ownProp2");
+    b = VARIANT_FALSE;
+    if(delete_member)
+        hres = IDispatchEx_DeleteMemberByName(dispex, str, fdexNameCaseSensitive);
+    else
+        hres = IHTMLElement_removeAttribute(elem, str, 1, &b);
+    ok(hres == S_OK, "removing the property failed: %08lx\n", hres);
+    SysFreeString(str);
+    ok(!obj.ref, "ref = %ld\n", obj.ref);
+    ok(obj.get_hres == DISP_E_MEMBERNOTFOUND, "get returned %08lx\n", obj.get_hres);
+    test_int_prop(dispex, id, 7);
+
+    /* it gets another value while its object is called */
+    id = ensure_prop(dispex, L"ownFunc");
+    v = init_stored_obj(&obj, NULL, dispex, id);
+    put_prop(dispex, id, v);
+    IDispatch_Release(&obj.IDispatch_iface);
+    {
+        DISPPARAMS dp = {NULL};
+        V_VT(&v) = VT_EMPTY;
+        hres = IDispatchEx_InvokeEx(dispex, id, 0, DISPATCH_METHOD, &dp, &v, NULL, NULL);
+        ok(hres == S_OK, "InvokeEx failed: %08lx\n", hres);
+        ok(V_VT(&v) == VT_I4 && V_I4(&v) == 11, "got %s\n", wine_dbgstr_variant(&v));
+    }
+    ok(!obj.ref, "ref = %ld\n", obj.ref);
+    test_int_prop(dispex, id, 5);
+
+    /* a method of the element is replaced */
+    str = SysAllocString(L"scrollIntoView");
+    hres = IDispatchEx_GetDispID(dispex, str, fdexNameCaseSensitive, &id);
+    ok(hres == S_OK, "GetDispID failed: %08lx\n", hres);
+    SysFreeString(str);
+    v = init_stored_obj(&obj, use_property, dispex, id);
+    put_prop(dispex, id, v);
+    IDispatch_Release(&obj.IDispatch_iface);
+    put_prop(dispex, id, int_variant(1));
+    test_seen_int(&obj, 1);
+    test_int_prop(dispex, id, 7);
+
+    IDispatchEx_Release(dispex);
+    IHTMLElement_Release(elem);
+}
+
+static void test_stored_values(IHTMLDocument2 *doc)
+{
+    struct stored_obj obj, obj2;
+    IHTMLElement *elem;
+    IHTMLDocument5 *doc5;
+    IHTMLDOMAttribute *attr;
+    IEventTarget *event_target;
+    IHTMLWindow2 *window;
+    IHTMLWindow7 *window7;
+    VARIANT v;
+    BSTR str;
+    HRESULT hres;
+
+    hres = IHTMLDocument2_get_body(doc, &elem);
+    ok(hres == S_OK, "get_body failed: %08lx\n", hres);
+
+    /* an event handler is removed, then one is replaced */
+    v = init_stored_obj(&obj, use_onclick, elem, 0);
+    hres = IHTMLElement_put_onclick(elem, v);
+    ok(hres == S_OK, "put_onclick failed: %08lx\n", hres);
+    IDispatch_Release(&obj.IDispatch_iface);
+    V_VT(&v) = VT_NULL;
+    hres = IHTMLElement_put_onclick(elem, v);
+    ok(hres == S_OK, "put_onclick failed: %08lx\n", hres);
+    ok(!obj.ref, "ref = %ld\n", obj.ref);
+    ok(obj.get_hres == S_OK && V_VT(&obj.seen) == VT_NULL, "get returned %08lx, %s\n", obj.get_hres,
+       wine_dbgstr_variant(&obj.seen));
+
+    v = init_stored_obj(&obj, use_onclick, elem, 0);
+    hres = IHTMLElement_put_onclick(elem, v);
+    ok(hres == S_OK, "put_onclick failed: %08lx\n", hres);
+    IDispatch_Release(&obj.IDispatch_iface);
+    v = init_stored_obj(&obj2, NULL, NULL, 0);
+    hres = IHTMLElement_put_onclick(elem, v);
+    ok(hres == S_OK, "put_onclick failed: %08lx\n", hres);
+    ok(!obj.ref, "ref = %ld\n", obj.ref);
+    ok(obj.get_hres == S_OK && V_VT(&obj.seen) == VT_NULL, "get returned %08lx, %s\n", obj.get_hres,
+       wine_dbgstr_variant(&obj.seen));
+    hres = IHTMLElement_get_onclick(elem, &v);
+    ok(hres == S_OK, "get_onclick failed: %08lx\n", hres);
+    ok(V_VT(&v) == VT_DISPATCH && V_DISPATCH(&v) == &obj2.IDispatch_iface, "onclick = %s\n", wine_dbgstr_variant(&v));
+    VariantClear(&v);
+    V_VT(&v) = VT_NULL;
+    hres = IHTMLElement_put_onclick(elem, v);
+    ok(hres == S_OK, "put_onclick failed: %08lx\n", hres);
+    ok(obj2.ref == 1, "ref = %ld\n", obj2.ref);
+
+    /* a listener is removed */
+    hres = IHTMLElement_QueryInterface(elem, &IID_IEventTarget, (void**)&event_target);
+    if(SUCCEEDED(hres)) {
+        init_stored_obj(&obj, use_listeners, event_target, 0);
+        str = SysAllocString(L"click");
+        hres = IEventTarget_addEventListener(event_target, str, &obj.IDispatch_iface, VARIANT_FALSE);
+        ok(hres == S_OK, "addEventListener failed: %08lx\n", hres);
+        IDispatch_Release(&obj.IDispatch_iface);
+        hres = IEventTarget_removeEventListener(event_target, str, &obj.IDispatch_iface, VARIANT_FALSE);
+        ok(hres == S_OK, "removeEventListener failed: %08lx\n", hres);
+        ok(!obj.ref, "ref = %ld\n", obj.ref);
+        ok(obj.get_hres == S_OK, "the second removal returned %08lx\n", obj.get_hres);
+        SysFreeString(str);
+        IEventTarget_Release(event_target);
+    }
+
+    /* the value of an attribute node without an element */
+    if(compat_mode < COMPAT_IE9) {
+        hres = IHTMLDocument2_QueryInterface(doc, &IID_IHTMLDocument5, (void**)&doc5);
+        ok(hres == S_OK, "Could not get IHTMLDocument5 interface: %08lx\n", hres);
+        str = SysAllocString(L"ownattr");
+        hres = IHTMLDocument5_createAttribute(doc5, str, &attr);
+        ok(hres == S_OK, "createAttribute failed: %08lx\n", hres);
+        SysFreeString(str);
+        IHTMLDocument5_Release(doc5);
+
+        v = init_stored_obj(&obj, use_node_value, attr, 0);
+        hres = IHTMLDOMAttribute_put_nodeValue(attr, v);
+        ok(hres == S_OK, "put_nodeValue failed: %08lx\n", hres);
+        IDispatch_Release(&obj.IDispatch_iface);
+        hres = IHTMLDOMAttribute_put_nodeValue(attr, int_variant(1));
+        ok(hres == S_OK, "put_nodeValue failed: %08lx\n", hres);
+        test_seen_int(&obj, 1);
+        V_VT(&v) = VT_EMPTY;
+        hres = IHTMLDOMAttribute_get_nodeValue(attr, &v);
+        ok(hres == S_OK, "get_nodeValue failed: %08lx\n", hres);
+        ok(V_VT(&v) == VT_I4 && V_I4(&v) == 7, "nodeValue = %s\n", wine_dbgstr_variant(&v));
+        IHTMLDOMAttribute_Release(attr);
+    }
+
+    /* window.performance */
+    hres = IHTMLDocument2_get_parentWindow(doc, &window);
+    ok(hres == S_OK, "get_parentWindow failed: %08lx\n", hres);
+    hres = IHTMLWindow2_QueryInterface(window, &IID_IHTMLWindow7, (void**)&window7);
+    if(SUCCEEDED(hres)) {
+        v = init_stored_obj(&obj, use_performance, window7, 0);
+        hres = IHTMLWindow7_put_performance(window7, v);
+        ok(hres == S_OK, "put_performance failed: %08lx\n", hres);
+        IDispatch_Release(&obj.IDispatch_iface);
+        hres = IHTMLWindow7_put_performance(window7, int_variant(1));
+        ok(hres == S_OK, "put_performance failed: %08lx\n", hres);
+        test_seen_int(&obj, 1);
+        hres = IHTMLWindow7_get_performance(window7, &v);
+        ok(hres == S_OK, "get_performance failed: %08lx\n", hres);
+        ok(V_VT(&v) == VT_I4 && V_I4(&v) == 7, "performance = %s\n", wine_dbgstr_variant(&v));
+        IHTMLWindow7_Release(window7);
+    }
+    IHTMLWindow2_Release(window);
+
+    IHTMLElement_Release(elem);
+}
+
+static void test_stored_values_quirks(IHTMLDocument2 *doc)
+{
+    test_stored_properties(doc, FALSE);
+    test_stored_values(doc);
+}
+
+static void test_stored_values_ie8(IHTMLDocument2 *doc)
+{
+    test_stored_properties(doc, TRUE);
+    test_stored_values(doc);
+}
+
 static void check_ie(void)
 {
     IHTMLDocument2 *doc;
@@ -14026,8 +14446,12 @@ START_TEST(dom)
     run_domtest(doctype_str, test_doctype);
     run_domtest(case_insens_str, test_case_insens);
     run_domtest(doc_blank, test_method_vs_getter);
+    run_domtest(doc_blank, test_stored_values_quirks);
+    run_domtest(doc_blank_ie8, test_stored_values_ie8);
     if(is_ie9plus) {
         compat_mode = COMPAT_IE9;
+        /* the script engine holds the properties of an element in this mode */
+        run_domtest(doc_blank_ie9, test_stored_values);
         run_domtest(emptydiv_ie9_str, test_docfrag);
         run_domtest(doc_blank_ie9, test_method_vs_getter);
         compat_mode = COMPAT_NONE;
