@@ -84,6 +84,7 @@ extern void func_ShellExecuteEx(void);
 extern void func_ShellExecuteExLnk(void);
 extern void func_ShellExecuteDdeClassKey(void);
 extern void func_ShellExecuteDdeFirstTry(void);
+extern void func_ShellExecuteIfExec(void);
 extern void func_ShellExecuteLongName(void);
 extern void func_ShellExecuteRunAs(void);
 extern void func_ShellExecuteLinkDir(void);
@@ -204,6 +205,7 @@ const struct test winetest_testlist[] =
     { "ShellExecuteExLnk", func_ShellExecuteExLnk },
     { "ShellExecuteDdeClassKey", func_ShellExecuteDdeClassKey },
     { "ShellExecuteDdeFirstTry", func_ShellExecuteDdeFirstTry },
+    { "ShellExecuteIfExec", func_ShellExecuteIfExec },
     { "ShellExecuteLongName", func_ShellExecuteLongName },
     { "ShellExecuteRunAs", func_ShellExecuteRunAs },
     //{ "ShellExecuteW", func_ShellExecuteW }, Broke on Windows

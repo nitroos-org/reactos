@@ -93,6 +93,7 @@ list(APPEND SOURCE
     ShellExecCmdLineAppPaths.cpp
     ShellExecuteDdeClassKey.cpp
     ShellExecuteDdeFirstTry.cpp
+    ShellExecuteIfExec.cpp
     ShellExecuteLongName.cpp
     ShortItemID.cpp
     ShellExecuteRunAs.cpp
