@@ -33,7 +33,7 @@ _RpcAbortPrinter(WINSPOOL_PRINTER_HANDLE hPrinter)
  * The Spooler copies a DevMode by the sizes it states itself: they have to lie within the buffer RPC received.
  *
  * @return
- * TRUE if the container has no DevMode or one that is completely in its buffer.
+ * TRUE if the container has no DevMode, one that states no size, or one that is completely in its buffer.
  */
 static BOOL
 _IsValidDevModeContainer(const WINSPOOL_DEVMODE_CONTAINER* pDevModeContainer)
@@ -48,8 +48,25 @@ _IsValidDevModeContainer(const WINSPOOL_DEVMODE_CONTAINER* pDevModeContainer)
         return FALSE;
 
     pDevMode = (const DEVMODEW*)pDevModeContainer->pDevMode;
+    if (!pDevMode->dmSize)
+        return TRUE;
+
     return (pDevMode->dmSize >= cbMinimum &&
             (DWORD)pDevMode->dmSize + pDevMode->dmDriverExtra <= pDevModeContainer->cbBuf);
+}
+
+/**
+ * @name _GetContainerDevMode
+ *
+ * @return
+ * The DevMode of a valid container. NULL if there is none, or a zeroed one: that has nothing to say, and is taken like none.
+ */
+static PDEVMODEW
+_GetContainerDevMode(const WINSPOOL_DEVMODE_CONTAINER* pDevModeContainer)
+{
+    PDEVMODEW pDevMode = pDevModeContainer ? (PDEVMODEW)pDevModeContainer->pDevMode : NULL;
+
+    return (pDevMode && pDevMode->dmSize) ? pDevMode : NULL;
 }
 
 DWORD
@@ -301,7 +318,7 @@ _RpcOpenPrinter(WINSPOOL_HANDLE pPrinterName, WINSPOOL_PRINTER_HANDLE* phPrinter
 
     Default.DesiredAccess = AccessRequired;
     Default.pDatatype = pDatatype;
-    Default.pDevMode = (PDEVMODEW)pDevModeContainer->pDevMode;
+    Default.pDevMode = _GetContainerDevMode(pDevModeContainer);
 
     if (!OpenPrinterW(pPrinterName, phPrinter, &Default))
         dwErrorCode = GetLastError();
@@ -361,11 +378,8 @@ _RpcResetPrinterEx(WINSPOOL_PRINTER_HANDLE hPrinter, WCHAR* pDatatype, WINSPOOL_
         pdw.pDatatype = dwFlags & RESETPRINTERDEFAULTDATATYPE ? (PWSTR)-1 : NULL;
     }
 
-    if (pDevModeContainer->pDevMode)
-    {
-        pdw.pDevMode = (PDEVMODEW)pDevModeContainer->pDevMode;
-    }
-    else
+    pdw.pDevMode = _GetContainerDevMode(pDevModeContainer);
+    if (!pdw.pDevMode)
     {
         pdw.pDevMode = dwFlags & RESETPRINTERDEFAULTDEVMODE ? (PDEVMODEW)-1 : NULL;
 

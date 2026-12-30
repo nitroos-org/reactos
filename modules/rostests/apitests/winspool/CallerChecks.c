@@ -376,6 +376,32 @@ TestDevMode(void)
         ok(FALSE, "OpenPrinterW failed with error %lu\n", GetLastError());
     }
 
+    /* A zeroed DevMode is like none: the jobs get the one of the printer */
+    ZeroMemory(pDevMode, sizeof(DEVMODEW) + DRIVER_EXTRA);
+    SetLastError(0xDEADBEEF);
+    if (OpenPrinterW((PWSTR)SCRATCH_PRINTER, &hPrinter, &Defaults))
+    {
+        dwJobId = StartJob(hPrinter);
+        if (dwJobId)
+        {
+            if (GetJobW(hPrinter, dwJobId, 2, Buffer, sizeof(Buffer), &cbNeeded))
+            {
+                ok(pJob->pDevMode && pJob->pDevMode->dmSize >= FIELD_OFFSET(DEVMODEW, dmFields) + sizeof(DWORD),
+                   "The job has no DevMode\n");
+            }
+            else
+            {
+                ok(FALSE, "GetJobW failed with error %lu\n", GetLastError());
+            }
+            AbortPrinter(hPrinter);
+        }
+        ClosePrinter(hPrinter);
+    }
+    else
+    {
+        ok(FALSE, "OpenPrinterW with a zeroed DevMode: error %lu\n", GetLastError());
+    }
+
     /* A DevMode that ends before its fields */
     pDevMode->dmSize = FIELD_OFFSET(DEVMODEW, dmFields);
     pDevMode->dmDriverExtra = 0;
@@ -455,6 +481,9 @@ TestContainers(void)
     ok(dwError == ERROR_SUCCESS, "The DevMode with its driver data: error %lu\n", dwError);
     dwError = OpenWithContainer(&Large.DevMode, sizeof(DEVMODEW));
     ok(dwError == ERROR_INVALID_PARAMETER, "The DevMode without its driver data: error %lu\n", dwError);
+    ZeroMemory(&Large, sizeof(Large));
+    dwError = OpenWithContainer(&Large.DevMode, sizeof(DEVMODEW));
+    ok(dwError == ERROR_SUCCESS, "A zeroed DevMode: error %lu\n", dwError);
 
     RPC_CALL(dwError, _RpcOpenPrinter((WINSPOOL_HANDLE)SCRATCH_PRINTER, &hPrinter, NULL, &NoDevMode, PRINTER_ACCESS_USE));
     ok(dwError == ERROR_SUCCESS, "_RpcOpenPrinter: error %lu\n", dwError);

@@ -2935,7 +2935,8 @@ OpenPrinterW(LPWSTR pPrinterName, LPHANDLE phPrinter, LPPRINTER_DEFAULTSW pDefau
     if (pDefault)
     {
         pDatatype = pDefault->pDatatype;
-        if (pDefault->pDevMode)
+        // A zeroed DevMode is like none, as in OpenPrinterA.
+        if (pDefault->pDevMode && pDefault->pDevMode->dmSize)
         {
             // Send the private data of the driver as well, the spooler keeps both.
             DevModeContainer.cbBuf = pDefault->pDevMode->dmSize + pDefault->pDevMode->dmDriverExtra;
