@@ -70,6 +70,12 @@ REGION_UnlockRgn(
 
 BOOL
 FASTCALL
+REGION_bMirrorRgn(
+    _Inout_ PREGION prgn,
+    _In_ LONG cx);
+
+BOOL
+FASTCALL
 REGION_bXformRgn(
     _Inout_ PREGION prgn,
     _In_ PMATRIX pmx);

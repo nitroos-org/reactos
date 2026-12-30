@@ -221,6 +221,7 @@ DC_vInitDc(
 	pdc->dcattr.efDyPtoD = pdc->dclevel.efDyPtoD;
 	pdc->dcattr.iMapMode = MM_TEXT;
 	pdc->dcattr.dwLayout = 0;
+	DC_vUseLayout(pdc, 0);
 	pdc->dcattr.flXform = PAGE_TO_DEVICE_SCALE_IDENTITY |
 	                      PAGE_TO_DEVICE_IDENTITY |
 	                      WORLD_TO_PAGE_IDENTITY;

@@ -314,6 +314,19 @@ GreModifyWorldTransform(
     DWORD dwMode);
 
 VOID FASTCALL IntMirrorWindowOrg(PDC);
+
+/* Does x run from the right side to the left one? */
+FORCEINLINE
+BOOL
+DC_bMirrored(PDC pdc)
+{
+    return pdc->bMirrored;
+}
+
+LONG FASTCALL DC_lMirrorWidth(_In_ PDC pdc);
+BOOL FASTCALL IntLPtoDPBox(_In_ PDC pdc, _Inout_ PRECTL prcl);
+VOID FASTCALL IntLPtoDPShape(_In_ PDC pdc, _Inout_ PRECTL prcl);
+VOID FASTCALL IntDPtoLPBox(_In_ PDC pdc, _Inout_ PRECTL prcl);
 int APIENTRY IntGdiSetMapMode(PDC, int);
 BOOL FASTCALL GreLPtoDP(HDC, LPPOINT, INT);
 BOOL FASTCALL GreDPtoLP(HDC, LPPOINT, INT);

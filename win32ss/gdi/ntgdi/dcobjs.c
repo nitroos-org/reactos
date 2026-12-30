@@ -502,6 +502,10 @@ NtGdiSelectBitmap(
     pdc->pdcattr->ulDirty_ |= DIRTY_FILL | DIRTY_LINE;
     pdc->fs |= DC_DIRTY_RAO;
 
+    /* The mirror depends on the width of the bitmap */
+    if (DC_bMirrored(pdc))
+        pdc->pdcattr->flXform |= PAGE_XLATE_CHANGED | WORLD_XFORM_CHANGED | DEVICE_TO_WORLD_INVALID;
+
     /* Update the system region */
     if (!pdc->prgnVis || pdc->prgnVis == prgnDefault)
     {

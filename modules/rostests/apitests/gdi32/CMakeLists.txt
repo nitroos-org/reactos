@@ -177,6 +177,7 @@ list(APPEND SOURCE
     PathPolyBezierTo.c
     RealizePalette.c
     RemoveFontResourceEx.c
+    ScaleExtents.c
     SelectBitmapOwner.c
     SelectClipRgnWindow.c
     SelectObject.c
@@ -188,6 +189,7 @@ list(APPEND SOURCE
     SetDIBitsToDevice.c
     SetDIBitsToDeviceRle.c
     SetLayout.c
+    SetLayoutDrawing.c
     SetMapMode.c
     SetPixel.c
     SetSysColors.c

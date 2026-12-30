@@ -354,6 +354,7 @@ NtGdiExtSelectClipRgn(
     int retval;
     DC *dc;
     PREGION prgn;
+    PREGION prgnMirror;
 
     if ( fnMode < RGN_AND || fnMode > RGN_COPY )
     {
@@ -386,7 +387,26 @@ NtGdiExtSelectClipRgn(
             retval = IntGdiExtSelectClipRect(dc, &rcl, fnMode);
         }
 #else
-        retval = IntGdiExtSelectClipRgn(dc, prgn, fnMode);
+        if (prgn && DC_bMirrored(dc))
+        {
+            /* The region counts from the right side of the device */
+            prgnMirror = IntSysCreateRectpRgn(0, 0, 0, 0);
+            if (prgnMirror && REGION_bCopy(prgnMirror, prgn) && REGION_bMirrorRgn(prgnMirror, DC_lMirrorWidth(dc)))
+            {
+                retval = IntGdiExtSelectClipRgn(dc, prgnMirror, fnMode);
+            }
+            else
+            {
+                EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                retval = ERROR;
+            }
+            if (prgnMirror)
+                REGION_Delete(prgnMirror);
+        }
+        else
+        {
+            retval = IntGdiExtSelectClipRgn(dc, prgn, fnMode);
+        }
 #endif
     }
 
@@ -431,11 +451,11 @@ GdiGetClipBox(
         iComplexity = REGION_GetRgnBox(pdc->prgnVis, prc);
     }
 
+    /* Convert the rect to logical coordinates */
+    IntDPtoLPBox(pdc, prc);
+
     /* Unlock the DC */
     DC_UnlockDc(pdc);
-
-    /* Convert the rect to logical coordinates */
-    IntDPtoLP(pdc, (LPPOINT)prc, 2);
 
     /* Return the complexity */
     return iComplexity;
@@ -505,7 +525,7 @@ IntClipRectLPtoDP(
     prcl->right  = xRight;
     prcl->bottom = yBottom;
     RECTL_vMakeWellOrdered(prcl);
-    bOk = IntLPtoDP(pdc, (LPPOINT)prcl, 2);
+    bOk = IntLPtoDPBox(pdc, prcl);
 
     if (bOk &&
         prcl->left >= MIN_COORD && prcl->left <= MAX_COORD &&
@@ -759,7 +779,7 @@ NtGdiRectVisible(
     prgn = dc->prgnRao ? dc->prgnRao : dc->prgnVis;
     if (prgn)
     {
-         IntLPtoDP(dc, (LPPOINT)&Rect, 2);
+         IntLPtoDPBox(dc, &Rect);
          Result = REGION_RectInRegion(prgn, &Rect);
     }
     DC_UnlockDc(dc);

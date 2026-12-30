@@ -136,8 +136,8 @@ UserOffsetScrollRect(RECTL *prcl, INT dx, INT dy)
 
 static
 INT FASTCALL
-UserScrollDC(
-   HDC hDC,
+IntScrollLockedDC(
+   PDC pDC,
    INT dx,
    INT dy,
    const RECTL *prcScroll,
@@ -146,7 +146,7 @@ UserScrollDC(
    PREGION RgnUpdate,
    RECTL *prcUpdate)
 {
-   PDC pDC;
+   HDC hDC = pDC->BaseObject.hHmgr;
    RECTL rcScroll, rcClip, rcSrc, rcDst;
    INT Result;
 
@@ -154,6 +154,17 @@ UserScrollDC(
    {
        ERR("GdiGetClipBox failed for HDC %p\n", hDC);
        return ERROR;
+   }
+
+   /* Where x runs against its usual direction the sides of the clip box are not in order and nothing is scrolled. The clip
+      box of the right-to-left layout is always in order: the same there */
+   if (DC_bMirrored(pDC))
+   {
+      POINTL aptl[2] = { { 0, 0 }, { 1000, 0 } };
+
+      IntLPtoDP(pDC, aptl, 2);
+      if (aptl[1].x > aptl[0].x)
+         RECTL_vSetEmptyRect(&rcClip);
    }
 
    rcScroll = rcClip;
@@ -207,12 +218,6 @@ UserScrollDC(
       PREGION RgnOwn, RgnTmp;
       BOOL bDeviceUnits = FALSE, bWraps = FALSE;
 
-      pDC = DC_LockDc(hDC);
-      if (!pDC)
-      {
-         return ERROR;
-      }
-
       /* The visible region and the region of ScrollDC are in device units, the update rectangle is in logical ones.
          FIXME: a rotated or sheared DC is still taken for one without a transform */
       if (!RgnUpdate && (DC_pmxWorldToDevice(pDC)->flAccel & XFORM_SCALE))
@@ -240,7 +245,6 @@ UserScrollDC(
            RgnUpdate = REGION_LockRgn(hrgnUpdate);
            if (!RgnUpdate)
            {
-               DC_UnlockDc(pDC);
                EngSetLastError(ERROR_INVALID_HANDLE);
                return ERROR;
            }
@@ -264,7 +268,6 @@ UserScrollDC(
       RgnTmp = IntSysCreateRectpRgnIndirect(&rcSrc);
       if (!RgnOwn || !RgnTmp)
       {
-         DC_UnlockDc(pDC);
          REGION_Delete(RgnTmp);
          if (hrgnUpdate)
             REGION_UnlockRgn(RgnUpdate);
@@ -298,13 +301,12 @@ UserScrollDC(
          REGION_GetRgnBox(RgnOwn, prcUpdate);
          if (bDeviceUnits && !RECTL_bIsEmptyRect(prcUpdate))
          {
+            /* In the right-to-left layout the left side is the greater one (measured on Windows 10) */
             IntDPtoLP(pDC, (PPOINTL)prcUpdate, 2);
-            RECTL_vMakeWellOrdered(prcUpdate);
+            if (!DC_bMirrored(pDC))
+                RECTL_vMakeWellOrdered(prcUpdate);
          }
       }
-
-      /* DO NOT Unlock DC while messing with prgnVis! */
-      DC_UnlockDc(pDC);
 
       REGION_Delete(RgnTmp);
 
@@ -320,6 +322,33 @@ UserScrollDC(
    else
       Result = NULLREGION;
 
+   return Result;
+}
+
+/* The DC stays locked from the first question about its clip box to the last use of its visible region */
+static
+INT FASTCALL
+UserScrollDC(
+   HDC hDC,
+   INT dx,
+   INT dy,
+   const RECTL *prcScroll,
+   const RECTL *prcClip,
+   HRGN hrgnUpdate,
+   PREGION RgnUpdate,
+   RECTL *prcUpdate)
+{
+   PDC pDC = DC_LockDc(hDC);
+   INT Result;
+
+   if (!pDC)
+   {
+      ERR("No DC %p\n", hDC);
+      return ERROR;
+   }
+
+   Result = IntScrollLockedDC(pDC, dx, dy, prcScroll, prcClip, hrgnUpdate, RgnUpdate, prcUpdate);
+   DC_UnlockDc(pDC);
    return Result;
 }
 

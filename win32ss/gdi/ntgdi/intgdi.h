@@ -174,6 +174,11 @@ IntGetFillMode(PDC dc)
 BOOL FASTCALL IntFillArc( PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, double StartArc, double EndArc, ARCTYPE arctype);
 BOOL FASTCALL IntDrawArc( PDC dc, INT XLeft, INT YLeft, INT Width, INT Height, double StartArc, double EndArc, ARCTYPE arctype, PBRUSH pbrush, INT wy);
 
+/* A copy of a part of a surface with its columns in the other order (bitblt.c) */
+struct _SURFACE * FASTCALL IntMirrorSource(_In_ struct _SURFACE *psurfSrc, _In_ const RECTL *prclNeeded, _Inout_ RECTL *prclSrc);
+VOID FASTCALL IntGetReachOfCopy(_In_ struct _DC *pdcDest, _In_ enum _CLIPLIMIT kind, _Out_ RECTL *prclReach);
+VOID FASTCALL IntGetNeededSource(_In_ const RECTL *prclDest, _In_ const RECTL *prclReach, _In_ const RECTL *prclSrc,
+                                 _In_ BOOL bUpsideDown, _Out_ RECTL *prclNeeded);
 /* The destination rectangle IntEngStretchBlt writes, well ordered (bitblt.c) */
 VOID FASTCALL IntStretchHazard(const RECTL *prclDest, const RECTL *prclSrc, RECTL *prclHazard);
 

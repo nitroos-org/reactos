@@ -2297,6 +2297,30 @@ REGION_bSetFromRectList(
     _In_reads_(cRects) const RECT *prcUser,
     _In_ ULONG cRects);
 
+/* Mirrors the region in a device of the width cx */
+BOOL
+FASTCALL
+REGION_bMirrorRgn(
+    _Inout_ PREGION prgn,
+    _In_ LONG cx)
+{
+    ULONG i;
+
+    if (prgn->rdh.nCount < 1)
+        return TRUE;
+
+    for (i = 0; i < prgn->rdh.nCount; i++)
+    {
+        LONG lLeft = prgn->Buffer[i].left;
+
+        prgn->Buffer[i].left = (LONG)((ULONG)cx - (ULONG)prgn->Buffer[i].right);
+        prgn->Buffer[i].right = (LONG)((ULONG)cx - (ULONG)lLeft);
+    }
+
+    /* The rectangles of a band are in the other order now */
+    return REGION_bSetFromRectList(prgn, (const RECT*)prgn->Buffer, prgn->rdh.nCount);
+}
+
 BOOL
 FASTCALL
 REGION_bXformRgn(

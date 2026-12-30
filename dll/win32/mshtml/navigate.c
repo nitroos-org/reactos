@@ -1108,6 +1108,26 @@ static void notify_progress(nsChannelBSC *This)
     }
 }
 
+#ifdef __REACTOS__
+/* UTF-16 when more than half of the characters have one zero byte, and always the same one. A text with one byte for a
+   character has no zero bytes */
+static const char *find_utf16_charset(const char *data, DWORD size)
+{
+    DWORD i, le = 0, be = 0, chars = size / 2;
+
+    for(i = 0; i < chars; i++) {
+        if(data[2 * i] && !data[2 * i + 1])
+            le++;
+        else if(!data[2 * i] && data[2 * i + 1])
+            be++;
+    }
+
+    if(le > chars / 2)
+        return "utf-16";
+    return be > chars / 2 ? "utf-16be" : NULL;
+}
+#endif
+
 static HRESULT read_stream_data(nsChannelBSC *This, IStream *stream)
 {
     DWORD read;
@@ -1173,6 +1193,15 @@ static HRESULT read_stream_data(nsChannelBSC *This, IStream *stream)
                 This->nschannel->charset = strdup("utf-16");
                 break;
             case BOM_NONE:
+#ifdef __REACTOS__
+                /* IPersistStreamInit::Load, which has no binding: a program can hand over UTF-16 text without a mark */
+                if(This->is_doc_channel && !This->bsc.binding && !This->nschannel->charset) {
+                    const char *charset = find_utf16_charset(This->nsstream->buf, This->nsstream->buf_size);
+
+                    if(charset)
+                        This->nschannel->charset = strdup(charset);
+                }
+#endif
                 break;
             }
 

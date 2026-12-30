@@ -178,6 +178,7 @@ extern void func_RegionWorldTransform(void);
 extern void func_RoundRectRgnCorners(void);
 extern void func_RealizePalette(void);
 extern void func_RemoveFontResourceEx(void);
+extern void func_ScaleExtents(void);
 extern void func_SelectBitmapOwner(void);
 extern void func_SelectClipRgnWindow(void);
 extern void func_SelectObject(void);
@@ -189,6 +190,7 @@ extern void func_SetDIBitsCore(void);
 extern void func_SetDIBitsToDevice(void);
 extern void func_SetDIBitsToDeviceRle(void);
 extern void func_SetLayout(void);
+extern void func_SetLayoutDrawing(void);
 extern void func_SetMapMode(void);
 extern void func_SetPixel(void);
 extern void func_SetSysColors(void);
@@ -393,6 +395,7 @@ const struct test winetest_testlist[] =
     { "RoundRectRgnCorners", func_RoundRectRgnCorners },
     { "RealizePalette", func_RealizePalette },
     { "RemoveFontResourceEx", func_RemoveFontResourceEx },
+    { "ScaleExtents", func_ScaleExtents },
     { "SelectBitmapOwner", func_SelectBitmapOwner },
     { "SelectClipRgnWindow", func_SelectClipRgnWindow },
     { "SelectObject", func_SelectObject },
@@ -404,6 +407,7 @@ const struct test winetest_testlist[] =
     { "SetDIBitsToDevice", func_SetDIBitsToDevice },
     { "SetDIBitsToDeviceRle", func_SetDIBitsToDeviceRle },
     { "SetLayout", func_SetLayout },
+    { "SetLayoutDrawing", func_SetLayoutDrawing },
     { "SetMapMode", func_SetMapMode },
     { "SetPixel", func_SetPixel },
     { "SetSysColors", func_SetSysColors },
