@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     AttributeEntities.c
     DOMDocument.c
+    ExternalEntity.c
     PersistMoniker.c
     SchemaCache.c
     XPathFunc.c
