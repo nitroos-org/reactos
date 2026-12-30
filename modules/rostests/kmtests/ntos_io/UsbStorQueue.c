@@ -22,6 +22,7 @@
 #define WAIT_MS         10000
 #define LATE_MS         2000
 #define STRESS_ROUNDS   100
+#define ROUND_PAUSE_MS  100         /* lets the disk become idle before the next round */
 #define TAG_REQUEST     'qSUK'
 
 typedef struct _TEST_REQUEST
@@ -141,12 +142,12 @@ NewRead(
 }
 
 /*
- * TRUE when it completed within WAIT_MS; then it must not complete a second time within LATE_MS. FALSE: the request
- * stays allocated (it is never freed), and the caller must not free it.
+ * TRUE when it completed within WAIT_MS. FALSE: the request stays allocated (it is never freed), and the caller must
+ * not free it.
  */
 static
 BOOLEAN
-WaitOnce(
+WaitDone(
     _In_ PTEST_REQUEST Request,
     _In_ PCSTR What)
 {
@@ -161,8 +162,30 @@ WaitOnce(
         trace("%s: not completed, the request stays allocated\n", What);
         return FALSE;
     }
+    return TRUE;
+}
+
+/* gives a completion that should not come the time to come */
+static
+VOID
+WaitForLateCompletions(VOID)
+{
+    LARGE_INTEGER Timeout;
+
     Timeout.QuadPart = -10000LL * LATE_MS;
     KeDelayExecutionThread(KernelMode, FALSE, &Timeout);
+}
+
+/* TRUE when it completed within WAIT_MS and not a second time within LATE_MS; FALSE: the caller must not free it */
+static
+BOOLEAN
+WaitOnce(
+    _In_ PTEST_REQUEST Request,
+    _In_ PCSTR What)
+{
+    if (!WaitDone(Request, What))
+        return FALSE;
+    WaitForLateCompletions();
     ok(Request->Completions == 1, "%s: completed %ld times\n", What, Request->Completions);
     return Request->Completions == 1;
 }
@@ -279,24 +302,36 @@ static
 VOID
 TestCancelWhileWaiting(VOID)
 {
+    /* the requests of all rounds stay allocated until one wait for late completions after the last round */
+    static PTEST_REQUEST Completed[STRESS_ROUNDS * 3];
     PTEST_REQUEST Requests[3];
     BOOLEAN CancelledByTest[3];
-    ULONG Round, i, Cancelled = 0, Read = 0, Aborted = 0;
-    BOOLEAN AllDone;
+    ULONG Round, i, j, Count = 0, Cancelled = 0, Read = 0, Aborted = 0;
+    BOOLEAN AllDone = TRUE;
     NTSTATUS Status;
     UCHAR SrbStatus;
+    LARGE_INTEGER Pause;
 
-    for (Round = 0; Round < STRESS_ROUNDS; Round++)
+    Pause.QuadPart = -10000LL * ROUND_PAUSE_MS;
+    for (Round = 0; Round < STRESS_ROUNDS && AllDone; Round++)
     {
+        /* a round that follows the one before it at once is mostly read before the cancel reaches it */
+        KeDelayExecutionThread(KernelMode, FALSE, &Pause);
+
         for (i = 0; i < 3; i++)
         {
             Requests[i] = NewRead(i == 0 ? BIG_SECTORS : 1, FALSE);
             if (!Requests[i])
             {
-                while (i-- > 0)
-                    FreeRead(Requests[i]);
-                return;
+                for (j = 0; j < i; j++)
+                    FreeRead(Requests[j]);
+                break;
             }
+        }
+        if (i < 3)
+        {
+            AllDone = FALSE;
+            break;
         }
         for (i = 0; i < 3; i++)
             IoCallDriver(UsbDisk, Requests[i]->Irp);
@@ -306,10 +341,9 @@ TestCancelWhileWaiting(VOID)
         IoCancelIrp(Requests[1 + Round % 2]->Irp);
         if (Round % 3 == 0)
             IoCancelIrp(Requests[2 - Round % 2]->Irp);
-        AllDone = TRUE;
         for (i = 0; i < 3; i++)
         {
-            if (!WaitOnce(Requests[i], "cancelled while another runs"))
+            if (!WaitDone(Requests[i], "cancelled while another runs"))
             {
                 AllDone = FALSE;
                 continue;
@@ -330,14 +364,22 @@ TestCancelWhileWaiting(VOID)
                    CancelledByTest[i] ? "cancelled" : "not cancelled", Status, Requests[i]->Srb.SrbStatus);
                 Read++;
             }
-            FreeRead(Requests[i]);
+            Completed[Count++] = Requests[i];
         }
         if (!AllDone)
-        {
             trace("round %lu: a request did not complete, the rounds stop\n", Round);
-            return;
-        }
     }
+
+    WaitForLateCompletions();
+    for (i = 0; i < Count; i++)
+    {
+        ok(Completed[i]->Completions == 1, "request %lu of the rounds: completed %ld times\n", i,
+           Completed[i]->Completions);
+        if (Completed[i]->Completions == 1)
+            FreeRead(Completed[i]);
+    }
+    if (!AllDone)
+        return;
     trace("%lu rounds: %lu requests cancelled, %lu cancelled after they were passed down, %lu read\n", STRESS_ROUNDS,
           Cancelled, Aborted, Read);
     ExpectDiskAnswers("requests cancelled while another ran");
