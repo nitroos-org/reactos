@@ -1384,17 +1384,14 @@ RtlpDosPathNameToRelativeNtPathName_Ustr(IN BOOLEAN HaveRelative,
                     RelativeName->RelativeName.MaximumLength = RelativeName->RelativeName.Length;
                     DPRINT("RelativeName: %wZ\n", &(RelativeName->RelativeName));
 
-                    if (!HaveRelative)
-                    {
-                        RelativeName->ContainingDirectory = CurrentDirectory->Handle;
-                        return Status;
-                    }
-
                     /* Give back current directory data & reference counter */
-                    RelativeName->CurDirRef = RtlpCurDirRef;
-                    if (RelativeName->CurDirRef)
+                    if (HaveRelative)
                     {
-                        InterlockedIncrement(&RtlpCurDirRef->RefCount);
+                        RelativeName->CurDirRef = RtlpCurDirRef;
+                        if (RelativeName->CurDirRef)
+                        {
+                            InterlockedIncrement(&RtlpCurDirRef->RefCount);
+                        }
                     }
 
                     RelativeName->ContainingDirectory = CurrentDirectory->Handle;

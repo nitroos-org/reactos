@@ -1812,20 +1812,41 @@ static HRESULT WINAPI isaxattributes_getName(ISAXAttributes *iface, int index,
     return S_OK;
 }
 
+/* An attribute without a namespace is found with an empty text. Version 6 also takes no text */
+static HRESULT saxlocator_check_attribute_uri(const struct saxlocator *locator, const WCHAR *uri, int uri_length)
+{
+    if (uri)
+        return S_OK;
+
+    if (uri_length)
+        return E_POINTER;
+
+    if (locator->saxreader->version >= MSXML6)
+        return S_OK;
+
+    return locator->saxreader->version < MSXML4 ? E_INVALIDARG : E_POINTER;
+}
+
 static HRESULT WINAPI isaxattributes_getIndexFromName(ISAXAttributes *iface, const WCHAR *uri,
         int uri_length, const WCHAR *local, int local_length, int *index)
 {
     struct saxlocator *locator = impl_from_ISAXAttributes(iface);
-    const struct attribute *attr;
+    HRESULT hr;
 
     TRACE("%p, %s, %d, %s, %d, %p.\n", iface, debugstr_w(uri), uri_length, debugstr_w(local), local_length, index);
 
-    if (!uri || !local || !index)
+    if (!local || !index)
         return E_POINTER;
 
-    attr = saxlocator_get_attribute_by_name(locator, uri, uri_length, local, local_length, index);
+    if (FAILED(hr = saxlocator_check_attribute_uri(locator, uri, uri_length)))
+        return hr;
 
-    return attr ? S_OK : E_INVALIDARG;
+    if (saxlocator_get_attribute_by_name(locator, uri, uri_length, local, local_length, index))
+        return S_OK;
+
+    if (locator->saxreader->version >= MSXML6)
+        *index = 0;
+    return E_INVALIDARG;
 }
 
 static HRESULT WINAPI isaxattributes_getIndexFromQName(ISAXAttributes *iface, const WCHAR *name, int length, int *index)
@@ -1854,8 +1875,21 @@ static HRESULT WINAPI isaxattributes_getType(ISAXAttributes *iface, int index, c
 static HRESULT WINAPI isaxattributes_getTypeFromName(ISAXAttributes *iface, const WCHAR *uri,
         int uri_length, const WCHAR *name, int name_length, const WCHAR **type, int *type_length)
 {
-    FIXME("%p, %s, %d, %s, %d, %p, %p stub\n", iface, debugstr_w(uri), uri_length, debugstr_w(name),
+    struct saxlocator *locator = impl_from_ISAXAttributes(iface);
+    HRESULT hr;
+    int index;
+
+    FIXME("%p, %s, %d, %s, %d, %p, %p semi-stub\n", iface, debugstr_w(uri), uri_length, debugstr_w(name),
             name_length, type, type_length);
+
+    if (!name)
+        return E_POINTER;
+
+    if (FAILED(hr = saxlocator_check_attribute_uri(locator, uri, uri_length)))
+        return hr;
+
+    if (!saxlocator_get_attribute_by_name(locator, uri, uri_length, name, name_length, &index))
+        return E_INVALIDARG;
 
     return E_NOTIMPL;
 }
@@ -1885,13 +1919,17 @@ static HRESULT WINAPI isaxattributes_getValueFromName(ISAXAttributes *iface, con
 {
     struct saxlocator *locator = impl_from_ISAXAttributes(iface);
     const struct attribute *attr;
+    HRESULT hr;
     int index;
 
     TRACE("%p, %s, %d, %s, %d, %p, %p.\n", iface, debugstr_w(uri), uri_length,
             debugstr_w(name), name_length, value, length);
 
-    if (!uri || !name)
+    if (!name)
         return E_POINTER;
+
+    if (FAILED(hr = saxlocator_check_attribute_uri(locator, uri, uri_length)))
+        return hr;
 
     attr = saxlocator_get_attribute_by_name(locator, uri, uri_length, name, name_length, &index);
     if (attr)
@@ -4754,7 +4792,7 @@ static void saxreader_parse_reference(struct saxlocator *locator)
             {
                 if (entity->unparsed)
                     saxreader_set_error(locator, E_SAX_UNPARSEDENTITYREF);
-                else if (*entity->value)
+                else if (entity->value && *entity->value)
                     saxreader_push_entity(locator, &position, entity);
                 else
                     saxlocator_skipped_entity(locator, &position, entity->name);

@@ -32,6 +32,7 @@
 #include "ole2.h"
 #include "oleauto.h"
 #include "typelib.h"
+#include "variant.h"
 #include "ocidl.h"
 #include "wine/debug.h"
 
@@ -805,24 +806,6 @@ void WINAPI VARIANT_UserFree(ULONG *pFlags, VARIANT *pvar)
 
 /* LPSAFEARRAY */
 
-/* Get the number of cells in a SafeArray */
-static ULONG SAFEARRAY_GetCellCount(const SAFEARRAY *psa)
-{
-    const SAFEARRAYBOUND* psab = psa->rgsabound;
-    USHORT cCount = psa->cDims;
-    ULONG ulNumCells = 1;
-
-    while (cCount--)
-    {
-        /* This is a valid bordercase. See testcases. -Marcus */
-        if (!psab->cElements)
-            return 0;
-        ulNumCells *= psab->cElements;
-        psab++;
-    }
-    return ulNumCells;
-}
-
 static inline SF_TYPE SAFEARRAY_GetUnionType(SAFEARRAY *psa)
 {
     VARTYPE vt;
@@ -916,6 +899,14 @@ static DWORD elem_mem_size(wireSAFEARRAY wiresa, SF_TYPE sftype)
     }
 }
 
+/* A wire size only grows; a smaller one means that it did not fit in a ULONG */
+static ULONG grown_size(ULONG old_size, ULONG new_size)
+{
+    if (new_size < old_size)
+        RpcRaiseException(E_OUTOFMEMORY);
+    return new_size;
+}
+
 ULONG WINAPI LPSAFEARRAY_UserSize(ULONG *pFlags, ULONG StartingSize, LPSAFEARRAY *ppsa)
 {
     ULONG size = StartingSize;
@@ -927,9 +918,12 @@ ULONG WINAPI LPSAFEARRAY_UserSize(ULONG *pFlags, ULONG StartingSize, LPSAFEARRAY
     if (*ppsa)
     {
         SAFEARRAY *psa = *ppsa;
-        ULONG ulCellCount = SAFEARRAY_GetCellCount(psa);
+        ULONG ulCellCount, ulDataSize;
         SF_TYPE sftype;
         HRESULT hr;
+
+        if (!SAFEARRAY_GetCellCount(psa, &ulCellCount))
+            RpcRaiseException(E_OUTOFMEMORY);
 
         size += sizeof(ULONG);
         size += 2 * sizeof(USHORT) + 2 * sizeof(ULONG);
@@ -945,6 +939,7 @@ ULONG WINAPI LPSAFEARRAY_UserSize(ULONG *pFlags, ULONG StartingSize, LPSAFEARRAY
         size += sizeof(psa->rgsabound[0]) * psa->cDims;
 
         size += sizeof(ULONG);
+        size = grown_size(StartingSize, size);
 
         switch (sftype)
         {
@@ -953,7 +948,7 @@ ULONG WINAPI LPSAFEARRAY_UserSize(ULONG *pFlags, ULONG StartingSize, LPSAFEARRAY
                 BSTR* lpBstr;
 
                 for (lpBstr = psa->pvData; ulCellCount; ulCellCount--, lpBstr++)
-                    size = BSTR_UserSize(pFlags, size, lpBstr);
+                    size = grown_size(size, BSTR_UserSize(pFlags, size, lpBstr));
 
                 break;
             }
@@ -972,7 +967,7 @@ ULONG WINAPI LPSAFEARRAY_UserSize(ULONG *pFlags, ULONG StartingSize, LPSAFEARRAY
                     guid = IID_IDispatch;
 
                 for (lpUnk = psa->pvData; ulCellCount; ulCellCount--, lpUnk++)
-                    size = interface_user_size(pFlags, size, &guid, *lpUnk);
+                    size = grown_size(size, interface_user_size(pFlags, size, &guid, *lpUnk));
 
                 break;
             }
@@ -981,7 +976,7 @@ ULONG WINAPI LPSAFEARRAY_UserSize(ULONG *pFlags, ULONG StartingSize, LPSAFEARRAY
                 VARIANT* lpVariant;
 
                 for (lpVariant = psa->pvData; ulCellCount; ulCellCount--, lpVariant++)
-                    size = VARIANT_UserSize(pFlags, size, lpVariant);
+                    size = grown_size(size, VARIANT_UserSize(pFlags, size, lpVariant));
 
                 break;
             }
@@ -1002,12 +997,14 @@ ULONG WINAPI LPSAFEARRAY_UserSize(ULONG *pFlags, ULONG StartingSize, LPSAFEARRAY
                 break;
             }
             case SF_I8:
-                ALIGN_LENGTH(size, 7);
+                size = grown_size(size, (size + 7) & ~7);
                 /* fallthrough */
             case SF_I1:
             case SF_I2:
             case SF_I4:
-                size += ulCellCount * psa->cbElements;
+                if (!SAFEARRAY_GetDataSize(psa, &ulDataSize))
+                    RpcRaiseException(E_OUTOFMEMORY);
+                size = grown_size(size, size + ulDataSize);
                 break;
             default:
                 break;
@@ -1031,11 +1028,14 @@ unsigned char * WINAPI LPSAFEARRAY_UserMarshal(ULONG *pFlags, unsigned char *Buf
     {
         VARTYPE vt;
         SAFEARRAY *psa = *ppsa;
-        ULONG ulCellCount = SAFEARRAY_GetCellCount(psa);
+        ULONG ulCellCount;
         SAFEARRAYBOUND *bound;
         SF_TYPE sftype;
         GUID guid;
         INT i;
+
+        if (!SAFEARRAY_GetCellCount(psa, &ulCellCount))
+            RpcRaiseException(E_OUTOFMEMORY);
 
         sftype = SAFEARRAY_GetUnionType(psa);
 
@@ -1156,6 +1156,8 @@ unsigned char * WINAPI LPSAFEARRAY_UserMarshal(ULONG *pFlags, unsigned char *Buf
     return Buffer;
 }
 
+#define FADF_CALLERS_ARRAY (FADF_AUTO | FADF_STATIC | FADF_EMBEDDED | FADF_FIXEDSIZE)
+
 #define FADF_AUTOSETFLAGS (FADF_HAVEIID | FADF_RECORD | FADF_HAVEVARTYPE | \
                            FADF_BSTR | FADF_UNKNOWN | FADF_DISPATCH | \
                            FADF_VARIANT | FADF_CREATEVECTOR)
@@ -1265,6 +1267,9 @@ static unsigned char *safearray_unmarshal(ULONG *pFlags, unsigned char *Buffer, 
 
     if (!ptr)
     {
+        /* such an array is not the unmarshaller's to free: it may lie on the stack or inside an object */
+        if (*ppsa && ((*ppsa)->fFeatures & FADF_CALLERS_ARRAY))
+            RpcRaiseException(DISP_E_BADCALLEE);
         SafeArrayDestroy(*ppsa);
         *ppsa = NULL;
 
@@ -1354,9 +1359,17 @@ static unsigned char *safearray_unmarshal(ULONG *pFlags, unsigned char *Buffer, 
     if (ptr)
         user_buffer_check(pFlags, Buffer + sizeof(ULONG), cell_count, wire_min, RPC_X_BAD_STUB_DATA);
 
+    /* an array with another number of dimensions is replaced below. One that is the caller's cannot be, and
+     * a new record array cannot be made, as the record info is not sent */
+    if(*ppsa && (*ppsa)->cDims!=wiresa->cDims && ((*ppsa)->fFeatures & (FADF_CALLERS_ARRAY|FADF_RECORD)))
+        RpcRaiseException(DISP_E_BADCALLEE);
+
     if(*ppsa && (*ppsa)->cDims==wiresa->cDims)
     {
-        reused = TRUE;
+        ULONG old_size = 0;
+        ULONGLONG new_size = cells * local_size;
+        BOOL resized, replace;
+
         if(((*ppsa)->fFeatures & ~FADF_AUTOSETFLAGS) != (wiresa->fFeatures & ~FADF_AUTOSETFLAGS))
             RpcRaiseException(DISP_E_BADCALLEE);
 
@@ -1367,19 +1380,56 @@ static unsigned char *safearray_unmarshal(ULONG *pFlags, unsigned char *Buffer, 
             RpcRaiseException(RPC_X_BAD_STUB_DATA);
         }
 
-        if(SAFEARRAY_GetCellCount(*ppsa)*(*ppsa)->cbElements != cell_count*local_size)
-        {
-            if((*ppsa)->fFeatures & (FADF_AUTO|FADF_STATIC|FADF_EMBEDDED|FADF_FIXEDSIZE))
-                RpcRaiseException(DISP_E_BADCALLEE);
+        /* the cell size of a record array is sent, not implied by the type: the cells are walked with it, so it
+         * must be the one of the caller's array */
+        if(((*ppsa)->fFeatures & FADF_RECORD) && (*ppsa)->cbElements != local_size)
+            RpcRaiseException(DISP_E_BADCALLEE);
 
-            hr = SafeArrayDestroyData(*ppsa);
+        if (SAFEARRAY_GetDataSize(*ppsa, &old_size))
+        {
+            resized = old_size != new_size;
+            replace = old_size < new_size;
+        }
+        else
+            resized = replace = TRUE;
+
+        if(resized && ((*ppsa)->fFeatures & FADF_CALLERS_ARRAY))
+            RpcRaiseException(DISP_E_BADCALLEE);
+
+        /* the data of a vector follows its header and cannot grow: a vector that is too small is replaced by a
+         * new array */
+        if(replace && ((*ppsa)->fFeatures & FADF_CREATEVECTOR))
+        {
+            if((*ppsa)->fFeatures & FADF_RECORD)
+                RpcRaiseException(DISP_E_BADCALLEE);
+            hr = SafeArrayDestroy(*ppsa);
             if(FAILED(hr))
                 RpcRaiseException(hr);
+            *ppsa = NULL;
         }
-        memcpy((*ppsa)->rgsabound, wiresab, sizeof(*wiresab)*wiresa->cDims);
+        else
+        {
+            reused = TRUE;
+            if(resized)
+            {
+                hr = SafeArrayDestroyData(*ppsa);
+                if(FAILED(hr))
+                    RpcRaiseException(hr);
+            }
+            /* the block of a vector stays: nothing that was released may be left in it */
+            if(((*ppsa)->fFeatures & FADF_CREATEVECTOR) && (resized || ((*ppsa)->fFeatures & FADF_DATADELETED))
+                    && (*ppsa)->pvData)
+                memset((*ppsa)->pvData, 0, old_size);
+            memcpy((*ppsa)->rgsabound, wiresab, sizeof(*wiresab)*wiresa->cDims);
 
-        if((*ppsa)->fFeatures & FADF_HAVEVARTYPE)
-            ((DWORD*)(*ppsa))[-1] = vt;
+            if((*ppsa)->fFeatures & FADF_HAVEVARTYPE)
+                ((DWORD*)(*ppsa))[-1] = vt;
+        }
+    }
+
+    if(reused)
+    {
+        /* the caller's array takes the cells */
     }
     else if(vt || sftype == SF_HAVEIID || sftype == SF_VARIANT)
     {
@@ -1438,7 +1488,7 @@ static unsigned char *safearray_unmarshal(ULONG *pFlags, unsigned char *Buffer, 
             RpcRaiseException(hr);
     }
 
-    if ((*(ULONG *)Buffer != cell_count) || (SAFEARRAY_GetCellCount(*ppsa) != cell_count))
+    if ((*(ULONG *)Buffer != cell_count) || !SAFEARRAY_GetCellCount(*ppsa, &i) || i != cell_count)
         RpcRaiseException(RPC_S_INVALID_BOUND);
     Buffer += sizeof(ULONG);
 
