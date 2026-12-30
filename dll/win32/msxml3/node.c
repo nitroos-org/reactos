@@ -630,7 +630,7 @@ HRESULT node_insert_before(struct domnode *node, IXMLDOMNode *new_child, const V
         *ret = NULL;
 
     if (!(child_node = get_node_obj(new_child)))
-        return E_FAIL;
+        return E_INVALIDARG;
 
     switch (V_VT(ref_child))
     {
@@ -644,7 +644,7 @@ HRESULT node_insert_before(struct domnode *node, IXMLDOMNode *new_child, const V
                 break;
 
             if (!(ref_node = get_node_obj(V_UNKNOWN(ref_child))))
-                return E_FAIL;
+                return E_INVALIDARG;
             if (ref_node->parent != node)
             {
                 WARN("Reference node is not a child of this node.\n");
@@ -688,7 +688,7 @@ HRESULT node_replace_child(struct domnode *node, IXMLDOMNode *newChild, IXMLDOMN
         *ret = NULL;
 
     if (!(new_child = get_node_obj(newChild)))
-        return E_FAIL;
+        return E_INVALIDARG;
 
     if (!(old_child = get_node_obj(oldChild)))
         return E_FAIL;
@@ -950,7 +950,7 @@ HRESULT node_remove_child(struct domnode *node, IXMLDOMNode *child, IXMLDOMNode 
 
     child_node = get_node_obj(child);
     if (!child_node)
-        return E_FAIL;
+        return E_INVALIDARG;
 
     if (child_node->parent != node)
     {
