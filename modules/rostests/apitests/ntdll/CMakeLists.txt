@@ -221,6 +221,7 @@ list(APPEND SOURCE
     NtSaveMergedKeys.c
     NtSetDefaultLocale.c
     NtSetInformationDebugObject.c
+    NtQueryInformationProcess_DebugObject.c
     NtSetInformationFile.c
     NtSetInformationProcess.c
     NtSetInformationThread.c

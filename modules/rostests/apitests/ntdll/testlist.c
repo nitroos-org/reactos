@@ -201,6 +201,7 @@ extern void func_NtSaveKey(void);
 extern void func_NtSaveMergedKeys(void);
 extern void func_NtSetDefaultLocale(void);
 extern void func_NtSetInformationDebugObject(void);
+extern void func_NtQueryInformationProcess_DebugObject(void);
 extern void func_NtSetInformationFile(void);
 extern void func_NtSetInformationProcess(void);
 extern void func_NtSetInformationThread(void);
@@ -575,6 +576,7 @@ const struct test winetest_testlist[] =
     { "NtSaveMergedKeys",               func_NtSaveMergedKeys },
     { "NtSetDefaultLocale",             func_NtSetDefaultLocale },
     { "NtSetInformationDebugObject",   func_NtSetInformationDebugObject },
+    { "NtQueryInformationProcess_DebugObject", func_NtQueryInformationProcess_DebugObject },
     { "NtSetInformationFile",           func_NtSetInformationFile },
     { "NtSetInformationProcess",        func_NtSetInformationProcess },
     { "NtSetInformationThread",         func_NtSetInformationThread },

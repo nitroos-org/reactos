@@ -1672,7 +1672,9 @@ DbgkOpenProcessDebugPort(IN PEPROCESS Process,
                                    DbgkDebugObjectType,
                                    PreviousMode,
                                    DebugHandle);
-    if (!NT_SUCCESS(Status)) ObDereferenceObject(DebugObject);
+
+    /* The handle has a reference of its own */
+    ObDereferenceObject(DebugObject);
 
     /* Return status */
     return Status;
