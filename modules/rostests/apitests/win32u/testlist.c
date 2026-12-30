@@ -106,6 +106,7 @@ extern void func_NtUserScrollDC(void);
 extern void func_NtUserSelectPalette(void);
 extern void func_NtUserSetTimer(void);
 extern void func_NtUserUmSimpleCall(void);
+extern void func_NtUserLogonProcess(void);
 extern void func_NtUserSetWindowsHookExModule(void);
 extern void func_NtUserSystemParametersInfo(void);
 extern void func_NtUserThunkedMenuInfo(void);
@@ -232,6 +233,7 @@ const struct test winetest_testlist[] =
     { "NtUserSelectPalette", func_NtUserSelectPalette },
     { "NtUserSetTimer", func_NtUserSetTimer },
     { "NtUserUmSimpleCall", func_NtUserUmSimpleCall },
+    { "NtUserLogonProcess", func_NtUserLogonProcess },
     { "NtUserSetWindowsHookExModule", func_NtUserSetWindowsHookExModule },
     { "NtUserSystemParametersInfo", func_NtUserSystemParametersInfo },
     { "NtUserThunkedMenuInfo", func_NtUserThunkedMenuInfo },
