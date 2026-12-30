@@ -490,6 +490,28 @@ static int report_result(sess *s, const char *what, int rc, const nu_txn_result 
     return NU_CMD_OK;
 }
 
+int nu_cmd_need_ntfs(const nu_cmd_cfg *cfg)
+{
+    WCHAR sysdir[MAX_PATH];
+    nu_w32fs *w = NULL;
+    nu_fs *fs = NULL;
+    char name[64];
+
+    memset(sysdir, 0, sizeof(sysdir));
+    if (cfg->sysdir)
+        wcsncpy(sysdir, cfg->sysdir, MAX_PATH - 1);
+    else if (!GetSystemWindowsDirectoryW(sysdir, MAX_PATH))
+        return NU_CMD_OK;
+    if (nu_fs_win32_open(sysdir, &w, &fs))
+        return NU_CMD_OK;                       /* the command meets the same failure and says it */
+    nu_fs_win32_fs_name(w, name, sizeof(name));
+    nu_fs_win32_close(w);
+    if (!_stricmp(name, "NTFS"))
+        return NU_CMD_OK;
+    say(cfg, "Updates need a system volume formatted with NTFS; this system uses %s.", name);
+    return NU_CMD_NOT_NTFS;
+}
+
 /* the commands that talk to a mirror refuse before anything is made (no lock, no engine directory) when the build has no root */
 static int need_root(const nu_cmd_cfg *cfg)
 {
@@ -523,7 +545,7 @@ int nu_cmd_check(const nu_cmd_cfg *cfg, const char *channel)
     sess s;
     int ec = NU_CMD_OK, rc;
 
-    if ((ec = need_root(cfg)) || (ec = open_session(cfg, 1, &s)))
+    if ((ec = nu_cmd_need_ntfs(cfg)) || (ec = need_root(cfg)) || (ec = open_session(cfg, 1, &s)))
         return ec;
     ec = NU_CMD_OK;
     rc = remote_check(&s, channel, &ec);
@@ -548,7 +570,7 @@ int nu_cmd_download(const nu_cmd_cfg *cfg, const char *channel)
     sess s;
     int ec, rc;
 
-    if ((ec = need_root(cfg)) || (ec = open_session(cfg, 1, &s)))
+    if ((ec = nu_cmd_need_ntfs(cfg)) || (ec = need_root(cfg)) || (ec = open_session(cfg, 1, &s)))
         return ec;
     ec = NU_CMD_OK;
     rc = remote_check(&s, channel, &ec);
@@ -601,7 +623,7 @@ int nu_cmd_apply(const nu_cmd_cfg *cfg, const char *channel)
     nu_txn_result res;
     int ec, rc;
 
-    if ((ec = need_root(cfg)) || (ec = open_session(cfg, 1, &s)))
+    if ((ec = nu_cmd_need_ntfs(cfg)) || (ec = need_root(cfg)) || (ec = open_session(cfg, 1, &s)))
         return ec;
     ec = NU_CMD_OK;
     rc = remote_check(&s, channel, &ec);
@@ -704,7 +726,7 @@ int nu_cmd_repair(const nu_cmd_cfg *cfg, const char *channel)
     nu_txn_result res;
     int ec, rc;
 
-    if ((ec = need_root(cfg)) || (ec = open_session(cfg, 1, &s)))
+    if ((ec = nu_cmd_need_ntfs(cfg)) || (ec = need_root(cfg)) || (ec = open_session(cfg, 1, &s)))
         return ec;
     ec = NU_CMD_OK;
     memset(&rep, 0, sizeof(rep));
@@ -771,6 +793,8 @@ int nu_cmd_hold(const nu_cmd_cfg *cfg, int mode)
     sess s;
     int ec, rc, held = 0;
 
+    if (mode >= 0 && (ec = nu_cmd_need_ntfs(cfg)))
+        return ec;
     if ((ec = open_session(cfg, mode >= 0, &s)))
         return ec;
     if (!s.lock)
@@ -804,7 +828,7 @@ int nu_cmd_rollback(const nu_cmd_cfg *cfg)
     nu_txn_result res;
     int ec, rc;
 
-    if ((ec = open_session(cfg, 1, &s)))
+    if ((ec = nu_cmd_need_ntfs(cfg)) || (ec = open_session(cfg, 1, &s)))
         return ec;
     memset(&res, 0, sizeof(res));
     ec = NU_CMD_OK;
@@ -887,6 +911,8 @@ int nu_cmd_forget_state(const nu_cmd_cfg *cfg)
     nu_state st;
     char aside[80];
 
+    if ((ec = nu_cmd_need_ntfs(cfg)))
+        return ec;
     if (!is_elevated_admin())
     {
         say(cfg, "refused: this needs an elevated administrator");

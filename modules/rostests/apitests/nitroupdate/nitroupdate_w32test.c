@@ -48,6 +48,7 @@
 #define swprintf(buf, ...) _snwprintf(buf, sizeof(buf) / sizeof((buf)[0]) - 1, __VA_ARGS__)
 
 extern int nu_fs_win32_test_allow_wow64;      /* exists in the test library only */
+extern const char *nu_fs_win32_test_fs_name;   /* ... and so does this */
 
 static unsigned g_checks, g_fail;
 
@@ -1757,6 +1758,33 @@ static int cmd_run(const nu_cmd_cfg *base, int which, int arg)
     return rc;
 }
 
+/* A system volume that is not NTFS: every command that changes the system says the one line and ends with its own exit code, nothing is made; the
+ * read-only commands answer as before. nitro is the engine directory of cfg's scratch root, absent on entry. */
+static void cmd_not_ntfs(const nu_cmd_cfg *cfg, const char *fsname, const WCHAR *nitro)
+{
+    static const struct { int which, arg; const char *name; } changing[] =
+    {
+        { 0, 0, "check" }, { 1, 0, "download" }, { 2, 0, "apply" }, { 3, 0, "repair" }, { 5, 1, "hold on" }, { 5, 0, "hold off" },
+        { 6, 0, "rollback" }, { 7, 0, "forget-state" }
+    };
+    char line[160];
+    int rc;
+
+    _snprintf(line, sizeof(line) - 1, "Updates need a system volume formatted with NTFS; this system uses %s.\n", fsname);
+    line[sizeof(line) - 1] = 0;
+    for (unsigned k = 0; k < sizeof(changing) / sizeof(changing[0]); k++)
+    {
+        rc = cmd_run(cfg, changing[k].which, changing[k].arg);
+        NUT_CHECK(rc == NU_CMD_NOT_NTFS && !strcmp(g_cmd_out, line), "%s on %s: the one line and exit 15 (exit %d: %s)\n", changing[k].name, fsname, rc, g_cmd_out);
+        NUT_CHECK(GetFileAttributesW(nitro) == INVALID_FILE_ATTRIBUTES, "...and no engine directory was made\n");
+    }
+    rc = cmd_run(cfg, 5, -1);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "not set"), "hold without an argument on %s still answers (exit %d: %s)\n", fsname, rc, g_cmd_out);
+    rc = cmd_run(cfg, 4, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "nothing is installed"), "verify on %s still answers (exit %d: %s)\n", fsname, rc, g_cmd_out);
+    NUT_CHECK(GetFileAttributesW(nitro) == INVALID_FILE_ATTRIBUTES, "...and they made nothing either\n");
+}
+
 /* ---- the transport against a mirror of its own on the loopback ---- */
 /* The stub serves the files below origin/ of one test vector. One path at a time can be given another status, and the paths asked for are kept. */
 static struct
@@ -2251,6 +2279,13 @@ static void row_cmd(void)
         NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "no pinned root"), "command %d without a pinned root: refused (exit %d: %s)\n", k, rc, g_cmd_out);
     }
     NUT_CHECK(GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES, "...and no engine directory was made by them\n");
+
+    /* the answer to a file system that is not NTFS, asked before the root: the name is given by the test hook here (row_fat asks a real volume) */
+    nu_fs_win32_test_fs_name = "FAT32";
+    cmd_not_ntfs(&cfg, "FAT32", p);
+    nu_fs_win32_test_fs_name = "Btrfs";
+    cmd_not_ntfs(&cfg, "Btrfs", p);
+    nu_fs_win32_test_fs_name = NULL;
 
     /* the same build finds a persisted root file: it says that the file is ignored, refuses, and leaves the file as it was */
     {
@@ -3281,6 +3316,21 @@ static void row_fat(const WCHAR *drive)
     nu_txn_result_free(&res);
     NUT_CHECK(file_is(&e, "system32/a.dll", NULL), "nothing was installed\n");
     wenv_close(&e);
+    {
+        WCHAR vol[8], wfs[32] = L"", nitro[MAX_PATH];
+        char fsname[32] = "";
+        nu_cmd_cfg cfg;
+
+        swprintf(vol, L"%ls\\", drive);
+        GetVolumeInformationW(vol, NULL, 0, NULL, NULL, NULL, wfs, 32);
+        WideCharToMultiByte(CP_ACP, 0, wfs, -1, fsname, sizeof(fsname), NULL, NULL);
+        printf("MEAS fat: file system '%s'\n", fsname);
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.sysdir = root;
+        cfg.say = cmd_collect;
+        swprintf(nitro, L"%ls\\system32\\nitro", root);
+        cmd_not_ntfs(&cfg, fsname, nitro);
+    }
     rm_tree(root);
 }
 
