@@ -2,6 +2,7 @@
 #define _KMIXER_PCH_
 
 #include <portcls.h>
+#include <pseh/pseh2.h>
 #include <float_cast.h>
 
 typedef struct

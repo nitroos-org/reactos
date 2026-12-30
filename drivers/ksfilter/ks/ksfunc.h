@@ -129,6 +129,12 @@ KspFreeCreateItems(
     IN PLIST_ENTRY ListHead);
 
 NTSTATUS
+KspCapturePropertyRequest(
+    IN PIRP Irp,
+    IN PFNKSALLOCATOR Allocator OPTIONAL,
+    OUT PKSPROPERTY *OutProperty);
+
+NTSTATUS
 KspPropertyHandler(
     IN PIRP Irp,
     IN  ULONG PropertySetsCount,
@@ -184,6 +190,12 @@ KspValidateConnectRequest(
     IN PVOID Descriptors,
     IN ULONG DescriptorSize,
     OUT PKSPIN_CONNECT* Connect);
+
+PKSDATARANGE
+KspGetNextDataRange(
+    IN PKSMULTIPLE_ITEM Item,
+    IN PKSDATARANGE Current OPTIONAL,
+    IN OUT PULONG Remaining);
 
 NTSTATUS
 KspReadMediaCategory(

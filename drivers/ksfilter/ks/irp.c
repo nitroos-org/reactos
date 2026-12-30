@@ -828,6 +828,12 @@ ProbeMdl:
         {
             do
             {
+                if (Length < sizeof(KSSTREAM_HEADER))
+                {
+                    /* there is no complete stream header left */
+                    ExRaiseStatus(STATUS_INVALID_BUFFER_SIZE);
+                }
+
                 if (HeaderSize)
                 {
                     /* does the supplied header size match stream header size and no type changed */
@@ -909,9 +915,8 @@ ProbeMdl:
 
                 if (StreamHeader->FrameExtent)
                 {
-                    /* allocate an mdl */
-                    ASSERT(Irp->MdlAddress == NULL);
-                    Mdl = IoAllocateMdl(StreamHeader->Data, StreamHeader->FrameExtent, FALSE, TRUE, Irp);
+                    /* allocate an mdl, it is added behind those of the previous headers */
+                    Mdl = IoAllocateMdl(StreamHeader->Data, StreamHeader->FrameExtent, Irp->MdlAddress != NULL, TRUE, Irp);
                     if (!Mdl)
                     {
                         /* not enough memory */
@@ -1008,6 +1013,12 @@ ProbeMdl:
         {
             do
             {
+                if (Length < sizeof(KSSTREAM_HEADER))
+                {
+                    /* there is no complete stream header left */
+                    ExRaiseStatus(STATUS_INVALID_BUFFER_SIZE);
+                }
+
                 if (HeaderSize)
                 {
                     /* does the supplied header size match stream header size and no type changed */

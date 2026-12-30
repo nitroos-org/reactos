@@ -60,6 +60,7 @@ public:
 
 protected:
 
+    VOID UpdateBufferInfo();
     VOID UpdateCommonBuffer(ULONG Position, ULONG MaxTransferCount);
     VOID UpdateCommonBufferOverlap(ULONG Position, ULONG MaxTransferCount);
     VOID GeneratePositionEvents(IN ULONGLONG OldOffset, IN ULONGLONG NewOffset);
@@ -223,8 +224,7 @@ PinWaveCyclicDRMHandler(
     IN PKSIDENTIFIER Request,
     IN OUT PVOID Data)
 {
-    DPRINT1("PinWaveCyclicDRMHandler\n");
-    ASSERT(0);
+    // digital rights management is not supported
     return STATUS_INVALID_PARAMETER;
 }
 
@@ -545,8 +545,16 @@ PinWaveCyclicDataFormat(
     if (Request->Flags & KSPROPERTY_TYPE_SET)
     {
         // try to change data format
-        PKSDATAFORMAT NewDataFormat, DataFormat = (PKSDATAFORMAT)Irp->UserBuffer;
-        ULONG Size = min(Pin->m_Format->FormatSize, DataFormat->FormatSize);
+        PKSDATAFORMAT NewDataFormat, DataFormat = (PKSDATAFORMAT)Data;
+        ULONG Size;
+
+        if (!PcIsDataFormatComplete(Data, IoStack->Parameters.DeviceIoControl.OutputBufferLength))
+        {
+            // the request does not hold the format it states
+            return STATUS_INVALID_BUFFER_SIZE;
+        }
+
+        Size = min(Pin->m_Format->FormatSize, DataFormat->FormatSize);
 
         if (RtlCompareMemory(DataFormat, Pin->m_Format, Size) == Size)
         {
@@ -555,8 +563,13 @@ PinWaveCyclicDataFormat(
             return STATUS_SUCCESS;
         }
 
+        if (Pin->m_State == KSSTATE_RUN)
+        {
+            // the buffer of a running pin is in use
+            return STATUS_UNSUCCESSFUL;
+        }
+
         // new change request
-        PC_ASSERT(Pin->m_State != KSSTATE_RUN);
         // FIXME queue a work item when Irql != PASSIVE_LEVEL
         PC_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
 
@@ -599,6 +612,9 @@ PinWaveCyclicDataFormat(
             // failed to set format
             FreeItem(NewDataFormat, TAG_PORTCLASS);
         }
+
+        // the miniport can have replaced the common buffer by one of another size, or have lost it
+        Pin->UpdateBufferInfo();
 
         // done
         return Status;
@@ -686,6 +702,35 @@ CPortPinWaveCyclic::GeneratePositionEvents(
 
     // release lock
     KeReleaseSpinLockFromDpcLevel(&m_EventListLock);
+}
+
+// takes the address and the size of the common buffer from the dma channel, the pin is not running
+VOID
+CPortPinWaveCyclic::UpdateBufferInfo()
+{
+    PVOID Buffer = m_DmaChannel->SystemAddress();
+    ULONG BufferSize = Buffer ? m_DmaChannel->BufferSize() : 0;
+    NTSTATUS Status;
+
+    PC_ASSERT(m_State != KSSTATE_RUN);
+
+    if (Buffer != m_CommonBuffer || BufferSize != m_CommonBufferSize)
+    {
+        // start again in the other buffer
+        m_CommonBufferOffset = 0;
+        m_CommonBuffer = Buffer;
+        m_CommonBufferSize = BufferSize;
+    }
+
+    // without a buffer nothing is copied until a format is set again
+    if (!m_CommonBuffer)
+        return;
+
+    Status = m_Stream->SetNotificationFreq(10, &m_FrameSize);
+    PC_ASSERT(NT_SUCCESS(Status));
+    PC_ASSERT(m_FrameSize);
+
+    m_AllocatorFraming.FrameSize = m_FrameSize;
 }
 
 VOID
@@ -831,7 +876,7 @@ CPortPinWaveCyclic::RequestService()
 
     PC_ASSERT_IRQL(DISPATCH_LEVEL);
 
-    if (m_State == KSSTATE_RUN && m_ResetState == KSRESET_END)
+    if (m_State == KSSTATE_RUN && m_ResetState == KSRESET_END && m_CommonBuffer)
     {
         m_Stream->GetPosition(&Position);
 
@@ -1284,20 +1329,13 @@ CPortPinWaveCyclic::Init(
 
     m_Stream->SetState(KSSTATE_STOP);
     m_State = KSSTATE_STOP;
-    m_CommonBufferOffset = 0;
-    m_CommonBufferSize = m_DmaChannel->BufferSize();
-    m_CommonBuffer = m_DmaChannel->SystemAddress();
     m_Capture = Capture;
     // delay of 10 millisec
     m_Delay = Int32x32To64(10, -10000);
 
-    // sanity checks
-    PC_ASSERT(m_CommonBufferSize);
-    PC_ASSERT(m_CommonBuffer);
-
-    Status = m_Stream->SetNotificationFreq(10, &m_FrameSize);
-    PC_ASSERT(NT_SUCCESS(Status));
-    PC_ASSERT(m_FrameSize);
+    UpdateBufferInfo();
+    if (!m_CommonBuffer)
+        return STATUS_INSUFFICIENT_RESOURCES;
 
     DPRINT1("Bits %u Samples %u Channels %u Tag %u FrameSize %u CommonBufferSize %lu, CommonBuffer %p\n", ((PKSDATAFORMAT_WAVEFORMATEX)(DataFormat))->WaveFormatEx.wBitsPerSample, ((PKSDATAFORMAT_WAVEFORMATEX)(DataFormat))->WaveFormatEx.nSamplesPerSec, ((PKSDATAFORMAT_WAVEFORMATEX)(DataFormat))->WaveFormatEx.nChannels, ((PKSDATAFORMAT_WAVEFORMATEX)(DataFormat))->WaveFormatEx.wFormatTag, m_FrameSize, m_CommonBufferSize, m_DmaChannel->SystemAddress());
 
@@ -1307,7 +1345,6 @@ CPortPinWaveCyclic::Init(
     m_AllocatorFraming.Frames = 8;
     m_AllocatorFraming.FileAlignment = FILE_64_BYTE_ALIGNMENT;
     m_AllocatorFraming.Reserved = 0;
-    m_AllocatorFraming.FrameSize = m_FrameSize;
 
     m_Stream->Silence(m_CommonBuffer, m_CommonBufferSize);
 

@@ -281,8 +281,16 @@ PinWavePciDataFormat(
     if (Request->Flags & KSPROPERTY_TYPE_SET)
     {
         // try to change data format
-        PKSDATAFORMAT NewDataFormat, DataFormat = (PKSDATAFORMAT)Irp->UserBuffer;
-        ULONG Size = min(Pin->m_Format->FormatSize, DataFormat->FormatSize);
+        PKSDATAFORMAT NewDataFormat, DataFormat = (PKSDATAFORMAT)Data;
+        ULONG Size;
+
+        if (!PcIsDataFormatComplete(Data, IoStack->Parameters.DeviceIoControl.OutputBufferLength))
+        {
+            // the request does not hold the format it states
+            return STATUS_INVALID_BUFFER_SIZE;
+        }
+
+        Size = min(Pin->m_Format->FormatSize, DataFormat->FormatSize);
 
         if (RtlCompareMemory(DataFormat, Pin->m_Format, Size) == Size)
         {
@@ -291,8 +299,7 @@ PinWavePciDataFormat(
             return STATUS_SUCCESS;
         }
 
-        // new change request
-        PC_ASSERT(Pin->m_State == KSSTATE_STOP);
+        // new change request, the miniport decides if the state of the pin allows it
         // FIXME queue a work item when Irql != PASSIVE_LEVEL
         PC_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
 

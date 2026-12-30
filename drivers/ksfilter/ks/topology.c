@@ -26,6 +26,10 @@ KspCreateObjectType(
     OBJECT_ATTRIBUTES ObjectAttributes;
     UNICODE_STRING Name;
 
+    /* the request travels as an object name, whose length is a USHORT */
+    if (CreateParametersSize > MAXUSHORT - (wcslen(ObjectType) + 2) * sizeof(WCHAR))
+        return STATUS_INVALID_PARAMETER;
+
     /* calculate request length */
     Name.Length = 0;
     Name.MaximumLength = (USHORT)(wcslen(ObjectType) * sizeof(WCHAR) + CreateParametersSize +  1 * sizeof(WCHAR));
