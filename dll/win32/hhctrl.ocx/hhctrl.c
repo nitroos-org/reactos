@@ -532,16 +532,12 @@ int WINAPI doWinMain(HINSTANCE hInstance, LPSTR szCmdLine)
         space = strchr(ptr, ' ');
         if(!strncmp(ptr, "mapid", space-ptr))
         {
-            char idtxt[10];
-
             ptr += strlen("mapid")+1;
             space = strchr(ptr, ' ');
             /* command line ends without number */
             if (!space)
                 return 0;
-            memcpy(idtxt, ptr, space-ptr);
-            idtxt[space-ptr] = '\0';
-            mapid = atoi(idtxt);
+            mapid = atoi(ptr); /* ends at the space */
             szCmdLine = space+1;
         }
         else
