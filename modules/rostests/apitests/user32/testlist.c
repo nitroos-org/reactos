@@ -416,6 +416,7 @@ extern void func_DesktopCloseUserObjects(void);
 extern void func_DesktopWindowSiblings(void);
 extern void func_ShutdownBlockReason(void);
 extern void func_PointerDeviceFunctions(void);
+extern void func_WindowOwner(void);
 extern void func_wsprintfApi(void);
 extern void func_wsprintfShort(void);
 
@@ -835,6 +836,7 @@ const struct test winetest_testlist[] =
     { "WmPrint", func_WmPrint },
     { "WndProc", func_WndProc },
     { "WndProcCallbackFailure", func_WndProcCallbackFailure },
+    { "WindowOwner", func_WindowOwner },
     { "wsprintfApi", func_wsprintfApi },
     { "wsprintfShort", func_wsprintfShort },
     { 0, 0 }

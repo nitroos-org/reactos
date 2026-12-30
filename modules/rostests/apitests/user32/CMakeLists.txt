@@ -361,6 +361,7 @@ list(APPEND SOURCE
     WindowStationDefaultDacl.c
     WindowStationLeak.c
     WmPrint.c
+    WindowOwner.c
     WndProc.c
     WndProcCallbackFailure.c
     PhysicalCoords.c
