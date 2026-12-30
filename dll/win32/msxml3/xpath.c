@@ -57,7 +57,7 @@ enum xpath_global_config
     XPATH_MAX_RECURSION_DEPTH = 1000,
     XPATH_MAX_FRAC = 20,
 
-    XPATH_DBL_DIG = 16,
+    XPATH_DBL_DIG = 15,
     XPATH_LOWER_DOUBLE_EXP = 5,
     XPATH_INTEGER_DIGITS = XPATH_DBL_DIG,
     XPATH_FRACTION_DIGITS = XPATH_DBL_DIG + 1 + XPATH_LOWER_DOUBLE_EXP,
@@ -786,6 +786,7 @@ static void xpath_push_unary_step(struct xpath_parser_context *ctxt, enum xpath_
 
     step->op = op;
     step->ch1 = ch;
+    step->ch2 = -1;
     step->value = value;
     step->value2 = value2;
 }
@@ -1919,6 +1920,9 @@ static void xpath_compile_unary_expr(struct xpath_parser_context *ctxt)
     xpath_parse_skipspaces(ctxt);
     while (xpath_parse_cmp(ctxt, L"-"))
     {
+        /* Version 3 takes one sign only */
+        if (found && ctxt->context->properties->version == MSXML3)
+            return xpath_parser_context_set_error(ctxt, XPATH_EXPR_ERROR);
         minus = 1 - minus;
         found = true;
         xpath_parse_skipspaces(ctxt);
@@ -5574,9 +5578,8 @@ static void xpath_register_func(struct xpath_context *ctxt, const WCHAR *name, x
 
 static double xpath_string_eval_number(const WCHAR *str)
 {
-    bool isneg = false, is_exponent_negative = false, ok = false;
+    bool isneg = false, ok = false;
     const WCHAR *cur = str;
-    int exponent = 0;
     double ret;
 
     if (!cur) return 0.0;
@@ -5628,32 +5631,11 @@ static double xpath_string_eval_number(const WCHAR *str)
             ++cur;
     }
 
-    if (*cur == 'e' || *cur == 'E')
-    {
-        ++cur;
-        if (*cur == '-')
-        {
-            is_exponent_negative = true;
-            ++cur;
-        }
-        else if (*cur == '+')
-        {
-            ++cur;
-        }
-        while (*cur >= '0' && *cur <= '9')
-        {
-            if (exponent < 1000000)
-                exponent = exponent * 10 + (*cur - '0');
-            ++cur;
-        }
-    }
     while (xml_is_space(*cur))
         ++cur;
 
     if (*cur) return NAN;
     if (isneg) ret = -ret;
-    if (is_exponent_negative) exponent = -exponent;
-    ret *= pow(10.0, (double)exponent);
     return ret;
 }
 
@@ -5710,6 +5692,52 @@ static WCHAR * xpath_cast_boolean_to_string(int val)
     return wcsdup(val ? L"true" : L"false");
 }
 
+/* A number of any size with all digits it has before and after the point, but no exponent */
+static WCHAR * xpath_format_long_number(double number)
+{
+    int exponent, count = XPATH_DBL_DIG, i;
+    WCHAR work[40], digits[XPATH_DBL_DIG], *ret, *ptr;
+
+    /* d.ddde+dd */
+    _snwprintf(work, ARRAYSIZE(work) - 1, L"%.*e", XPATH_DBL_DIG - 1, fabs(number));
+    work[ARRAYSIZE(work) - 1] = 0;
+    digits[0] = work[0];
+    for (i = 1; i < count; i++)
+        digits[i] = work[i + 1];
+    exponent = _wtoi(work + count + 2);
+
+    while (count > 1 && digits[count - 1] == '0')
+        count--;
+
+    if (!(ret = malloc((abs(exponent) + XPATH_DBL_DIG + 4) * sizeof(*ret))))
+        return NULL;
+
+    ptr = ret;
+    if (number < 0)
+        *ptr++ = '-';
+    if (exponent < 0)
+    {
+        *ptr++ = '0';
+        *ptr++ = '.';
+        for (i = exponent + 1; i < 0; i++)
+            *ptr++ = '0';
+        for (i = 0; i < count; i++)
+            *ptr++ = digits[i];
+    }
+    else
+    {
+        for (i = 0; i <= exponent || i < count; i++)
+        {
+            if (i == exponent + 1)
+                *ptr++ = '.';
+            *ptr++ = i < count ? digits[i] : '0';
+        }
+    }
+    *ptr = 0;
+
+    return ret;
+}
+
 static void xpath_format_number(double number, WCHAR *buffer, int buffersize)
 {
     if ((number > INT_MIN) && (number < INT_MAX) && (number == (int) number))
@@ -5759,36 +5787,19 @@ static void xpath_format_number(double number, WCHAR *buffer, int buffersize)
 
         absolute_value = fabs(number);
 
-        /*
-         * First choose format - scientific or regular floating point.
-         * In either case, result is in work, and after_fraction points
-         * just past the fractional part.
-        */
-        if (((absolute_value > XPATH_UPPER_DOUBLE) || (absolute_value < XPATH_LOWER_DOUBLE)) && (absolute_value != 0.0))
+        if (absolute_value > 0.0)
         {
-            /* Use scientific notation */
-            integer_place = XPATH_DBL_DIG + XPATH_EXPONENT_DIGITS + 1;
-            fraction_place = XPATH_DBL_DIG - 1;
-            size = _snwprintf(work, ARRAYSIZE(work), L"%*.*e", integer_place, fraction_place, number);
-            while ((size > 0) && (work[size] != 'e')) size--;
+            integer_place = (int)log10(absolute_value);
+            if (integer_place > 0)
+                fraction_place = XPATH_DBL_DIG - integer_place - 1;
+            else
+                fraction_place = XPATH_DBL_DIG - integer_place;
         }
         else
         {
-            /* Use regular notation */
-            if (absolute_value > 0.0)
-            {
-                integer_place = (int)log10(absolute_value);
-                if (integer_place > 0)
-                    fraction_place = XPATH_DBL_DIG - integer_place - 1;
-                else
-                    fraction_place = XPATH_DBL_DIG - integer_place;
-            }
-            else
-            {
-                fraction_place = 1;
-            }
-            size = _snwprintf(work, ARRAYSIZE(work), L"%0.*f", fraction_place, number);
+            fraction_place = 1;
         }
+        size = _snwprintf(work, ARRAYSIZE(work), L"%0.*f", fraction_place, number);
 
         /* Remove leading spaces sometimes inserted by snprintf */
         while (work[0] == ' ')
@@ -5811,7 +5822,7 @@ static void xpath_format_number(double number, WCHAR *buffer, int buffersize)
         size = wcslen(work) + 1;
         if (size > buffersize)
              size = buffersize;
-        memmove(buffer, work, size);
+        memmove(buffer, work, size * sizeof(*buffer));
     }
 }
 
@@ -5837,6 +5848,10 @@ static WCHAR * xpath_cast_number_to_string(double val)
     {
         /* Omit sign for negative zero. */
         ret = wcsdup(L"0");
+    }
+    else if (fabs(val) > XPATH_UPPER_DOUBLE || fabs(val) < XPATH_LOWER_DOUBLE)
+    {
+        ret = xpath_format_long_number(val);
     }
     else
     {
@@ -5892,7 +5907,7 @@ static void xpath_builtin_number(struct xpath_parser_context *ctxt, int nargs)
 
     if (nargs == 0)
     {
-        if (ctxt->context->node)
+        if (!ctxt->context->node)
         {
             xpath_push_value(ctxt, xpath_new_number(ctxt, 0.0));
         }
@@ -6076,6 +6091,10 @@ static WCHAR * xpath_wcsstr(const WCHAR *str, const WCHAR *sub)
     if (!str || !sub)
         return NULL;
 
+    /* Every string starts with an empty one, the empty string too */
+    if (!*sub)
+        return (WCHAR *)str;
+
     return wcsstr(str, sub);
 }
 
@@ -6234,7 +6253,12 @@ static void xpath_builtin_lang(struct xpath_parser_context *ctxt, int nargs)
 
     nodelang = xpath_node_get_lang(ctxt->context->node);
     if (nodelang && lang)
-        ret = !wcsicmp(nodelang, lang);
+    {
+        size_t length = wcslen(lang);
+
+        /* The language itself, or one with a suffix */
+        ret = !wcsnicmp(nodelang, lang, length) && (!nodelang[length] || nodelang[length] == '-');
+    }
 
     free(nodelang);
 
@@ -6471,8 +6495,31 @@ static void xpath_builtin_round(struct xpath_parser_context *ctxt, int nargs)
     }
 }
 
+/* The length of the text of an element, spaces at the ends included */
+static bool xpath_get_element_text_length(struct xpath_parser_context *ctxt, struct xpath_object *obj, double *length)
+{
+    struct xpath_nodeset *set;
+    BSTR text;
+
+    if (!ctxt->context->xpath || !obj || obj->type != _XPATH_NODESET)
+        return false;
+
+    set = obj->nodesetval;
+    if (!set || !set->count || !set->nodes)
+        return false;
+
+    xpath_nodeset_sort(set);
+    if (set->nodes[0]->type != NODE_ELEMENT || node_get_preserved_text(set->nodes[0], &text) != S_OK)
+        return false;
+
+    *length = SysStringLen(text);
+    SysFreeString(text);
+    return true;
+}
+
 static void xpath_builtin_string_length(struct xpath_parser_context *ctxt, int nargs)
 {
+    double length;
     struct xpath_object *cur;
 
     if (nargs == 0)
@@ -6496,7 +6543,14 @@ static void xpath_builtin_string_length(struct xpath_parser_context *ctxt, int n
     }
     if (!xpath_builtin_check_stack(ctxt, nargs, 1))
         return;
-    xpath_arg_cast_to_number(ctxt);
+    if (xpath_get_element_text_length(ctxt, ctxt->value, &length))
+    {
+        cur = xpath_pop_value(ctxt);
+        xpath_push_value(ctxt, xpath_new_number(ctxt, length));
+        xpath_object_release(ctxt->context, cur);
+        return;
+    }
+    xpath_arg_cast_to_string(ctxt);
     if (!xpath_check_type(ctxt, _XPATH_STRING))
         return;
     cur = xpath_pop_value(ctxt);
@@ -6618,7 +6672,7 @@ static void xpath_builtin_substring(struct xpath_parser_context *ctxt, int nargs
     }
 
     if (i < j)
-        xpath_push_value(ctxt, xpath_substring(ctxt, str->stringval, i - 1, j - 1));
+        xpath_push_value(ctxt, xpath_substring(ctxt, str->stringval, i - 1, j - i));
     else
         xpath_push_value(ctxt, xpath_new_string(ctxt, L""));
 
