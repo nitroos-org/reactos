@@ -91,6 +91,12 @@ static inline bool ngf_fn_ok(const struct file_name_attr *fn, u32 len)
 	return len >= sizeof(*fn) && fn->file_name_length <= (len - sizeof(*fn)) / 2;
 }
 
+/* Whether a key of @len bytes can be collated by rule @cr: the file name collation reads as many characters as the name says. */
+static inline bool ngf_key_ok(__le32 cr, const void *key, u32 len)
+{
+	return cr != COLLATION_FILE_NAME || ngf_fn_ok(key, len);
+}
+
 /*
  * An index header with @room bytes after its start (the rest of the root's value, or of the block): its entries start after the
  * header, end inside @room, and leave room for the end entry.  Its allocated_size is never trusted as a bound: @room is.
