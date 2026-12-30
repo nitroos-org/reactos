@@ -223,7 +223,7 @@ static void read_properties_from_data( PROPVARIANT *prop, LPBYTE data, DWORD sz 
         size = sz - idofs[i].dwOffset - sizeof(DWORD);
         if( sizeof(DWORD) > size ||
             ( propdata->type == VT_FILETIME && sizeof(FILETIME) > size ) ||
-            ( propdata->type == VT_LPSTR && (propdata->u.str.len + sizeof(DWORD)) > size ) )
+            ( propdata->type == VT_LPSTR && (!propdata->u.str.len || propdata->u.str.len > size - sizeof(DWORD)) ) )
         {
             ERR("not enough data\n");
             break;
