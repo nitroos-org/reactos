@@ -146,6 +146,60 @@ DIB_PatternPos(LONG lPos, LONG cSize)
   return lPos < 0 ? lPos + cSize : lPos;
 }
 
+/* Steps through the source of a scaled drawing: after i steps the position is
+   start + i * source extent / destination extent, rounded down. Nothing is multiplied, so no extent is too large. */
+typedef struct _DIB_SOURCE_STEP
+{
+  LONG lPos;
+  ULONG cWhole;
+  ULONG cRest;
+  ULONG cError;
+  ULONG cDest;
+} DIB_SOURCE_STEP;
+
+static __inline VOID
+DIB_vInitStep(DIB_SOURCE_STEP *pStep, LONG lStart, ULONG cSource, ULONG cDest)
+{
+  pStep->lPos = lStart;
+  pStep->cWhole = cSource / cDest;
+  pStep->cRest = cSource % cDest;
+  pStep->cError = 0;
+  pStep->cDest = cDest;
+}
+
+static __inline VOID
+DIB_vNextStep(DIB_SOURCE_STEP *pStep)
+{
+  pStep->lPos += pStep->cWhole;
+  pStep->cError += pStep->cRest;
+  if (pStep->cError >= pStep->cDest)
+  {
+    pStep->cError -= pStep->cDest;
+    pStep->lPos++;
+  }
+}
+
+/* Prepares the steps for a destination that is not empty. With a source rectangle inside the source every position
+   of a destination pixel is inside too; any other rectangle is refused. An empty one stays at its first pixel. */
+static __inline BOOLEAN
+DIB_bInitSourceSteps(SURFOBJ *Source, const RECTL *SourceRect, const RECTL *DestRect,
+                     DIB_SOURCE_STEP *pStepX, DIB_SOURCE_STEP *pStepY)
+{
+  if (SourceRect->left < 0 || SourceRect->left >= Source->sizlBitmap.cx ||
+      SourceRect->right < SourceRect->left || SourceRect->right > Source->sizlBitmap.cx ||
+      SourceRect->top < 0 || SourceRect->top >= Source->sizlBitmap.cy ||
+      SourceRect->bottom < SourceRect->top || SourceRect->bottom > Source->sizlBitmap.cy)
+  {
+    return FALSE;
+  }
+
+  DIB_vInitStep(pStepX, SourceRect->left, SourceRect->right - SourceRect->left,
+                (ULONG)DestRect->right - (ULONG)DestRect->left);
+  DIB_vInitStep(pStepY, SourceRect->top, SourceRect->bottom - SourceRect->top,
+                (ULONG)DestRect->bottom - (ULONG)DestRect->top);
+  return TRUE;
+}
+
 #define DIB_GetSourceIndex(SourceSurf,sx,sy)                \
   DibFunctionsForBitmapFormat[SourceSurf->iBitmapFormat].   \
     DIB_GetPixel(SourceSurf, sx, sy)
