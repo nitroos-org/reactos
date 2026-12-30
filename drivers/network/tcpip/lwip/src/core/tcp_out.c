@@ -743,6 +743,13 @@ tcp_write(struct tcp_pcb *pcb, const void *arg, u16_t len, u8_t apiflags)
     last_unsent->oversize_left -= oversize_used;
 #endif /* TCP_OVERSIZE_DBGCHECK */
   }
+#if TCP_OVERSIZE_DBGCHECK
+  /* NitroOS: last_unsent is still the last segment. Room of its buffer that the segment has no space for is given up
+     in both places */
+  if ((last_unsent != NULL) && (queue == NULL)) {
+    last_unsent->oversize_left = oversize;
+  }
+#endif /* TCP_OVERSIZE_DBGCHECK */
   pcb->unsent_oversize = oversize;
 #endif /* TCP_OVERSIZE */
 
