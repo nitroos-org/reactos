@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    BatteryDevice.c
     UsbDiskRequests.c
     CM_Is_Dock_Station_Present.c
     CM_Get_DevNode_Property.c
