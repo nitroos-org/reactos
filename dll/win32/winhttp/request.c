@@ -1160,6 +1160,17 @@ static BOOL get_authvalue( struct request *request, DWORD level, DWORD scheme, W
     return TRUE;
 }
 
+/* remove the Authorization header that was made from the server credentials */
+static void remove_logon_header( struct request *request )
+{
+    unsigned int i;
+
+    for (i = request->num_headers; i > 0; i--)
+    {
+        if (request->headers[i - 1].is_logon) delete_header( request, i - 1 );
+    }
+}
+
 static BOOL do_authorization( struct request *request, DWORD target, DWORD scheme_flag )
 {
     struct authinfo *authinfo, **auth_ptr;
@@ -1186,8 +1197,8 @@ static BOOL do_authorization( struct request *request, DWORD target, DWORD schem
         else
         {
             if (!has_auth_value) return FALSE;
-            username = request->connect->username;
-            password = request->connect->password;
+            username = request->username;
+            password = request->password;
         }
         break;
 
@@ -1385,6 +1396,8 @@ static BOOL do_authorization( struct request *request, DWORD target, DWORD schem
 
     flags = WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE;
     ret = !process_header( request, auth_target, auth_reply, flags, TRUE );
+    /* the new header is the last one */
+    if (ret && target == WINHTTP_AUTH_TARGET_SERVER) request->headers[request->num_headers - 1].is_logon = TRUE;
     free( auth_reply );
     return ret;
 }
@@ -2439,6 +2452,9 @@ static DWORD send_request( struct request *request, const WCHAR *headers, DWORD 
 
     TRACE( "request state %d.\n", request->state );
 
+    /* the logon of a finished exchange is not used again */
+    if (request->state == REQUEST_RESPONSE_STATE_RESPONSE_RECEIVED && !request->authinfo) remove_logon_header( request );
+
     request->read_reply_status = ERROR_WINHTTP_INCORRECT_HANDLE_STATE;
     request->read_reply_len = 0;
     request->state = REQUEST_RESPONSE_STATE_NONE;
@@ -2735,6 +2751,36 @@ static DWORD handle_authorization( struct request *request, DWORD status )
         if (do_authorization( request, target, auth_schemes[i].scheme )) return ERROR_SUCCESS;
     }
     return ERROR_WINHTTP_LOGIN_FAILURE;
+}
+
+static void forget_server_credentials( struct request *request, BOOL basic_only )
+{
+    unsigned int i;
+
+    for (i = 0; i < SCHEME_MAX; i++)
+    {
+        if (basic_only && i != SCHEME_BASIC) continue;
+        free( request->creds[TARGET_SERVER][i].username );
+        request->creds[TARGET_SERVER][i].username = NULL;
+        free( request->creds[TARGET_SERVER][i].password );
+        request->creds[TARGET_SERVER][i].password = NULL;
+    }
+    destroy_authinfo( request->authinfo );
+    request->authinfo = NULL;
+    free( request->username );
+    request->username = NULL;
+    free( request->password );
+    request->password = NULL;
+}
+
+/* End the logon before a redirect is followed. An Authorization header of the application stays. On the same server
+ * a logon of another scheme than Basic goes on, it authenticates the connection. */
+static void drop_server_logon( struct request *request, BOOL same_server )
+{
+    if (same_server && request->authinfo && request->authinfo->scheme != SCHEME_BASIC) return;
+
+    remove_logon_header( request );
+    forget_server_credentials( request, same_server );
 }
 
 /* set the request content length based on the headers */
@@ -3127,11 +3173,18 @@ static DWORD handle_redirect( struct request *request, DWORD status )
         request->path = path;
         request->keep_hash = FALSE;
 
+        /* before the callback, which may set new credentials */
+        drop_server_logon( request, TRUE );
         fragment = location + wcscspn( location, L"#" );
         if ((ret = send_relative_redirect_callback( request, path, fragment ))) goto end;
     }
     else
     {
+        BOOL secure = (request->hdr.flags & WINHTTP_FLAG_SECURE) != 0, same_server;
+        INTERNET_PORT old_port = connect->hostport ? connect->hostport : (secure ? 443 : 80);
+
+        port = uc.nPort ? uc.nPort : (uc.nScheme == INTERNET_SCHEME_HTTPS ? 443 : 80);
+
         if (uc.nScheme == INTERNET_SCHEME_HTTP && request->hdr.flags & WINHTTP_FLAG_SECURE)
         {
             if (request->hdr.redirect_policy == WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP)
@@ -3148,6 +3201,12 @@ static DWORD handle_redirect( struct request *request, DWORD status )
             request->hdr.flags |= WINHTTP_FLAG_SECURE;
         }
 
+        /* before the callback, which may set new credentials */
+        same_server = secure == (uc.nScheme == INTERNET_SCHEME_HTTPS) && old_port == port &&
+                      lstrlenW( connect->hostname ) == uc.dwHostNameLength &&
+                      !wcsnicmp( connect->hostname, uc.lpszHostName, uc.dwHostNameLength );
+        drop_server_logon( request, same_server );
+
         send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_REDIRECT, location, len_loc + 1 );
 
         len = uc.dwHostNameLength;
@@ -3159,7 +3218,6 @@ static DWORD handle_redirect( struct request *request, DWORD status )
         memcpy( hostname, uc.lpszHostName, len * sizeof(WCHAR) );
         hostname[len] = 0;
 
-        port = uc.nPort ? uc.nPort : (uc.nScheme == INTERNET_SCHEME_HTTPS ? 443 : 80);
         if (wcsicmp( connect->hostname, hostname ) || connect->serverport != port)
         {
             free( connect->hostname );
@@ -3258,7 +3316,7 @@ static DWORD queue_receive_response( struct request *request )
 static DWORD receive_response( struct request *request )
 {
     BOOL async_mode = request->connect->hdr.flags & WINHTTP_FLAG_ASYNC;
-    DWORD ret, size, query, status;
+    DWORD ret, size, query, status = 0;
     struct netconn *conn;
 
     TRACE( "request state %d.\n", request->state );
@@ -3354,6 +3412,9 @@ done:
     if (!ret)
     {
         request->state = REQUEST_RESPONSE_STATE_RESPONSE_RECEIVED;
+        /* Basic credentials are good for one exchange with the server; a proxy that asks comes before it */
+        if (request->authinfo && request->authinfo->scheme == SCHEME_BASIC && status != HTTP_STATUS_PROXY_AUTH_REQ)
+            forget_server_credentials( request, TRUE );
         if ((conn = request_get_netconn( request )))
         {
             netconn_set_timeout( conn, FALSE, request->receive_timeout );

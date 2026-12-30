@@ -110,8 +110,6 @@ struct connect
     struct session *session;
     WCHAR *hostname;    /* final destination of the request */
     WCHAR *servername;  /* name of the server we directly connect to */
-    WCHAR *username;
-    WCHAR *password;
     INTERNET_PORT hostport;
     INTERNET_PORT serverport;
     struct sockaddr_storage sockaddr; /* the address of the connection in use */
@@ -146,6 +144,7 @@ struct header
     WCHAR *field;
     WCHAR *value;
     BOOL is_request; /* part of request headers? */
+    BOOL is_logon;   /* made from the server credentials, not given by the application */
 };
 
 enum auth_target
@@ -248,6 +247,8 @@ struct request
     struct authinfo *proxy_authinfo;
     HANDLE task_wait;
     HANDLE task_cancel;
+    WCHAR *username; /* WINHTTP_OPTION_USERNAME and WINHTTP_OPTION_PASSWORD */
+    WCHAR *password;
     struct queue queue;
 #ifdef __REACTOS__
     HANDLE task_thread;
