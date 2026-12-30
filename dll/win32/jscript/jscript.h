@@ -499,6 +499,7 @@ HRESULT create_jscaller(script_ctx_t*);
 #define REM_NO_PARENS      0x0010
 struct match_state_t;
 HRESULT regexp_match_next(script_ctx_t*,jsdisp_t*,DWORD,jsstr_t*,struct match_state_t**);
+void get_match_parens(const struct match_state_t*,match_result_t[9]);
 HRESULT parse_regexp_flags(const WCHAR*,DWORD,DWORD*);
 HRESULT regexp_string_match(script_ctx_t*,jsdisp_t*,jsstr_t*,jsval_t*);
 

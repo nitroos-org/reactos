@@ -52,6 +52,20 @@ static void set_last_index(RegExpInstance *This, DWORD last_index)
     This->last_index_val = jsval_number(last_index);
 }
 
+/* The captures of a match as the numbered properties show them */
+void get_match_parens(const match_state_t *match, match_result_t parens[9])
+{
+    DWORD i, n = min(9, match->paren_count);
+
+    memset(parens, 0, 9*sizeof(*parens));
+    for(i=0; i < n; i++) {
+        if(match->parens[i].index != -1) {
+            parens[i].index = match->parens[i].index;
+            parens[i].length = match->parens[i].length;
+        }
+    }
+}
+
 static HRESULT do_regexp_match_next(script_ctx_t *ctx, RegExpInstance *regexp,
         DWORD rem_flags, jsstr_t *jsstr, const WCHAR *str, match_state_t *ret)
 {
@@ -73,22 +87,8 @@ static HRESULT do_regexp_match_next(script_ctx_t *ctx, RegExpInstance *regexp,
         ctx->last_match = jsstr_addref(jsstr);
     }
 
-    if(!(rem_flags & REM_NO_CTX_UPDATE)) {
-        DWORD i, n = min(ARRAY_SIZE(ctx->match_parens), ret->paren_count);
-
-        for(i=0; i < n; i++) {
-            if(ret->parens[i].index == -1) {
-                ctx->match_parens[i].index = 0;
-                ctx->match_parens[i].length = 0;
-            }else {
-                ctx->match_parens[i].index = ret->parens[i].index;
-                ctx->match_parens[i].length = ret->parens[i].length;
-            }
-        }
-
-        if(n < ARRAY_SIZE(ctx->match_parens))
-            memset(ctx->match_parens+n, 0, sizeof(ctx->match_parens) - n*sizeof(ctx->match_parens[0]));
-    }
+    if(!(rem_flags & REM_NO_CTX_UPDATE))
+        get_match_parens(ret, ctx->match_parens);
 
     last_index = ret->cp-str;
     set_last_index(regexp, ret->match_len == 0 ? last_index + 1 : last_index);
