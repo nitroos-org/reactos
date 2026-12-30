@@ -39,6 +39,7 @@ typedef enum {
 
 struct _xmlEntity {
     void           *_private;	        /* application data */
+    void           *_private2; /* Wine extension */
     xmlElementType          type;       /* XML_ENTITY_DECL, must be second ! */
     const xmlChar          *name;	/* Entity name */
     struct _xmlNode    *children;	/* First child link */
