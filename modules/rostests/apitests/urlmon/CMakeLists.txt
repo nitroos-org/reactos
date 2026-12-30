@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     HttpError.c
+    RedirectedPost.c
     RefusedRedirect.c
     TaskQueue.c
     testlist.c)
