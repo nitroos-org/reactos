@@ -1299,6 +1299,13 @@ static HRESULT WINAPI PersistMoniker_Load(IPersistMoniker *iface, BOOL available
         doc->node->properties->uri = NULL;
     }
 
+    /* Nothing of an earlier document stays */
+    if (SUCCEEDED(domnode_create(NODE_DOCUMENT, NULL, 0, NULL, 0, NULL, &node)))
+    {
+        node->properties = domdoc_create_properties(doc->node->properties->version);
+        attach_doc_node(doc, node);
+    }
+
     /* A moniker without a name, for example a pointer moniker, is refused with the code that it gives */
     hr = IMoniker_GetDisplayName(mon, bindctx, NULL, &url);
     if (SUCCEEDED(hr))
@@ -1307,6 +1314,9 @@ static HRESULT WINAPI PersistMoniker_Load(IPersistMoniker *iface, BOOL available
             uri = NULL;
         CoTaskMemFree(url);
         hr = domdoc_load_moniker(doc, mon);
+        /* Nothing was parsed: no stream, one that comes later, or a binding that was not finished */
+        if (hr == S_OK && list_empty(&doc->node->children))
+            hr = INET_E_DATA_NOT_AVAILABLE;
     }
 
     if (hr == S_OK)
@@ -1324,13 +1334,6 @@ static HRESULT WINAPI PersistMoniker_Load(IPersistMoniker *iface, BOOL available
 
     if (uri)
         IUri_Release(uri);
-
-    /* Nothing of an earlier document stays */
-    if (SUCCEEDED(domnode_create(NODE_DOCUMENT, NULL, 0, NULL, 0, NULL, &node)))
-    {
-        node->properties = domdoc_create_properties(doc->node->properties->version);
-        attach_doc_node(doc, node);
-    }
 
     return doc->error = hr;
 }
