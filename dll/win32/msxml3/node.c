@@ -2439,6 +2439,100 @@ static void htmldoc_dumpcontent(xmlOutputBufferPtr buf, xmlDocPtr doc, const cha
     doc->type = type;
 }
 
+static inline BOOL htmldoc_is_element(xmlNodePtr node, const char *name)
+{
+    return node->type == XML_ELEMENT_NODE && !xmlStrcasecmp(node->name, (const xmlChar *)name);
+}
+
+/* Returns the content of a "Content-Type" line, or NULL */
+static const xmlChar *htmldoc_get_content_type(xmlNodePtr meta)
+{
+    const xmlChar *content = NULL;
+    BOOL content_type = FALSE;
+    xmlAttrPtr attr;
+
+    if (!htmldoc_is_element(meta, "meta"))
+        return NULL;
+
+    for (attr = meta->properties; attr && !(content_type && content); attr = attr->next)
+    {
+        const xmlChar *value;
+
+        if (!attr->children || attr->children->type != XML_TEXT_NODE || attr->children->next)
+            continue;
+        value = attr->children->content;
+        if (!xmlStrcasecmp(attr->name, (const xmlChar *)"http-equiv") && !xmlStrcasecmp(value, (const xmlChar *)"Content-Type"))
+            content_type = TRUE;
+        else if (value && !xmlStrcasecmp(attr->name, (const xmlChar *)"content"))
+            content = value;
+    }
+
+    return content_type ? content : NULL;
+}
+
+/* Used instead of htmlSetMetaEncoding(), which adds <meta charset> and changes all lines that are there already.
+   This one updates the first "Content-Type" line, or adds one to the head. */
+static void htmldoc_set_encoding(xmlDocPtr doc, const char *encoding)
+{
+    static const xmlChar content_name[] = "content";
+    xmlNodePtr node, meta, head = NULL;
+    const xmlChar *content;
+    char newcontent[100];
+
+    /* not an encoding, it selects entities for all special characters */
+    if (!xmlStrcasecmp((const xmlChar *)encoding, (const xmlChar *)"html"))
+        return;
+
+    _snprintf(newcontent, sizeof(newcontent), "text/html; charset=%s", encoding);
+    newcontent[sizeof(newcontent) - 1] = 0;
+
+    for (node = doc->children; node; node = node->next)
+    {
+        if (htmldoc_is_element(node, "html") || htmldoc_is_element(node, "head") || htmldoc_is_element(node, "meta"))
+            break;
+    }
+
+    if (node && htmldoc_is_element(node, "html"))
+    {
+        for (node = node->children; node; node = node->next)
+        {
+            if (htmldoc_is_element(node, "head") || htmldoc_is_element(node, "meta"))
+                break;
+        }
+        if (node)
+            head = node->parent;
+    }
+    if (!node)
+        return;
+
+    meta = node;
+    if (htmldoc_is_element(node, "head"))
+    {
+        head = node;
+        meta = node->children;
+    }
+
+    for (; meta; meta = meta->next)
+    {
+        if ((content = htmldoc_get_content_type(meta)))
+        {
+            if (!xmlStrcasestr(content, (const xmlChar *)encoding))
+                xmlSetProp(meta, content_name, (const xmlChar *)newcontent);
+            return;
+        }
+    }
+
+    if (!head || !(meta = xmlNewDocNode(doc, NULL, (const xmlChar *)"meta", NULL)))
+        return;
+
+    xmlNewProp(meta, (const xmlChar *)"http-equiv", (const xmlChar *)"Content-Type");
+    xmlNewProp(meta, content_name, (const xmlChar *)newcontent);
+    if (head->children)
+        xmlAddPrevSibling(head->children, meta);
+    else
+        xmlAddChild(head, meta);
+}
+
 static inline BOOL transform_is_empty_resultdoc(xmlDocPtr result)
 {
     return !result->children || ((result->children->type == XML_DTD_NODE) && !result->children->next);
@@ -2469,14 +2563,14 @@ static HRESULT node_transform_write(xsltStylesheetPtr style, xmlDocPtr result, B
 
     if (method && xmlStrEqual(method, (const xmlChar *)"html"))
     {
-        htmlSetMetaEncoding(result, (const xmlChar *)encoding);
+        htmldoc_set_encoding(result, encoding);
         if (indent == -1)
             indent = 1;
         htmldoc_dumpcontent(output, result, encoding, indent);
     }
     else if (method && xmlStrEqual(method, (const xmlChar *)"xhtml"))
     {
-        htmlSetMetaEncoding(result, (const xmlChar *) encoding);
+        htmldoc_set_encoding(result, encoding);
         htmlDocContentDumpOutput(output, result, encoding);
     }
     else if (method && xmlStrEqual(method, (const xmlChar *)"text"))
