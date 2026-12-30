@@ -186,6 +186,7 @@ list(APPEND SOURCE
     NtQueryInformationToken.c
     NtQueryKey.c
     NtSetInformationKey.c
+    NtQueryDirectoryObject.c
     NtQueryObject.c
     NtQueryOpenSubKeys.c
     NtOpenSubKeysRace.c
