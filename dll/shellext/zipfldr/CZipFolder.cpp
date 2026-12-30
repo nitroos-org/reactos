@@ -182,15 +182,17 @@ HRESULT CZipFolder::DeleteItems(CComPtr<IDataObject> pDataObj)
     }
 
     // Scan all entries in the original ZIP
-    if (unzGoToFirstFile(uf) == UNZ_OK)
+    int zerr = unzGoToFirstFile(uf);
+    if (zerr == UNZ_OK)
     {
         do
         {
             // Read file entry
             unz_file_info64 info;
             char szNameA[MAX_PATH];
-            if (unzGetCurrentFileInfo64(uf, &info, szNameA, sizeof(szNameA), NULL, 0, NULL, 0) != UNZ_OK)
-                continue;
+            zerr = unzGetCurrentFileInfo64(uf, &info, szNameA, sizeof(szNameA), NULL, 0, NULL, 0);
+            if (zerr != UNZ_OK)
+                break;
 
             // Read extra field
             CAtlArray<BYTE> extra;
@@ -232,7 +234,14 @@ HRESULT CZipFolder::DeleteItems(CComPtr<IDataObject> pDataObj)
                 if (FAILED_UNEXPECTEDLY(hr))
                     break;
             }
-        } while (unzGoToNextFile(uf) == UNZ_OK);
+        } while ((zerr = unzGoToNextFile(uf)) == UNZ_OK);
+    }
+
+    // The original is only replaced if all of it could be listed
+    if (SUCCEEDED(hr) && zerr != UNZ_END_OF_LIST_OF_FILE)
+    {
+        DPRINT1("Cannot list the archive: %d\n", zerr);
+        hr = E_FAIL;
     }
 
     unzClose(uf);
@@ -285,7 +294,9 @@ HRESULT CZipFolder::CopyZipEntry(unzFile uf, zipFile zf, unz_file_info64* info, 
                                       extra.GetData(), (UINT)extra.GetCount(),
                                       NULL, Z_DEFLATED, Z_DEFAULT_COMPRESSION, 0,
                                       -MAX_WBITS, DEF_MEM_LEVEL, Z_DEFAULT_STRATEGY,
-                                      NULL, 0, info->flag);
+                                      NULL, 0,
+                                      info->uncompressed_size >= 0xffffffff ||
+                                      info->compressed_size >= 0xffffffff);
     if (err)
     {
         DPRINT1("err: %d\n", err);
