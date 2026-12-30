@@ -10,6 +10,7 @@ extern void func_WinHttpNetconnReaders(void);
 extern void func_WinHttpCloseBlocked(void);
 extern void func_WinHttpCloseBlockedWebSocket(void);
 extern void func_WinHttpCertErrors(void);
+extern void func_WinHttpRedirect(void);
 
 const struct test winetest_testlist[] =
 {
@@ -21,6 +22,7 @@ const struct test winetest_testlist[] =
     { "WinHttpCloseBlocked", func_WinHttpCloseBlocked },
     { "WinHttpCloseBlockedWebSocket", func_WinHttpCloseBlockedWebSocket },
     { "WinHttpCertErrors", func_WinHttpCertErrors },
+    { "WinHttpRedirect", func_WinHttpRedirect },
 
     { 0, 0 }
 };

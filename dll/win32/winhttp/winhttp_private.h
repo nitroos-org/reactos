@@ -212,6 +212,7 @@ struct request
     enum request_flags flags;
     WCHAR *verb;
     WCHAR *path;
+    BOOL keep_hash; /* do not escape '#' in the path */
     WCHAR *version;
     WCHAR *raw_headers;
     void *optional;
