@@ -264,15 +264,14 @@ static BYTE *BuildUdf(DWORD *pSize)
     return Img;
 }
 
-static BOOL WriteUdf(WCHAR *Path)
+/* Writes the image to a new file and frees it */
+static BOOL WriteImage(BYTE *Img, DWORD Size, WCHAR *Path)
 {
     WCHAR Dir[MAX_PATH];
-    BYTE *Img;
-    DWORD Size, Written = 0;
+    DWORD Written = 0;
     HANDLE File;
     BOOL Ok;
 
-    Img = BuildUdf(&Size);
     if (Img == NULL || !GetTempPathW(MAX_PATH, Dir) || !GetTempFileNameW(Dir, L"udf", 0, Path))
         return FALSE;
     File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -281,6 +280,14 @@ static BOOL WriteUdf(WCHAR *Path)
         CloseHandle(File);
     HeapFree(GetProcessHeap(), 0, Img);
     return Ok;
+}
+
+static BOOL WriteUdf(WCHAR *Path)
+{
+    DWORD Size;
+    BYTE *Img = BuildUdf(&Size);
+
+    return WriteImage(Img, Size, Path);
 }
 
 static HANDLE OpenDrive(WCHAR Letter)
@@ -781,4 +788,88 @@ Close:
     CloseHandle(Control);
 Cleanup:
     DeleteFileW(Path);
+}
+
+/* The label of a volume is the logical volume identifier of its file set descriptor, a field of 128 bytes: the
+ * compression ID (8 or 16 bits for a character), the characters, and in the last byte the number of bytes used.
+ * That is up to 126 characters; a volume label has 32 at most, the rest is cut. */
+START_TEST(UdfVolumeLabel)
+{
+    static const struct
+    {
+        BYTE CompId, Used;      /* the first and the last byte of the field */
+        DWORD Label;            /* characters of the label */
+    } Tests[] =
+    {
+        { 8, 8, 7 }, { 8, 32, 31 }, { 8, 33, 32 }, { 8, 34, 32 }, { 8, 127, 32 }, { 8, 255, 32 },
+        { 16, 63, 31 }, { 16, 65, 32 }, { 16, 67, 32 }, { 16, 127, 32 }, { 16, 126, 32 }, { 16, 255, 32 },
+        { 8, 0, 0 }, { 8, 1, 0 }, { 16, 1, 0 }, { 16, 2, 0 }, { 99, 127, 0 },
+    };
+    WCHAR Path[MAX_PATH], Letter, Root[4] = { 0, L':', L'\\', 0 }, FsName[16], Label[MAX_PATH + 1], Expected[33];
+    WIN32_FIND_DATAW Found;
+    WCHAR Pattern[8];
+    HANDLE Control, Search;
+    DWORD Error, Size, i, k;
+    BYTE *Img, *Field;
+    BOOL Ok;
+
+    Control = CreateFileW(L"\\\\.\\VirtualCdRom", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (Control == INVALID_HANDLE_VALUE)
+    {
+        skip("no virtual CD-ROM driver (%lu)\n", GetLastError());
+        return;
+    }
+
+    for (i = 0; i < ARRAYSIZE(Tests); i++)
+    {
+        Img = BuildUdf(&Size);
+        if (Img == NULL)
+        {
+            skip("no memory\n");
+            break;
+        }
+        Field = Img + PART_START * SECTOR + 112;
+        ZeroMemory(Field, 128);
+        Field[0] = Tests[i].CompId;
+        for (k = 0; k < 126; k++)
+        {
+            /* 16 bits: big endian, U+0141 and up */
+            if (Tests[i].CompId == 16)
+                Field[1 + k] = (k & 1) ? (BYTE)(0x41 + k / 2 % 26) : 1;
+            else
+                Field[1 + k] = (BYTE)('A' + k % 26);
+        }
+        Field[127] = Tests[i].Used;
+        Tag(Img + PART_START * SECTOR, 256, 0, 512);
+        for (k = 0; k < Tests[i].Label; k++)
+            Expected[k] = (WCHAR)((Tests[i].CompId == 16 ? 0x141 : 'A') + k % 26);
+        Expected[k] = 0;
+
+        if (!WriteImage(Img, Size, Path))
+        {
+            skip("cannot write the image\n");
+            break;
+        }
+        Error = Attach(Control, Path, 0, &Letter);
+        ok(Error == ERROR_SUCCESS && Letter != 0, "test %lu: attach %lu\n", i, Error);
+        if (Error == ERROR_SUCCESS && Letter != 0)
+        {
+            Root[0] = Letter;
+            FsName[0] = Label[0] = 0;
+            Ok = GetVolumeInformationW(Root, Label, ARRAYSIZE(Label), NULL, NULL, NULL, FsName, ARRAYSIZE(FsName));
+            ok(Ok, "test %lu: volume information %lu\n", i, GetLastError());
+            ok(!wcsncmp(FsName, L"UDF", 3), "test %lu: mounted by %S\n", i, FsName);
+            ok(!wcscmp(Label, Expected), "test %lu: label of %d characters, expected %lu\n",
+               i, lstrlenW(Label), Tests[i].Label);
+            ok(ReadHello(Letter), "test %lu: HELLO.TXT does not read back\n", i);
+            wsprintfW(Pattern, L"%c:\\*", Letter);
+            Search = FindFirstFileW(Pattern, &Found);
+            ok(Search != INVALID_HANDLE_VALUE, "test %lu: search %lu\n", i, GetLastError());
+            if (Search != INVALID_HANDLE_VALUE)
+                FindClose(Search);
+            ok(RemoveDrive(Letter), "test %lu: drive %c: is still there\n", i, Letter);
+        }
+        DeleteFileW(Path);
+    }
+    CloseHandle(Control);
 }
