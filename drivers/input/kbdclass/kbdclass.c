@@ -680,20 +680,39 @@ DestroyPortDriver(
     IoDeleteDevice(PortDO);
 }
 
+/* Is the keyboard a collection of a HID device? Its enumerator tells */
+static BOOLEAN
+IsHidCollection(
+    IN PDEVICE_OBJECT Pdo)
+{
+    WCHAR Enumerator[sizeof("HID")];
+    ULONG Length;
+    NTSTATUS Status;
+
+    /* A longer name does not fit and is another enumerator */
+    Status = IoGetDeviceProperty(Pdo, DevicePropertyEnumeratorName, sizeof(Enumerator), Enumerator, &Length);
+    return NT_SUCCESS(Status) && Length == sizeof(Enumerator) && !_wcsicmp(Enumerator, L"HID");
+}
+
 /*
  * An open of the keyboard's own device (its interfaces lead there) ends at the device object attached here,
  * and a read of that one returns the input of the class device. The descriptor of every device object
  * of the stack is set: full access for the system and administrators; everybody else may only ask for
- * the attributes of the device.
+ * the attributes of the device, and open a HID collection for writing, too.
  */
 static NTSTATUS
 ProtectPortDevice(
-    IN PDEVICE_OBJECT PortDO)
+    IN PDEVICE_OBJECT PortDO,
+    IN PDEVICE_OBJECT Pdo)
 {
+    ACCESS_MASK WorldAccess = FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE;
     SECURITY_DESCRIPTOR SecurityDescriptor;
     PACL Dacl;
     ULONG Length;
     NTSTATUS Status;
+
+    if (IsHidCollection(Pdo))
+        WorldAccess |= FILE_GENERIC_WRITE;
 
     Length = sizeof(ACL) + 3 * FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) +
              RtlLengthSid(SeExports->SeLocalSystemSid) +
@@ -710,7 +729,7 @@ ProtectPortDevice(
         Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, FILE_ALL_ACCESS, SeExports->SeAliasAdminsSid);
     if (NT_SUCCESS(Status))
         Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION,
-                                        FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+                                        WorldAccess,
                                         SeExports->SeWorldSid);
     if (NT_SUCCESS(Status))
         Status = RtlCreateSecurityDescriptor(&SecurityDescriptor, SECURITY_DESCRIPTOR_REVISION);
@@ -768,7 +787,7 @@ ClassAddDevice(
         WARN_(CLASS_NAME, "IoAttachDeviceToDeviceStackSafe() failed with status 0x%08lx\n", Status);
         goto cleanup;
     }
-    Status = ProtectPortDevice(Fdo);
+    Status = ProtectPortDevice(Fdo, Pdo);
     if (!NT_SUCCESS(Status))
     {
         WARN_(CLASS_NAME, "ProtectPortDevice() failed with status 0x%08lx\n", Status);
