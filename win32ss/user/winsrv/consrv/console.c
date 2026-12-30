@@ -1087,6 +1087,10 @@ ConSrvInitConsole(OUT PHANDLE NewConsoleHandle,
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Failed to register terminal to the given console, Status = 0x%08lx\n", Status);
+
+        /* The terminal did not start in time and can still use the console: nothing of both is freed */
+        if (Console->TerminalLeft) return Status;
+
         NtClose(Console->InitEvents[INIT_FAILURE]);
         NtClose(Console->InitEvents[INIT_SUCCESS]);
         ConDrvDeleteConsole((PCONSOLE)Console);
@@ -1180,6 +1184,9 @@ ConSrvDeleteConsole(PCONSRV_CONSOLE Console)
      * only afterwards.
      */
     ConDrvDeleteConsole((PCONSOLE)Console);
+
+    /* The terminal did not end and can still use the console: nothing of it is freed */
+    if (Console->TerminalLeft) return;
 
     /* Clean the Input Line Discipline */
     if (Console->LineBuffer) ConsoleFreeHeap(Console->LineBuffer);
