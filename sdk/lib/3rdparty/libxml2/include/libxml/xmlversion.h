@@ -133,7 +133,9 @@
 #define LIBXML_C14N_ENABLED
 #endif
 
-#if 1
+/* Not here: a catalog decides from where the external files are read, and the default one would be a file
+   in \etc\xml of the current drive, outside of the folders of the system */
+#if 0
 /**
  * Whether the Catalog support is configured in
  */
