@@ -169,6 +169,7 @@ extern void func_NtQuerySecurityObject(void);
 extern void func_NtQuerySection(void);
 extern void func_NtQuerySystemEnvironmentValue(void);
 extern void func_NtQuerySystemHandleList(void);
+extern void func_NtSetInformationToken_PrimaryGroup(void);
 extern void func_NtQuerySystemHandleListLow(void);
 extern void func_NtQuerySystemProcessList(void);
 extern void func_NtQuerySystemProcessListLow(void);
@@ -543,6 +544,7 @@ const struct test winetest_testlist[] =
     { "NtQuerySection",                 func_NtQuerySection },
     { "NtQuerySystemEnvironmentValue",  func_NtQuerySystemEnvironmentValue },
     { "NtQuerySystemHandleList",        func_NtQuerySystemHandleList },
+    { "NtSetInformationToken_PrimaryGroup", func_NtSetInformationToken_PrimaryGroup },
     { "NtQuerySystemHandleListLow", func_NtQuerySystemHandleListLow },
     { "NtQuerySystemProcessList",       func_NtQuerySystemProcessList },
     { "NtQuerySystemProcessListLow",    func_NtQuerySystemProcessListLow },
