@@ -120,6 +120,7 @@ list(APPEND SOURCE
     Wow64QuerySystemTime.c
     NtCreateDirectoryObject.c
     NtCreateFile.c
+    NtCreateFileReplace.c
     NtCreateKey.c
     NtCreateLowBoxToken.c
     NtCreateProfile.c
