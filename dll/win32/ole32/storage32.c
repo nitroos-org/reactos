@@ -2000,12 +2000,17 @@ static HRESULT WINAPI StorageBaseImpl_RenameElement(
   StorageBaseImpl *This = impl_from_IStorage(iface);
   DirEntry          currentEntry;
   DirRef            currentEntryRef;
+  size_t            size;
 
   TRACE("(%p, %s, %s)\n",
 	iface, debugstr_w(pwcsOldName), debugstr_w(pwcsNewName));
 
   if (This->reverted)
     return STG_E_REVERTED;
+
+  size = (lstrlenW(pwcsNewName) + 1) * sizeof(WCHAR);
+  if (size > DIRENTRY_NAME_BUFFER_LEN)
+    return STG_E_INVALIDNAME;
 
   currentEntryRef = findElement(This,
                                    This->storageDirEntry,
@@ -2043,6 +2048,7 @@ static HRESULT WINAPI StorageBaseImpl_RenameElement(
 
     /* Change the name of the element */
     lstrcpyW(currentEntry.name, pwcsNewName);
+    currentEntry.sizeOfNameString = size;
 
     /* Delete any sibling links */
     currentEntry.leftChild = DIRENTRY_NULL;
@@ -2156,11 +2162,12 @@ static HRESULT WINAPI StorageBaseImpl_CreateStream(
    */
   memset(&newStreamEntry, 0, sizeof(DirEntry));
 
+  /* The length in bytes is a WORD: test the name before it is cut to that */
+  if (lstrlenW(pwcsName) >= DIRENTRY_NAME_MAX_LEN)
+    return STG_E_INVALIDNAME;
+
   newStreamEntry.sizeOfNameString =
       ( lstrlenW(pwcsName)+1 ) * sizeof(WCHAR);
-
-  if (newStreamEntry.sizeOfNameString > DIRENTRY_NAME_BUFFER_LEN)
-    return STG_E_INVALIDNAME;
 
   lstrcpyW(newStreamEntry.name, pwcsName);
 
@@ -2349,13 +2356,14 @@ static HRESULT WINAPI StorageBaseImpl_CreateStorage(
 
   memset(&newEntry, 0, sizeof(DirEntry));
 
-  newEntry.sizeOfNameString = (lstrlenW(pwcsName)+1)*sizeof(WCHAR);
-
-  if (newEntry.sizeOfNameString > DIRENTRY_NAME_BUFFER_LEN)
+  /* The length in bytes is a WORD: test the name before it is cut to that */
+  if (lstrlenW(pwcsName) >= DIRENTRY_NAME_MAX_LEN)
   {
     FIXME("name too long\n");
     return STG_E_INVALIDNAME;
   }
+
+  newEntry.sizeOfNameString = (lstrlenW(pwcsName)+1)*sizeof(WCHAR);
 
   lstrcpyW(newEntry.name, pwcsName);
 
@@ -4752,7 +4760,7 @@ static HRESULT StorageImpl_StreamReadAt(StorageBaseImpl *base, DirRef index,
   hr = StorageImpl_ReadDirEntry(This, index, &data);
   if (FAILED(hr)) return hr;
 
-  if (data.size.QuadPart == 0)
+  if (data.size.QuadPart == 0 || offset.QuadPart >= data.size.QuadPart)
   {
     *bytesRead = 0;
     return S_OK;
