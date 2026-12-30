@@ -221,6 +221,8 @@ HRESULT parse_header(parse_buffer * buf, BYTE ** decomp_buffer_ptr)
             debugstr_fourcc(header[2]), decomp_file_size);
 
     /* Does not take xof header into account */
+    if (decomp_file_size < 16)
+      return DXFILEERR_BADFILETYPE;
     decomp_file_size -= 16;
 
     decomp_buffer = HeapAlloc(GetProcessHeap(), 0, decomp_file_size);
@@ -241,11 +243,17 @@ HRESULT parse_header(parse_buffer * buf, BYTE ** decomp_buffer_ptr)
       TRACE("Process chunk: compressed_size = %d, decompressed_size = %d\n",
             comp_chunk_size, decomp_chunk_size);
 
+      if (comp_chunk_size > buf->rem_bytes ||
+          decomp_chunk_size > decomp_file_size - (decomp_buffer - *decomp_buffer_ptr))
+      {
+        WARN("Chunk does not fit\n");
+        return DXFILEERR_BADFILETYPE;
+      }
+
       err = mszip_decompress(comp_chunk_size, decomp_chunk_size, (char*)buf->buffer, (char*)decomp_buffer);
       if (err)
       {
         WARN("Error while decompressing MSZIP chunk %d\n", err);
-        HeapFree(GetProcessHeap(), 0, decomp_buffer);
         return DXFILEERR_BADALLOC;
       }
       buf->rem_bytes -= comp_chunk_size;
@@ -259,7 +267,7 @@ HRESULT parse_header(parse_buffer * buf, BYTE ** decomp_buffer_ptr)
 
     /* Use decompressed data */
     buf->buffer = *decomp_buffer_ptr;
-    buf->rem_bytes = decomp_file_size;
+    buf->rem_bytes = decomp_buffer - *decomp_buffer_ptr;
   }
 
   TRACE("Header is correct\n");

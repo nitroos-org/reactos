@@ -72,6 +72,7 @@ struct ZIPstate {
     cab_ULONG v[ZIPN_MAX];      /* values in order of bit length */
     cab_ULONG x[ZIPBMAX+1];     /* bit offsets, then code stack */
     cab_UBYTE *inpos;
+    cab_UBYTE *inend;           /* end of the compressed data */
 };
 
 #define CAB(x) (decomp_state->x)
@@ -88,6 +89,8 @@ struct ZIPstate {
 #define ZIPNEEDBITS(n) {while(k<(n)){cab_LONG c=*(ZIP(inpos)++);\
     b|=((cab_ULONG)c)<<k;k+=8;}}
 #define ZIPDUMPBITS(n) {b>>=(n);k-=(n);}
+/* codes are looked up with a few bits more than they have */
+#define ZIPINPUTGONE() (ZIP(inpos) > ZIP(inend) + 4)
 
 /* CAB data blocks are <= 32768 bytes in uncompressed form. Uncompressed
  * blocks have zero growth. MSZIP guarantees that it won't grow above

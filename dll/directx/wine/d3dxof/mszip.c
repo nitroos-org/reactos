@@ -129,6 +129,7 @@ struct Ziphuft **t, cab_LONG *m, fdi_decomp_state *decomp_state)
     if ((j = *p++) != 0)
       ZIP(v)[ZIP(x)[j]++] = i;
   } while (++i < n);
+  n = ZIP(x)[g];                /* codes that have a value */
 
 
   /* Generate the Huffman codes and for each, make the table entries */
@@ -257,6 +258,8 @@ static cab_LONG fdi_Zipinflate_codes(const struct Ziphuft *tl, const struct Ziph
 
   for(;;)
   {
+    if (ZIPINPUTGONE())
+      return 1;
     ZIPNEEDBITS((cab_ULONG)bl)
     if((e = (t = tl + (b & ml))->e) > 16)
       do
@@ -269,7 +272,11 @@ static cab_LONG fdi_Zipinflate_codes(const struct Ziphuft *tl, const struct Ziph
       } while ((e = (t = t->v.t + (b & Zipmask[e]))->e) > 16);
     ZIPDUMPBITS(t->b)
     if (e == 16)                /* then it's a literal */
+    {
+      if (w >= ZIPWSIZE)
+        return 1;               /* more than a block holds */
       CAB(outbuf)[w++] = (cab_UBYTE)t->v.n;
+    }
     else                        /* it's an EOB or a length */
     {
       /* exit if end of block */
@@ -280,6 +287,8 @@ static cab_LONG fdi_Zipinflate_codes(const struct Ziphuft *tl, const struct Ziph
       ZIPNEEDBITS(e)
       n = t->v.n + (b & Zipmask[e]);
       ZIPDUMPBITS(e);
+      if (n > ZIPWSIZE - w || !td)
+        return 1;               /* more than a block holds, or no distance codes */
 
       /* decode distance of block to copy */
       ZIPNEEDBITS((cab_ULONG)bd)
@@ -346,6 +355,8 @@ static cab_LONG fdi_Zipinflate_stored(fdi_decomp_state *decomp_state)
   if (n != ((~b) & 0xffff))
     return 1;                   /* error in compressed data */
   ZIPDUMPBITS(16)
+  if (n > ZIPWSIZE - w || ZIPINPUTGONE() || n > ZIP(inend) + 4 - ZIP(inpos))
+    return 1;                   /* more than a block or the data holds */
 
   /* read and output the compressed data */
   while(n--)
@@ -464,6 +475,8 @@ static cab_LONG fdi_Zipinflate_dynamic(fdi_decomp_state *decomp_state)
       fdi_Ziphuft_free(CAB(hfdi), tl);
     return i;                   /* incomplete code set */
   }
+  if(!tl)
+    return 1;                   /* no codes at all */
 
   /* read in literal and distance code lengths */
   n = nl + nd;
@@ -526,17 +539,22 @@ static cab_LONG fdi_Zipinflate_dynamic(fdi_decomp_state *decomp_state)
       fdi_Ziphuft_free(CAB(hfdi), tl);
     return i;                   /* incomplete code set */
   }
+  if(!tl)
+    return 1;                   /* no codes at all */
   bd = ZIPDBITS;
-  fdi_Ziphuft_build(ll + nl, nd, 0, Zipcpdist, Zipcpdext, &td, &bd, decomp_state);
+  if((i = fdi_Ziphuft_build(ll + nl, nd, 0, Zipcpdist, Zipcpdext, &td, &bd, decomp_state)) > 1)
+  {
+    fdi_Ziphuft_free(CAB(hfdi), tl);
+    return i;                   /* there is no table */
+  }
 
   /* decompress until an end-of-block code */
-  if(fdi_Zipinflate_codes(tl, td, bl, bd, decomp_state))
-    return 1;
+  i = fdi_Zipinflate_codes(tl, td, bl, bd, decomp_state);
 
   /* free the decoding tables, return */
   fdi_Ziphuft_free(CAB(hfdi), tl);
   fdi_Ziphuft_free(CAB(hfdi), td);
-  return 0;
+  return i;
 }
 
 /*****************************************************
@@ -587,6 +605,7 @@ static int ZIPfdi_decomp(int inlen, int outlen, fdi_decomp_state *decomp_state)
   TRACE("(inlen == %d, outlen == %d)\n", inlen, outlen);
 
   ZIP(inpos) = CAB(inbuf);
+  ZIP(inend) = CAB(inbuf) + inlen;
   ZIP(bb) = ZIP(bk) = ZIP(window_posn) = 0;
 
   if(outlen > ZIPWSIZE)
@@ -599,7 +618,7 @@ static int ZIPfdi_decomp(int inlen, int outlen, fdi_decomp_state *decomp_state)
   ZIP(inpos) += 2;
 
   do {
-    if(fdi_Zipinflate_block(&e, decomp_state))
+    if(ZIPINPUTGONE() || fdi_Zipinflate_block(&e, decomp_state))
       return DECR_ILLEGALDATA;
   } while(!e);
 
@@ -636,6 +655,8 @@ int mszip_decompress(unsigned int inlen, unsigned int outlen, char* inbuffer, ch
   decomp_state.hfdi = (void*)&fdi;
 
   memcpy(decomp_state.inbuf, inbuffer, inlen);
+  memset(decomp_state.inbuf + inlen, 0, sizeof(decomp_state.inbuf) - inlen);
+  memset(decomp_state.outbuf, 0, sizeof(decomp_state.outbuf));
 
   ret = ZIPfdi_decomp(inlen, outlen, &decomp_state);
 
