@@ -38,6 +38,8 @@ static DWORD server_delay_ms;
 static CRITICAL_SECTION server_cs;
 static char server_log[16][64];
 static int server_requests;
+static const char *server_location;
+static int server_logons, server_no_logons;
 
 static BYTE expected_byte(ULONG64 offset)
 {
@@ -60,6 +62,27 @@ static void serve(SOCKET s)
         request[len] = 0;
     }
     is_head = !strncmp(request, "HEAD ", 5);
+
+    /* /go redirects, /go and /ask want the logon user:password */
+    if (strstr(request, " /go ") || strstr(request, " /ask "))
+    {
+        if (!strstr(request, "Authorization: Basic dXNlcjpwYXNzd29yZA=="))
+        {
+            InterlockedIncrement((LONG *)&server_no_logons);
+            n = sprintf(head, "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"\r\n"
+                        "Content-Length: 0\r\nConnection: close\r\n\r\n");
+            send(s, head, n, 0);
+            return;
+        }
+        InterlockedIncrement((LONG *)&server_logons);
+        if (strstr(request, " /go "))
+        {
+            n = sprintf(head, "HTTP/1.1 302 Found\r\nLocation: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        server_location);
+            send(s, head, n, 0);
+            return;
+        }
+    }
 
     if ((range = strstr(request, "Range: bytes=")) || (range = strstr(request, "range: bytes=")))
     {
@@ -817,6 +840,66 @@ static void test_callback3(IBackgroundCopyManager *manager, WORD port)
     run_callback3(manager, port, BG_NOTIFY_JOB_TRANSFERRED, 0);
 }
 
+/* The credentials of a job follow a redirect on the server of the job, not one to another server. What Windows does with
+ * the first two is not measured. */
+static void test_redirect_credentials(IBackgroundCopyManager *manager, WORD port)
+{
+    static const struct { const char *location; BG_JOB_STATE state; int logons; } tests[] =
+    {
+        {"/ask", BG_JOB_STATE_TRANSFERRED, 2},
+        {"http://127.0.0.1:%u/ask", BG_JOB_STATE_TRANSFERRED, 2},
+        {"http://localhost:%u/ask", BG_JOB_STATE_ERROR, 1},
+    };
+    static WCHAR user[] = L"user", password[] = L"password";
+    IBackgroundCopyJob *job;
+    IBackgroundCopyJob2 *job2;
+    BG_AUTH_CREDENTIALS creds;
+    BG_JOB_STATE state;
+    WCHAR url[100], local[MAX_PATH], dir[MAX_PATH];
+    char location[64];
+    unsigned int i;
+    GUID id;
+    HRESULT hr;
+
+    for (i = 0; i < ARRAY_SIZE(tests); ++i)
+    {
+        winetest_push_context("%s", tests[i].location);
+        GetTempPathW(MAX_PATH, dir);
+        GetTempFileNameW(dir, L"rng", 0, local);
+        DeleteFileW(local);
+        swprintf(url, ARRAY_SIZE(url), L"http://127.0.0.1:%u/go", port);
+        sprintf(location, tests[i].location, port);
+        server_location = location;
+        server_logons = server_no_logons = 0;
+
+        hr = IBackgroundCopyManager_CreateJob(manager, L"Redirect", BG_JOB_TYPE_DOWNLOAD, &id, &job);
+        ok(hr == S_OK, "CreateJob: 0x%08lx\n", hr);
+        hr = IBackgroundCopyJob_QueryInterface(job, &IID_IBackgroundCopyJob2, (void **)&job2);
+        ok(hr == S_OK, "QueryInterface: 0x%08lx\n", hr);
+        creds.Target = BG_AUTH_TARGET_SERVER;
+        creds.Scheme = BG_AUTH_SCHEME_BASIC;
+        creds.Credentials.Basic.UserName = user;
+        creds.Credentials.Basic.Password = password;
+        hr = IBackgroundCopyJob2_SetCredentials(job2, &creds);
+        ok(hr == S_OK, "SetCredentials: 0x%08lx\n", hr);
+        IBackgroundCopyJob2_Release(job2);
+        hr = IBackgroundCopyJob_AddFile(job, url, local);
+        ok(hr == S_OK, "AddFile: 0x%08lx\n", hr);
+        hr = IBackgroundCopyJob_Resume(job);
+        ok(hr == S_OK, "Resume: 0x%08lx\n", hr);
+
+        state = wait_for_job(job, 30);
+        ok(state == tests[i].state, "job state %d\n", state);
+        ok(server_logons == tests[i].logons, "%d requests with the logon\n", server_logons);
+        trace("%d requests without the logon\n", server_no_logons);
+
+        IBackgroundCopyJob_Cancel(job);
+        IBackgroundCopyJob_Release(job);
+        DeleteFileW(local);
+        winetest_pop_context();
+    }
+}
+
 START_TEST(ranges)
 {
     IBackgroundCopyManager *manager = NULL;
@@ -846,6 +929,7 @@ START_TEST(ranges)
         test_callback_during_transfer(manager, port);
         test_size_and_progress(manager, port);
         test_callback3(manager, port);
+        test_redirect_credentials(manager, port);
         stop_server();
     }
     else skip("Cannot start the local HTTP server\n");
