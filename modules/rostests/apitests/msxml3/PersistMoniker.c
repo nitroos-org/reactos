@@ -50,6 +50,8 @@ static struct
     UINT cName;         /* Calls of GetDisplayName */
     UINT cBind;         /* Calls of BindToStorage for a stream, after a call of GetDisplayName */
     UINT cOther;
+    IXMLDOMDocument *Doc; /* The document that is loaded, when it has the text <earlier/> */
+    UINT cEarlier;      /* Calls of BindToStorage while the document has that text */
 } s_Own;
 
 static HRESULT Other(HRESULT hr)
@@ -181,10 +183,16 @@ static void StartBinding(IBindCtx *Bind)
 
 static HRESULT STDMETHODCALLTYPE Own_BindToStorage(IMoniker *This, IBindCtx *Bind, IMoniker *Left, REFIID riid, void **ppv)
 {
+    IXMLDOMElement *Root;
     IStream *Stream;
     HRESULT hr;
 
     *ppv = NULL;
+    if (s_Own.Doc && IXMLDOMDocument_get_documentElement(s_Own.Doc, &Root) == S_OK)
+    {
+        s_Own.cEarlier++;
+        IXMLDOMElement_Release(Root);
+    }
     if (s_Own.cName && !Left && IsEqualIID(riid, &IID_IStream))
         s_Own.cBind++;
     if (s_Own.bStart)
@@ -351,6 +359,8 @@ static void TestMoniker(UINT Class, PCSTR pszWhat, IMoniker *Moniker, BOOL bAsyn
         hr = IXMLDOMDocument_loadXML(Doc, Text, &Success);
         ok(hr == S_OK, "%s: loadXML returned 0x%lx\n", pszName, hr);
         SysFreeString(Text);
+        if (Moniker == &s_Own.IMoniker_iface)
+            s_Own.Doc = Doc;
     }
 
     hr = CreateBindCtx(0, &Bind);
@@ -458,7 +468,10 @@ static void TestOwn(UINT Class, PCSTR pszWhat, PCWSTR pszName, PCSTR pszText, HR
     ok(s_Own.cName == 1 && s_Own.cBind == 1 && s_Own.cOther == 0, "%s, %s: %u calls of GetDisplayName, then %u of BindToStorage, %u others\n",
        s_Classes[Class].pszName, pszWhat, s_Own.cName, s_Own.cBind, s_Own.cOther);
     if (is_reactos())
+    {
+        ok(s_Own.cEarlier == (bUsed ? 1 : 0), "%s, %s: the earlier text was there %u times\n", s_Classes[Class].pszName, pszWhat, s_Own.cEarlier);
         ok(s_Own.Refs == 1, "%s, %s: %ld references\n", s_Classes[Class].pszName, pszWhat, s_Own.Refs);
+    }
 }
 
 START_TEST(PersistMoniker)
