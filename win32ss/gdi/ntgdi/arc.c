@@ -247,6 +247,18 @@ IntArcToPosition(DC *dc, int Left, int Top, int Right, int Bottom, int XEnd, int
     if (!IntArcRayPixel(&box, (box.right + box.left) / 2, (box.bottom + box.top) / 2, pts[2].x, pts[2].y,
                         &pt.x, &pt.y, &sx, &sy))
         return FALSE;
+    /* With an odd width the middle of the ellipse is a whole column; an end on that column is at the one before it
+       (measured, the same for the rows of an odd height). For the compatible graphics mode, a box given by its left
+       top and right bottom corners and a mapping that only shifts. */
+    if (dc->pdcattr->iGraphicsMode == GM_COMPATIBLE && Left < Right && Top < Bottom &&
+        pts[1].x - pts[0].x == Right - Left && pts[1].y - pts[0].y == Bottom - Top &&
+        pts[2].x - pts[0].x == XEnd - Left && pts[2].y - pts[0].y == YEnd - Top)
+    {
+        if (2 * pts[2].x == box.left + box.right - 1)
+            pt.x = pts[2].x - 1;
+        if (2 * pts[2].y == box.top + box.bottom - 1)
+            pt.y = pts[2].y - 1;
+    }
     if (!IntDPtoLP(dc, &pt, 1))
         return FALSE;
     *pX = pt.x;

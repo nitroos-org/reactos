@@ -837,8 +837,11 @@ GetCharWidth32W(HDC hdc,
                 LPINT lpBuffer)
 {
     DPRINT("GetCharWidths32W\n");
+    /* The DC of an enhanced metafile has the widths of its reference device */
     if ((!lpBuffer) || (iFirstChar > iLastChar) || HIWORD(iLastChar) ||
-        (GDI_HANDLE_GET_TYPE(hdc) != GDI_OBJECT_TYPE_DC) || !GdiValidateHandle(hdc))
+        (GDI_HANDLE_GET_TYPE(hdc) != GDI_OBJECT_TYPE_DC &&
+         !(GDI_HANDLE_GET_TYPE(hdc) == GDILoObjType_LO_ALTDC_TYPE && GdiIsMetaFileDC(hdc))) ||
+        !GdiValidateHandle(hdc))
     {
         SetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;

@@ -44,6 +44,24 @@ static __inline int unexpected_op(uint32_t op, uint32_t expected)
     return 1;
 }
 
+/* each element of an array takes at least one unit of the reply. a count above
+ * this cannot be right, and the size of such an array may not fit in size_t */
+#define MAX_REPLY_ELEMENTS (NFS41_MAX_FILEIO_SIZE / BYTES_PER_XDR_UNIT)
+
+static bool_t decode_array_count(
+    XDR *xdr,
+    uint32_t *count)
+{
+    if (!xdr_u_int32_t(xdr, count))
+        return FALSE;
+
+    if (*count > MAX_REPLY_ELEMENTS) {
+        eprintf("reply with an array of %u elements!\n", *count);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 /* typedef uint32_t bitmap4<> */
 bool_t xdr_bitmap4(
     XDR *xdr,
@@ -310,7 +328,8 @@ static bool_t xdr_nfsace4(
     if (xdr->x_op == XDR_FREE)
         return TRUE;
 
-    return xdr_string(xdr, &who, NFS4_OPAQUE_LIMIT);
+    /* the maximum does not count the terminator that xdr_string() adds */
+    return xdr_string(xdr, &who, NFS4_OPAQUE_LIMIT - 1);
 }
 
 static bool_t xdr_nfsdacl41(
@@ -345,7 +364,7 @@ static bool_t decode_pathname4(
     nfs41_abs_path *path)
 {
     char *pos;
-    u_int32_t i, count, len, remaining;
+    u_int32_t i, count, len, remaining; /* room in path->path */
 
     /* decode the number of components */
     if (!xdr_u_int32_t(xdr, &count))
@@ -356,8 +375,7 @@ static bool_t decode_pathname4(
 
     /* decode each component */
     for (i = 0; i < count; i++) {
-        len = remaining;
-        if (!xdr_bytes(xdr, (char **)&pos, &len, NFS41_MAX_PATH_LEN))
+        if (!xdr_bytes(xdr, (char **)&pos, &len, remaining))
             return FALSE;
         remaining -= len;
         pos += len;
@@ -383,7 +401,7 @@ static bool_t decode_fs_location4(
     u_int32_t i, count, len;
 
     /* decode the number of servers */
-    if (!xdr_u_int32_t(xdr, &count))
+    if (!decode_array_count(xdr, &count))
         return FALSE;
 
     /* allocate the fs_location_server array */
@@ -405,10 +423,9 @@ static bool_t decode_fs_location4(
     for (i = 0; i < count; i++) {
         len = NFS41_HOSTNAME_LEN;
         address = arr[i].address;
-        if (!xdr_bytes(xdr, &address, &len, NFS41_HOSTNAME_LEN)) {
-            free(arr);
+        /* the caller frees the array */
+        if (!xdr_bytes(xdr, &address, &len, NFS41_HOSTNAME_LEN))
             return FALSE;
-        }
         arr[i].address[len] = '\0';
     }
 
@@ -426,7 +443,7 @@ static bool_t decode_fs_locations4(
     if (!decode_pathname4(xdr, &locations->path))
         return FALSE;
 
-    if (!xdr_u_int32_t(xdr, &count))
+    if (!decode_array_count(xdr, &count))
         return FALSE;
 
     /* allocate the fs_location array */
@@ -446,10 +463,9 @@ static bool_t decode_fs_locations4(
     locations->location_count = count;
 
     for (i = 0; i < count; i++) {
-        if (!decode_fs_location4(xdr, &arr[i])) {
-            free(arr);
+        /* the caller frees the array */
+        if (!decode_fs_location4(xdr, &arr[i]))
             return FALSE;
-        }
     }
     return TRUE;
 }
@@ -1703,6 +1719,27 @@ static bool_t encode_op_getattr(
     return xdr_bitmap4(xdr, args->attr_request);
 }
 
+/* decode_file_attrs() writes some attributes through pointers that a caller sets
+ * only when it asks for them, so nothing else may be in the reply. attributes
+ * that were asked for and are missing are no error here */
+static bool_t attrs_were_requested(
+    const bitmap4 *attr_request,
+    const bitmap4 *attrmask)
+{
+    uint32_t i, requested;
+
+    for (i = 0; i < attrmask->count; i++) {
+        requested = attr_request && i < attr_request->count ?
+            attr_request->arr[i] : 0;
+        if (attrmask->arr[i] & ~requested) {
+            eprintf("reply with attributes 0x%x in arr[%u] that were not "
+                "requested!\n", attrmask->arr[i] & ~requested, i);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 static bool_t decode_file_attrs(
     XDR *xdr,
     fattr4 *attrs,
@@ -1747,6 +1784,8 @@ static bool_t decode_file_attrs(
         }
         if (attrs->attrmask.arr[0] & FATTR4_WORD0_ACL) {
             nfsacl41 *acl = info->acl;
+            /* entries of an earlier reply to the same request */
+            nfsacl41_free(acl);
             if (!xdr_array(xdr, (char**)&acl->aces, &acl->count,
                 32, sizeof(nfsace4), (xdrproc_t)xdr_nfsace4))
                 return FALSE;
@@ -1804,16 +1843,18 @@ static bool_t decode_file_attrs(
         if (attrs->attrmask.arr[1] & FATTR4_WORD1_OWNER) {
             char *ptr = &info->owner[0];
             uint32_t owner_len;
+            /* leave room for the terminator */
             if (!xdr_bytes(xdr, &ptr, &owner_len, 
-                            NFS4_OPAQUE_LIMIT))
+                            NFS4_OPAQUE_LIMIT - 1))
                 return FALSE;
             info->owner[owner_len] = '\0';
         }
         if (attrs->attrmask.arr[1] & FATTR4_WORD1_OWNER_GROUP) {
             char *ptr = &info->owner_group[0];
             uint32_t owner_group_len;
+            /* leave room for the terminator */
             if (!xdr_bytes(xdr, &ptr, &owner_group_len, 
-                            NFS4_OPAQUE_LIMIT))
+                            NFS4_OPAQUE_LIMIT - 1))
                 return FALSE;
             info->owner_group[owner_group_len] = '\0';
         }
@@ -1850,6 +1891,7 @@ static bool_t decode_file_attrs(
                 return FALSE;
         }
         if (attrs->attrmask.arr[1] & FATTR4_WORD1_DACL) {
+            nfsacl41_free(info->acl);
             if (!xdr_nfsdacl41(xdr, info->acl))
                 return FALSE;
         }
@@ -1875,6 +1917,7 @@ static bool_t decode_op_getattr(
     XDR *xdr,
     nfs_resop4 *resop)
 {
+    const nfs41_getattr_args *args = (const nfs41_getattr_args*)resop->arg;
     nfs41_getattr_res *res = (nfs41_getattr_res*)resop->res;
 
     if (unexpected_op(resop->op, OP_GETATTR))
@@ -1888,6 +1931,9 @@ static bool_t decode_op_getattr(
         XDR attr_xdr;
 
         if (!xdr_fattr4(xdr, &res->obj_attributes))
+            return FALSE;
+        if (!attrs_were_requested(args ? args->attr_request : NULL,
+                &res->obj_attributes.attrmask))
             return FALSE;
         xdrmem_create(&attr_xdr, (char *)res->obj_attributes.attr_vals, res->obj_attributes.attr_vals_len, XDR_DECODE);
         return  decode_file_attrs(&attr_xdr, &res->obj_attributes, res->info);
@@ -2216,6 +2262,7 @@ static bool_t encode_op_read(
 
 static bool_t decode_read_res_ok(
     XDR *xdr,
+    uint32_t count,
     nfs41_read_res_ok *res)
 {
     unsigned char *data = res->data;
@@ -2223,13 +2270,15 @@ static bool_t decode_read_res_ok(
     if (!xdr_bool(xdr, &res->eof))
         return FALSE;
 
-    return xdr_bytes(xdr, (char **)&data, &res->data_len, NFS41_MAX_FILEIO_SIZE);
+    /* the buffer of the caller has room for what was requested */
+    return xdr_bytes(xdr, (char **)&data, &res->data_len, count);
 }
 
 static bool_t decode_op_read(
     XDR *xdr,
     nfs_resop4 *resop)
 {
+    const nfs41_read_args *args = (const nfs41_read_args*)resop->arg;
     nfs41_read_res *res = (nfs41_read_res*)resop->res;
 
     if (unexpected_op(resop->op, OP_READ))
@@ -2239,7 +2288,7 @@ static bool_t decode_op_read(
         return FALSE;
 
     if (res->status == NFS4_OK)
-        return decode_read_res_ok(xdr, &res->resok4);
+        return decode_read_res_ok(xdr, args ? args->count : 0, &res->resok4);
 
     return TRUE;
 }
@@ -2273,6 +2322,7 @@ static bool_t encode_op_readdir(
 }
 
 typedef struct __readdir_entry_iterator {
+    const bitmap4   *attr_request;
     unsigned char   *buf_pos;
     uint32_t        remaining_len;
     uint32_t        *last_entry_offset;
@@ -2285,14 +2335,14 @@ static bool_t decode_readdir_entry(
     readdir_entry_iterator *it)
 {
     uint64_t cookie;
-    unsigned char name[NFS4_OPAQUE_LIMIT];
+    unsigned char name[NFS4_OPAQUE_LIMIT + 1]; /* and a terminator */
     unsigned char *nameptr = &name[0];
     uint32_t name_len, entry_len;
     fattr4 attrs;
 
     /* decode into temporaries so we can determine if there's enough
      * room in the buffer for this entry */
-    ZeroMemory(name, NFS4_OPAQUE_LIMIT);
+    ZeroMemory(name, sizeof(name));
     name_len = NFS4_OPAQUE_LIMIT;
     entry_len = (uint32_t)FIELD_OFFSET(nfs41_readdir_entry, name);
     attrs.attr_vals_len = NFS4_OPAQUE_LIMIT;
@@ -2304,6 +2354,9 @@ static bool_t decode_readdir_entry(
         return FALSE;
 
     if (!xdr_fattr4(xdr, &attrs))
+        return FALSE;
+
+    if (!attrs_were_requested(it->attr_request, &attrs.attrmask))
         return FALSE;
 
     if (!xdr_bool(xdr, &it->has_next_entry))
@@ -2345,9 +2398,11 @@ static bool_t decode_readdir_entry(
 
 static bool_t decode_readdir_list(
     XDR *xdr,
+    const bitmap4 *attr_request,
     nfs41_readdir_list *dirs)
 {
     readdir_entry_iterator iter;
+    iter.attr_request = attr_request;
     iter.buf_pos = dirs->entries;
     iter.remaining_len = dirs->entries_len;
     iter.last_entry_offset = NULL;
@@ -2380,6 +2435,7 @@ static bool_t decode_op_readdir(
     XDR *xdr,
     nfs_resop4 *resop)
 {
+    const nfs41_readdir_args *args = (const nfs41_readdir_args*)resop->arg;
     nfs41_readdir_res *res = (nfs41_readdir_res*)resop->res;
 
     if (unexpected_op(resop->op, OP_READDIR))
@@ -2391,7 +2447,8 @@ static bool_t decode_op_readdir(
     if (res->status == NFS4_OK) {
         if (!xdr_opaque(xdr, (char *)res->cookieverf, NFS4_VERIFIER_SIZE))
             return FALSE;
-        return decode_readdir_list(xdr, &res->reply);
+        return decode_readdir_list(xdr, args ? args->attr_request : NULL,
+            &res->reply);
     }
     return TRUE;
 }
@@ -3009,7 +3066,7 @@ static bool_t xdr_stripe_indices(
 {
     uint32_t i, count;
 
-    if (!xdr_u_int32_t(xdr, &count))
+    if (!decode_array_count(xdr, &count))
         return FALSE;
 
     if (count && count != indices->count) {
@@ -3069,12 +3126,15 @@ static bool_t xdr_multi_addr(
     multi_addr4 *list)
 {
     netaddr4 dummy, *dest;
-    uint32_t i;
+    uint32_t i, count;
 
-    if (!xdr_u_int32_t(xdr, &list->count))
+    if (!xdr_u_int32_t(xdr, &count))
         return FALSE;
 
-    for (i = 0; i < list->count; i++) {
+    /* the extras are not kept */
+    list->count = min(count, NFS41_ADDRS_PER_SERVER);
+
+    for (i = 0; i < count; i++) {
         /* if there are too many addrs, decode the extras into 'dummy' */
         dest = i < NFS41_ADDRS_PER_SERVER ? &list->arr[i] : &dummy;
 
@@ -3090,7 +3150,7 @@ static bool_t xdr_data_server_list(
 {
     uint32_t i, count;
 
-    if (!xdr_u_int32_t(xdr, &count))
+    if (!decode_array_count(xdr, &count))
         return FALSE;
 
     if (count && count != servers->count) {
@@ -3299,7 +3359,7 @@ static bool_t decode_file_layout_handles(
 {
     uint32_t i, count;
 
-    if (!xdr_u_int32_t(xdr, &count))
+    if (!decode_array_count(xdr, &count))
         return FALSE;
 
     if (count && count != handles->count) {

@@ -215,7 +215,7 @@ static int handle_symlink(nfs41_upcall *upcall)
     int status = NO_ERROR;
 
     if (args->set) {
-        nfs41_file_info info, createattrs;
+        nfs41_file_info info = { 0 }, createattrs = { 0 };
 
         /* don't send windows slashes to the server */
         char *p;

@@ -17,7 +17,9 @@ list(APPEND SOURCE
     IsValidInstallDirectory.c
     KeylessEntries.c
     MbrHomeEntries.c
+    RecognizeInstall.c
     UnattendParse.c
+    UpgradeTarget.c
     testlist.c
     precomp.h)
 

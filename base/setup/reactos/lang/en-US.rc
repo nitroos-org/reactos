@@ -332,4 +332,44 @@ The installation cannot be updated or repaired like this."
 or lies inside another Windows or ReactOS directory. Setup will not overwrite it.\n\n\
 This installer cannot choose another directory. Format the partition, \
 or set InstallationDirectory in unattend.inf, and run Setup again."
+    IDS_ERROR_REGISTRY_FAILED "Setup could not update the registry (error %lu).\n\n\
+The installation is not complete."
+    IDS_ERROR_REGISTRY_NO_ROOM "Not enough free space to keep a copy of the registry.\n\
+No system file and nothing in the registry was changed.\n\
+Free some space (System32\\config\\upg.old may be removed) and run the update again."
+    IDS_ERROR_REGISTRY_BAD_HIVE "The registry hive %s is missing or damaged.\n\
+No system file and nothing in the registry was changed.\n\
+If the system starts: start it, shut it down and try again."
+    IDS_ERROR_REGISTRY_ACCESS "The files of the registry hive %s cannot be opened for writing.\n\
+No system file and nothing in the registry was changed.\n\
+Check the permissions and attributes in System32\\config."
+    IDS_ERROR_REGISTRY_ENTRIES "%lu registry entries of this release could not be written, the first:\n%s\n\n\
+The system files are new, the registry is partly updated.\n\
+The copies of the registry from before are in System32\\config\\upg (and in upg.now, if that is there)."
+    IDS_ERROR_UPDATE_LIST "Setup could not make the list of files to copy.\n\nThe installation was not updated."
+    IDS_ERROR_REGISTRY_INCOMPLETE "The registry could not be updated (error %lu).\n\n\
+The system files are new. The registry is old or partly updated.\n\
+The copies of the registry from before are in System32\\config\\upg (and in upg.now, if that is there)."
+    IDS_ERROR_REGISTRY_PATH "The path of this installation is too long to keep a copy of its registry.\n\
+No system file and nothing in the registry was changed."
+    IDS_ERROR_REGISTRY_UNFINISHED "The registry hives SAM and SECURITY are missing: the installation was never finished, or they were lost.\n\
+Save your personal files before you install anew.\n\
+No system file and nothing in the registry was changed."
+    IDS_ERROR_REGISTRY_FOREIGN "System32\\config\\%s of this installation holds something that Setup did not put there.\n\
+No system file and nothing in the registry was changed.\n\
+Move or remove it, then run the update again."
+    IDS_ERROR_REGISTRY_UNCLEAN "The installed system was not shut down cleanly.\n\
+Start it once, shut it down, then run the update again.\n\
+No system file and nothing in the registry was changed."
+    IDS_ERROR_UPDATE_BLOCKED "Setup cannot replace this file (error 0x%08lx):\n%s\n\nThe installation was not updated."
+    IDS_ERROR_UPDATE_SOURCE "Setup cannot read this file of the installation medium (error 0x%08lx):\n%s\n\nThe installation was not updated."
+    IDS_ERROR_UPDATE_ROOM_UNKNOWN "Setup cannot tell how much room the update needs.\n\nThe installation was not updated."
+    IDS_ABORTUPDATE "The update is not complete: the installed NitroOS will not work until you run the update again. Really quit?"
+    IDS_ERROR_REGISTRY_CHECK "Setup could not prepare the update of the registry (error %lu).\n\
+No system file and nothing in the registry was changed."
+    IDS_ERROR_UPDATE_NO_SPACE "There is not enough free space to update this installation: %I64u MB are needed, %I64u MB are free.\n\n\
+No file of the installation was changed."
+    IDS_ERROR_UPDATE_COPY "Setup could not copy this file (error 0x%08lx):\n%s\n\nThe update is not complete."
+    IDS_ERROR_UPDATE_CHECK "The file system check of the volume %s failed (status 0x%08lx).\n\n\
+The installation was not updated."
 END

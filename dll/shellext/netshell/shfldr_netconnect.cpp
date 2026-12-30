@@ -184,17 +184,16 @@ HRESULT WINAPI CNetworkConnections::GetAttributesOf(
     {
         *rgfInOut = dwNetConnectItemAttributes;
 
-        while (cidl > 0 && *apidl)
+        for (; cidl > 0 && *apidl; apidl++, cidl--)
         {
             PNETCONIDSTRUCT pdata = ILGetConnData(*apidl);
+
+            /* An item that is not a connection takes no attribute away */
             if (!pdata)
                 continue;
 
             if (!(pdata->dwCharacter & NCCF_ALLOW_RENAME))
                 *rgfInOut &= ~SFGAO_CANRENAME;
-
-            apidl++;
-            cidl--;
         }
     }
 

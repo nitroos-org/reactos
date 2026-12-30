@@ -3202,6 +3202,9 @@ RCreateServiceW(
     LPWSTR lpImagePath = NULL;
     LPWSTR lpClearTextPassword = NULL;
     HKEY hServiceKey = NULL;
+    BOOL bKeyCreated = FALSE;
+    BOOL bPasswordStored = FALSE;
+    DWORD dwCleanupError;
     LPWSTR lpObjectName;
 
     DPRINT("RCreateServiceW() called\n");
@@ -3308,15 +3311,13 @@ RCreateServiceW(
     lpService = ScmGetServiceEntryByName(lpServiceName);
     if (lpService)
     {
+        /* The service exists, or it is marked for deletion */
+        dwError = lpService->bDeleted ? ERROR_SERVICE_MARKED_FOR_DELETE : ERROR_SERVICE_EXISTS;
+
         /* Unlock the service database */
         ScmUnlockDatabase();
 
-        /* Check if it is marked for deletion */
-        if (lpService->bDeleted)
-            return ERROR_SERVICE_MARKED_FOR_DELETE;
-
-        /* Return service-exists error */
-        return ERROR_SERVICE_EXISTS;
+        return dwError;
     }
 
     /* The display name may be neither the display name nor the name of another service */
@@ -3419,7 +3420,8 @@ RCreateServiceW(
     /* Create the service key */
     dwError = ScmCreateServiceKey(lpServiceName,
                                   KEY_WRITE,
-                                  &hServiceKey);
+                                  &hServiceKey,
+                                  &bKeyCreated);
     if (dwError != ERROR_SUCCESS)
         goto done;
 
@@ -3548,11 +3550,16 @@ RCreateServiceW(
             if (dwError != ERROR_SUCCESS)
                 goto done;
 
-            /* Write the password */
+            /*
+             * Write the password. A write that fails can leave a part of the secret: with a new key it belongs to
+             * no service. With a key that was there before, the secret can be an older one that is still whole.
+             */
+            bPasswordStored = bKeyCreated;
             dwError = ScmSetServicePassword(lpServiceName,
                                             lpClearTextPassword);
             if (dwError != ERROR_SUCCESS)
                 goto done;
+            bPasswordStored = TRUE;
         }
 
         /* Write the security descriptor */
@@ -3595,6 +3602,38 @@ RCreateServiceW(
     ScmNotifyEvent(lpService, SERVICE_NOTIFY_CREATED);
 
 done:
+    if (dwError != ERROR_SUCCESS)
+    {
+        /* The handle was not given out and holds no reference */
+        if (hServiceHandle != NULL)
+            HeapFree(GetProcessHeap(), 0, hServiceHandle);
+
+        /* The record is in the list already: it goes before anybody else can see it */
+        if (lpService != NULL)
+            ScmFreeServiceRecord(lpService);
+
+        /*
+         * So do the password and the key, for the next service with this name. A key that was there before stays.
+         * The caller gets the error of the step that failed, also when something cannot be removed.
+         */
+        if (bPasswordStored)
+        {
+            dwCleanupError = ScmSetServicePassword(lpServiceName, NULL);
+            if (dwCleanupError != ERROR_SUCCESS)
+                DPRINT1("The password of %S was not removed (Error %lu)\n", lpServiceName, dwCleanupError);
+        }
+
+        if (bKeyCreated)
+        {
+            RegCloseKey(hServiceKey);
+            hServiceKey = NULL;
+
+            dwCleanupError = ScmDeleteServiceKey(lpServiceName);
+            if (dwCleanupError != ERROR_SUCCESS)
+                DPRINT1("The key of %S was not removed (Error %lu)\n", lpServiceName, dwCleanupError);
+        }
+    }
+
     /* Unlock the service database */
     ScmUnlockDatabase();
 
@@ -3616,26 +3655,6 @@ done:
 
         if (lpdwTagId != NULL)
             *lpdwTagId = lpService->dwTag;
-    }
-    else
-    {
-        if (lpService != NULL &&
-            lpService->lpServiceName != NULL)
-        {
-            /* Release the display name buffer */
-            HeapFree(GetProcessHeap(), 0, lpService->lpDisplayName);
-        }
-
-        if (hServiceHandle)
-        {
-            /* Remove the service handle */
-            HeapFree(GetProcessHeap(), 0, hServiceHandle);
-        }
-
-        if (lpService != NULL)
-        {
-            /* FIXME: remove the service entry */
-        }
     }
 
     if (lpImagePath != NULL)

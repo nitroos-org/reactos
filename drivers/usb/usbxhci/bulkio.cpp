@@ -781,13 +781,23 @@ XhciBulkRing::OnTransferEvent(
     _In_ XhciController* Controller,
     _In_ const XHCI_TRB* Event)
 {
-    UNREFERENCED_PARAMETER(Controller);
-
     if (Ring == NULL)
     {
         DPRINT1("Bulk transfer event 0x%I64x without a ring, dropped\n", XhciTrbPointer(Event));
         return FALSE;
     }
+
+    /*
+     * An emulated controller can write the event while it is still completing
+     * the transfer, and picks up a TRB queued on that endpoint in that time
+     * before its device model is ready for it (QEMU usb-storage then never
+     * returns the status of the command). Where the emulator traps register
+     * accesses, a read returns after the completion, so read one before the
+     * request can queue the next TRB. On hardware the read has no effect.
+     * Interrupt endpoints use this handler too and do not need it.
+     */
+    if (Ring->m_TransferType == USB_ENDPOINT_TYPE_BULK)
+        Controller->m_Registers.ReadOperational32(XHCI_OP_USBSTS);
 
     if (Event->Dword[3] & XHCI_TRANSFER_EVENT_ED)
         return Ed1Event(Ring, Event);

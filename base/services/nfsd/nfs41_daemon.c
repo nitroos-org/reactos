@@ -46,7 +46,7 @@ static const char FILE_NETCONFIG[] = "C:\\ReactOS\\System32\\drivers\\etc\\netco
 #endif
 
 /* Globals */
-char localdomain_name[NFS41_HOSTNAME_LEN];
+char localdomain_name[NFS41_DOMAIN_LEN];
 int default_uid = 666;
 int default_gid = 777;
 
@@ -287,6 +287,20 @@ static void print_getaddrinfo(struct addrinfo *ptr)
     dprintf(1, "Canonical name: %s\n", ptr->ai_canonname);
 }
 
+/* name is a string in a buffer of size bytes. A name that does not fit into
+ * localdomain_name with its terminator, or that has none, is refused */
+static int set_localdomain_name(const char *name, size_t size)
+{
+    size_t len = strnlen(name, size);
+
+    if (len == size || len >= sizeof(localdomain_name)) {
+        eprintf("getdomainname: the domain name is too long\n");
+        return ERROR_INTERNAL_ERROR;
+    }
+    memcpy(localdomain_name, name, len + 1);
+    return NO_ERROR;
+}
+
 static int getdomainname()
 {
     int status = 0;
@@ -344,8 +358,9 @@ static int getdomainname()
                             break;
                     if (i == len)
                         break;
+                    if (set_localdomain_name(&hostname[i+1], NI_MAXHOST-(i+1)))
+                        break;
                     flag = TRUE;
-                    memcpy(localdomain_name, &hostname[i+1], len-i);
                     dprintf(1, "getdomainname: domainname %s %d\n", 
                             localdomain_name, strlen(localdomain_name));
                     goto out_loop;
@@ -364,10 +379,10 @@ out_loop:
         }
         freeaddrinfo(result);
     } else {
-        dprintf(1, "domain name is %s\n", net_info->DomainName);
-        memcpy(localdomain_name, net_info->DomainName, 
-                strlen(net_info->DomainName));
-        localdomain_name[strlen(net_info->DomainName)] = '\0';
+        status = set_localdomain_name(net_info->DomainName,
+                                      sizeof(net_info->DomainName));
+        if (!status)
+            dprintf(1, "domain name is %s\n", localdomain_name);
     }
 out_free:
     free(net_info);

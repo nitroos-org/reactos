@@ -156,6 +156,7 @@ typedef struct _SETUPDATA
     USETUP_DATA USetupData;
 
     BOOLEAN RepairUpdateFlag; // flag for update/repair an installed reactos
+    BOOLEAN UpdateCopyStarted; // the update has begun to replace the installed files
 
     PPARTLIST PartitionList;
     PNTOS_INSTALLATION CurrentInstallation;

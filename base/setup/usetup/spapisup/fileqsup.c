@@ -68,17 +68,12 @@ typedef struct _FILEQUEUEHEADER
 /* SETUP* API COMPATIBILITY FUNCTIONS ****************************************/
 
 static NTSTATUS
-SetupExtractFile(
+SetupFindCabinetFile(
     IN OUT PFILEQUEUEHEADER QueueHeader,
     IN PCWSTR CabinetFileName,
-    IN PCWSTR SourceFileName,
-    IN PCWSTR DestinationPathName,
-    IN PCWSTR TargetFileName OPTIONAL)
+    IN PCWSTR SourceFileName)
 {
     ULONG CabStatus;
-
-    DPRINT("SetupExtractFile(CabinetFileName: '%S', SourceFileName: '%S', DestinationPathName: '%S')\n",
-           CabinetFileName, SourceFileName, DestinationPathName);
 
     if (QueueHeader->HasCurrentCabinet)
     {
@@ -148,6 +143,27 @@ SetupExtractFile(
         return STATUS_UNSUCCESSFUL;
     }
 
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS
+SetupExtractFile(
+    IN OUT PFILEQUEUEHEADER QueueHeader,
+    IN PCWSTR CabinetFileName,
+    IN PCWSTR SourceFileName,
+    IN PCWSTR DestinationPathName,
+    IN PCWSTR TargetFileName OPTIONAL)
+{
+    ULONG CabStatus;
+    NTSTATUS Status;
+
+    DPRINT("SetupExtractFile(CabinetFileName: '%S', SourceFileName: '%S', DestinationPathName: '%S')\n",
+           CabinetFileName, SourceFileName, DestinationPathName);
+
+    Status = SetupFindCabinetFile(QueueHeader, CabinetFileName, SourceFileName);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
     CabinetSetDestinationPath(&QueueHeader->CabinetContext, DestinationPathName);
     CabStatus = CabinetExtractFile(&QueueHeader->CabinetContext, &QueueHeader->Search,
                                   TargetFileName);
@@ -158,6 +174,297 @@ SetupExtractFile(
     }
 
     return STATUS_SUCCESS;
+}
+
+/* FileSrcPath and FileDstPath are MAX_PATH long */
+static VOID
+SetupQueueEntryPaths(
+    IN PQUEUEENTRY Entry,
+    OUT PWSTR FileSrcPath,
+    OUT PWSTR FileDstPath)
+{
+    /* Build the full source path */
+    if (Entry->SourceCabinet == NULL)
+    {
+        CombinePaths(FileSrcPath, MAX_PATH, 3,
+                     Entry->SourceRootPath, Entry->SourcePath,
+                     Entry->SourceFileName);
+    }
+    else
+    {
+        /*
+         * The cabinet must be in Entry->SourceRootPath only!
+         * (Should we ignore Entry->SourcePath?)
+         */
+        CombinePaths(FileSrcPath, MAX_PATH, 3,
+                     Entry->SourceRootPath, Entry->SourcePath,
+                     Entry->SourceCabinet);
+    }
+
+    /* Build the full target path */
+    RtlStringCchCopyW(FileDstPath, MAX_PATH, Entry->TargetDirectory);
+    if (Entry->TargetFileName != NULL)
+        ConcatPaths(FileDstPath, MAX_PATH, 1, Entry->TargetFileName);
+    else
+        ConcatPaths(FileDstPath, MAX_PATH, 1, Entry->SourceFileName);
+}
+
+/* The size and the allocation of a file, both 0 when there is none */
+static VOID
+SetupQueryFileSizes(
+    IN PCWSTR FileName,
+    OUT PULONGLONG Size,
+    OUT PULONGLONG Allocation)
+{
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    FILE_NETWORK_OPEN_INFORMATION Info;
+
+    *Size = *Allocation = 0;
+
+    RtlInitUnicodeString(&Name, FileName);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (NT_SUCCESS(NtQueryFullAttributesFile(&ObjectAttributes, &Info)))
+    {
+        *Size = Info.EndOfFile.QuadPart;
+        *Allocation = Info.AllocationSize.QuadPart;
+    }
+}
+
+/*
+ * Whether the file that a copy would replace can be replaced. Nothing is changed:
+ * the file is opened for writing and closed. A name that is free passes.
+ */
+static NTSTATUS
+SetupCheckTarget(
+    IN PCWSTR FileName)
+{
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    FILE_NETWORK_OPEN_INFORMATION Info;
+    IO_STATUS_BLOCK IoStatusBlock;
+    ACCESS_MASK Access;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    RtlInitUnicodeString(&Name, FileName);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtQueryFullAttributesFile(&ObjectAttributes, &Info);
+    if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND ||
+        Status == STATUS_NO_SUCH_FILE)
+    {
+        return STATUS_SUCCESS;
+    }
+    if (!NT_SUCCESS(Status))
+        return Status;
+    if (Info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        return STATUS_FILE_IS_A_DIRECTORY;
+
+    /* The copy clears the read-only attribute first: until then only the attributes can be opened */
+    Access = (Info.FileAttributes & FILE_ATTRIBUTE_READONLY) ? (FILE_READ_DATA | FILE_WRITE_ATTRIBUTES)
+                                                             : (GENERIC_READ | GENERIC_WRITE);
+    Status = NtOpenFile(&Handle,
+                        Access | SYNCHRONIZE,
+                        &ObjectAttributes,
+                        &IoStatusBlock,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+    if (NT_SUCCESS(Status))
+        NtClose(Handle);
+    return Status;
+}
+
+/*
+ * The first queued copy whose target is there and cannot be replaced: its name in
+ * Path (MAX_PATH long) and why in Status. Nothing is written.
+ */
+BOOLEAN
+NTAPI
+SetupQueueFindBlocked(
+    IN HSPFILEQ QueueHandle,
+    OUT PWSTR Path,
+    OUT PNTSTATUS Status)
+{
+    PFILEQUEUEHEADER QueueHeader = (PFILEQUEUEHEADER)QueueHandle;
+    PLIST_ENTRY ListEntry;
+    WCHAR FileSrcPath[MAX_PATH];
+
+    for (ListEntry = QueueHeader->CopyQueue.Flink;
+         ListEntry != &QueueHeader->CopyQueue;
+         ListEntry = ListEntry->Flink)
+    {
+        SetupQueueEntryPaths(CONTAINING_RECORD(ListEntry, QUEUEENTRY, ListEntry), FileSrcPath, Path);
+        *Status = SetupCheckTarget(Path);
+        if (!NT_SUCCESS(*Status))
+        {
+            DPRINT1("'%S' cannot be replaced: 0x%08lx\n", Path, *Status);
+            return TRUE;
+        }
+    }
+
+    *Path = UNICODE_NULL;
+    *Status = STATUS_SUCCESS;
+    return FALSE;
+}
+
+/*
+ * The first queued copy whose source cannot be read from the medium: a file that
+ * is not there, a cabinet that does not open or does not hold the file. Its name
+ * in Path (MAX_PATH long). Nothing is written.
+ */
+BOOLEAN
+NTAPI
+SetupQueueFindMissing(
+    IN HSPFILEQ QueueHandle,
+    OUT PWSTR Path,
+    OUT PNTSTATUS Status)
+{
+    PFILEQUEUEHEADER QueueHeader = (PFILEQUEUEHEADER)QueueHandle;
+    PLIST_ENTRY ListEntry;
+    PQUEUEENTRY Entry;
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    FILE_NETWORK_OPEN_INFORMATION Info;
+    WCHAR FileDstPath[MAX_PATH];
+    BOOLEAN Missing = FALSE;
+
+    for (ListEntry = QueueHeader->CopyQueue.Flink;
+         ListEntry != &QueueHeader->CopyQueue && !Missing;
+         ListEntry = ListEntry->Flink)
+    {
+        Entry = CONTAINING_RECORD(ListEntry, QUEUEENTRY, ListEntry);
+        SetupQueueEntryPaths(Entry, Path, FileDstPath);
+
+        if (Entry->SourceCabinet == NULL)
+        {
+            RtlInitUnicodeString(&Name, Path);
+            InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+            *Status = NtQueryFullAttributesFile(&ObjectAttributes, &Info);
+        }
+        else
+        {
+            *Status = SetupFindCabinetFile(QueueHeader, Path, Entry->SourceFileName);
+            if (!NT_SUCCESS(*Status))
+                ConcatPaths(Path, MAX_PATH, 1, Entry->SourceFileName);
+        }
+
+        if (!NT_SUCCESS(*Status))
+        {
+            DPRINT1("'%S' cannot be read: 0x%08lx\n", Path, *Status);
+            Missing = TRUE;
+        }
+    }
+
+    /* The copy opens the cabinet again and searches it from the start */
+    if (QueueHeader->HasCurrentCabinet)
+    {
+        QueueHeader->HasCurrentCabinet = FALSE;
+        CabinetCleanup(&QueueHeader->CabinetContext);
+    }
+
+    if (!Missing)
+    {
+        *Path = UNICODE_NULL;
+        *Status = STATUS_SUCCESS;
+    }
+    return Missing;
+}
+
+/*
+ * Whether the volume of Directory has the room for the queued copies, over the files
+ * that are there now. Needed is the largest amount that is taken at any point of the
+ * copy (the files are replaced one by one, in the order of the queue) plus
+ * SETUP_SPACE_RESERVE; Free is what the volume has. Nothing is written.
+ * FALSE with Needed 0: the volume does not tell how much room it has.
+ * PrepareRegistryUpdate() has made its copies of the hives by then.
+ */
+#define SETUP_SPACE_RESERVE (64 * 1024 * 1024)
+
+BOOLEAN
+NTAPI
+SetupQueueHasRoom(
+    IN HSPFILEQ QueueHandle,
+    IN PCWSTR Directory,
+    OUT PULONGLONG Needed,
+    OUT PULONGLONG Free)
+{
+    PFILEQUEUEHEADER QueueHeader = (PFILEQUEUEHEADER)QueueHandle;
+    PLIST_ENTRY ListEntry;
+    PQUEUEENTRY Entry;
+    NTSTATUS Status;
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE Handle;
+    FILE_FS_SIZE_INFORMATION SizeInfo;
+    ULONGLONG ClusterSize, NewSize, Size, Allocation;
+    LONGLONG Taken = 0, Peak = 0;
+    WCHAR FileSrcPath[MAX_PATH];
+    WCHAR FileDstPath[MAX_PATH];
+
+    *Needed = *Free = 0;
+
+    RtlInitUnicodeString(&Name, Directory);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(&Handle,
+                        FILE_LIST_DIRECTORY | SYNCHRONIZE,
+                        &ObjectAttributes,
+                        &IoStatusBlock,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
+    if (!NT_SUCCESS(Status))
+    {
+        DPRINT1("NtOpenFile(%S) failed: 0x%08lx\n", Directory, Status);
+        return FALSE;
+    }
+    Status = NtQueryVolumeInformationFile(Handle,
+                                          &IoStatusBlock,
+                                          &SizeInfo,
+                                          sizeof(SizeInfo),
+                                          FileFsSizeInformation);
+    NtClose(Handle);
+    ClusterSize = NT_SUCCESS(Status) ? (ULONGLONG)SizeInfo.SectorsPerAllocationUnit * SizeInfo.BytesPerSector : 0;
+    if (!ClusterSize)
+    {
+        DPRINT1("No size of the volume of %S: 0x%08lx\n", Directory, Status);
+        return FALSE;
+    }
+
+    for (ListEntry = QueueHeader->CopyQueue.Flink;
+         ListEntry != &QueueHeader->CopyQueue;
+         ListEntry = ListEntry->Flink)
+    {
+        Entry = CONTAINING_RECORD(ListEntry, QUEUEENTRY, ListEntry);
+        SetupQueueEntryPaths(Entry, FileSrcPath, FileDstPath);
+
+        /* A source that is not there counts as empty: its copy fails */
+        NewSize = 0;
+        if (Entry->SourceCabinet == NULL)
+        {
+            SetupQueryFileSizes(FileSrcPath, &NewSize, &Allocation);
+        }
+        else if (NT_SUCCESS(SetupFindCabinetFile(QueueHeader, FileSrcPath, Entry->SourceFileName)))
+        {
+            NewSize = CabinetGetFileSize(&QueueHeader->Search);
+        }
+
+        SetupQueryFileSizes(FileDstPath, &Size, &Allocation);
+        Taken += (LONGLONG)((NewSize + ClusterSize - 1) / ClusterSize * ClusterSize) - (LONGLONG)Allocation;
+        if (Taken > Peak)
+            Peak = Taken;
+    }
+
+    /* The copy opens the cabinet again and searches it from the start */
+    if (QueueHeader->HasCurrentCabinet)
+    {
+        QueueHeader->HasCurrentCabinet = FALSE;
+        CabinetCleanup(&QueueHeader->CabinetContext);
+    }
+
+    *Needed = (ULONGLONG)Peak + SETUP_SPACE_RESERVE;
+    *Free = SizeInfo.AvailableAllocationUnits.QuadPart * ClusterSize;
+    DPRINT1("Free space: %I64u bytes needed, %I64u free\n", *Needed, *Free);
+    return (*Free >= *Needed);
 }
 
 HSPFILEQ
@@ -626,7 +933,7 @@ SetupCommitFileQueueW(
 {
     BOOL Success = TRUE; // Suppose success
     UINT Result;
-    NTSTATUS Status;
+    NTSTATUS Status = STATUS_SUCCESS;
     PFILEQUEUEHEADER QueueHeader;
     PLIST_ENTRY ListEntry;
     PQUEUEENTRY Entry;
@@ -866,30 +1173,7 @@ EndRename:
         // Param2 = (UINT_PTR)(TCHAR[MAX_PATH])NewPathInfo;
         //
 
-        /* Build the full source path */
-        if (Entry->SourceCabinet == NULL)
-        {
-            CombinePaths(FileSrcPath, ARRAYSIZE(FileSrcPath), 3,
-                         Entry->SourceRootPath, Entry->SourcePath,
-                         Entry->SourceFileName);
-        }
-        else
-        {
-            /*
-             * The cabinet must be in Entry->SourceRootPath only!
-             * (Should we ignore Entry->SourcePath?)
-             */
-            CombinePaths(FileSrcPath, ARRAYSIZE(FileSrcPath), 3,
-                         Entry->SourceRootPath, Entry->SourcePath,
-                         Entry->SourceCabinet);
-        }
-
-        /* Build the full target path */
-        RtlStringCchCopyW(FileDstPath, ARRAYSIZE(FileDstPath), Entry->TargetDirectory);
-        if (Entry->TargetFileName != NULL)
-            ConcatPaths(FileDstPath, ARRAYSIZE(FileDstPath), 1, Entry->TargetFileName);
-        else
-            ConcatPaths(FileDstPath, ARRAYSIZE(FileDstPath), 1, Entry->SourceFileName);
+        SetupQueueEntryPaths(Entry, FileSrcPath, FileDstPath);
 
         DPRINT(" -----> " "Copy: '%S' ==> '%S'\n", FileSrcPath, FileDstPath);
 

@@ -214,5 +214,24 @@
 #define IDS_ERROR_SYSTEM_PARTITION_UNREADABLE   5328
 #define IDS_ERROR_UPDATE_SYSTEM_PARTITION       5345 // en-US only, like 5328
 
-// Own string-table block (5328-5343): only en-US defines it, other languages fall back to English
+// Own string-table block (5328-5344): only en-US defines it, other languages fall back to English
 #define IDS_ERROR_INSTALLDIR_IN_USE 5330
+#define IDS_ERROR_REGISTRY_FAILED       5331
+#define IDS_ERROR_REGISTRY_NO_ROOM      5332
+#define IDS_ERROR_REGISTRY_BAD_HIVE     5333
+#define IDS_ERROR_UPDATE_NO_SPACE       5334
+#define IDS_ERROR_UPDATE_COPY           5335
+#define IDS_ERROR_UPDATE_CHECK          5336
+#define IDS_ERROR_REGISTRY_PATH         5337
+#define IDS_ERROR_REGISTRY_UNFINISHED   5338
+#define IDS_ERROR_REGISTRY_UNCLEAN      5339
+#define IDS_ERROR_REGISTRY_CHECK        5340
+#define IDS_ABORTUPDATE                 5329
+#define IDS_ERROR_UPDATE_BLOCKED        5341
+#define IDS_ERROR_UPDATE_SOURCE         5342
+#define IDS_ERROR_UPDATE_ROOM_UNKNOWN   5343
+#define IDS_ERROR_REGISTRY_FOREIGN      5344
+#define IDS_ERROR_REGISTRY_ACCESS       5345
+#define IDS_ERROR_REGISTRY_ENTRIES      5346
+#define IDS_ERROR_REGISTRY_INCOMPLETE   5347
+#define IDS_ERROR_UPDATE_LIST           5348

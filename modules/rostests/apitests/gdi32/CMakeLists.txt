@@ -10,6 +10,7 @@ list(APPEND SOURCE
     AngleArcScaled.c
     ArcFlipDirection.c
     ArcHugeBox.c
+    ArcToPosition.c
     BeginPath.c
     BezierExtremeCoords.c
     BitBltBrushOrigin.c

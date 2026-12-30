@@ -41,6 +41,7 @@ list(APPEND SOURCE
     UserChoiceHandlers.cpp
     IDestinationList.cpp
     IFileOperation.cpp
+    ILLoadFromStream.cpp
     IQueryAssociations.cpp
     IShellFolderViewCB.cpp
     ItemIDList.cpp

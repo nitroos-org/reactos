@@ -33,7 +33,7 @@
 //#define DEBUG_ACLS
 #define ACLLVL 2 /* dprintf level for acl logging */
 
-extern char localdomain_name[NFS41_HOSTNAME_LEN];
+extern char localdomain_name[NFS41_DOMAIN_LEN];
 
 static int parse_getacl(unsigned char *buffer, uint32_t length, 
                         nfs41_upcall *upcall)
@@ -49,20 +49,29 @@ out:
     return status;
 }
 
+/* the error of a call that failed: never ERROR_SUCCESS */
+static int get_last_error(void)
+{
+    const int status = GetLastError();
+    return status ? status : ERROR_INTERNAL_ERROR;
+}
+
 static int create_unknownsid(WELL_KNOWN_SID_TYPE type, PSID *sid, 
                              DWORD *sid_len)
 {
     int status;
+    DWORD error;
     *sid_len = 0;
     *sid = NULL;
 
     status = CreateWellKnownSid(type, NULL, *sid, sid_len);
+    error = get_last_error(); /* the print can change it */
     dprintf(ACLLVL, "create_unknownsid: CreateWellKnownSid type %d returned %d "
             "GetLastError %d sid len %d needed\n", type, status, 
-            GetLastError(), *sid_len); 
+            error, *sid_len);
     if (status) 
         return ERROR_INTERNAL_ERROR;
-    status = GetLastError();
+    status = error;
     if (status != ERROR_INSUFFICIENT_BUFFER) 
         return status;
     *sid = malloc(*sid_len);
@@ -71,8 +80,9 @@ static int create_unknownsid(WELL_KNOWN_SID_TYPE type, PSID *sid,
     status = CreateWellKnownSid(type, NULL, *sid, sid_len);
     if (status) 
         return ERROR_SUCCESS;
+    status = get_last_error();
     free(*sid);
-    status = GetLastError();
+    *sid = NULL;
     eprintf("create_unknownsid: CreateWellKnownSid failed with %d\n", status);
     return status;
 }
@@ -95,32 +105,36 @@ static int map_name_2_sid(DWORD *sid_len, PSID *sid, LPCSTR name)
     int status = ERROR_INTERNAL_ERROR;
     SID_NAME_USE sid_type;
     LPSTR tmp_buf = NULL;
-    DWORD tmp = 0;
+    DWORD tmp = 0, error;
 
     status = LookupAccountName(NULL, name, NULL, sid_len, NULL, &tmp, &sid_type);
+    error = get_last_error(); /* the print can change it */
     dprintf(ACLLVL, "map_name_2_sid: LookupAccountName for %s returned %d "
             "GetLastError %d name len %d domain len %d\n", name, status, 
-            GetLastError(), *sid_len, tmp); 
+            error, *sid_len, tmp);
     if (status)
         return ERROR_INTERNAL_ERROR;
 
-    status = GetLastError();
+    status = error;
     switch(status) {
     case ERROR_INSUFFICIENT_BUFFER:
         *sid = malloc(*sid_len);
         if (*sid == NULL) {
-            status = GetLastError();
+            status = ERROR_NOT_ENOUGH_MEMORY;
             goto out;
         }
         tmp_buf = (LPSTR) malloc(tmp);
-        if (tmp_buf == NULL)
+        if (tmp_buf == NULL) {
+            status = ERROR_NOT_ENOUGH_MEMORY;
             goto out_free_sid;
+        }
         status = LookupAccountName(NULL, name, *sid, sid_len, tmp_buf, 
                                     &tmp, &sid_type);
-        free(tmp_buf);
         if (!status) {
+            status = get_last_error();
+            free(tmp_buf);
             eprintf("map_name_2_sid: LookupAccountName for %s failed "
-                    "with %d\n", name, GetLastError());
+                    "with %d\n", name, status);
             goto out_free_sid;
         } else {
 #ifdef DEBUG_ACLS
@@ -137,18 +151,18 @@ static int map_name_2_sid(DWORD *sid_len, PSID *sid, LPCSTR name)
             if (ssid) LocalFree(ssid);
 #endif
         }
+        free(tmp_buf);
         status = ERROR_SUCCESS;
         break;
     case ERROR_NONE_MAPPED:
         status = create_unknownsid(WinNullSid, sid, sid_len);
-        if (status)
-            goto out_free_sid;
     }
 out:
     return status;
 out_free_sid:
-    status = GetLastError();
+    /* the caller frees what it finds here */
     free(*sid);
+    *sid = NULL;
     goto out;
 }
 
@@ -194,7 +208,7 @@ static int convert_nfs4acl_2_dacl(nfsacl41 *acl, int file_type,
 
     sids = malloc(acl->count * sizeof(PSID));
     if (sids == NULL) {
-        status = GetLastError();
+        status = ERROR_NOT_ENOUGH_MEMORY;
         goto out;
     }
     for (i = 0; i < acl->count; i++) {
@@ -219,8 +233,10 @@ static int convert_nfs4acl_2_dacl(nfsacl41 *acl, int file_type,
     size += sizeof(ACL) + (sizeof(ACCESS_ALLOWED_ACE)*acl->count);
     size = (size + sizeof(DWORD) - 1) & 0xfffffffc; //align size on word boundry
     dacl = malloc(size);
-    if (dacl == NULL)
+    if (dacl == NULL) {
+        status = ERROR_NOT_ENOUGH_MEMORY;
         goto out_free_sids;
+    }
     
     if (InitializeAcl(dacl, size, ACL_REVISION)) {
         ACCESS_MASK mask;
@@ -232,6 +248,7 @@ static int convert_nfs4acl_2_dacl(nfsacl41 *acl, int file_type,
             if (acl->aces[i].acetype == ACE4_ACCESS_ALLOWED_ACE_TYPE) {
                 status = AddAccessAllowedAce(dacl, ACL_REVISION, mask, sids[i]);
                 if (!status) {
+                    status = get_last_error();
                     eprintf("convert_nfs4acl_2_dacl: AddAccessAllowedAce failed "
                             "with %d\n", status);
                     goto out_free_dacl;
@@ -240,6 +257,7 @@ static int convert_nfs4acl_2_dacl(nfsacl41 *acl, int file_type,
             } else if (acl->aces[i].acetype == ACE4_ACCESS_DENIED_ACE_TYPE) {
                 status = AddAccessDeniedAce(dacl, ACL_REVISION, mask, sids[i]);
                 if (!status) {
+                    status = get_last_error();
                     eprintf("convert_nfs4acl_2_dacl: AddAccessDeniedAce failed "
                             "with %d\n", status);
                     goto out_free_dacl;
@@ -255,6 +273,7 @@ static int convert_nfs4acl_2_dacl(nfsacl41 *acl, int file_type,
             }
         }
     } else {
+        status = get_last_error();
         eprintf("convert_nfs4acl_2_dacl: InitializeAcl failed with %d\n", status);
         goto out_free_dacl;
     }
@@ -267,7 +286,6 @@ out_free_dacl:
     free(dacl);
 out_free_sids:
     free_sids(sids, acl->count);
-    status = GetLastError();
     goto out;
 }
 
@@ -294,6 +312,7 @@ static int handle_getacl(nfs41_upcall *upcall)
         info.acl = &acl;
         attr_request.arr[0] |= FATTR4_WORD0_ACL;
     }
+    owner[0] = group[0] = '\0';
     info.owner = owner;
     info.owner_group = group;
     status = nfs41_getattr(state->session, &state->file, &attr_request, &info);
@@ -303,10 +322,23 @@ static int handle_getacl(nfs41_upcall *upcall)
         goto out;
     }
 
+    /* the server leaves out what it does not support */
+    if (((args->query & OWNER_SECURITY_INFORMATION) &&
+            !bitmap_isset(&info.attrmask, 1, FATTR4_WORD1_OWNER)) ||
+        ((args->query & GROUP_SECURITY_INFORMATION) &&
+            !bitmap_isset(&info.attrmask, 1, FATTR4_WORD1_OWNER_GROUP)) ||
+        ((args->query & DACL_SECURITY_INFORMATION) &&
+            !bitmap_isset(&info.attrmask, 0, FATTR4_WORD0_ACL))) {
+        eprintf("handle_getacl: the server has not sent all of %x\n",
+                args->query);
+        status = ERROR_NOT_SUPPORTED;
+        goto out;
+    }
+
     status = InitializeSecurityDescriptor(&sec_desc, 
                                           SECURITY_DESCRIPTOR_REVISION);
     if (!status) {
-        status = GetLastError();
+        status = get_last_error();
         eprintf("handle_getacl: InitializeSecurityDescriptor failed with %d\n", 
                 status);
         goto out;
@@ -327,7 +359,7 @@ static int handle_getacl(nfs41_upcall *upcall)
             goto out;
         status = SetSecurityDescriptorOwner(&sec_desc, osid, TRUE);
         if (!status) {
-            status = GetLastError();
+            status = get_last_error();
             eprintf("handle_getacl: SetSecurityDescriptorOwner failed with "
                     "%d\n", status);
             goto out;
@@ -343,7 +375,7 @@ static int handle_getacl(nfs41_upcall *upcall)
             goto out;
         status = SetSecurityDescriptorGroup(&sec_desc, gsid, TRUE);
         if (!status) {
-            status = GetLastError();
+            status = get_last_error();
             eprintf("handle_getacl: SetSecurityDescriptorGroup failed with "
                     "%d\n", status);
             goto out;
@@ -356,7 +388,7 @@ static int handle_getacl(nfs41_upcall *upcall)
             goto out;
         status = SetSecurityDescriptorDacl(&sec_desc, TRUE, dacl, TRUE);
         if (!status) {
-            status = GetLastError();
+            status = get_last_error();
             eprintf("handle_getacl: SetSecurityDescriptorDacl failed with "
                     "%d\n", status);
             goto out;
@@ -369,19 +401,19 @@ static int handle_getacl(nfs41_upcall *upcall)
         status = ERROR_INTERNAL_ERROR;
         goto out;
     }
-    status = GetLastError();
+    status = get_last_error();
     if (status != ERROR_INSUFFICIENT_BUFFER) {
         eprintf("handle_getacl: MakeSelfRelativeSD failes with %d\n", status);
         goto out;
     }
     args->sec_desc = malloc(args->sec_desc_len);
     if (args->sec_desc == NULL) {
-        status = GetLastError();
+        status = ERROR_NOT_ENOUGH_MEMORY;
         goto out;
     }
     status = MakeSelfRelativeSD(&sec_desc, args->sec_desc, &args->sec_desc_len);
     if (!status) {
-        status = GetLastError();
+        status = get_last_error();
         eprintf("handle_getacl: MakeSelfRelativeSD failes with %d\n", status);
         free(args->sec_desc);
         goto out;
@@ -535,10 +567,11 @@ static void map_acemask(ACCESS_MASK mask, int file_type, uint32_t *nfs4_mask)
     print_nfs_access_mask(0, *nfs4_mask);
 }
 
+/* who_out has NFS4_OPAQUE_LIMIT bytes */
 static int map_nfs4ace_who(PSID sid, PSID owner_sid, PSID group_sid, char *who_out, char *domain)
 {
     int status = ERROR_INTERNAL_ERROR;
-    DWORD size = 0, tmp_size = 0;
+    DWORD size = 0, tmp_size = 0, error;
     SID_NAME_USE sid_type;
     LPSTR tmp_buf = NULL, who = NULL;
 
@@ -573,32 +606,43 @@ static int map_nfs4ace_who(PSID sid, PSID owner_sid, PSID group_sid, char *who_o
 
     status = LookupAccountSid(NULL, sid, who, &size, tmp_buf, 
         &tmp_size, &sid_type);
+    error = get_last_error(); /* the print can change it */
     dprintf(ACLLVL, "map_nfs4ace_who: LookupAccountSid returned %d GetLastError "
-            "%d name len %d domain len %d\n", status, GetLastError(), 
+            "%d name len %d domain len %d\n", status, error,
             size, tmp_size); 
     if (status)
         return ERROR_INTERNAL_ERROR;
-    status = GetLastError();
+    status = error;
     if (status != ERROR_INSUFFICIENT_BUFFER)
         return ERROR_INTERNAL_ERROR;
     who = malloc(size);
     if (who == NULL) {
-        status = GetLastError();
+        status = ERROR_NOT_ENOUGH_MEMORY;
         goto out;
     }
     tmp_buf = malloc(tmp_size);
-    if (tmp_buf == NULL)
-        goto out_free_who;
-    status = LookupAccountSid(NULL, sid, who, &size, tmp_buf, 
-                                &tmp_size, &sid_type);
-    free(tmp_buf);
-    if (!status) {
-        eprintf("map_nfs4ace_who: LookupAccountSid failed with %d\n", 
-                GetLastError());
+    if (tmp_buf == NULL) {
+        status = ERROR_NOT_ENOUGH_MEMORY;
         goto out_free_who;
     }
-    memcpy(who_out, who, size);
+    status = LookupAccountSid(NULL, sid, who, &size, tmp_buf, 
+                                &tmp_size, &sid_type);
+    if (!status) {
+        status = get_last_error();
+        free(tmp_buf);
+        eprintf("map_nfs4ace_who: LookupAccountSid failed with %d\n", 
+                status);
+        goto out_free_who;
+    }
+    free(tmp_buf);
 add_domain:
+    if (size + 1 + strlen(domain) >= NFS4_OPAQUE_LIMIT) {
+        eprintf("map_nfs4ace_who: the name with its domain is too long\n");
+        free(who);
+        status = ERROR_INSUFFICIENT_BUFFER;
+        goto out;
+    }
+    if (who) memcpy(who_out, who, size);
     memcpy(who_out+size, "@", sizeof(char));
     memcpy(who_out+size+1, domain, strlen(domain)+1);
     dprintf(ACLLVL, "map_nfs4ace_who: who=%s\n", who_out);
@@ -608,7 +652,6 @@ out:
     return status;
 out_free_who:
     free(who);
-    status = GetLastError();
     goto out;
 }
 static int map_dacl_2_nfs4acl(PACL acl, PSID sid, PSID gsid, nfsacl41 *nfs4_acl, 
@@ -620,7 +663,7 @@ static int map_dacl_2_nfs4acl(PACL acl, PSID sid, PSID gsid, nfsacl41 *nfs4_acl,
         nfs4_acl->count = 1;
         nfs4_acl->aces = calloc(1, sizeof(nfsace4));
         if (nfs4_acl->aces == NULL) {
-            status = GetLastError();
+            status = ERROR_NOT_ENOUGH_MEMORY;
             goto out;
         }
         nfs4_acl->flag = 0;
@@ -642,7 +685,7 @@ static int map_dacl_2_nfs4acl(PACL acl, PSID sid, PSID gsid, nfsacl41 *nfs4_acl,
         nfs4_acl->count = acl->AceCount;
         nfs4_acl->aces = calloc(nfs4_acl->count, sizeof(nfsace4));
         if (nfs4_acl->aces == NULL) {
-            status = GetLastError();
+            status = ERROR_NOT_ENOUGH_MEMORY;
             goto out;
         }
         nfs4_acl->flag = 0;
@@ -653,7 +696,7 @@ static int map_dacl_2_nfs4acl(PACL acl, PSID sid, PSID gsid, nfsacl41 *nfs4_acl,
             status = GetAce(acl, i, &ace);
 #endif
             if (!status) {
-                status = GetLastError();
+                status = get_last_error();
                 eprintf("map_dacl_2_nfs4acl: GetAce failed with %d\n", status);
                 goto out_free;
             }
@@ -701,13 +744,14 @@ static int handle_setacl(nfs41_upcall *upcall)
     nfsacl41 nfs4_acl = { 0 };
     PSID sid = NULL, gsid = NULL;
     BOOL sid_default, gsid_default;
+    /* info points to them until nfs41_setattr() has returned */
+    char owner[NFS4_OPAQUE_LIMIT], group[NFS4_OPAQUE_LIMIT];
 
     if (args->query & OWNER_SECURITY_INFORMATION) {
-        char owner[NFS4_OPAQUE_LIMIT];
         dprintf(ACLLVL, "handle_setacl: OWNER_SECURITY_INFORMATION\n");
         status = GetSecurityDescriptorOwner(args->sec_desc, &sid, &sid_default);
         if (!status) {
-            status = GetLastError();
+            status = get_last_error();
             eprintf("GetSecurityDescriptorOwner failed with %d\n", status);
             goto out;
         }
@@ -721,11 +765,10 @@ static int handle_setacl(nfs41_upcall *upcall)
         }
     }
     if (args->query & GROUP_SECURITY_INFORMATION) {
-        char group[NFS4_OPAQUE_LIMIT];
         dprintf(ACLLVL, "handle_setacl: GROUP_SECURITY_INFORMATION\n");
         status = GetSecurityDescriptorGroup(args->sec_desc, &sid, &sid_default);
         if (!status) {
-            status = GetLastError();
+            status = get_last_error();
             eprintf("GetSecurityDescriptorOwner failed with %d\n", status);
             goto out;
         }
@@ -746,19 +789,19 @@ static int handle_setacl(nfs41_upcall *upcall)
         status = GetSecurityDescriptorDacl(args->sec_desc, &dacl_present,
                                             &acl, &dacl_default);
         if (!status) {
-            status = GetLastError();
+            status = get_last_error();
             eprintf("GetSecurityDescriptorDacl failed with %d\n", status);
             goto out;
         }
         status = GetSecurityDescriptorOwner(args->sec_desc, &sid, &sid_default);
         if (!status) {
-            status = GetLastError();
+            status = get_last_error();
             eprintf("GetSecurityDescriptorOwner failed with %d\n", status);
             goto out;
         }
         status = GetSecurityDescriptorGroup(args->sec_desc, &gsid, &gsid_default);
         if (!status) {
-            status = GetLastError();
+            status = get_last_error();
             eprintf("GetSecurityDescriptorOwner failed with %d\n", status);
             goto out;
         }

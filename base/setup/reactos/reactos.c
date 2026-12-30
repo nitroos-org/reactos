@@ -15,6 +15,7 @@
 #include <ndk/obfuncs.h>
 
 #include "resource.h"
+#include "../lib/components.h"
 
 #define NDEBUG
 #include <debug.h>
@@ -1375,6 +1376,7 @@ typedef struct _FSVOL_CONTEXT
 {
     PSETUPDATA pSetupData;
     // PAGE_NUMBER NextPageOnAbort;
+    BOOLEAN CheckFailed;    /* An update stopped at a failed check, and said so */
 } FSVOL_CONTEXT, *PFSVOL_CONTEXT;
 
 static
@@ -1661,6 +1663,21 @@ FsVolCallback(
         {
             DPRINT1("ChkdskPartition() failed with status 0x%08lx\n", ChkInfo->ErrorStatus);
 
+            /* An installation is not updated on a volume that failed its check */
+            if (FsVolContext->pSetupData->RepairUpdateFlag)
+            {
+                /* The end of the check queue, which restores the progress bar, is not reached */
+                SendMessageW(UiContext.hWndProgress, PBM_SETMARQUEE, FALSE, 0);
+                SetWindowLongPtrW(UiContext.hWndProgress, GWL_STYLE, UiContext.dwPbStyle);
+
+                DisplayMessage(GetParent(UiContext.hwndDlg), MB_ICONERROR, NULL,
+                               MAKEINTRESOURCEW(IDS_ERROR_UPDATE_CHECK),
+                               ChkInfo->Volume->Info.DeviceName,
+                               ChkInfo->ErrorStatus);
+                FsVolContext->CheckFailed = TRUE;
+                return FSVOL_ABORT;
+            }
+
             DisplayError(NULL,
                          0, // Default to "Error"
                          IDS_ERROR_CHECKING_PARTITION,
@@ -1775,12 +1792,13 @@ FsVolCallback(
         ASSERT((FSVOL_OP)Param2 == FSVOL_CHECK);
 
         /* Find the volume info in the partition TreeList UI.
-         * If none, don't check it. */
+         * If none, don't check it: an update or repair formats nothing,
+         * and checks the volumes of the installation all the same. */
         VolCreate = FindVolCreateInTreeByVolume(UiContext.hPartList,
                                                 ChkInfo->Volume);
-        if (!VolCreate)
+        if (!VolCreate && !FsVolContext->pSetupData->RepairUpdateFlag)
             return FSVOL_SKIP;
-        ASSERT(VolCreate->Volume == ChkInfo->Volume);
+        ASSERT(!VolCreate || VolCreate->Volume == ChkInfo->Volume);
 
         ASSERT(*ChkInfo->Volume->Info.DeviceName);
 
@@ -1830,6 +1848,8 @@ typedef struct _COPYCONTEXT
     PSETUPDATA pSetupData;
     ULONG TotalOperations;
     ULONG CompletedOperations;
+    UINT FailedStatus;              /* Of the copy that stopped an update */
+    WCHAR FailedFile[MAX_PATH];
 } COPYCONTEXT, *PCOPYCONTEXT;
 
 static UINT
@@ -1941,6 +1961,18 @@ FileCopyCallback(PVOID Context,
         {
             FilePathInfo = (PFILEPATHS_W)Param1;
 
+            /* An update does not go on without one of its files */
+            if (CopyContext->pSetupData->RepairUpdateFlag)
+            {
+                DPRINT1("Copy of '%S' failed (error 0x%08lx), stopping the update\n",
+                        FilePathInfo->Target, FilePathInfo->Win32Error);
+                CopyContext->FailedStatus = FilePathInfo->Win32Error;
+                StringCchCopyW(CopyContext->FailedFile,
+                               _countof(CopyContext->FailedFile),
+                               FilePathInfo->Target);
+                return FILEOP_ABORT;
+            }
+
             DPRINT1("An error happened while trying to copy file '%S' (error 0x%08lx), skipping it...\n",
                     FilePathInfo->Target, FilePathInfo->Win32Error);
             return FILEOP_SKIP;
@@ -2017,6 +2049,70 @@ PropSheet_SetCloseCancel(
 #define PM_INSTALL_START    (WM_APP + 1)
 #define PM_INSTALL_DONE     (WM_APP + 2)
 
+static VOID
+DisplayRegistryError(
+    _In_ HWND hWnd,
+    _In_ PSETUPDATA pSetupData,
+    _In_ ERROR_NUMBER ErrorNumber,
+    _In_ BOOLEAN BeforeCopy)    /* No file has been copied yet */
+{
+    /* In the order of the numbers from ERROR_UPDATE_HIVE_DAMAGED on */
+    static const PCWSTR HiveNames[] = { L"SYSTEM", L"SOFTWARE", L"DEFAULT", L"SAM", L"SECURITY" };
+    /* In the order of the numbers from ERROR_UPDATE_HIVE_FOREIGN on */
+    static const PCWSTR CopyNames[] = { L"upg", L"upg.new", L"upg.ready", L"upg.old", L"upg.del", L"upg.now", L"upg.begun" };
+    /* The failures that have a text of their own. A text of a range of numbers is
+     * given the name of the number's place in the range. */
+    static const struct
+    {
+        ULONG First;
+        ULONG Last;
+        UINT StringId;
+        const PCWSTR* Names;
+    } Texts[] =
+    {
+        { ERROR_UPDATE_HIVE_ROOM, ERROR_UPDATE_HIVE_ROOM, IDS_ERROR_REGISTRY_NO_ROOM, NULL },
+        { ERROR_UPDATE_HIVE_DAMAGED, ERROR_UPDATE_HIVE_DAMAGED_LAST, IDS_ERROR_REGISTRY_BAD_HIVE, HiveNames },
+        { ERROR_UPDATE_HIVE_PATH, ERROR_UPDATE_HIVE_PATH, IDS_ERROR_REGISTRY_PATH, NULL },
+        { ERROR_UPDATE_HIVE_UNFINISHED, ERROR_UPDATE_HIVE_UNFINISHED, IDS_ERROR_REGISTRY_UNFINISHED, NULL },
+        { ERROR_UPDATE_HIVE_UNCLEAN, ERROR_UPDATE_HIVE_UNCLEAN, IDS_ERROR_REGISTRY_UNCLEAN, NULL },
+        { ERROR_UPDATE_HIVE_FOREIGN, ERROR_UPDATE_HIVE_FOREIGN_LAST, IDS_ERROR_REGISTRY_FOREIGN, CopyNames },
+        { ERROR_UPDATE_HIVE_ACCESS, ERROR_UPDATE_HIVE_ACCESS_LAST, IDS_ERROR_REGISTRY_ACCESS, HiveNames },
+    };
+    ULONG Number = (ULONG)ErrorNumber;
+    ULONG i;
+
+    DPRINT1("The update of the registry failed with error %lu\n", Number);
+
+    /* After the file copy of an update every failure leaves new system files with an
+     * old or partly updated registry, and the message has to say so */
+    if (!BeforeCopy && pSetupData->RepairUpdateFlag)
+    {
+        if (Number == ERROR_UPDATE_HIVE_ENTRIES)
+        {
+            DisplayError(hWnd, 0, IDS_ERROR_REGISTRY_ENTRIES,
+                         pSetupData->USetupData.RegistryFailures,
+                         pSetupData->USetupData.RegistryFirstFailure);
+        }
+        else
+        {
+            DisplayError(hWnd, 0, IDS_ERROR_REGISTRY_INCOMPLETE, Number);
+        }
+        return;
+    }
+
+    for (i = 0; i < _countof(Texts); ++i)
+    {
+        if (Number >= Texts[i].First && Number <= Texts[i].Last)
+        {
+            DisplayError(hWnd, 0, Texts[i].StringId,
+                         Texts[i].Names ? Texts[i].Names[Number - Texts[i].First] : L"");
+            return;
+        }
+    }
+
+    DisplayError(hWnd, 0, BeforeCopy ? IDS_ERROR_REGISTRY_CHECK : IDS_ERROR_REGISTRY_FAILED, Number);
+}
+
 static DWORD
 WINAPI
 PrepareAndDoCopyThread(
@@ -2059,6 +2155,7 @@ PrepareAndDoCopyThread(
 
     /* Create context for the volume/partition operations */
     FsVolContext.pSetupData = pSetupData;
+    FsVolContext.CheckFailed = FALSE;
 
     /* Set status text */
     SetWindowResTextW(GetDlgItem(hwndDlg, IDC_ACTIVITY),
@@ -2159,7 +2256,8 @@ PrepareAndDoCopyThread(
     if (!Success)
     {
         /* Display an error if an unexpected failure happened */
-        MessageBoxW(hWndParent, L"Failed to prepare the partitions!", NULL, MB_ICONERROR);
+        if (!FsVolContext.CheckFailed)
+            MessageBoxW(hWndParent, L"Failed to prepare the partitions!", NULL, MB_ICONERROR);
 
         /* Re-enable the Close/Cancel buttons */
         PropSheet_SetCloseCancel(hWndParent, TRUE);
@@ -2205,10 +2303,36 @@ PrepareAndDoCopyThread(
                       IDS_PREPARE_FILES);
     SetDlgItemTextW(hwndDlg, IDC_ITEM, L"");
 
+    /* At an update the installed registry is checked, and copied, before any file is replaced */
+    if (pSetupData->RepairUpdateFlag)
+    {
+        PropSheet_SetCloseCancel(hWndParent, FALSE);
+        ErrorNumber = PrepareRegistryUpdate(&pSetupData->USetupData);
+        PropSheet_SetCloseCancel(hWndParent, TRUE);
+        if (ErrorNumber != ERROR_SUCCESS)
+        {
+            DisplayRegistryError(hWndParent, pSetupData, ErrorNumber, TRUE);
+            Success = FALSE;
+            goto Quit;
+        }
+    }
+
     /* Set progress marquee style and start it up */
     dwStyle = GetWindowLongPtrW(hWndProgress, GWL_STYLE);
     SetWindowLongPtrW(hWndProgress, GWL_STYLE, dwStyle | PBS_MARQUEE);
     SendMessageW(hWndProgress, PBM_SETMARQUEE, TRUE, 0);
+
+    pSetupData->USetupData.UpdateFiles = pSetupData->RepairUpdateFlag;
+
+    /* An update leaves out what the installation left out: its record says what that was.
+     * NULL means no record, and then everything is installed. */
+    if (pSetupData->RepairUpdateFlag && !pSetupData->USetupData.Components)
+    {
+        pSetupData->USetupData.Components =
+            ComponentsLoadRecorded(pSetupData->USetupData.SourcePath.Buffer,
+                                   pSetupData->USetupData.LanguageId,
+                                   pSetupData->USetupData.DestinationPath.Buffer);
+    }
 
     /* Prepare the list of files */
     /* ErrorNumber = */ Success = PrepareFileCopy(&pSetupData->USetupData, NULL);
@@ -2221,8 +2345,62 @@ PrepareAndDoCopyThread(
     {
         /* Display an error only if an unexpected failure happened, and not because the user cancelled the installation */
         if (!pSetupData->bAbortInstall)
-            MessageBoxW(hWndParent, L"Failed to prepare the list of files!", NULL, MB_ICONERROR);
+        {
+            if (pSetupData->RepairUpdateFlag)
+                DisplayError(hWndParent, 0, IDS_ERROR_UPDATE_LIST);
+            else
+                MessageBoxW(hWndParent, L"Failed to prepare the list of files!", NULL, MB_ICONERROR);
+        }
         goto Quit;
+    }
+
+    /* A medium that lacks a file would leave the update half done: stop before the first write */
+    if (pSetupData->RepairUpdateFlag)
+    {
+        WCHAR Path[MAX_PATH];
+        NTSTATUS Status;
+
+        if (SetupQueueFindMissing((HSPFILEQ)pSetupData->USetupData.SetupFileQueue, Path, &Status))
+        {
+            Success = FALSE;
+            DisplayMessage(hWndParent, MB_ICONERROR, NULL,
+                           MAKEINTRESOURCEW(IDS_ERROR_UPDATE_SOURCE),
+                           Status, Path);
+            goto Quit;
+        }
+    }
+
+    /* An update stops at the first file it cannot replace: find such a file while the old system is whole */
+    if (pSetupData->RepairUpdateFlag)
+    {
+        WCHAR Path[MAX_PATH];
+        NTSTATUS Status;
+
+        if (SetupQueueFindBlocked((HSPFILEQ)pSetupData->USetupData.SetupFileQueue, Path, &Status))
+        {
+            Success = FALSE;
+            DisplayMessage(hWndParent, MB_ICONERROR, NULL,
+                           MAKEINTRESOURCEW(IDS_ERROR_UPDATE_BLOCKED),
+                           Status, Path);
+            goto Quit;
+        }
+    }
+
+    /* An update that would run out of room half way leaves neither system: check first */
+    if (pSetupData->RepairUpdateFlag)
+    {
+        ULONGLONG Needed, Free;
+
+        if (!SetupQueueHasRoom((HSPFILEQ)pSetupData->USetupData.SetupFileQueue,
+                               pSetupData->USetupData.DestinationPath.Buffer,
+                               &Needed, &Free))
+        {
+            Success = FALSE;
+            DisplayMessage(hWndParent, MB_ICONERROR, NULL,
+                           MAKEINTRESOURCEW(Needed ? IDS_ERROR_UPDATE_NO_SPACE : IDS_ERROR_UPDATE_ROOM_UNKNOWN),
+                           (Needed + 0xFFFFF) >> 20, Free >> 20);
+            goto Quit;
+        }
     }
 
 
@@ -2240,6 +2418,10 @@ PrepareAndDoCopyThread(
     CopyContext.pSetupData = pSetupData;
     CopyContext.TotalOperations = 0;
     CopyContext.CompletedOperations = 0;
+    CopyContext.FailedStatus = 0;
+    CopyContext.FailedFile[0] = UNICODE_NULL;
+
+    pSetupData->UpdateCopyStarted = pSetupData->RepairUpdateFlag;
 
     /* Do the file copying - The callback handles whether or not we should stop file copying */
     Success = DoFileCopy(&pSetupData->USetupData, FileCopyCallback, &CopyContext);
@@ -2247,7 +2429,18 @@ PrepareAndDoCopyThread(
     {
         /* Display an error only if an unexpected failure happened, and not because the user cancelled the installation */
         if (!pSetupData->bAbortInstall)
-            MessageBoxW(hWndParent, L"Failed to copy the files!", NULL, MB_ICONERROR);
+        {
+            if (CopyContext.FailedFile[0])
+            {
+                DisplayMessage(hWndParent, MB_ICONERROR, NULL,
+                               MAKEINTRESOURCEW(IDS_ERROR_UPDATE_COPY),
+                               CopyContext.FailedStatus, CopyContext.FailedFile);
+            }
+            else
+            {
+                MessageBoxW(hWndParent, L"Failed to copy the files!", NULL, MB_ICONERROR);
+            }
+        }
         goto Quit;
     }
 
@@ -2293,7 +2486,13 @@ PrepareAndDoCopyThread(
                                  pSetupData->SelectedLanguageId,
                                  RegistryStatus,
                                  NULL /* SubstSettings */);
-    DBG_UNREFERENCED_PARAMETER(ErrorNumber);
+    if (ErrorNumber != ERROR_SUCCESS)
+    {
+        /* Stop here: the boot loader is not installed and the installation is not reported as done */
+        DisplayRegistryError(hWndParent, pSetupData, ErrorNumber, FALSE);
+        Success = FALSE;
+        goto Quit;
+    }
     SendMessageW(UiContext.hWndProgress, PBM_SETPOS, 100, 0);
 
     /*
@@ -2603,7 +2802,8 @@ ProcessDlgProc(
                         nRet = DisplayMessage(GetParent(hwndDlg),
                                               MB_ICONQUESTION | MB_YESNO | MB_DEFBUTTON2,
                                               MAKEINTRESOURCEW(IDS_ABORTSETUP2),
-                                              MAKEINTRESOURCEW(IDS_ABORTSETUP));
+                                              MAKEINTRESOURCEW(pSetupData->UpdateCopyStarted
+                                                               ? IDS_ABORTUPDATE : IDS_ABORTSETUP));
                         if (nRet == IDYES)
                         {
                             /* Signal the file copy thread to stop */

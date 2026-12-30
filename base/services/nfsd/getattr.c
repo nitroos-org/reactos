@@ -87,7 +87,7 @@ static int handle_getattr(nfs41_upcall *upcall)
     }
 
     if (info.type == NF4LNK) {
-        nfs41_file_info target_info;
+        nfs41_file_info target_info = { 0 };
         int target_status = nfs41_symlink_follow(upcall->root_ref,
             state->session, &state->file, &target_info);
         if (target_status == NO_ERROR && target_info.type == NF4DIR)

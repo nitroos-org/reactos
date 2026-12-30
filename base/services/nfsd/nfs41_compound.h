@@ -42,6 +42,7 @@ typedef struct __nfs41_compound_args {
 typedef struct __nfs_resop4 {
     uint32_t                op;
     void                    *res;
+    const void              *arg; /* of the same operation in the request */
 } nfs_resop4;
 
 typedef struct __nfs41_compound_res {

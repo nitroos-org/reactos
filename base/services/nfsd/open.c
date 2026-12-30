@@ -557,7 +557,7 @@ static int handle_open(nfs41_upcall *upcall)
             if (args->create_opts & FILE_OPEN_REPARSE_POINT) {
                 /* continue and open the symlink itself, but we need to
                  * know if the target is a regular file or directory */
-                nfs41_file_info target_info;
+                nfs41_file_info target_info = { 0 };
                 int target_status = nfs41_symlink_follow(upcall->root_ref,
                     state->session, &state->file, &target_info);
                 if (target_status == NO_ERROR && target_info.type == NF4DIR)
@@ -612,7 +612,7 @@ static int handle_open(nfs41_upcall *upcall)
         status = NO_ERROR;
     } else if (args->symlink.len) {
         /* handle cygwin symlinks */
-        nfs41_file_info createattrs;
+        nfs41_file_info createattrs = { 0 };
         createattrs.attrmask.count = 2;
         createattrs.attrmask.arr[0] = 0;
         createattrs.attrmask.arr[1] = FATTR4_WORD1_MODE;

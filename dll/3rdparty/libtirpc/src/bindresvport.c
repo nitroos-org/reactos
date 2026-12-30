@@ -154,6 +154,45 @@ bindresvport_sa(SOCKET sd, struct sockaddr *sa)
 #define IP_PORTRANGE 19
 #define IP_PORTRANGE_LOW 2
 
+#if defined(_WIN32) && defined(__REACTOS__)
+#include <reentrant.h>
+
+/* the ports NFS clients use: below them are the ports of many services */
+#define RESVPORT_FIRST 665
+#define RESVPORT_LAST  (IPPORT_RESERVED - 1)
+#define RESVPORT_COUNT (RESVPORT_LAST - RESVPORT_FIRST + 1)
+
+/*
+ * Winsock has no option for a port of the low range: try them one after the
+ * other. Each call starts behind the port that was used last, so a new
+ * connection does not meet what is left of the one it replaces.
+ */
+static int
+bind_low_port(SOCKET sd, struct sockaddr *sa, socklen_t salen, u_int16_t *portp)
+{
+	extern mutex_t portnum_lock;
+	static u_int16_t next;
+	int i, err, error = SOCKET_ERROR;
+
+	mutex_lock(&portnum_lock);
+	if (next == 0)
+		next = (u_int16_t)(RESVPORT_FIRST + GetTickCount() % RESVPORT_COUNT);
+	for (i = 0; i < RESVPORT_COUNT; i++) {
+		*portp = htons(next);
+		next = next == RESVPORT_LAST ? RESVPORT_FIRST : next + 1;
+		error = bind(sd, sa, salen);
+		if (error == 0)
+			break;
+		/* WSAEACCES: another socket has the port for itself */
+		err = WSAGetLastError();
+		if (err != WSAEADDRINUSE && err != WSAEACCES)
+			break;
+	}
+	mutex_unlock(&portnum_lock);
+	return (error);
+}
+#endif
+
 /*
  * Bind a socket to a privileged IP port
  */
@@ -241,6 +280,15 @@ bindresvport_sa(sd, sa)
 		    sizeof(portlow));
 		if (error < 0)
 			return (error);
+	}
+#endif
+
+#if defined(_WIN32) && defined(__REACTOS__)
+	if (*portp == 0) {
+		if (bind_low_port(sd, sa, salen, portp) == 0)
+			return (0);
+		/* none is free: any port, many servers take that too */
+		*portp = 0;
 	}
 #endif
 
