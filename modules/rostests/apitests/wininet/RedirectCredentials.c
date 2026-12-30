@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <wininet.h>
 #include <stdio.h>
+#include "winsock_loaded.h"
 
 /* A listener on 127.0.0.1 is the proxy for all names, so nothing needs a name server or leaves the machine.
    "/logon" wants an Authorization header and then answers with a redirect, "/ask" wants one and ends there. */
@@ -21,6 +22,7 @@ static char Proxy[32];
 static const char *Target;
 static char LastLine[256];
 static char LastAuthorization[256];
+static BOOL LastCookie;
 static BOOL Answered;
 static ULONG Requests;
 
@@ -51,6 +53,7 @@ static DWORD WINAPI ProxyThread(LPVOID Parameter)
                 Header += 17;
                 lstrcpynA(LastAuthorization, Header, min(sizeof(LastAuthorization), (ULONG)(strstr(Header, "\r\n") - Header) + 1));
             }
+            LastCookie = strstr(Request, "\r\nCookie: ") != NULL;
             lstrcpynA(LastLine, Request, min(sizeof(LastLine), (ULONG)(strstr(Request, "\r\n") - Request) + 1));
 
             if (Header || strstr(Request, "\r\nProxy-Authorization: "))
@@ -102,6 +105,37 @@ static void TestRedirect(const char *Host, const char *User, const char *Headers
     InternetCloseHandle(Session);
 }
 
+/* Two headers of each name */
+static void TestSeveralHeaders(const char *Host, const char *To, BOOL Cookie)
+{
+    static const char *Headers[] = { "Authorization: Test abc", "Authorization: Test def", "Cookie: own=1", "Cookie: own=2" };
+    HINTERNET Session, Connect, Request;
+    BOOL Ret;
+    ULONG i;
+
+    Target = To;
+    LastLine[0] = LastAuthorization[0] = 0;
+    LastCookie = FALSE;
+    Session = InternetOpenA("credentials", INTERNET_OPEN_TYPE_PROXY, Proxy, NULL, 0);
+    Connect = InternetConnectA(Session, Host, INTERNET_DEFAULT_HTTP_PORT, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0);
+    Request = HttpOpenRequestA(Connect, "GET", "/logon", NULL, NULL, NULL,
+                               INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_UI | INTERNET_FLAG_NO_COOKIES, 0);
+    ok(Request != NULL, "HttpOpenRequest: %lu\n", GetLastError());
+    for (i = 0; i < _countof(Headers); i++)
+    {
+        Ret = HttpAddRequestHeadersA(Request, Headers[i], (DWORD)-1, HTTP_ADDREQ_FLAG_ADD);
+        ok(Ret, "%s: %lu\n", Headers[i], GetLastError());
+    }
+    Ret = HttpSendRequestA(Request, NULL, 0, NULL, 0);
+    ok(Ret, "%s: %lu\n", Host, GetLastError());
+    ok(!strstr(LastLine, "/logon"), "%s: the last request is %s\n", Host, LastLine);
+    ok(!strcmp(LastAuthorization, "(none)"), "%s to %s: Authorization: %s\n", Host, To, LastAuthorization);
+    ok(LastCookie == Cookie, "%s to %s: Cookie %d\n", Host, To, LastCookie);
+    InternetCloseHandle(Request);
+    InternetCloseHandle(Connect);
+    InternetCloseHandle(Session);
+}
+
 /* Nobody gives a user name, so only the logon of the current user could answer */
 static void TestDefaultLogon(const char *Host, INTERNET_PORT Port, BOOL UseProxy)
 {
@@ -135,6 +169,11 @@ START_TEST(RedirectCredentials)
     HANDLE Thread;
     WSADATA Data;
 
+    if (!LoadWinsock())
+    {
+        skip("Winsock is not available\n");
+        return;
+    }
     WSAStartup(MAKEWORD(2, 2), &Data);
     Listener = socket(AF_INET, SOCK_STREAM, 0);
     memset(&Address, 0, sizeof(Address));
@@ -156,6 +195,9 @@ START_TEST(RedirectCredentials)
     /* A header of the application itself */
     TestRedirect("same5.test", NULL, "Authorization: Test abc\r\n", "/end", "(none)");
     TestRedirect("host5.test", NULL, "Authorization: Test abc\r\n", "http://other5.test/end", "(none)");
+
+    TestSeveralHeaders("same6.test", "/end", TRUE);
+    TestSeveralHeaders("host6.test", "http://other6.test/end", FALSE);
 
     TestDefaultLogon("name.example.test", INTERNET_DEFAULT_HTTP_PORT, TRUE);
     TestDefaultLogon("10.1.2.3", INTERNET_DEFAULT_HTTP_PORT, TRUE);

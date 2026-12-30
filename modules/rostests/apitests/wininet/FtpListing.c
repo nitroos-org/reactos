@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <wininet.h>
 #include <stdio.h>
+#include "winsock_loaded.h"
 
 static const char Listing[] =
     "\r\n"
@@ -104,6 +105,11 @@ START_TEST(FtpListing)
     WSADATA Data;
     USHORT Port;
 
+    if (!LoadWinsock())
+    {
+        skip("Winsock is not available\n");
+        return;
+    }
     WSAStartup(MAKEWORD(2, 2), &Data);
     Listener = Listen(&Port);
     Thread = CreateThread(NULL, 0, ServerThread, NULL, 0, NULL);

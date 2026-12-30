@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <wininet.h>
 #include <stdio.h>
+#include "winsock_loaded.h"
 
 /* A listener on 127.0.0.1 is the proxy for all names, so nothing needs a name server or leaves the machine.
    "/set" answers with a Set-Cookie header, "/go" with a redirect. A tunnel is always refused. */
@@ -212,6 +213,11 @@ START_TEST(CookieSecure)
     HANDLE Thread;
     WSADATA Data;
 
+    if (!LoadWinsock())
+    {
+        skip("Winsock is not available\n");
+        return;
+    }
     WSAStartup(MAKEWORD(2, 2), &Data);
     Listener = socket(AF_INET, SOCK_STREAM, 0);
     memset(&Address, 0, sizeof(Address));
