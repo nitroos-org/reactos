@@ -84,6 +84,7 @@ typedef enum _PORT_NOTIFICATION_TYPE
     AtaResetDetected,
     AtaBusChangeDetected,
     AtaRequestFailed,
+    AtaRequestFailedNeedReset,
     AtaAsyncNotificationDetected,
 } PORT_NOTIFICATION_TYPE, *PPORT_NOTIFICATION_TYPE;
 

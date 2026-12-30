@@ -800,6 +800,16 @@ AtaPortNotification(
             break;
         }
 
+        case AtaRequestFailedNeedReset:
+        {
+            /* The port is reset first, then the request is completed with its error */
+            AtaPortQueueEvent(PortData,
+                              NULL,
+                              (PATA_DEVICE_REQUEST)va_arg(ap, PATA_DEVICE_REQUEST),
+                              ACTION_PORT_RESET | ACTION_DEVICE_ERROR);
+            break;
+        }
+
         case AtaAsyncNotificationDetected:
         {
             AtaPortOnAsyncNotification(PortData, (ULONG)va_arg(ap, ULONG));

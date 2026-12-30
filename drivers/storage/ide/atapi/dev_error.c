@@ -475,10 +475,15 @@ AtaDeviceNcqRecovery(
     ULONG i;
     UCHAR Crc;
 
+    /* The port was reset since the error: the device has no log page for it anymore */
+    if (PortData->Worker.FailedRequest->SrbStatus == SRB_STATUS_BUS_RESET)
+        goto Failure;
+
+    /*
+     * We failed at retrieving the log page. This is no reason to give up the device, and also not
+     * to try again: the port reset that a hung command needs takes the log page away.
+     */
     Status = AtaDeviceSendReadNcqCommandErrorLog(PortData, DevExt);
-    if (Status == STATUS_ADAPTER_HARDWARE_ERROR)
-        return Status;
-    /* We failed at retrieving the log page */
     if (!NT_SUCCESS(Status))
     {
         ERR("READ LOG EXT failure\n");
@@ -552,7 +557,10 @@ AtaDeviceNcqRecovery(
         /* Get sense data */
         Status = AtaDeviceSendRequestSenseExt(PortData, DevExt);
         if (Status == STATUS_ADAPTER_HARDWARE_ERROR)
-            return Status;
+        {
+            /* The status of the failed command is set, the port still needs a reset */
+            _InterlockedOr(&PortData->Worker.EventsPending, ACTION_PORT_RESET);
+        }
     }
     else
     {
@@ -563,8 +571,20 @@ AtaDeviceNcqRecovery(
     return STATUS_SUCCESS;
 
 Failure:
+    /* The error can only belong to the one command that was active, a timeout is tried again */
+    FailedRequest = PortData->Worker.FailedRequest;
+    if (IsPowerOfTwo(PortData->Worker.PausedSlotsBitmap) &&
+        (FailedRequest->SrbStatus != SRB_STATUS_TIMEOUT))
+    {
+        ASSERT(PortData->Worker.PausedSlotsBitmap == (1 << FailedRequest->Slot));
+
+        FailedRequest->SrbStatus = SRB_STATUS_ERROR;
+        FailedRequest->SrbStatus = AtaReqSetFixedAtaSenseData(FailedRequest);
+        AtaDeviceCompleteFailedRequest(PortData);
+    }
+
     /*
-     * The failed command could not be identified. A port reset is required to abort all
+     * Otherwise the failed command could not be identified. A port reset is required to abort all
      * outstanding queued commands, and every one of them is requeued, the failed one included.
      * Nothing charges a retry to a request that is requeued this way, so with a command that
      * keeps failing (a bad sector, a device without the error log page) the same sequence
@@ -648,7 +668,13 @@ AtaDeviceGenericRecovery(
     }
 
     if (Status == STATUS_ADAPTER_HARDWARE_ERROR)
-        return Status;
+    {
+        /*
+         * The device did not answer the recovery command. The status of the failed request is set
+         * and the request goes back to its sender, the reset shows whether the device still works.
+         */
+        _InterlockedOr(&PortData->Worker.EventsPending, ACTION_PORT_RESET);
+    }
 
     AtaDeviceCompleteFailedRequest(PortData);
     return STATUS_SUCCESS;
