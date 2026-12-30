@@ -572,8 +572,10 @@ static HRESULT prop_get(jsdisp_t *This, IDispatch *jsthis, dispex_prop_t *prop, 
         break;
     case PROP_ACCESSOR:
         if(prop->u.accessor.getter) {
-            hres = jsdisp_call_value(prop->u.accessor.getter, jsval_disp(jsthis),
-                                     DISPATCH_METHOD, 0, NULL, r);
+            /* the call may replace the getter */
+            jsdisp_t *getter = jsdisp_addref(prop->u.accessor.getter);
+            hres = jsdisp_call_value(getter, jsval_disp(jsthis), DISPATCH_METHOD, 0, NULL, r);
+            jsdisp_release(getter);
         }else {
             *r = jsval_undefined();
             hres = S_OK;
@@ -655,12 +657,19 @@ static HRESULT prop_put(jsdisp_t *This, dispex_prop_t *prop, jsval_t val)
         if(!(prop->flags & PROPF_WRITABLE))
             return S_OK;
         break;
-    case PROP_ACCESSOR:
+    case PROP_ACCESSOR: {
+        jsdisp_t *setter;
+
         if(!prop->u.accessor.setter) {
             TRACE("no setter\n");
             return S_OK;
         }
-        return jsdisp_call_value(prop->u.accessor.setter, jsval_obj(This), DISPATCH_METHOD, 1, &val, NULL);
+        /* the call may replace the setter */
+        setter = jsdisp_addref(prop->u.accessor.setter);
+        hres = jsdisp_call_value(setter, jsval_obj(This), DISPATCH_METHOD, 1, &val, NULL);
+        jsdisp_release(setter);
+        return hres;
+    }
     case PROP_EXTERN:
         if(!This->builtin_info->prop_put) {
             TRACE("no prop_put\n");
@@ -846,7 +855,16 @@ static void unlink_jsdisp(jsdisp_t *jsdisp)
         jsdisp->builtin_info->gc_traverse(NULL, GC_TRAVERSE_UNLINK, jsdisp);
 }
 
-
+/* Returns the first marked object after this place in the list, with a reference. */
+static jsdisp_t *grab_next_marked(struct thread_data *thread_data, struct list *pos)
+{
+    while((pos = list_next(&thread_data->objects, pos))) {
+        jsdisp_t *obj = LIST_ENTRY(pos, jsdisp_t, entry);
+        if(obj->gc_marked)
+            return jsdisp_addref(obj);
+    }
+    return NULL;
+}
 
 /*
  * To deal with circular refcounts, a basic Garbage Collector is used with a variant of the
@@ -873,8 +891,8 @@ static void unlink_jsdisp(jsdisp_t *jsdisp)
  *    are dangling in a circular refcount and not accessible. This should release them.
  *
  * During unlinking (GC_TRAVERSE_UNLINK), it is important that we unlink *all* linked objects
- * from the object, to be certain that releasing the object later will not delete any other
- * objects. Otherwise calculating the "next" object in the list becomes impossible.
+ * from the object. Releasing it can still delete other objects (the values WeakMaps have for
+ * it), so the next object is held before that.
  *
  * This collection process has to be done periodically, but can be pretty expensive so there
  * has to be a balance between reclaiming dangling objects and performance.
@@ -1122,7 +1140,6 @@ HRESULT gc_run(struct thread_data *thread_data)
     jsdisp_t *obj, *obj2;
     struct gc_ctx gc_ctx;
     HRESULT hres = S_OK;
-    struct list *iter;
     void *stack_obj;
 
     /* Prevent recursive calls from side-effects during unlinking (e.g. CollectGarbage from host object's Release) */
@@ -1338,22 +1355,15 @@ fail_init:
     /* 3. Remove all the links from the marked objects, since they are dangling */
     thread_data->gc_is_unlinking = TRUE;
 
-    iter = list_head(&thread_data->objects);
-    while(iter) {
-        obj = LIST_ENTRY(iter, jsdisp_t, entry);
-        if(!obj->gc_marked) {
-            iter = list_next(&thread_data->objects, iter);
-            continue;
-        }
-
-        /* Grab it since it gets removed when unlinked */
-        jsdisp_addref(obj);
+    /* An object is held while it is unlinked, so that it stays in the list. The next one is held before this one is
+       released: that can delete other objects, for example the value a WeakMap has for it. */
+    obj = grab_next_marked(thread_data, &thread_data->objects);
+    while(obj) {
         unlink_jsdisp(obj);
 
-        /* Releasing unlinked object should not delete any other object,
-           so we can safely obtain the next pointer now */
-        iter = list_next(&thread_data->objects, iter);
+        obj2 = grab_next_marked(thread_data, &obj->entry);
         jsdisp_release(obj);
+        obj = obj2;
     }
 
     thread_data->gc_is_unlinking = FALSE;

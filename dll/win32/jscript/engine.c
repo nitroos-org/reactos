@@ -3148,6 +3148,7 @@ OP_LIST
 static void pop_call_frame(script_ctx_t *ctx)
 {
     call_frame_t *frame = ctx->call_ctx;
+    unsigned n;
 
     frame->stack_base -= frame->pop_locals + frame->pop_variables;
 
@@ -3160,16 +3161,17 @@ static void pop_call_frame(script_ctx_t *ctx)
             ERR("Failed to detach variable object: %08lx\n", hres);
     }
 
+    /* Script that runs while the parts of the frame are released must not find it any more. */
+    ctx->call_ctx = frame->prev_frame;
+
     if(frame->arguments_obj)
         detach_arguments_object(frame);
     if(frame->scope)
         scope_release(frame->scope);
 
-    if(frame->pop_variables)
-        stack_popn(ctx, frame->pop_variables);
-    stack_popn(ctx, frame->pop_locals);
-
-    ctx->call_ctx = frame->prev_frame;
+    /* not stack_popn, which is for the values of the current frame */
+    for(n = frame->pop_variables + frame->pop_locals; n; n--)
+        jsval_release(ctx->stack[--ctx->stack_top]);
 
     if(frame->function_instance)
         jsdisp_release(frame->function_instance);
