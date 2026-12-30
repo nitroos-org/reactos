@@ -105,6 +105,7 @@ struct domdoc
     DispatchEx dispex;
     IXMLDOMDocument3          IXMLDOMDocument3_iface;
     IPersistStreamInit        IPersistStreamInit_iface;
+    IPersistMoniker           IPersistMoniker_iface;
     IObjectWithSite           IObjectWithSite_iface;
     IObjectSafety             IObjectSafety_iface;
     IConnectionPointContainer IConnectionPointContainer_iface;
@@ -118,6 +119,10 @@ struct domdoc
     /* IObjectWithSite */
     IUnknown *site;
     IUri *base_uri;
+
+    /* IPersistMoniker */
+    IMoniker *moniker;
+    bool free_threaded;
 
     /* IObjectSafety */
     DWORD safeopt;
@@ -215,6 +220,11 @@ static inline domdoc *impl_from_IPersistStreamInit(IPersistStreamInit *iface)
     return CONTAINING_RECORD(iface, domdoc, IPersistStreamInit_iface);
 }
 
+static inline domdoc *impl_from_IPersistMoniker(IPersistMoniker *iface)
+{
+    return CONTAINING_RECORD(iface, domdoc, IPersistMoniker_iface);
+}
+
 static inline domdoc *impl_from_IObjectWithSite(IObjectWithSite *iface)
 {
     return CONTAINING_RECORD(iface, domdoc, IObjectWithSite_iface);
@@ -248,6 +258,19 @@ static ULONG WINAPI PersistStreamInit_Release(IPersistStreamInit *iface)
     return IXMLDOMDocument3_Release(&doc->IXMLDOMDocument3_iface);
 }
 
+/* The class that the persistence interfaces name: a DOMDocument30 does not name its own one */
+static const CLSID *get_persist_class(const domdoc *doc)
+{
+    MSXML_VERSION version = doc->node->properties->version;
+
+    if (doc->free_threaded && version == MSXML6)
+        return &CLSID_FreeThreadedDOMDocument60;
+    if (!doc->free_threaded && version == MSXML3)
+        version = MSXML_DEFAULT;
+
+    return DOMDocument_version(version);
+}
+
 static HRESULT WINAPI PersistStreamInit_GetClassID(IPersistStreamInit *iface, CLSID *clsid)
 {
     domdoc *doc = impl_from_IPersistStreamInit(iface);
@@ -257,7 +280,7 @@ static HRESULT WINAPI PersistStreamInit_GetClassID(IPersistStreamInit *iface, CL
     if (!clsid)
         return E_POINTER;
 
-    *clsid = *DOMDocument_version(doc->node->properties->version);
+    *clsid = *get_persist_class(doc);
 
     return S_OK;
 }
@@ -389,6 +412,10 @@ static HRESULT WINAPI domdoc_QueryInterface(IXMLDOMDocument3 *iface, REFIID riid
     {
         *obj = &doc->IPersistStreamInit_iface;
     }
+    else if (IsEqualGUID(&IID_IPersistMoniker, riid))
+    {
+        *obj = &doc->IPersistMoniker_iface;
+    }
     else if (IsEqualGUID(&IID_IStream, riid))
     {
         return create_docstream(doc, riid, obj);
@@ -453,6 +480,8 @@ static ULONG WINAPI domdoc_Release( IXMLDOMDocument3 *iface )
             IUnknown_Release(doc->site);
         if (doc->base_uri)
             IUri_Release(doc->base_uri);
+        if (doc->moniker)
+            IMoniker_Release(doc->moniker);
 
         domnode_release(doc->node);
 
@@ -1203,6 +1232,152 @@ static HRESULT domdoc_load_moniker(domdoc *This, IMoniker *mon)
 
     return detach_bsc(bsc);
 }
+
+static HRESULT WINAPI PersistMoniker_QueryInterface(IPersistMoniker *iface, REFIID riid, void **obj)
+{
+    domdoc *doc = impl_from_IPersistMoniker(iface);
+    return IXMLDOMDocument3_QueryInterface(&doc->IXMLDOMDocument3_iface, riid, obj);
+}
+
+static ULONG WINAPI PersistMoniker_AddRef(IPersistMoniker *iface)
+{
+    domdoc *doc = impl_from_IPersistMoniker(iface);
+    return IXMLDOMDocument3_AddRef(&doc->IXMLDOMDocument3_iface);
+}
+
+static ULONG WINAPI PersistMoniker_Release(IPersistMoniker *iface)
+{
+    domdoc *doc = impl_from_IPersistMoniker(iface);
+    return IXMLDOMDocument3_Release(&doc->IXMLDOMDocument3_iface);
+}
+
+static HRESULT WINAPI PersistMoniker_GetClassID(IPersistMoniker *iface, CLSID *clsid)
+{
+    domdoc *doc = impl_from_IPersistMoniker(iface);
+
+    TRACE("%p, %p.\n", iface, clsid);
+
+    if (!clsid)
+        return E_POINTER;
+
+    *clsid = *get_persist_class(doc);
+
+    return S_OK;
+}
+
+static HRESULT WINAPI PersistMoniker_IsDirty(IPersistMoniker *iface)
+{
+    TRACE("%p.\n", iface);
+
+    return S_FALSE;
+}
+
+/* The document is there when this returns, whatever its async property says */
+static HRESULT WINAPI PersistMoniker_Load(IPersistMoniker *iface, BOOL available, IMoniker *mon, IBindCtx *bindctx, DWORD mode)
+{
+    domdoc *doc = impl_from_IPersistMoniker(iface);
+    struct domnode *node;
+    WCHAR *url = NULL;
+    IUri *uri = NULL;
+    DWORD scheme;
+    HRESULT hr;
+
+    TRACE("%p, %d, %p, %p, %#lx.\n", iface, available, mon, bindctx, mode);
+
+    if (!mon)
+        return E_INVALIDARG;
+
+    /* The moniker is kept when the document cannot be loaded, too */
+    IMoniker_AddRef(mon);
+    if (doc->moniker)
+        IMoniker_Release(doc->moniker);
+    doc->moniker = mon;
+
+    if (doc->node->properties->uri)
+    {
+        IUri_Release(doc->node->properties->uri);
+        doc->node->properties->uri = NULL;
+    }
+
+    /* A moniker without a name, for example a pointer moniker, is refused with the code that it gives */
+    hr = IMoniker_GetDisplayName(mon, bindctx, NULL, &url);
+    if (SUCCEEDED(hr))
+    {
+        if (FAILED(CreateUri(url, Uri_CREATE_ALLOW_RELATIVE | Uri_CREATE_ALLOW_IMPLICIT_FILE_SCHEME, 0, &uri)))
+            uri = NULL;
+        CoTaskMemFree(url);
+        hr = domdoc_load_moniker(doc, mon);
+    }
+
+    if (hr == S_OK)
+    {
+        doc->node->properties->uri = uri;
+        return doc->error = S_OK;
+    }
+
+    /* The code for a file that is not there depends on the version */
+    if (hr == INET_E_RESOURCE_NOT_FOUND && doc->node->properties->version == MSXML6 &&
+            uri && IUri_GetScheme(uri, &scheme) == S_OK && scheme == URL_SCHEME_FILE)
+    {
+        hr = INET_E_OBJECT_NOT_FOUND;
+    }
+
+    if (uri)
+        IUri_Release(uri);
+
+    /* Nothing of an earlier document stays */
+    if (SUCCEEDED(domnode_create(NODE_DOCUMENT, NULL, 0, NULL, 0, NULL, &node)))
+    {
+        node->properties = domdoc_create_properties(doc->node->properties->version);
+        attach_doc_node(doc, node);
+    }
+
+    return doc->error = hr;
+}
+
+static HRESULT WINAPI PersistMoniker_Save(IPersistMoniker *iface, IMoniker *mon, IBindCtx *bindctx, BOOL remember)
+{
+    FIXME("%p, %p, %p, %d.\n", iface, mon, bindctx, remember);
+
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI PersistMoniker_SaveCompleted(IPersistMoniker *iface, IMoniker *mon, IBindCtx *bindctx)
+{
+    FIXME("%p, %p, %p.\n", iface, mon, bindctx);
+
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI PersistMoniker_GetCurMoniker(IPersistMoniker *iface, IMoniker **mon)
+{
+    domdoc *doc = impl_from_IPersistMoniker(iface);
+
+    TRACE("%p, %p.\n", iface, mon);
+
+    if (!mon)
+        return E_POINTER;
+
+    /* NULL before the first Load */
+    *mon = doc->moniker;
+    if (*mon)
+        IMoniker_AddRef(*mon);
+
+    return S_OK;
+}
+
+static const IPersistMonikerVtbl xmldoc_IPersistMoniker_VTable =
+{
+    PersistMoniker_QueryInterface,
+    PersistMoniker_AddRef,
+    PersistMoniker_Release,
+    PersistMoniker_GetClassID,
+    PersistMoniker_IsDirty,
+    PersistMoniker_Load,
+    PersistMoniker_Save,
+    PersistMoniker_SaveCompleted,
+    PersistMoniker_GetCurMoniker
+};
 
 static HRESULT WINAPI domdoc_load(IXMLDOMDocument3 *iface, VARIANT source, VARIANT_BOOL *result)
 {
@@ -2433,6 +2608,16 @@ HRESULT dom_document_create(MSXML_VERSION version, void **obj)
     return hr;
 }
 
+HRESULT free_threaded_dom_document_create(MSXML_VERSION version, void **obj)
+{
+    HRESULT hr;
+
+    if (SUCCEEDED(hr = dom_document_create(version, obj)))
+        impl_from_IXMLDOMDocument3(*obj)->free_threaded = true;
+
+    return hr;
+}
+
 HRESULT create_domdoc(struct domnode *node, IUnknown **obj)
 {
     domdoc *object;
@@ -2444,6 +2629,7 @@ HRESULT create_domdoc(struct domnode *node, IUnknown **obj)
 
     object->IXMLDOMDocument3_iface.lpVtbl = &XMLDOMDocument3Vtbl;
     object->IPersistStreamInit_iface.lpVtbl = &xmldoc_IPersistStreamInit_VTable;
+    object->IPersistMoniker_iface.lpVtbl = &xmldoc_IPersistMoniker_VTable;
     object->IObjectWithSite_iface.lpVtbl = &domdocObjectSite;
     object->IObjectSafety_iface.lpVtbl = &domdocObjectSafetyVtbl;
     object->IConnectionPointContainer_iface.lpVtbl = &ConnectionPointContainerVtbl;
