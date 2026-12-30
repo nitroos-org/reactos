@@ -83,6 +83,7 @@ list(APPEND SOURCE
     LdrGetDllHandleEx.c
     LdrLoadDll.c
     KUserBuildNumber.c
+    LdrImportFullPath.c
     LdrInitQueueEscape.c
     LdrLoadDllPendingInit.c
     LdrLoadUnloadStress.c

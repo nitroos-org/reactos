@@ -83,6 +83,17 @@ typedef struct nu_fs
 #define NU_TXN_MAX_FILE  NU_MAX_FILE         /* largest file a release may install */
 #define NU_TXN_MAX_META  (16u << 20)         /* installed.json, journal and the manifests */
 
+/* The format of what an update leaves on the disk: the journal (its plan record), installed.json, last.json and the record before it. It is written
+ * into each and read back. A program leaves a journal or record of another number alone: nothing is finished, undone, rewritten or removed
+ * (NU_E_FORMAT). The program that runs before the logon is never replaced by an update, so whatever changes the meaning of these files must take a
+ * new number, a wider directory table or another built-in list included. A journal of another number still begins {"k":"PLAN","v": followed by
+ * anything but 1 and a comma, so that it is known whatever else changed. The other records stay JSON of at most NU_TXN_MAX_META bytes with a whole
+ * number "v" at the top level: the step before the logon finishes nothing beside one it cannot read. A program that hands a system back to an
+ * older one leaves the records in the older format. */
+#define NU_TXN_FORMAT   1
+#define NU_FORMAT_TEXT  "the update records of this system are of another format than this update program reads (a newer program wrote them): they are left as they are"
+int nu_txn_format_check(const nu_fs *fs);      /* NU_E_FORMAT, or NU_OK: what is absent or damaged is for the reader of it to say */
+
 /* what the host knows besides the file system */
 typedef struct nu_txn_env
 {
@@ -122,6 +133,7 @@ typedef struct nu_txn_result
     size_t   npending;          /* files in use: finished by recovery */
     size_t   nleft;             /* files another program changed after the update touched them (or, for a removal, before it): left as they are */
     size_t   nrepaired;
+    size_t   nunrepairable;     /* repair: damaged boot files that an update never writes; offender names the first */
     uint64_t bytes_staged;
     int      gc_skipped;        /* the store was not cleaned (a manifest or the store could not be read): nothing was deleted, nothing is wrong */
     char     offender[200];     /* the file a refusal or failure is about */
@@ -135,7 +147,8 @@ int nu_txn_recover(const nu_txn_env *env, nu_txn_result *res);
 /* Every function that fills a nu_txn_result clears it first: the result passed in must not own allocations (free it with nu_txn_result_free before reuse). */
 
 /* Reads the journal and changes nothing: *needed is 1 when recovery has renames and removals of an already decided transaction to finish (the last
- * record is ARMED, FILESDONE or RBSTART). For the program that runs before the logon. NU_E_JOURNAL when the journal is damaged. */
+ * record is ARMED, FILESDONE or RBSTART). For the program that runs before the logon. NU_E_JOURNAL when the journal is damaged,
+ * NU_E_FORMAT when it is of another format, NU_E_STORE when there is work and a record cannot be read. */
 int nu_txn_boot_pending(const nu_txn_env *env, int *needed);
 
 /* Installs the release. Refuses when hold is set (NU_E_HELD), when the previous transaction cannot be finished, on any rule of the plan
@@ -156,6 +169,9 @@ typedef struct nu_txn_report
     size_t  nbad;
     char  **config_changed;
     size_t  ncc;
+    size_t  nkept;                  /* boot files of this system that are not a release's and are left as they are */
+    char  **kept;
+    size_t  nk;
     int64_t seq;
 } nu_txn_report;
 int nu_txn_verify(const nu_txn_env *env, nu_txn_report *rep);
@@ -185,6 +201,8 @@ typedef struct nu_txn_outlook
     size_t   nremove;
     int      noop;              /* the apply would change nothing and write nothing: no file changes, none goes, the record already is this release */
     char     offender[200];     /* the file a refusal is about when the offender is a removal */
+    size_t   nleft_boot;        /* boot files the release no longer has that stay, because they are not what a release put there */
+    char     left_boot[200];    /* ... the first */
 } nu_txn_outlook;
 int nu_txn_plan(const nu_txn_env *env, const nu_release *rel, nu_plan *plan, const char **offender, nu_txn_outlook *out);
 void nu_txn_outlook_free(nu_txn_outlook *out);

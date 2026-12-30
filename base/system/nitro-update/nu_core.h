@@ -60,6 +60,7 @@ enum nu_code
     NU_E_NOMEM,
     NU_E_UNREACHABLE,           /* a mirror did not answer (transport failure or an unexpected status): not the same as NU_E_MISSING */
     NU_E_STALE_RECORD,          /* the installed record belongs to an earlier installation */
+    NU_E_FORMAT,                /* the journal or a record is of another format than this program reads: left as it is */
     NU_E_COUNT
 };
 
@@ -204,6 +205,7 @@ typedef struct nu_verified
     size_t       nroots;            /* roots after the pinned one that the chain walk accepted */
     uint8_t    **root_bytes;        /* ... and their exact bytes, in order, for the caller to persist */
     size_t      *root_len;
+    int64_t      need_base;         /* with NU_E_BASE_TOO_OLD: the release whose image has to be installed first */
 } nu_verified;
 
 /* ---- the persisted root chain ---- */
@@ -276,8 +278,8 @@ typedef struct nu_host
      * decided by the engine from the installed system, never from the signed class. 2 when that cannot be decided (the list of
      * boot drivers could not be read completely): the plan is refused with NU_E_BOOT_LIST. May be NULL. */
     int (*is_boot_critical)(void *ctx, const char *dest);
-    /* SHA-256 the installed (previous) release recorded for dest. 1 = known (written to out), 0 = no record for this file or no installed
-     * release record at all. Used only for config files; may be NULL (then every record is unknown). */
+    /* The installed release record of dest: 0 = no record for this file or no record at all; 1 = out is the SHA-256 of what a release put there;
+     * 2 = the file was left as it was (not the release's bytes), out is the SHA-256 the release has for it. May be NULL (every record unknown). */
     int (*recorded_hash)(void *ctx, const char *dest, uint8_t out[32]);
     /* 0 when dest is to be installed; else 1 + the index (nu_component_id) of a component recorded as not installed that holds dest: such a
      * file is not added while it is absent. May be NULL. */
@@ -296,6 +298,8 @@ typedef struct nu_plan
     size_t           nleft;         /* files of components that are not installed and are not there: not added */
     uint32_t         left_mask;     /* bit i: one of them belongs to nu_component_id(i) */
     const nu_file  **absent;        /* boot-critical files of the release that this installation does not have and does not register: left out */
+    size_t           nforeign;
+    const nu_file  **foreign;       /* boot-critical files that differ from the release and are left as they are (see nu_plan_delta) */
 } nu_plan;
 
 /* The directories a release may change or add files in (one table, see SPEC.md: widening it is a spec change). dest is the path relative

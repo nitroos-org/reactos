@@ -263,6 +263,32 @@ static int fake_boot_newfile(void *ctx, const char *dest)
     return !strcmp(dest, "system32/newfile.dll");
 }
 
+static const uint8_t *g_record;
+static int fake_record_value(void *ctx, const char *dest, uint8_t out[32])
+{
+    memcpy(out, g_record, 32);
+    return 1;
+}
+static int fake_record_ours(void *ctx, const char *dest, uint8_t out[32])
+{
+    int ex = 0;
+    fake_hash(ctx, dest, out, &ex);
+    return ex ? 1 : 0;
+}
+static int fake_record_other(void *ctx, const char *dest, uint8_t out[32])
+{
+    memset(out, 0x77, 32);
+    return 1;
+}
+static int fake_record_ours_marked(void *ctx, const char *dest, uint8_t out[32])
+{
+    return fake_record_ours(ctx, dest, out) ? 2 : 0;
+}
+static int fake_record_marked(void *ctx, const char *dest, uint8_t out[32])
+{
+    memset(out, 0x77, 32);
+    return 2;
+}
 static int fake_boot_driver(void *ctx, const char *dest)
 {
     (void)ctx;
@@ -329,8 +355,56 @@ static void test_plan(void)
     nu_plan_free(&plan);
 
     memset(files[1].sha256, 0x33, 32);               /* the boot-start driver changes although its class says user */
+    host.recorded_hash = fake_record_ours;           /* a release put the installed bytes there, and this release changes them */
     ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/earlyboot.sys"),
        "a changed boot-start driver (host knowledge) must refuse the release, offender %s\n", off ? off : "(none)");
+    host.recorded_hash = fake_record_other;          /* somebody else's driver under this name */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nforeign == 1 && plan.nchange == 1 && plan.foreign[0] == &files[1],
+       "a driver no release put there is left as it is when the release changes it\n");
+    nu_plan_free(&plan);
+    host.recorded_hash = NULL;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nforeign == 1 && plan.nchange == 1, "and so without any record\n");
+    nu_plan_free(&plan);
+    g_record = files[1].sha256;                      /* the installed release had the same file: the release does not change it */
+    host.recorded_hash = fake_record_value;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nforeign == 1, "a foreign file the release does not change refuses nothing\n");
+    nu_plan_free(&plan);
+    files[2].boot_critical = 1;
+    files[2].dest = "system32/ntoskrnl.exe";
+    host.recorded_hash = fake_record_value;
+    g_record = files[2].sha256;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK && plan.nforeign == 2, "the same for a file of the built-in list\n");
+    nu_plan_free(&plan);
+    host.recorded_hash = NULL;
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, "system32/ntoskrnl.exe"),
+       "a file of the built-in list without a record stays refused\n");
+    {
+        static const char *const named[] = { "system32/win32k.sys", "system32/hal.dll", "system32/ntdll.dll" };
+        for (int i = 0; i < 3; i++)
+        {
+            files[2].dest = named[i];
+            files[2].boot_critical = 0;
+            off = NULL;
+            ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL && off && !strcmp(off, named[i]),
+               "a changed %s without a record is refused: the built-in list is not a driver to leave\n", named[i]);
+            host.recorded_hash = fake_record_marked;        /* marked as kept, and the release has another one now */
+            ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL, "refused also when marked: %s\n", named[i]);
+            host.recorded_hash = fake_record_ours;
+            ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL, "refused when the release changes what it put there: %s\n", named[i]);
+            host.recorded_hash = NULL;
+        }
+    }
+    files[2].boot_critical = 1;                      /* signed, no driver by its name, not loaded: refused */
+    files[2].dest = "system32/some.dll";
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL, "a signed boot-critical library that is not loaded\n");
+    files[2].dest = "system32/some.exe";
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL, "a signed boot-critical program\n");
+    files[2].dest = "system32/some.sys";
+    host.recorded_hash = fake_record_ours_marked;    /* marked as kept and the recorded bytes are back: ours again */
+    ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_E_BOOT_CRITICAL, "a driver with the recorded bytes is ours, whatever the mark says\n");
+    host.recorded_hash = NULL;
+    files[2].dest = "system32/shell32.dll";
+    files[2].boot_critical = 0;
     host.is_boot_critical = NULL;
     ok(nu_plan_delta(&rel, &host, &plan, &off) == NU_OK, "without host knowledge the same release is planned\n");
     nu_plan_free(&plan);
@@ -560,6 +634,7 @@ static void test_dir_allow_list(void)
         "system32/spool/prtprocs/w32x86/sub/f.dll", "system32/spool/prtprocs/f.dll", "Microsoft.NET/Framework/v1.0.3705/sub/f.dll",
         "Microsoft.NET/Framework/v1.0.1234/sub/fusion.dll", "Microsoft.NET/Other/fusion.dll",
         "system32/geckox/a.dll", "syswow64/other/a.dll",
+        "system32/gecko/1/2/3/4/5/6/7/8/a.dll", "syswow64/gecko/1/2/3/4/5/6/7/8/a.dll",
     };
     static const char *const accepted[] =
     {

@@ -174,6 +174,11 @@ typedef struct _updowncall_entry {
     KEVENT cond;
     DWORD errno;
     BOOLEAN async_op;
+    BOOLEAN replied; /* a reply was taken, protected by downcallLock */
+    /* the process that read the request and has its buffer mapped. a process
+     * id can be used again, together with the time of its creation it is not */
+    HANDLE reader;
+    LONGLONG reader_time;
     SECURITY_CLIENT_CONTEXT sec_ctx;
     PSECURITY_CLIENT_CONTEXT psec_ctx;
     HANDLE open_state;
@@ -325,6 +330,7 @@ typedef struct _nfs41_mount_list {
 /* In order to cooperate with other network providers,
  * we only claim paths of the format '\\server\nfs4\path' */
 DECLARE_CONST_UNICODE_STRING(NfsPrefix, L"\\nfs4");
+DECLARE_CONST_UNICODE_STRING(ConnectionPrefix, NFS41_DEVICE_NAME L"\\");
 DECLARE_CONST_UNICODE_STRING(AUTH_SYS_NAME, L"sys");
 DECLARE_CONST_UNICODE_STRING(AUTHGSS_KRB5_NAME, L"krb5");
 DECLARE_CONST_UNICODE_STRING(AUTHGSS_KRB5I_NAME, L"krb5i");
@@ -409,15 +415,23 @@ typedef struct _NFS41_FCB {
 #define NFS41GetFcbExtension(pFcb)      \
         (((pFcb) == NULL) ? NULL : (PNFS41_FCB)((pFcb)->Context))
 
+/* a security descriptor that did not fit the caller's buffer, kept for the
+ * query that follows with a larger one */
+typedef struct _NFS41_SAVED_ACL {
+    SECURITY_INFORMATION    query;  /* the parts that were asked for */
+    DWORD                   len;
+    LARGE_INTEGER           time;
+    UCHAR                   data[1];
+} NFS41_SAVED_ACL, *PNFS41_SAVED_ACL;
+
 typedef struct _NFS41_FOBX {
     NODE_TYPE_CODE          NodeTypeCode;
     NODE_BYTE_SIZE          NodeByteSize;
 
     HANDLE nfs41_open_state;
     SECURITY_CLIENT_CONTEXT sec_ctx;
-    PVOID acl;
-    DWORD acl_len;
-    LARGE_INTEGER time;
+    /* queries hold the FCB shared only: exchange the pointer to own it */
+    PNFS41_SAVED_ACL volatile acl;
     DWORD deleg_type;
     BOOLEAN write_thru;
     BOOLEAN nocache;
@@ -1545,6 +1559,15 @@ process_upcall:
         entry = (nfs41_updowncall_entry *)CONTAINING_RECORD(pEntry,
                     nfs41_updowncall_entry, next);
         ExAcquireFastMutex(&entry->lock);
+        if (entry->replied) {
+            /* it goes out again: with a new number, so that no late reply to
+             * the first time counts for it */
+            entry->xid = InterlockedIncrement64(&xid);
+            entry->replied = FALSE;
+        }
+        entry->reader = PsGetCurrentProcessId();
+        entry->reader_time =
+            PsGetProcessCreateTimeQuadPart(PsGetCurrentProcess());
         nfs41_AddEntry(downcallLock, downcall, entry);
         status = handle_upcall(RxContext, entry, &len);
         if (status == STATUS_SUCCESS &&
@@ -1573,130 +1596,130 @@ out:
     return status;
 }
 
-void unmarshal_nfs41_header(
+/* what is left of a reply of the service */
+typedef struct _nfs41_reply {
+    const unsigned char *buf;
+    ULONG len;
+} nfs41_reply;
+
+/* take the next len bytes of the reply. FALSE when it does not have them */
+static BOOLEAN reply_read(
+    IN OUT nfs41_reply *reply,
+    OUT PVOID dst,
+    IN ULONG len)
+{
+    if (len > reply->len)
+        return FALSE;
+    RtlCopyMemory(dst, reply->buf, len);
+    reply->buf += len;
+    reply->len -= len;
+    return TRUE;
+}
+
+static BOOLEAN unmarshal_nfs41_header(
     nfs41_updowncall_entry *tmp,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
     RtlZeroMemory(tmp, sizeof(nfs41_updowncall_entry));
 
-    RtlCopyMemory(&tmp->xid, *buf, sizeof(tmp->xid));
-    *buf += sizeof(tmp->xid);
-    RtlCopyMemory(&tmp->opcode, *buf, sizeof(tmp->opcode));
-    *buf += sizeof(tmp->opcode);
-    RtlCopyMemory(&tmp->status, *buf, sizeof(tmp->status));
-    *buf += sizeof(tmp->status);
-    RtlCopyMemory(&tmp->errno, *buf, sizeof(tmp->errno));
-    *buf += sizeof(tmp->errno);
+    if (!reply_read(reply, &tmp->xid, sizeof(tmp->xid)) ||
+            !reply_read(reply, &tmp->opcode, sizeof(tmp->opcode)) ||
+            !reply_read(reply, &tmp->status, sizeof(tmp->status)) ||
+            !reply_read(reply, &tmp->errno, sizeof(tmp->errno)))
+        return FALSE;
 #ifdef DEBUG_MARSHAL_HEADER
     DbgP("[downcall header] xid=%lld opcode=%s status=%d errno=%d\n", tmp->xid,
         opcode2string(tmp->opcode), tmp->status, tmp->errno);
 #endif
+    return TRUE;
 }
 
-void unmarshal_nfs41_mount(
-    nfs41_updowncall_entry *cur,
-    unsigned char **buf)
+/* the functions below give FALSE for a reply that is not as long as it says, or
+ * that says something that cannot be true */
+
+/* a link target comes with its terminator */
+static BOOLEAN is_link_length(
+    IN USHORT len)
 {
-    RtlCopyMemory(&cur->session, *buf, sizeof(HANDLE));
-    *buf += sizeof(HANDLE);
-    RtlCopyMemory(&cur->version, *buf, sizeof(DWORD));
-    *buf += sizeof(DWORD);
-    RtlCopyMemory(&cur->u.Mount.lease_time, *buf, sizeof(DWORD));
-    *buf += sizeof(DWORD);
-    RtlCopyMemory(cur->u.Mount.FsAttrs, *buf, sizeof(FILE_FS_ATTRIBUTE_INFORMATION));
+    return len >= sizeof(WCHAR) && len % sizeof(WCHAR) == 0;
+}
+
+static BOOLEAN unmarshal_nfs41_mount(
+    nfs41_updowncall_entry *cur,
+    nfs41_reply *reply)
+{
+    if (!reply_read(reply, &cur->session, sizeof(HANDLE)) ||
+            !reply_read(reply, &cur->version, sizeof(DWORD)) ||
+            !reply_read(reply, &cur->u.Mount.lease_time, sizeof(DWORD)) ||
+            !reply_read(reply, cur->u.Mount.FsAttrs,
+                sizeof(FILE_FS_ATTRIBUTE_INFORMATION)))
+        return FALSE;
 #ifdef DEBUG_MARSHAL_DETAIL
     DbgP("unmarshal_nfs41_mount: session pointer 0x%x version %d lease_time "
          "%d\n", cur->session, cur->version, cur->u.Mount.lease_time);
 #endif
+    return TRUE;
 }
 
-VOID unmarshal_nfs41_setattr(
-    nfs41_updowncall_entry *cur,
+static BOOLEAN unmarshal_nfs41_setattr(
     PULONGLONG dest_buf,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
-    RtlCopyMemory(dest_buf, *buf, sizeof(ULONGLONG));
+    if (!reply_read(reply, dest_buf, sizeof(ULONGLONG)))
+        return FALSE;
 #ifdef DEBUG_MARSHAL_DETAIL
     DbgP("unmarshal_nfs41_setattr: returned ChangeTime %llu\n", *dest_buf);
 #endif
+    return TRUE;
 }
 
-NTSTATUS unmarshal_nfs41_rw(
+static BOOLEAN unmarshal_nfs41_rw(
     nfs41_updowncall_entry *cur,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
-    NTSTATUS status = STATUS_SUCCESS;
+    ULONG buf_len;
 
-    RtlCopyMemory(&cur->buf_len, *buf, sizeof(cur->buf_len));
-    *buf += sizeof(cur->buf_len);
-    RtlCopyMemory(&cur->ChangeTime, *buf, sizeof(ULONGLONG));
+    /* not more than was asked for */
+    if (!reply_read(reply, &buf_len, sizeof(buf_len)) ||
+            buf_len > cur->buf_len ||
+            !reply_read(reply, &cur->ChangeTime, sizeof(ULONGLONG)))
+        return FALSE;
+    cur->buf_len = buf_len;
 #ifdef DEBUG_MARSHAL_DETAIL
     DbgP("unmarshal_nfs41_rw: returned len %lu ChangeTime %llu\n",
         cur->buf_len, cur->ChangeTime);
 #endif
-#if 1
-    /* 08/27/2010: it looks like we really don't need to call
-        * MmUnmapLockedPages() eventhough we called
-        * MmMapLockedPagesSpecifyCache() as the MDL passed to us
-        * is already locked.
-        */
-    _SEH2_TRY {
-        MmUnmapLockedPages(cur->buf, cur->u.ReadWrite.MdlAddress);
-    } _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
-        NTSTATUS code;
-        code = _SEH2_GetExceptionCode();
-        print_error("Call to MmUnmapLockedPages failed due to"
-            " exception 0x%0x\n", code);
-        status = STATUS_ACCESS_DENIED;
-    } _SEH2_END;
-#endif
-    return status;
+    return TRUE;
 }
 
-NTSTATUS unmarshal_nfs41_open(
+static BOOLEAN unmarshal_nfs41_open(
     nfs41_updowncall_entry *cur,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
-    NTSTATUS status = STATUS_SUCCESS;
-
-    _SEH2_TRY {
-        if (cur->u.Open.EaBuffer)
-            MmUnmapLockedPages(cur->u.Open.EaBuffer, cur->u.Open.EaMdl);
-    } _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
-        print_error("MmUnmapLockedPages thrown exception=0x%0x\n", _SEH2_GetExceptionCode());
-        status = cur->status = STATUS_ACCESS_DENIED;
-        goto out;
-    } _SEH2_END;
-
-    RtlCopyMemory(&cur->u.Open.binfo, *buf, sizeof(FILE_BASIC_INFORMATION));
-    *buf += sizeof(FILE_BASIC_INFORMATION);
-    RtlCopyMemory(&cur->u.Open.sinfo, *buf, sizeof(FILE_STANDARD_INFORMATION));
-    *buf += sizeof(FILE_STANDARD_INFORMATION);
-    RtlCopyMemory(&cur->open_state, *buf, sizeof(HANDLE));
-    *buf += sizeof(HANDLE);
-    RtlCopyMemory(&cur->u.Open.mode, *buf, sizeof(DWORD));
-    *buf += sizeof(DWORD);
-    RtlCopyMemory(&cur->ChangeTime, *buf, sizeof(ULONGLONG));
-    *buf += sizeof(ULONGLONG);
-    RtlCopyMemory(&cur->u.Open.deleg_type, *buf, sizeof(DWORD));
-    *buf += sizeof(DWORD);
+    if (!reply_read(reply, &cur->u.Open.binfo, sizeof(FILE_BASIC_INFORMATION)) ||
+            !reply_read(reply, &cur->u.Open.sinfo,
+                sizeof(FILE_STANDARD_INFORMATION)) ||
+            !reply_read(reply, &cur->open_state, sizeof(HANDLE)) ||
+            !reply_read(reply, &cur->u.Open.mode, sizeof(DWORD)) ||
+            !reply_read(reply, &cur->ChangeTime, sizeof(ULONGLONG)) ||
+            !reply_read(reply, &cur->u.Open.deleg_type, sizeof(DWORD)))
+        return FALSE;
     if (cur->errno == ERROR_REPARSE) {
-        RtlCopyMemory(&cur->u.Open.symlink_embedded, *buf, sizeof(BOOLEAN));
-        *buf += sizeof(BOOLEAN);
-        RtlCopyMemory(&cur->u.Open.symlink.MaximumLength, *buf,
-            sizeof(USHORT));
-        *buf += sizeof(USHORT);
-        cur->u.Open.symlink.Length = cur->u.Open.symlink.MaximumLength -
-            sizeof(WCHAR);
+        USHORT len;
+
+        if (!reply_read(reply, &cur->u.Open.symlink_embedded, sizeof(BOOLEAN)) ||
+                !reply_read(reply, &len, sizeof(USHORT)) ||
+                !is_link_length(len) || len > reply->len)
+            return FALSE;
+        cur->u.Open.symlink.MaximumLength = len;
+        cur->u.Open.symlink.Length = len - sizeof(WCHAR);
         cur->u.Open.symlink.Buffer = RxAllocatePoolWithTag(NonPagedPool,
-            cur->u.Open.symlink.MaximumLength, NFS41_MM_POOLTAG);
+            len, NFS41_MM_POOLTAG);
         if (cur->u.Open.symlink.Buffer == NULL) {
             cur->status = STATUS_INSUFFICIENT_RESOURCES;
-            status = STATUS_UNSUCCESSFUL;
-            goto out;
+            return TRUE;
         }
-        RtlCopyMemory(cur->u.Open.symlink.Buffer, *buf,
-            cur->u.Open.symlink.MaximumLength);
+        reply_read(reply, cur->u.Open.symlink.Buffer, len);
 #ifdef DEBUG_MARSHAL_DETAIL
         DbgP("unmarshal_nfs41_open: ERROR_REPARSE -> '%wZ'\n", &cur->u.Open.symlink);
 #endif
@@ -1706,121 +1729,159 @@ NTSTATUS unmarshal_nfs41_open(
         "deleg_type %d\n", cur->open_state, cur->u.Open.mode,
         cur->ChangeTime, cur->u.Open.deleg_type);
 #endif
-out:
-    return status;
+    return TRUE;
 }
 
-NTSTATUS unmarshal_nfs41_dirquery(
+static BOOLEAN unmarshal_nfs41_dirquery(
     nfs41_updowncall_entry *cur,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
-    NTSTATUS status = STATUS_SUCCESS;
     ULONG buf_len;
 
-    RtlCopyMemory(&buf_len, *buf, sizeof(ULONG));
+    if (!reply_read(reply, &buf_len, sizeof(ULONG)))
+        return FALSE;
 #ifdef DEBUG_MARSHAL_DETAIL
     DbgP("unmarshal_nfs41_dirquery: reply size %d\n", buf_len);
 #endif
-    *buf += sizeof(ULONG);
-    _SEH2_TRY {
-        MmUnmapLockedPages(cur->u.QueryFile.mdl_buf, cur->u.QueryFile.mdl);
-    } _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
-        NTSTATUS code;
-        code = _SEH2_GetExceptionCode();
-        print_error("MmUnmapLockedPages thrown exception=0x%0x\n", code);
-        status = STATUS_ACCESS_DENIED;
-    } _SEH2_END;
     if (buf_len > cur->buf_len)
         cur->status = STATUS_BUFFER_TOO_SMALL;
     cur->buf_len = buf_len;
-
-    return status;
+    return TRUE;
 }
 
-void unmarshal_nfs41_attrget(
+static BOOLEAN unmarshal_nfs41_attrget(
     nfs41_updowncall_entry *cur,
     PVOID attr_value,
     ULONG *attr_len,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
     ULONG buf_len;
-    RtlCopyMemory(&buf_len, *buf, sizeof(ULONG));
+
+    if (!reply_read(reply, &buf_len, sizeof(ULONG)))
+        return FALSE;
     if (buf_len > *attr_len) {
         cur->status = STATUS_BUFFER_TOO_SMALL;
-        return;
+        return TRUE;
     }
-    *buf += sizeof(ULONG);
+    if (!reply_read(reply, attr_value, buf_len))
+        return FALSE;
     *attr_len = buf_len;
-    RtlCopyMemory(attr_value, *buf, buf_len);
-    *buf += buf_len;
+    return TRUE;
 }
 
-void unmarshal_nfs41_eaget(
+static BOOLEAN unmarshal_nfs41_eaget(
     nfs41_updowncall_entry *cur,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
-    RtlCopyMemory(&cur->u.QueryEa.Overflow, *buf, sizeof(ULONG));
-    *buf += sizeof(ULONG);
-    RtlCopyMemory(&cur->buf_len, *buf, sizeof(ULONG));
-    *buf += sizeof(ULONG);
-    if (cur->u.QueryEa.Overflow != ERROR_INSUFFICIENT_BUFFER) {
-        RtlCopyMemory(cur->buf, *buf, cur->buf_len);
-        *buf += cur->buf_len;
-    }
+    ULONG buf_len;
+
+    if (!reply_read(reply, &cur->u.QueryEa.Overflow, sizeof(ULONG)) ||
+            !reply_read(reply, &buf_len, sizeof(ULONG)))
+        return FALSE;
+    /* without room for the attributes it is only the length they need */
+    if (cur->u.QueryEa.Overflow != ERROR_INSUFFICIENT_BUFFER &&
+            (buf_len > cur->buf_len || !reply_read(reply, cur->buf, buf_len)))
+        return FALSE;
+    cur->buf_len = buf_len;
+    return TRUE;
 }
 
-void unmarshal_nfs41_getattr(
+static BOOLEAN unmarshal_nfs41_getattr(
     nfs41_updowncall_entry *cur,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
-    unmarshal_nfs41_attrget(cur, cur->buf, &cur->buf_len, buf);
-    RtlCopyMemory(&cur->ChangeTime, *buf, sizeof(LONGLONG));
+    if (!unmarshal_nfs41_attrget(cur, cur->buf, &cur->buf_len, reply))
+        return FALSE;
+    if (cur->status != STATUS_SUCCESS)
+        return TRUE;
+    if (!reply_read(reply, &cur->ChangeTime, sizeof(LONGLONG)))
+        return FALSE;
 #ifdef DEBUG_MARSHAL_DETAIL
     if (cur->u.QueryFile.InfoClass == FileBasicInformation)
         DbgP("[unmarshal_nfs41_getattr] ChangeTime %llu\n", cur->ChangeTime);
 #endif
+    return TRUE;
 }
 
-NTSTATUS unmarshal_nfs41_getacl(
+static BOOLEAN unmarshal_nfs41_getacl(
     nfs41_updowncall_entry *cur,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
-    NTSTATUS status = STATUS_SUCCESS;
     DWORD buf_len;
 
-    RtlCopyMemory(&buf_len, *buf, sizeof(DWORD));
-    *buf += sizeof(DWORD);
+    if (!reply_read(reply, &buf_len, sizeof(DWORD)) || buf_len > reply->len)
+        return FALSE;
     cur->buf = RxAllocatePoolWithTag(NonPagedPool,
         buf_len, NFS41_MM_POOLTAG_ACL);
     if (cur->buf == NULL) {
-        cur->status = status = STATUS_INSUFFICIENT_RESOURCES;
-        goto out;
+        cur->status = STATUS_INSUFFICIENT_RESOURCES;
+        return TRUE;
     }
-    RtlCopyMemory(cur->buf, *buf, buf_len);
+    reply_read(reply, cur->buf, buf_len);
     if (buf_len > cur->buf_len)
         cur->status = STATUS_BUFFER_TOO_SMALL;
     cur->buf_len = buf_len;
-
-out:
-    return status;
+    return TRUE;
 }
 
-void unmarshal_nfs41_symlink(
+static BOOLEAN unmarshal_nfs41_symlink(
     nfs41_updowncall_entry *cur,
-    unsigned char **buf)
+    nfs41_reply *reply)
 {
-    if (cur->u.Symlink.set) return;
+    PUNICODE_STRING target = cur->u.Symlink.target;
+    USHORT len;
 
-    RtlCopyMemory(&cur->u.Symlink.target->Length, *buf, sizeof(USHORT));
-    *buf += sizeof(USHORT);
-    if (cur->u.Symlink.target->Length >
-            cur->u.Symlink.target->MaximumLength) {
+    if (cur->u.Symlink.set)
+        return TRUE;
+
+    if (!reply_read(reply, &len, sizeof(USHORT)) || !is_link_length(len))
+        return FALSE;
+    if (len > target->MaximumLength) {
+        target->Length = len;
         cur->status = STATUS_BUFFER_TOO_SMALL;
-        return;
+        return TRUE;
     }
-    RtlCopyMemory(cur->u.Symlink.target->Buffer, *buf,
-        cur->u.Symlink.target->Length);
-    cur->u.Symlink.target->Length -= sizeof(UNICODE_NULL);
+    if (!reply_read(reply, target->Buffer, len))
+        return FALSE;
+    target->Length = len - sizeof(UNICODE_NULL);
+    return TRUE;
+}
+
+/* take the buffer of a request out of the address space of the service. to be
+ * called in the process that read the request */
+static void unmap_request_buffer(
+    IN nfs41_updowncall_entry *cur)
+{
+    PVOID buf = NULL;
+    PMDL mdl = NULL;
+
+    switch (cur->opcode) {
+    case NFS41_WRITE:
+    case NFS41_READ:
+        buf = cur->buf;
+        cur->buf = NULL;
+        mdl = cur->u.ReadWrite.MdlAddress;
+        break;
+    case NFS41_DIR_QUERY:
+        buf = cur->u.QueryFile.mdl_buf;
+        cur->u.QueryFile.mdl_buf = NULL;
+        mdl = cur->u.QueryFile.mdl;
+        break;
+    case NFS41_OPEN:
+        buf = cur->u.Open.EaBuffer;
+        cur->u.Open.EaBuffer = NULL;
+        mdl = cur->u.Open.EaMdl;
+        break;
+    }
+    if (buf == NULL || mdl == NULL)
+        return;
+
+    _SEH2_TRY {
+        MmUnmapLockedPages(buf, mdl);
+    } _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
+        print_error("MmUnmapLockedPages thrown exception=0x%0x\n",
+            _SEH2_GetExceptionCode());
+    } _SEH2_END;
 }
 
 NTSTATUS nfs41_downcall(
@@ -1828,60 +1889,69 @@ NTSTATUS nfs41_downcall(
 {
     NTSTATUS status = STATUS_SUCCESS;
     PLOWIO_CONTEXT LowIoContext = &RxContext->LowIoContext;
-    ULONG in_len = LowIoContext->ParamsFor.IoCtl.InputBufferLength;
-    unsigned char *buf = LowIoContext->ParamsFor.IoCtl.pInputBuffer;
+    nfs41_reply reply = {
+        LowIoContext->ParamsFor.IoCtl.pInputBuffer,
+        LowIoContext->ParamsFor.IoCtl.InputBufferLength
+    };
     PLIST_ENTRY pEntry;
     nfs41_updowncall_entry *tmp, *cur= NULL;
-    BOOLEAN found = 0;
+    BOOLEAN complete = TRUE;
 
-    print_hexbuf(0, (unsigned char *)"downcall buffer", buf, in_len);
+    print_hexbuf(0, (unsigned char *)"downcall buffer",
+        (unsigned char *)reply.buf, reply.len);
 
     tmp = RxAllocatePoolWithTag(NonPagedPool, sizeof(nfs41_updowncall_entry),
             NFS41_MM_POOLTAG_DOWN);
-    if (tmp == NULL) goto out;
+    if (tmp == NULL) {
+        SeStopImpersonatingClient();
+        status = STATUS_INSUFFICIENT_RESOURCES;
+        goto out;
+    }
 
-    unmarshal_nfs41_header(tmp, &buf);
+    if (!unmarshal_nfs41_header(tmp, &reply)) {
+        SeStopImpersonatingClient();
+        status = STATUS_INVALID_PARAMETER;
+        goto out_free;
+    }
 
+    /* only the first reply is taken. whoever waits for it frees the entry
+     * after that, so a second one must not touch it. it has to come from the
+     * process that read the request: the buffer is mapped there */
+    status = STATUS_REQUEST_NOT_ACCEPTED;
     ExAcquireFastMutex(&downcallLock);
-    pEntry = &downcall.head;
-    pEntry = pEntry->Flink;
-    while (pEntry != NULL) {
-        cur = (nfs41_updowncall_entry *)CONTAINING_RECORD(pEntry,
-                nfs41_updowncall_entry, next);
-        if (cur->xid == tmp->xid) {
-            found = 1;
-            break;
+    for (pEntry = downcall.head.Flink; pEntry != &downcall.head;
+            pEntry = pEntry->Flink) {
+        cur = CONTAINING_RECORD(pEntry, nfs41_updowncall_entry, next);
+        if (cur->xid != tmp->xid)
+            continue;
+        if (cur->reader != PsGetCurrentProcessId() || cur->reader_time !=
+                PsGetProcessCreateTimeQuadPart(PsGetCurrentProcess())) {
+            status = STATUS_ACCESS_DENIED;
+        } else if (!cur->replied) {
+            cur->replied = TRUE;
+            status = STATUS_SUCCESS;
         }
-        if (pEntry->Flink == &downcall.head)
-            break;
-        pEntry = pEntry->Flink;
+        break;
     }
     ExReleaseFastMutex(&downcallLock);
     SeStopImpersonatingClient();
-    if (!found) {
-        print_error("Didn't find xid=%lld entry\n", tmp->xid);
+    if (status) {
+        print_error("No request takes the reply xid=%lld, status %08lx\n",
+            tmp->xid, status);
         goto out_free;
     }
 
     ExAcquireFastMutex(&cur->lock);
+    unmap_request_buffer(cur);
     if (cur->state == NFS41_NOT_WAITING) {
         DbgP("[downcall] Nobody is waiting for this request!!!\n");
         switch(cur->opcode) {
-        case NFS41_WRITE:
-        case NFS41_READ:
-            MmUnmapLockedPages(cur->buf, cur->u.ReadWrite.MdlAddress);
-            break;
         case NFS41_DIR_QUERY:
-            MmUnmapLockedPages(cur->u.QueryFile.mdl_buf,
-                    cur->u.QueryFile.mdl);
             IoFreeMdl(cur->u.QueryFile.mdl);
             break;
         case NFS41_OPEN:
-            if (cur->u.Open.EaMdl) {
-                MmUnmapLockedPages(cur->u.Open.EaBuffer,
-                        cur->u.Open.EaMdl);
+            if (cur->u.Open.EaMdl)
                 IoFreeMdl(cur->u.Open.EaMdl);
-            }
             break;
         }
         ExReleaseFastMutex(&cur->lock);
@@ -1895,45 +1965,56 @@ NTSTATUS nfs41_downcall(
     cur->errno = tmp->errno;
     status = STATUS_SUCCESS;
 
-    if (!tmp->status) {
-        switch (tmp->opcode) {
+    if (!tmp->status && tmp->opcode != cur->opcode) {
+        print_error("[downcall] xid=%lld is %s, the reply is for %s\n", cur->xid,
+            opcode2string(cur->opcode), opcode2string(tmp->opcode));
+        cur->status = ERROR_BAD_NET_RESP;
+        status = STATUS_INVALID_PARAMETER;
+    } else if (!tmp->status) {
+        switch (cur->opcode) {
         case NFS41_MOUNT:
-            unmarshal_nfs41_mount(cur, &buf);
+            complete = unmarshal_nfs41_mount(cur, &reply);
             break;
         case NFS41_WRITE:
         case NFS41_READ:
-            status = unmarshal_nfs41_rw(cur, &buf);
+            complete = unmarshal_nfs41_rw(cur, &reply);
             break;
         case NFS41_OPEN:
-            status = unmarshal_nfs41_open(cur, &buf);
+            complete = unmarshal_nfs41_open(cur, &reply);
             break;
         case NFS41_DIR_QUERY:
-            status = unmarshal_nfs41_dirquery(cur, &buf);
+            complete = unmarshal_nfs41_dirquery(cur, &reply);
             break;
         case NFS41_FILE_QUERY:
-            unmarshal_nfs41_getattr(cur, &buf);
+            complete = unmarshal_nfs41_getattr(cur, &reply);
             break;
         case NFS41_EA_GET:
-            unmarshal_nfs41_eaget(cur, &buf);
+            complete = unmarshal_nfs41_eaget(cur, &reply);
             break;
         case NFS41_SYMLINK:
-            unmarshal_nfs41_symlink(cur, &buf);
+            complete = unmarshal_nfs41_symlink(cur, &reply);
             break;
         case NFS41_VOLUME_QUERY:
-            unmarshal_nfs41_attrget(cur, cur->buf, &cur->buf_len, &buf);
+            complete = unmarshal_nfs41_attrget(cur, cur->buf, &cur->buf_len,
+                &reply);
             break;
         case NFS41_ACL_QUERY:
-            status = unmarshal_nfs41_getacl(cur, &buf);
+            complete = unmarshal_nfs41_getacl(cur, &reply);
             break;
         case NFS41_FILE_SET:
-            unmarshal_nfs41_setattr(cur, &cur->ChangeTime, &buf);
-            break;
         case NFS41_EA_SET:
-            unmarshal_nfs41_setattr(cur, &cur->ChangeTime, &buf);
-            break;
         case NFS41_ACL_SET:
-            unmarshal_nfs41_setattr(cur, &cur->ChangeTime, &buf);
+            complete = unmarshal_nfs41_setattr(&cur->ChangeTime, &reply);
             break;
+        }
+        if (!complete) {
+            print_error("[downcall] xid=%lld %s: the reply is too short\n",
+                cur->xid, opcode2string(cur->opcode));
+            cur->status = ERROR_BAD_NET_RESP;
+            status = STATUS_INVALID_PARAMETER;
+        } else if (cur->status == STATUS_INSUFFICIENT_RESOURCES) {
+            /* the service gives up what it did for the request */
+            status = STATUS_INSUFFICIENT_RESOURCES;
         }
     }
     ExReleaseFastMutex(&cur->lock);
@@ -2115,6 +2196,24 @@ NTSTATUS GetConnectionHandle(
     return status;
 }
 
+/* take the name of a connection from the message of a user. length counts its
+ * terminator. FALSE when it is not a name below our device: it is opened with
+ * the rights of the kernel, and must not reach anything else */
+static BOOLEAN get_connection_name(
+    IN PWCH buffer,
+    IN ULONG length,
+    OUT PUNICODE_STRING name)
+{
+    if (length % sizeof(WCHAR) || length > UNICODE_STRING_MAX_BYTES ||
+            length <= ConnectionPrefix.Length + sizeof(UNICODE_NULL))
+        return FALSE;
+
+    name->Buffer = buffer;
+    name->Length = (USHORT)(length - sizeof(UNICODE_NULL));
+    name->MaximumLength = (USHORT)length;
+    return RtlPrefixUnicodeString(&ConnectionPrefix, name, TRUE);
+}
+
 NTSTATUS nfs41_GetConnectionInfoFromBuffer(
     IN PVOID Buffer,
     IN ULONG BufferLen,
@@ -2124,7 +2223,7 @@ NTSTATUS nfs41_GetConnectionInfoFromBuffer(
 {
     NTSTATUS status = STATUS_SUCCESS;
     USHORT NameLength, EaPadding;
-    ULONG EaLength, BufferLenExpected;
+    ULONG EaLength, Remaining;
     PBYTE ptr;
 
     /* make sure buffer is at least big enough for header */
@@ -2145,22 +2244,20 @@ NTSTATUS nfs41_GetConnectionInfoFromBuffer(
     EaLength = *(PULONG)ptr;
     ptr += sizeof(ULONG);
 
-    /* validate buffer length */
-    BufferLenExpected = sizeof(USHORT) + sizeof(USHORT) + sizeof(ULONG) +
-        NameLength + EaPadding + EaLength;
-    if (BufferLen != BufferLenExpected) {
+    /* name, padding and attributes are exactly the rest of the message. the
+     * two short lengths cannot overflow a ULONG, the long one is not added */
+    Remaining = BufferLen - (ULONG)(ptr - (PBYTE)Buffer);
+    if ((ULONG)NameLength + EaPadding > Remaining ||
+            EaLength != Remaining - NameLength - EaPadding ||
+            !get_connection_name((PWCH)ptr, NameLength, pConnectionName)) {
         status = STATUS_BAD_NETWORK_NAME;
-        print_error("Received buffer of length %lu, but expected %lu bytes.\n",
-            BufferLen, BufferLenExpected);
+        print_error("Refused a connection: message %lu name %u padding %u "
+            "attributes %lu\n", BufferLen, NameLength, EaPadding, EaLength);
         pConnectionName->Length = pConnectionName->MaximumLength = 0;
         *ppEaBuffer = NULL;
         *pEaLength = 0;
         goto out;
     }
-
-    pConnectionName->Buffer = (PWCH)ptr;
-    pConnectionName->Length = NameLength - sizeof(WCHAR);
-    pConnectionName->MaximumLength = NameLength;
 
     if (EaLength)
         *ppEaBuffer = ptr + NameLength + EaPadding;
@@ -2294,23 +2391,25 @@ NTSTATUS nfs41_DeleteConnection (
         goto out;
     }
 
-    FileName.Buffer = ConnectName;
-    FileName.Length = (USHORT) ConnectNameLen - sizeof(WCHAR);
-    FileName.MaximumLength = (USHORT) ConnectNameLen;
+    if (!get_connection_name(ConnectName, ConnectNameLen, &FileName)) {
+        status = STATUS_BAD_NETWORK_NAME;
+        goto out;
+    }
 
     status = GetConnectionHandle(&FileName, NULL, 0, &Handle);
     if (status != STATUS_SUCCESS)
         goto out;
 
-    status = ObReferenceObjectByHandle(Handle, 0L, NULL, KernelMode,
-                (PVOID *)&pFileObject, NULL);
+    status = ObReferenceObjectByHandle(Handle, 0L, *IoFileObjectType,
+                KernelMode, (PVOID *)&pFileObject, NULL);
     if (NT_SUCCESS(status)) {
-        PV_NET_ROOT VNetRoot;
+        PV_NET_ROOT VNetRoot = NULL;
 
-        // VNetRoot exists as FOBx in the FsContext2
-        VNetRoot = (PV_NET_ROOT) pFileObject->FsContext2;
+        // VNetRoot exists as FOBx in the FsContext2 of a file of ours
+        if (pFileObject->DeviceObject == (PDEVICE_OBJECT)nfs41_dev)
+            VNetRoot = (PV_NET_ROOT) pFileObject->FsContext2;
         // make sure the node looks right
-        if (NodeType(VNetRoot) == RDBSS_NTC_V_NETROOT)
+        if (VNetRoot && NodeType(VNetRoot) == RDBSS_NTC_V_NETROOT)
         {
 #ifdef DEBUG_MOUNT
             DbgP("Calling RxFinalizeConnection for NetRoot %p from VNetRoot %p\n",
@@ -2329,6 +2428,29 @@ out:
     DbgEx();
 #endif
     return status;
+}
+
+/* TRUE when the request comes from a process of the LocalSystem account, as the
+ * NFS client service is. a thread of the service can impersonate the user of the
+ * request it works on, so the token of the process counts, not the thread's */
+static BOOLEAN is_from_service(
+    IN PRX_CONTEXT RxContext)
+{
+    PEPROCESS process = IoGetRequestorProcess(RxContext->CurrentIrp);
+    PACCESS_TOKEN token;
+    PTOKEN_USER user;
+    BOOLEAN is_system = FALSE;
+
+    if (process == NULL)
+        return FALSE;
+
+    token = PsReferencePrimaryToken(process);
+    if (NT_SUCCESS(SeQueryInformationToken(token, TokenUser, (PVOID *)&user))) {
+        is_system = RtlEqualSid(user->User.Sid, SeExports->SeLocalSystemSid);
+        ExFreePool(user);
+    }
+    PsDereferencePrimaryToken(token);
+    return is_system;
 }
 
 #ifdef __REACTOS__
@@ -2357,8 +2479,23 @@ NTSTATUS nfs41_DevFcbXXXControlFile(
     case IRP_MJ_DEVICE_CONTROL:
     case IRP_MJ_INTERNAL_DEVICE_CONTROL:
         print_fs_ioctl(0, fsop);
+        /* these are for the service only. a user connects with ADDCONN and
+         * DELCONN and may ask for the state */
+        switch (fsop) {
+        case IOCTL_NFS41_START:
+        case IOCTL_NFS41_STOP:
+        case IOCTL_NFS41_READ:
+        case IOCTL_NFS41_WRITE:
+        case IOCTL_NFS41_INVALCACHE:
+            if (!is_from_service(RxContext))
+                return STATUS_ACCESS_DENIED;
+        }
         switch (fsop) {
         case IOCTL_NFS41_INVALCACHE:
+            if (in_len < sizeof(HANDLE)) {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
             nfs41_invalidate_cache(RxContext);
             status = STATUS_SUCCESS;
             break;
@@ -2494,9 +2631,22 @@ NTSTATUS nfs41_DevFcbXXXControlFile(
                     state = RDR_STARTED;
                     break;
                 }
-                *(ULONG *)io_ctx->ParamsFor.IoCtl.pOutputBuffer = state;
-                RxContext->InformationToReturn = sizeof(ULONG);
                 status = STATUS_SUCCESS;
+                /* this is the address the caller gave */
+                if (RxContext->CurrentIrp->RequestorMode == KernelMode) {
+                    *(ULONG *)io_ctx->ParamsFor.IoCtl.pOutputBuffer = state;
+                } else {
+                    _SEH2_TRY {
+                        ProbeForWrite(io_ctx->ParamsFor.IoCtl.pOutputBuffer,
+                            sizeof(ULONG), sizeof(UCHAR));
+                        RtlCopyMemory(io_ctx->ParamsFor.IoCtl.pOutputBuffer,
+                            &state, sizeof(ULONG));
+                    } _SEH2_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
+                        status = _SEH2_GetExceptionCode();
+                    } _SEH2_END;
+                }
+                if (status == STATUS_SUCCESS)
+                    RxContext->InformationToReturn = sizeof(ULONG);
             } else
                 status = STATUS_INVALID_PARAMETER;
             break;
@@ -2861,6 +3011,16 @@ NTSTATUS nfs41_MountConfig_ParseOptions(
         usValue.Length = usValue.MaximumLength = Option->EaValueLength;
         usValue.Buffer = (PWCH)(Option->EaName +
             Option->EaNameLength + sizeof(WCHAR));
+
+        /* the names end with a WCHAR here, one byte more than the check of
+         * the I/O manager counts. the value has to end within the list */
+        if (Option->EaValueLength &&
+                (Option->EaValueLength % sizeof(WCHAR) ||
+                (ULONG_PTR)usValue.Buffer - (ULONG_PTR)EaBuffer +
+                    usValue.Length > EaLength)) {
+            status = STATUS_INVALID_PARAMETER;
+            break;
+        }
 
         if (wcsncmp(L"ro", Name, NameLen) == 0) {
             status = nfs41_MountConfig_ParseBoolean(Option, &usValue,
@@ -3857,15 +4017,22 @@ retry_on_link:
         UNICODE_STRING AbsPath;
         PCHAR buf;
         BOOLEAN ReparseRequired;
+        const ULONG AbsPathLen = DeviceObject->DeviceName.Length +
+            VNetRootPrefix->Length + entry->u.Open.symlink.Length;
 
         /* allocate the string for RxPrepareToReparseSymbolicLink(), and
          * format an absolute path "DeviceName+VNetRootName+symlink" */
-        AbsPath.Length = DeviceObject->DeviceName.Length +
-            VNetRootPrefix->Length + entry->u.Open.symlink.Length;
+        if (AbsPathLen > UNICODE_STRING_MAX_BYTES - sizeof(UNICODE_NULL)) {
+            RxFreePool(entry->u.Open.symlink.Buffer);
+            status = STATUS_NAME_TOO_LONG;
+            goto out_free;
+        }
+        AbsPath.Length = (USHORT)AbsPathLen;
         AbsPath.MaximumLength = AbsPath.Length + sizeof(UNICODE_NULL);
         AbsPath.Buffer = RxAllocatePoolWithTag(NonPagedPool,
             AbsPath.MaximumLength, NFS41_MM_POOLTAG);
         if (AbsPath.Buffer == NULL) {
+            RxFreePool(entry->u.Open.symlink.Buffer);
             status = STATUS_INSUFFICIENT_RESOURCES;
             goto out_free;
         }
@@ -5209,6 +5376,70 @@ out:
     return status;
 }
 
+/* keep the descriptor for the next query. without memory for it the next query
+ * asks the server again */
+static void save_acl(
+    IN PNFS41_FOBX nfs41_fobx,
+    IN SECURITY_INFORMATION query,
+    IN PVOID acl,
+    IN DWORD acl_len)
+{
+    PNFS41_SAVED_ACL saved = NULL;
+
+    if (acl_len <= MAXULONG - FIELD_OFFSET(NFS41_SAVED_ACL, data))
+        saved = RxAllocatePoolWithTag(NonPagedPool,
+            FIELD_OFFSET(NFS41_SAVED_ACL, data) + acl_len,
+            NFS41_MM_POOLTAG_ACL);
+    if (saved) {
+        saved->query = query;
+        saved->len = acl_len;
+        KeQuerySystemTime(&saved->time);
+        RtlCopyMemory(saved->data, acl, acl_len);
+    }
+    saved = InterlockedExchangePointer((PVOID volatile *)&nfs41_fobx->acl,
+        saved);
+    if (saved)
+        RxFreePool(saved);
+}
+
+/* answer a query from the kept descriptor, which is used up by this. FALSE when
+ * there is none, it is too old, holds other parts than asked for or does not fit
+ * the caller's buffer */
+static BOOLEAN query_saved_acl(
+    IN OUT PRX_CONTEXT RxContext,
+    IN PNFS41_FOBX nfs41_fobx,
+    IN SECURITY_INFORMATION query,
+    IN ULONG buf_len)
+{
+    LARGE_INTEGER current_time;
+    BOOLEAN used = FALSE;
+    PNFS41_SAVED_ACL saved = InterlockedExchangePointer(
+        (PVOID volatile *)&nfs41_fobx->acl, NULL);
+
+    if (saved == NULL)
+        return FALSE;
+
+    KeQuerySystemTime(&current_time);
+#ifdef DEBUG_ACL_QUERY
+    DbgP("CurrentTime %llx Saved Acl time %llx\n",
+        current_time.QuadPart, saved->time.QuadPart);
+#endif
+    if (current_time.QuadPart - saved->time.QuadPart <= 20*1000 &&
+            saved->query == query && saved->len <= buf_len) {
+        RtlCopyMemory(RxContext->Info.Buffer, saved->data, saved->len);
+        RxContext->IoStatusBlock.Information =
+            RxContext->InformationToReturn = saved->len;
+        RxContext->IoStatusBlock.Status = STATUS_SUCCESS;
+#ifdef ENABLE_TIMINGS
+        InterlockedIncrement(&getacl.sops);
+        InterlockedAdd64(&getacl.size, saved->len);
+#endif
+        used = TRUE;
+    }
+    RxFreePool(saved);
+    return used;
+}
+
 #ifdef __REACTOS__
 NTSTATUS NTAPI nfs41_QuerySecurityInformation(
 #else
@@ -5226,6 +5457,8 @@ NTSTATUS nfs41_QuerySecurityInformation(
         NFS41GetNetRootExtension(SrvOpen->pVNetRoot->pNetRoot);
     SECURITY_INFORMATION info_class =
         RxContext->CurrentIrpSp->Parameters.QuerySecurity.SecurityInformation;
+    const ULONG query_len =
+        RxContext->CurrentIrpSp->Parameters.QuerySecurity.Length;
 #ifdef ENABLE_TIMINGS
     LARGE_INTEGER t1, t2;
     t1 = KeQueryPerformanceCounter(NULL);
@@ -5240,31 +5473,8 @@ NTSTATUS nfs41_QuerySecurityInformation(
     status = check_nfs41_getacl_args(RxContext);
     if (status) goto out;
 
-    if (nfs41_fobx->acl && nfs41_fobx->acl_len) {
-        LARGE_INTEGER current_time;
-        KeQuerySystemTime(&current_time);
-#ifdef DEBUG_ACL_QUERY
-        DbgP("CurrentTime %lx Saved Acl time %lx\n",
-            current_time.QuadPart, nfs41_fobx->time.QuadPart);
-#endif
-        if (current_time.QuadPart - nfs41_fobx->time.QuadPart <= 20*1000) {
-            PSECURITY_DESCRIPTOR sec_desc = (PSECURITY_DESCRIPTOR)
-                RxContext->CurrentIrp->UserBuffer;
-            RtlCopyMemory(sec_desc, nfs41_fobx->acl, nfs41_fobx->acl_len);
-            RxContext->IoStatusBlock.Information =
-                RxContext->InformationToReturn = nfs41_fobx->acl_len;
-            RxContext->IoStatusBlock.Status = status = STATUS_SUCCESS;
-#ifdef ENABLE_TIMINGS
-            InterlockedIncrement(&getacl.sops);
-            InterlockedAdd64(&getacl.size, nfs41_fobx->acl_len);
-#endif
-        } else status = 1;
-        RxFreePool(nfs41_fobx->acl);
-        nfs41_fobx->acl = NULL;
-        nfs41_fobx->acl_len = 0;
-        if (!status)
-            goto out;
-    }
+    if (query_saved_acl(RxContext, nfs41_fobx, info_class, query_len))
+        goto out;
 
     status = nfs41_UpcallCreate(NFS41_ACL_QUERY, &nfs41_fobx->sec_ctx,
         pVNetRootContext->session, nfs41_fobx->nfs41_open_state,
@@ -5275,7 +5485,7 @@ NTSTATUS nfs41_QuerySecurityInformation(
     /* we can't provide RxContext->CurrentIrp->UserBuffer to the upcall thread
      * because it becomes an invalid pointer with that execution context
      */
-    entry->buf_len = RxContext->CurrentIrpSp->Parameters.QuerySecurity.Length;
+    entry->buf_len = query_len;
 
     status = nfs41_UpcallWaitForReply(entry, pVNetRootContext->timeout);
     if (status) goto out;
@@ -5283,28 +5493,28 @@ NTSTATUS nfs41_QuerySecurityInformation(
     if (entry->status == STATUS_BUFFER_TOO_SMALL) {
 #ifdef DEBUG_ACL_QUERY
         DbgP("nfs41_QuerySecurityInformation: provided buffer size=%d but we "
-             "need %lu\n",
-             RxContext->CurrentIrpSp->Parameters.QuerySecurity.Length,
-             entry->buf_len);
+             "need %lu\n", query_len, entry->buf_len);
 #endif
         status = STATUS_BUFFER_OVERFLOW;
         RxContext->InformationToReturn = entry->buf_len;
 
-        /* Save ACL buffer */
-        nfs41_fobx->acl = entry->buf;
-        nfs41_fobx->acl_len = entry->buf_len;
-        KeQuerySystemTime(&nfs41_fobx->time);
+        if (entry->buf) {
+            save_acl(nfs41_fobx, info_class, entry->buf, entry->buf_len);
+            RxFreePool(entry->buf);
+        }
+    } else if (entry->status == STATUS_SUCCESS &&
+            (entry->buf == NULL || entry->buf_len > query_len)) {
+        /* not the reply to this query */
+        if (entry->buf)
+            RxFreePool(entry->buf);
+        status = STATUS_INVALID_NETWORK_RESPONSE;
     } else if (entry->status == STATUS_SUCCESS) {
-        PSECURITY_DESCRIPTOR sec_desc = (PSECURITY_DESCRIPTOR)
-            RxContext->CurrentIrp->UserBuffer;
-        RtlCopyMemory(sec_desc, entry->buf, entry->buf_len);
+        RtlCopyMemory(RxContext->Info.Buffer, entry->buf, entry->buf_len);
 #ifdef ENABLE_TIMINGS
         InterlockedIncrement(&getacl.sops);
         InterlockedAdd64(&getacl.size, entry->u.Acl.buf_len);
 #endif
         RxFreePool(entry->buf);
-        nfs41_fobx->acl = NULL;
-        nfs41_fobx->acl_len = 0;
         RxContext->IoStatusBlock.Information = RxContext->InformationToReturn =
             entry->buf_len;
         RxContext->IoStatusBlock.Status = status = STATUS_SUCCESS;

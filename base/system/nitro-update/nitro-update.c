@@ -15,7 +15,7 @@
  *              The commands that need a mirror trust the root that was built into this program; a build without one refuses them.
  *                nitro-update /service  the same as an auto-start LocalSystem service: reconciles at boot, in the background, and again on a schedule
  *              Exit codes: 0 clean, 10 files still in use (will be finished by a later run), 11 refused or failed, 12 another engine runs,
- *              13 not a native program on this system, 2 usage.
+ *              13 not a native program on this system, 14 the records are of another format and were left alone, 2 usage.
  *              It is a native program on every image: a 32-bit one on a 64-bit system would see (and write into) the redirected system directory,
  *              and refuses to run there.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
@@ -60,7 +60,7 @@
 #define SVC_NAME   L"NitroUpdate"
 #define REG_KEY    L"SOFTWARE\\Nitro\\Update"
 
-enum { EX_CLEAN = 0, EX_PENDING = 10, EX_FAILED = 11, EX_BUSY = 12, EX_NOT_NATIVE = 13, EX_USAGE = 2 };
+enum { EX_CLEAN = 0, EX_PENDING = 10, EX_FAILED = 11, EX_BUSY = 12, EX_NOT_NATIVE = 13, EX_FORMAT = 14, EX_USAGE = 2 };
 
 typedef struct recon
 {
@@ -330,8 +330,14 @@ static void reconcile(DWORD lock_wait_ms, recon *r)
         r->pending = (DWORD)res.npending;
         say("recovery: %u file(s) in use, will be finished by a later run", (unsigned)res.npending);
     }
+    else if (rc == NU_E_FORMAT)
+    {
+        r->exit_code = EX_FORMAT;
+        say("recovery: " NU_FORMAT_TEXT);
+    }
     else
-        say("recovery: %s '%s' (status 0x%08lx)", nu_code_name(rc), res.offender, (unsigned long)nu_fs_win32_last_status());
+        say("recovery: %s '%s' (status 0x%08lx)", nu_code_name(rc), rc == NU_E_JOURNAL ? NU_P_JOURNAL : res.offender,
+            (unsigned long)nu_fs_win32_last_status());
     nu_txn_result_free(&res);
 out:
     nu_lock_release(lock);
@@ -346,7 +352,7 @@ static int cmd_status(void)
     nu_fs *fs = NULL;
     nu_txn_env env;
     int64_t seq = 0;
-    int held = 0, rc;
+    int held = 0, rc, other;
     HKEY k;
 
     if (!GetSystemWindowsDirectoryW(sys, MAX_PATH) || nu_fs_win32_open(sys, &w, &fs))
@@ -356,6 +362,9 @@ static int cmd_status(void)
     }
     memset(&env, 0, sizeof(env));
     env.fs = fs;
+    other = nu_txn_format_check(fs);
+    if (other)
+        say(NU_FORMAT_TEXT);
     rc = nu_txn_installed_seq(&env, &seq);
     if (rc)
         say("installed release: unreadable (%s)", nu_code_name(rc));
@@ -424,7 +433,7 @@ static int cmd_status(void)
     }
     else
         say("last run of the service: none");
-    return EX_CLEAN;
+    return other ? EX_FORMAT : EX_CLEAN;
 }
 
 /* ---- the service ---- */

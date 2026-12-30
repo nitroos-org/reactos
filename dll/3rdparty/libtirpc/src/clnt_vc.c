@@ -194,6 +194,9 @@ static const char clnt_vc_str[] = "clnt_vc_create";
 static const char clnt_read_vc_str[] = "read_vc";
 static const char __no_mem_str[] = "out of memory";
 
+/* how long a reply that no caller takes may block the connection (ms) */
+#define UNCLAIMED_REPLY_TIMEOUT 20000
+
 /* callback thread */
 #define CALLBACK_TIMEOUT 5000
 #define	RQCRED_SIZE	400	/* this size is excessive */
@@ -300,6 +303,7 @@ process_rpc_call:
         }
 skip_process:
         ct->reply_msg.rm_direction = -1;
+        ct->reply_msg.rm_xid = 0;
         xdrrec_setlastfrag(xdrs);
 skip_setlastfrag:
         ct->ct_wait.tv_sec = saved_timeout_sec;
@@ -576,27 +580,45 @@ call_again:
 		return (RPC_SUCCESS);
 	}
 
-#ifdef NO_CB_4_KRB5P
     if (cl->cb_thread != INVALID_HANDLE_VALUE)
         release_fd_lock(ct->ct_fd, mask);
-#endif
 	/*
 	 * Keep receiving until we get a valid transaction id
 	 */
 
     time(&start_send);
 	while (TRUE) {
-#ifdef NO_CB_4_KRB5P
         if (cl->cb_thread != INVALID_HANDLE_VALUE) {
+            u_int32_t other_xid = 0;
+            DWORD other_since = 0;
+            bool_t unclaimed = FALSE;
+
             mutex_lock(&clnt_fd_lock);
-	        while ((vc_fd_locks[WINSOCK_HANDLE_HASH(ct->ct_fd)] && 
-                    vc_fd_locks[WINSOCK_HANDLE_HASH(ct->ct_fd)] != GetCurrentThreadId()) || 
-                    (ct->reply_msg.rm_xid && ct->reply_msg.rm_xid != x_id))
-		        cond_wait(&vc_cv[WINSOCK_HANDLE_HASH(ct->ct_fd)], &clnt_fd_lock);
+            while (TRUE) {
+                bool_t locked = vc_fd_locks[WINSOCK_HANDLE_HASH(ct->ct_fd)] &&
+                    vc_fd_locks[WINSOCK_HANDLE_HASH(ct->ct_fd)] != GetCurrentThreadId();
+
+                if (ct->reply_msg.rm_xid == 0 || ct->reply_msg.rm_xid == x_id) {
+                    other_xid = 0;
+                    if (!locked)
+                        break;
+                } else if (ct->reply_msg.rm_xid != other_xid) {
+                    other_xid = ct->reply_msg.rm_xid;
+                    other_since = GetTickCount();
+                } else if (!locked &&
+                        GetTickCount() - other_since >= UNCLAIMED_REPLY_TIMEOUT) {
+                    unclaimed = TRUE;
+                    break;
+                }
+                cond_wait_timed(&vc_cv[WINSOCK_HANDLE_HASH(ct->ct_fd)], &clnt_fd_lock, 1000);
+            }
 	        vc_fd_locks[WINSOCK_HANDLE_HASH(ct->ct_fd)] = GetCurrentThreadId();
 	        mutex_unlock(&clnt_fd_lock);
+            if (unclaimed) {
+                ct->ct_error.re_status = RPC_CANTRECV;
+                goto out;
+            }
         }
-#endif
         __xdrrec_setnonblock(xdrs, 0);
         xdrs->x_op = XDR_DECODE;
 		ct->reply_msg.acpted_rply.ar_verf = _null_auth;
@@ -604,26 +626,25 @@ call_again:
 		ct->reply_msg.acpted_rply.ar_results.proc = (xdrproc_t)xdr_void;
         if (!ct->use_stored_reply_msg) {
 		    if (!xdrrec_skiprecord(xdrs)) {
+                if (__xdrrec_dead(xdrs))
+                    ct->ct_error.re_status = RPC_CANTRECV;
                 if (ct->ct_error.re_status != RPC_CANTRECV) {
                     time(&time_now);
                     if (time_now - start_send >= timeout.tv_sec) {
                         ct->ct_error.re_status = RPC_TIMEDOUT;
                         goto out;
                     }
-#ifdef NO_CB_4_KRB5P
                     if (cl->cb_thread != INVALID_HANDLE_VALUE)  
-#endif
 			            release_fd_lock(ct->ct_fd, mask);
-                    SwitchToThread();
+                    /* no reply yet: long enough for a caller that waits to send */
+                    Sleep(1);
 			        continue;
                 }
                 goto out;
 		    }
             if (!xdr_getxiddir(xdrs, &ct->reply_msg)) {
 			    if (ct->ct_error.re_status == RPC_SUCCESS) {
-#ifdef NO_CB_4_KRB5P
                     if (cl->cb_thread != INVALID_HANDLE_VALUE)  
-#endif
                         release_fd_lock(ct->ct_fd, mask);
                     SwitchToThread();
                     continue;
@@ -632,12 +653,13 @@ call_again:
             } 
 
             if (ct->reply_msg.rm_direction != REPLY) {
+                /* a caller without a callback thread keeps the lock until its reply is here */
                 if (cl->cb_thread == INVALID_HANDLE_VALUE) {
                     ct->reply_msg.rm_xid = 0;
                 } else {
                     ct->use_stored_reply_msg = TRUE;
+                    release_fd_lock(ct->ct_fd, mask);
                 }
-                release_fd_lock(ct->ct_fd, mask);
                 SwitchToThread();
                 continue;
             }
@@ -645,8 +667,10 @@ call_again:
 		if (ct->reply_msg.rm_xid == x_id) {
             ct->use_stored_reply_msg = FALSE;
             ct->reply_msg.rm_xid = 0;
-            if (!xdr_getreplyunion(xdrs, &ct->reply_msg))
+            if (!xdr_getreplyunion(xdrs, &ct->reply_msg)) {
+                ct->ct_error.re_status = RPC_CANTDECODERES;
                 goto out;
+            }
 			break;
         }
         else {
@@ -656,9 +680,7 @@ call_again:
                 goto out;
             }
             ct->use_stored_reply_msg = TRUE;
-#ifdef NO_CB_4_KRB5P
             if (cl->cb_thread != INVALID_HANDLE_VALUE)  
-#endif
                 release_fd_lock(ct->ct_fd, mask);
             SwitchToThread();
         }
@@ -1013,12 +1035,13 @@ read_vc(ctp, buf, len)
 		/* premature eof */
 		ct->ct_error.re_errno = WSAECONNRESET;
 		ct->ct_error.re_status = RPC_CANTRECV;
-		len = -1;  /* it's really an error */
+		len = -2;  /* it's really an error; -1 is nothing there yet */
 		break;
 
 	case SOCKET_ERROR:
 		ct->ct_error.re_errno = errno;
 		ct->ct_error.re_status = RPC_CANTRECV;
+		len = -2;
 		break;
 	}
 	return (len);

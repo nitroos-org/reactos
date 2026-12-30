@@ -205,6 +205,54 @@ static void insert_string_sorted( string_table *st, UINT string_id )
     st->sortcount++;
 }
 
+struct sort_entry
+{
+    const WCHAR *data;
+    int          len;
+    UINT         id;
+};
+
+static int __cdecl compare_sort_entry( const void *a, const void *b )
+{
+    const struct sort_entry *entry1 = a, *entry2 = b;
+    int c = cmp_string( entry1->data, entry1->len, entry2->data, entry2->len );
+
+    if (c) return c;
+    return entry1->id < entry2->id ? -1 : entry1->id > entry2->id;
+}
+
+/* Makes the index of a table whose strings were set without it. Of equal strings the first one is in the index. */
+static void sort_strings( string_table *st )
+{
+    struct sort_entry *entries;
+    UINT i, count = 0;
+
+    st->sortcount = 0;
+    if (!(entries = malloc( st->maxcount * sizeof(*entries) )))
+    {
+        for (i = 1; i < st->maxcount; i++)
+            if (st->strings[i].data) insert_string_sorted( st, i );
+        return;
+    }
+
+    for (i = 1; i < st->maxcount; i++)
+    {
+        if (!st->strings[i].data) continue;
+        entries[count].data = st->strings[i].data;
+        entries[count].len  = st->strings[i].len;
+        entries[count++].id = i;
+    }
+    qsort( entries, count, sizeof(*entries), compare_sort_entry );
+
+    for (i = 0; i < count; i++)
+    {
+        if (i && !cmp_string( entries[i - 1].data, entries[i - 1].len, entries[i].data, entries[i].len )) continue;
+        st->sorted[st->sortcount++] = entries[i].id;
+    }
+    free( entries );
+}
+
+/* the caller puts the string into the index */
 static void set_st_entry( string_table *st, UINT n, WCHAR *str, int len, USHORT refcount,
                           BOOL persistent )
 {
@@ -222,38 +270,11 @@ static void set_st_entry( string_table *st, UINT n, WCHAR *str, int len, USHORT 
     st->strings[n].data = str;
     st->strings[n].len  = len;
 
-    insert_string_sorted( st, n );
-
     if( n < st->maxcount )
         st->freeslot = n + 1;
 }
 
-static UINT string2id( const string_table *st, const char *buffer, UINT *id )
-{
-    int sz;
-    UINT r = ERROR_INVALID_PARAMETER;
-    LPWSTR str;
-
-    TRACE("Finding string %s in string table\n", debugstr_a(buffer) );
-
-    if( buffer[0] == 0 )
-    {
-        *id = 0;
-        return ERROR_SUCCESS;
-    }
-
-    if (!(sz = MultiByteToWideChar( st->codepage, 0, buffer, -1, NULL, 0 )))
-        return r;
-    str = malloc( sz * sizeof(WCHAR) );
-    if( !str )
-        return ERROR_NOT_ENOUGH_MEMORY;
-    MultiByteToWideChar( st->codepage, 0, buffer, -1, str, sz );
-
-    r = msi_string2id( st, str, sz - 1, id );
-    free( str );
-    return r;
-}
-
+/* sets a string of a table that is being loaded, sort_strings follows when all are set */
 static int add_string( string_table *st, UINT n, const char *data, UINT len, USHORT refcount, BOOL persistent )
 {
     LPWSTR str;
@@ -261,28 +282,11 @@ static int add_string( string_table *st, UINT n, const char *data, UINT len, USH
 
     if( !data || !len )
         return 0;
-    if( n > 0 )
-    {
-        if( st->strings[n].persistent_refcount ||
-            st->strings[n].nonpersistent_refcount )
-            return -1;
-    }
-    else
-    {
-        if (string2id( st, data, &n ) == ERROR_SUCCESS)
-        {
-            if (persistent)
-                st->strings[n].persistent_refcount += refcount;
-            else
-                st->strings[n].nonpersistent_refcount += refcount;
-            return n;
-        }
-        n = st_find_free_entry( st );
-        if( n == -1 )
-            return -1;
-    }
+    if( n < st->maxcount &&
+        (st->strings[n].persistent_refcount || st->strings[n].nonpersistent_refcount) )
+        return -1;
 
-    if( n < 1 )
+    if( n < 1 || n >= st->maxcount )
     {
         ERR("invalid index adding %s (%d)\n", debugstr_a( data ), n );
         return -1;
@@ -300,6 +304,12 @@ static int add_string( string_table *st, UINT n, const char *data, UINT len, USH
     return n;
 }
 
+/* The entry of a string whose counts are zero is free: a count that is full stays as it is and does not begin again. */
+static void add_reference( USHORT *refcount )
+{
+    if (*refcount < 0xffff) (*refcount)++;
+}
+
 int msi_add_string( string_table *st, const WCHAR *data, int len, BOOL persistent )
 {
     UINT n;
@@ -315,10 +325,7 @@ int msi_add_string( string_table *st, const WCHAR *data, int len, BOOL persisten
 
     if (msi_string2id( st, data, len, &n) == ERROR_SUCCESS )
     {
-        if (persistent)
-            st->strings[n].persistent_refcount++;
-        else
-            st->strings[n].nonpersistent_refcount++;
+        add_reference( persistent ? &st->strings[n].persistent_refcount : &st->strings[n].nonpersistent_refcount );
         return n;
     }
 
@@ -336,6 +343,7 @@ int msi_add_string( string_table *st, const WCHAR *data, int len, BOOL persisten
     str[len] = 0;
 
     set_st_entry( st, n, str, len, 1, persistent );
+    insert_string_sorted( st, n );
     return n;
 }
 
@@ -541,12 +549,18 @@ string_table *msi_load_string_table( IStorage *stg, UINT *bytes_per_strref )
         if (len > datasize - offset)
             goto corrupt;
 
-        r = add_string( st, n, data+offset, len, refs, TRUE );
-        if( r != n )
-            ERR( "Failed to add string %lu\n", n );
+        /* a string without a reference is left out, its entry is free */
+        if (refs)
+        {
+            r = add_string( st, n, data+offset, len, refs, TRUE );
+            if( r != n )
+                ERR( "Failed to add string %lu\n", n );
+        }
         n++;
         offset += len;
     }
+
+    sort_strings( st );
 
     if ( datasize != offset )
         ERR( "string table load failed! (%u != %lu), please report\n", datasize, offset );

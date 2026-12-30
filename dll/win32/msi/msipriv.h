@@ -853,6 +853,9 @@ extern UINT read_stream_data( IStorage *stg, LPCWSTR stname, BOOL table,
 extern UINT write_stream_data( IStorage *stg, LPCWSTR stname,
                                LPCVOID data, UINT sz, BOOL bTable );
 
+extern UINT msi_table_find_string( MSIDATABASE *db, const WCHAR *name, const WCHAR *key,
+                                   const WCHAR **value, int *len );
+
 /* transform functions */
 extern UINT msi_table_apply_transform( MSIDATABASE *db, IStorage *stg, int err_cond );
 extern UINT MSI_DatabaseApplyTransformW( MSIDATABASE *db,

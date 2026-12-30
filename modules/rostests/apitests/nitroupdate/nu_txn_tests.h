@@ -20,12 +20,15 @@ typedef struct world
     nu_fs   iface;
     nu_txn_env env;
     char    boot[64];                /* the file this machine says is boot-critical ("" = none) */
+    int     boot_unknown;            /* this machine cannot say: its driver list is unreadable */
     unsigned records;
 } world;
 
 static int w_boot(void *ctx, const char *dest)
 {
     const world *w = ctx;
+    if (w->boot_unknown)
+        return 2;
     return w->boot[0] && !strcmp(w->boot, dest);
 }
 
@@ -334,6 +337,631 @@ static void t_refusals(void)
     trel_free(&r2);
     trel_free(&r1);
     w_free(&s1);
+}
+
+/* a boot driver that is not ours (somebody else's file under a name a release has) is left alone and refuses nothing; a damaged boot file does
+ * not stop the repair of the others */
+static void t_kept_boot(void)
+{
+    static const char other[] = "VENDOR" PAD;
+    world w, s1;
+    trel r1, r2, r3;
+    nu_txn_result res;
+    nu_txn_report rep;
+    nu_txn_blobs b, b3;
+    const ff_ino *f;
+    int rc;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    build_r2(&r3);
+    r3.rel.seq = 3;
+    nu_sha256_buf("B3" PAD, strlen("B3" PAD), r3.files[1].sha256);      /* release 3 changes the driver again; nothing of it is fetched */
+    b.get = blob_get; b.ctx = &r2;
+    b3.get = blob_get; b3.ctx = &r3;
+
+    w_clone(&w, &s1);
+    strcpy(w.boot, "system32/b.dll");
+    nufs_put(&w.fs, "system32/b.dll", other, strlen(other));
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    f = nufs_find(&w.fs, "system32/b.dll");
+    NUT_CHECK(rc == NU_OK && installed_seq(&w) == 2 && f && f->len == strlen(other) && !memcmp(f->data, other, f->len),
+              "a release that changes a driver which is not ours applies and leaves it: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    f = nufs_find(&w.fs, "system32/a.dll");
+    NUT_CHECK(f && !memcmp(f->data, "A2", 2), "the rest of the release is there\n");
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 0 && rep.nkept == 1 && rep.nk == 1 && !strcmp(rep.kept[0], "system32/b.dll"),
+              "verify names it as kept and finds nothing damaged: bad %u kept %u\n", (unsigned)rep.nbad, (unsigned)rep.nkept);
+    nu_txn_report_free(&rep);
+    w.fs.mutations = 0;
+    rc = nu_txn_repair(&w.env, &r2.rel, &b, &res);
+    f = nufs_find(&w.fs, "system32/b.dll");
+    NUT_CHECK(rc == NU_OK && res.noop && !res.nunrepairable && w.fs.mutations == 0 && f && !memcmp(f->data, other, f->len), "repair does not replace it: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    rc = nu_txn_apply(&w.env, &r3.rel, &b3, &res);
+    f = nufs_find(&w.fs, "system32/b.dll");
+    NUT_CHECK(rc == NU_OK && installed_seq(&w) == 3 && f && !memcmp(f->data, other, f->len), "and the next release leaves it too: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+
+    /* two damaged files, one of them a driver a release put there */
+    w_clone(&w, &s1);
+    strcpy(w.boot, "system32/same.dll");
+    nufs_put(&w.fs, "system32/same.dll", "damaged", 7);
+    nufs_put(&w.fs, "system32/a.dll", "damaged", 7);
+    b.ctx = &r1;
+    rc = nu_txn_repair(&w.env, &r1.rel, &b, &res);
+    f = nufs_find(&w.fs, "system32/a.dll");
+    NUT_CHECK(rc == NU_OK && res.nrepaired == 1 && res.nunrepairable == 1 && !strcmp(res.offender, "system32/same.dll") && f && !memcmp(f->data, "A1", 2),
+              "repair puts back what it can and names the driver: %s repaired %u left %u\n", nu_code_name(rc), (unsigned)res.nrepaired, (unsigned)res.nunrepairable);
+    nu_txn_result_free(&res);
+    w_free(&w);
+
+    /* marked, then no list names it any more: neither repair nor the next release writes it */
+    w_clone(&w, &s1);
+    strcpy(w.boot, "system32/b.dll");
+    nufs_put(&w.fs, "system32/b.dll", other, strlen(other));
+    b.ctx = &r2;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    nu_txn_result_free(&res);
+    w.boot[0] = 0;
+    w.fs.mutations = 0;
+    rc = nu_txn_repair(&w.env, &r2.rel, &b, &res);
+    f = nufs_find(&w.fs, "system32/b.dll");
+    NUT_CHECK(rc == NU_OK && res.noop && w.fs.mutations == 0 && f && !memcmp(f->data, other, f->len), "repair leaves a marked file no list names: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    rc = nu_txn_apply(&w.env, &r3.rel, &b3, &res);
+    f = nufs_find(&w.fs, "system32/b.dll");
+    NUT_CHECK(rc == NU_OK && f && !memcmp(f->data, other, f->len), "so does the next release: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 0 && rep.nkept == 1, "and the record still says it was left: kept %u bad %u\n", (unsigned)rep.nkept, (unsigned)rep.nbad);
+    nu_txn_report_free(&rep);
+
+    /* a marked file that is gone is a missing file */
+    w.iface.remove(w.iface.ctx, "system32/b.dll");
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 1 && rep.nmissing == 1 && rep.nkept == 0, "a kept file that is gone is reported: missing %u\n", (unsigned)rep.nmissing);
+    nu_txn_report_free(&rep);
+    w_free(&w);
+
+    /* a release that drops a marked file leaves it, and says so */
+    {
+        trel r4;
+        nu_plan plan;
+        nu_txn_outlook ol;
+        const char *off = NULL;
+
+        build_r2(&r4);
+        r4.rel.seq = 4;
+        r4.files[1] = r4.files[--r4.rel.nfiles];                /* b.dll is gone from the release */
+        w_clone(&w, &s1);
+        strcpy(w.boot, "system32/b.dll");
+        nufs_put(&w.fs, "system32/b.dll", other, strlen(other));
+        rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+        nu_txn_result_free(&res);
+        w.boot[0] = 0;
+        rc = nu_txn_plan(&w.env, &r4.rel, &plan, &off, &ol);
+        NUT_CHECK(rc == NU_OK && ol.nleft_boot == 1 && !strcmp(ol.left_boot, "system32/b.dll") && ol.nremove == 0,
+                  "a dropped file that was left stays and is named: %s left %u remove %u\n", nu_code_name(rc), (unsigned)ol.nleft_boot, (unsigned)ol.nremove);
+        nu_plan_free(&plan);
+        nu_txn_outlook_free(&ol);
+        w_free(&w);
+        trel_free(&r4);
+    }
+
+    /* the driver list cannot be read: a repair that would have to write refuses */
+    w_clone(&w, &s1);
+    nufs_put(&w.fs, "system32/a.dll", "damaged", 7);
+    w.boot_unknown = 1;
+    b.ctx = &r1;
+    w.fs.mutations = 0;
+    rc = nu_txn_repair(&w.env, &r1.rel, &b, &res);
+    NUT_CHECK(rc == NU_E_BOOT_LIST && w.fs.mutations == 0, "repair without the driver list refuses: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+
+    trel_free(&r1); trel_free(&r2); trel_free(&r3); w_free(&s1);
+}
+
+/* files of the built-in list: the kernel variant setup installed is fine; a damaged one that a release does not change stays a failure */
+static void t_builtin_damaged(void)
+{
+    static const char up[] = "KERNEL-UP" PAD, mp[] = "KERNEL-MP" PAD, bad[] = "BROKEN" PAD;
+    world w;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_report rep;
+    nu_txn_blobs b1, b2;
+    int rc;
+
+    trel_init(&r1, 1);
+    trel_add(&r1, "system32/ntoskrnl.exe", up, 0);
+    trel_add(&r1, "system32/ntkrnlmp.exe", mp, 0);
+    trel_add(&r1, "system32/a.dll", "A1" PAD, 0);
+    trel_init(&r2, 2);
+    trel_add(&r2, "system32/ntoskrnl.exe", up, 0);
+    trel_add(&r2, "system32/ntkrnlmp.exe", mp, 0);
+    trel_add(&r2, "system32/a.dll", "A2" PAD, 0);
+    b1.get = blob_get; b1.ctx = &r1;
+    b2.get = blob_get; b2.ctx = &r2;
+
+    w_init(&w);
+    nufs_put(&w.fs, "system32/ntoskrnl.exe", mp, strlen(mp));       /* setup installed the other kernel under this name */
+    rc = nu_txn_apply(&w.env, &r1.rel, &b1, &res);
+    nu_txn_result_free(&res);
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 0 && rep.nkept == 0, "the installed kernel variant is as recorded: %s bad %u kept %u\n", nu_code_name(rc), (unsigned)rep.nbad, (unsigned)rep.nkept);
+    nu_txn_report_free(&rep);
+    w_free(&w);
+
+    w_init(&w);
+    nufs_put(&w.fs, "system32/ntoskrnl.exe", up, strlen(up));
+    rc = nu_txn_apply(&w.env, &r1.rel, &b1, &res);
+    nu_txn_result_free(&res);
+    nufs_put(&w.fs, "system32/ntoskrnl.exe", bad, strlen(bad));
+    rc = nu_txn_apply(&w.env, &r2.rel, &b2, &res);
+    NUT_CHECK(rc == NU_OK && installed_seq(&w) == 2, "a release that does not change the damaged kernel applies: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 1 && rep.nchanged == 1 && rep.nkept == 0, "verify goes on reporting it: bad %u kept %u\n", (unsigned)rep.nbad, (unsigned)rep.nkept);
+    nu_txn_report_free(&rep);
+    w.fs.mutations = 0;
+    rc = nu_txn_repair(&w.env, &r2.rel, &b2, &res);
+    NUT_CHECK(rc == NU_OK && res.nunrepairable == 1 && !strcmp(res.offender, "system32/ntoskrnl.exe") && w.fs.mutations == 0,
+              "repair says it cannot: %s left %u\n", nu_code_name(rc), (unsigned)res.nunrepairable);
+    nu_txn_result_free(&res);
+    w_free(&w);
+
+    /* the same on a machine with the other kernel: the damaged copy does not stop a release that still holds that variant */
+    w_init(&w);
+    nufs_put(&w.fs, "system32/ntoskrnl.exe", mp, strlen(mp));
+    rc = nu_txn_apply(&w.env, &r1.rel, &b1, &res);
+    nu_txn_result_free(&res);
+    nufs_put(&w.fs, "system32/ntoskrnl.exe", bad, strlen(bad));
+    rc = nu_txn_apply(&w.env, &r2.rel, &b2, &res);
+    NUT_CHECK(rc == NU_OK && installed_seq(&w) == 2, "a damaged kernel variant does not stop it either: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 1 && rep.nkept == 0, "and is reported: bad %u\n", (unsigned)rep.nbad);
+    nu_txn_report_free(&rep);
+    nufs_put(&w.fs, "system32/ntoskrnl.exe", mp, strlen(mp));
+    rc = nu_txn_verify(&w.env, &rep);
+    NUT_CHECK(rc == NU_OK && rep.nbad == 0, "putting the variant back clears it: bad %u\n", (unsigned)rep.nbad);
+    nu_txn_report_free(&rep);
+    nufs_put(&w.fs, "system32/a.dll", "damaged", 7);
+    rc = nu_txn_repair(&w.env, &r2.rel, &b2, &res);
+    NUT_CHECK(rc == NU_OK && res.nrepaired == 1 && res.nunrepairable == 0, "and repair does not count the variant that is back: %s left %u\n",
+              nu_code_name(rc), (unsigned)res.nunrepairable);
+    nu_txn_result_free(&res);
+    nufs_put(&w.fs, "system32/ntoskrnl.exe", bad, strlen(bad));
+    nu_sha256_buf("OTHER" PAD, strlen("OTHER" PAD), r2.files[1].sha256);      /* a release with another multiprocessor kernel */
+    r2.rel.seq = 3;
+    rc = nu_txn_apply(&w.env, &r2.rel, &b2, &res);
+    NUT_CHECK(rc == NU_E_BOOT_CRITICAL, "a release that changes that variant is refused: %s\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    w_free(&w);
+    trel_free(&r1); trel_free(&r2);
+}
+
+/* a mark stays when a release drops the file, so that a later release with that name does not write over it */
+static void t_mark_dropped(void)
+{
+    static const char other[] = "VENDOR" PAD;
+    world w, s1;
+    trel r1, r2, r4, r5;
+    nu_txn_result res;
+    nu_txn_report rep;
+    nu_txn_outlook ol;
+    nu_plan plan;
+    nu_txn_blobs b2, b4, b5;
+    const char *off = NULL;
+    const ff_ino *f;
+    int rc;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    build_r2(&r4);
+    r4.rel.seq = 4;
+    r4.files[1] = r4.files[--r4.rel.nfiles];                    /* no b.dll */
+    build_r2(&r5);
+    r5.rel.seq = 5;
+    b2.get = blob_get; b2.ctx = &r2;
+    b4.get = blob_get; b4.ctx = &r4;
+    b5.get = blob_get; b5.ctx = &r5;
+
+    /* [0] marked by an apply; [1] changed by somebody after the last apply, a boot file at the time of the drop */
+    for (int how = 0; how < 2; how++)
+    {
+        w_clone(&w, &s1);
+        if (how == 0)
+        {
+            strcpy(w.boot, "system32/b.dll");
+            nufs_put(&w.fs, "system32/b.dll", other, strlen(other));
+        }
+        rc = nu_txn_apply(&w.env, &r2.rel, &b2, &res);
+        nu_txn_result_free(&res);
+        if (how == 1)
+        {
+            strcpy(w.boot, "system32/b.dll");
+            nufs_put(&w.fs, "system32/b.dll", other, strlen(other));
+        }
+        rc = nu_txn_plan(&w.env, &r4.rel, &plan, &off, &ol);
+        NUT_CHECK(rc == NU_OK && ol.nleft_boot == 1, "%d: the dropped file is named: %s %u\n", how, nu_code_name(rc), (unsigned)ol.nleft_boot);
+        nu_plan_free(&plan);
+        nu_txn_outlook_free(&ol);
+        rc = nu_txn_apply(&w.env, &r4.rel, &b4, &res);
+        NUT_CHECK(rc == NU_OK && installed_seq(&w) == 4, "%d: the release without it applies: %s\n", how, nu_code_name(rc));
+        nu_txn_result_free(&res);
+        rc = nu_txn_verify(&w.env, &rep);
+        NUT_CHECK(rc == NU_OK && rep.nbad == 0 && rep.nkept == 0, "%d: verify does not judge a file no release has: bad %u kept %u\n", how, (unsigned)rep.nbad, (unsigned)rep.nkept);
+        nu_txn_report_free(&rep);
+        rc = nu_txn_plan(&w.env, &r5.rel, &plan, &off, &ol);
+        NUT_CHECK(rc == NU_OK && plan.nforeign == 1, "%d: the release that has the name again leaves it: %s\n", how, nu_code_name(rc));
+        nu_plan_free(&plan);
+        nu_txn_outlook_free(&ol);
+        w.boot[0] = 0;                                          /* no list names it any more */
+        rc = nu_txn_apply(&w.env, &r5.rel, &b5, &res);
+        f = nufs_find(&w.fs, "system32/b.dll");
+        NUT_CHECK(rc == NU_OK && installed_seq(&w) == 5 && f && f->len == strlen(other) && !memcmp(f->data, other, f->len),
+                  "%d: and does not write over it: %s\n", how, nu_code_name(rc));
+        nu_txn_result_free(&res);
+        w_free(&w);
+    }
+
+    /* a kept file that is dropped and cannot be read: the mark is carried without reading it */
+    w_clone(&w, &s1);
+    strcpy(w.boot, "system32/b.dll");
+    nufs_put(&w.fs, "system32/b.dll", other, strlen(other));
+    rc = nu_txn_apply(&w.env, &r2.rel, &b2, &res);
+    nu_txn_result_free(&res);
+    w.fs.hash_fail_path = "system32/b.dll";
+    rc = nu_txn_apply(&w.env, &r4.rel, &b4, &res);
+    NUT_CHECK(rc == NU_OK && installed_seq(&w) == 4, "a dropped kept file that cannot be read stops nothing: %s %s\n", nu_code_name(rc), res.offender);
+    nu_txn_result_free(&res);
+    w.fs.hash_fail_path = NULL;
+    w.boot[0] = 0;                                              /* only the mark speaks for it now */
+    rc = nu_txn_plan(&w.env, &r5.rel, &plan, &off, &ol);
+    NUT_CHECK(rc == NU_OK && plan.nforeign == 1, "and its mark is there: %s %u\n", nu_code_name(rc), (unsigned)plan.nforeign);
+    nu_plan_free(&plan);
+    nu_txn_outlook_free(&ol);
+    r4.rel.seq = 6;
+    rc = nu_txn_plan(&w.env, &r4.rel, &plan, &off, &ol);
+    NUT_CHECK(rc == NU_OK && ol.nleft_boot == 0, "a later release without it does not name it again: %s %u\n", nu_code_name(rc), (unsigned)ol.nleft_boot);
+    nu_plan_free(&plan);
+    nu_txn_outlook_free(&ol);
+    r4.rel.seq = 4;
+    w_free(&w);
+
+    /* a changed file that is no boot file gets no mark when a release drops it */
+    w_clone(&w, &s1);
+    rc = nu_txn_apply(&w.env, &r2.rel, &b2, &res);
+    nu_txn_result_free(&res);
+    nufs_put(&w.fs, "system32/b.dll", other, strlen(other));
+    rc = nu_txn_apply(&w.env, &r4.rel, &b4, &res);
+    nu_txn_result_free(&res);
+    rc = nu_txn_plan(&w.env, &r5.rel, &plan, &off, &ol);
+    NUT_CHECK(rc == NU_OK && plan.nforeign == 0 && plan.nchange >= 1, "an ordinary file that comes back is written: %s %u\n", nu_code_name(rc), (unsigned)plan.nforeign);
+    nu_plan_free(&plan);
+    nu_txn_outlook_free(&ol);
+    w_free(&w);
+
+    /* a marked file that has the recorded bytes again is an ordinary file again */
+    w_clone(&w, &s1);
+    strcpy(w.boot, "system32/b.dll");
+    nufs_put(&w.fs, "system32/b.dll", other, strlen(other));
+    rc = nu_txn_apply(&w.env, &r2.rel, &b2, &res);
+    nu_txn_result_free(&res);
+    w.boot[0] = 0;
+    nufs_put(&w.fs, "system32/b.dll", "B2" PAD, strlen("B2" PAD));
+    nu_sha256_buf("B1" PAD, strlen("B1" PAD), r5.files[1].sha256);
+    rc = nu_txn_plan(&w.env, &r5.rel, &plan, &off, &ol);
+    NUT_CHECK(rc == NU_OK && plan.nforeign == 0 && plan.nchange == 1, "the recorded bytes are back: it is replaced: %s foreign %u change %u\n",
+              nu_code_name(rc), (unsigned)plan.nforeign, (unsigned)plan.nchange);
+    nu_plan_free(&plan);
+    nu_txn_outlook_free(&ol);
+    w_free(&w);
+
+    /* a file of the built-in list that was changed and that the release drops is named */
+    {
+        trel k1, k4;
+        nu_txn_blobs kb;
+
+        trel_init(&k1, 1);
+        trel_add(&k1, "system32/ntoskrnl.exe", "KERNEL" PAD, 0);
+        trel_add(&k1, "system32/a.dll", "A1" PAD, 0);
+        trel_init(&k4, 4);
+        trel_add(&k4, "system32/a.dll", "A2" PAD, 0);
+        kb.get = blob_get; kb.ctx = &k1;
+        w_init(&w);
+        nufs_put(&w.fs, "system32/ntoskrnl.exe", "KERNEL" PAD, strlen("KERNEL" PAD));
+        rc = nu_txn_apply(&w.env, &k1.rel, &kb, &res);
+        nu_txn_result_free(&res);
+        nufs_put(&w.fs, "system32/ntoskrnl.exe", other, strlen(other));
+        rc = nu_txn_plan(&w.env, &k4.rel, &plan, &off, &ol);
+        NUT_CHECK(rc == NU_OK && ol.nleft_boot == 1 && !strcmp(ol.left_boot, "system32/ntoskrnl.exe"), "a dropped system file that was changed is named: %s %u\n",
+                  nu_code_name(rc), (unsigned)ol.nleft_boot);
+        nu_plan_free(&plan);
+        nu_txn_outlook_free(&ol);
+        w_free(&w);
+        trel_free(&k1); trel_free(&k4);
+    }
+    trel_free(&r1); trel_free(&r2); trel_free(&r4); trel_free(&r5); w_free(&s1);
+}
+
+/* the file as it is, with another format number; returns 0 when it has none to change */
+static int other_format(world *w, const char *path)
+{
+    const ff_ino *f = nufs_find(&w->fs, path);
+    uint8_t *d;
+    size_t n, i;
+
+    if (!f)
+        return 0;
+    n = f->len;
+    d = malloc(n);
+    memcpy(d, f->data, n);
+    for (i = 0; i + 5 <= n && memcmp(d + i, "\"v\":1", 5); i++)
+        ;
+    if (i + 5 <= n)
+        d[i + 4] = '2';
+    nufs_put(&w->fs, path, d, n);
+    free(d);
+    return i + 5 <= n;
+}
+
+static int bytes_are(world *w, const char *path, const uint8_t *d, size_t n)
+{
+    const ff_ino *f = nufs_find(&w->fs, path);
+
+    return f && f->len == n && !memcmp(f->data, d, n);
+}
+
+/* a journal or a record of another format is left alone by the step before the logon and by every operation */
+static void t_other_format(void)
+{
+    static const char *const records[] = { NU_P_INSTALLED, NU_P_LAST, NU_P_PREV };
+    static const char torn[] = "{\"k\":\"PLAN\",\"v\":2,\"something\":";
+    world w, s1;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_report rep;
+    nu_txn_blobs b;
+    int rc, needed, unfinished;
+    const ff_ino *f;
+    uint8_t *jc;
+    size_t jn;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+
+    /* an update that waits for a restart, its journal then of format 2 */
+    w_clone(&w, &s1);
+    nufs_set_busy(&w.fs, "system32/b.dll", 1);
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    nu_txn_result_free(&res);
+    f = nufs_find(&w.fs, NU_P_JOURNAL);
+    NUT_CHECK(rc == NU_OK && f && f->len > 20 && !memcmp(f->data, "{\"k\":\"PLAN\",\"v\":1,", 18), "the journal says its format first\n");
+    NUT_CHECK(other_format(&w, NU_P_JOURNAL), "the journal has a number to change\n");
+    f = nufs_find(&w.fs, NU_P_JOURNAL);
+    jn = f->len;
+    jc = malloc(jn);
+    memcpy(jc, f->data, jn);
+    nufs_reboot(&w.fs, FF_KEPT);
+    w.fs.mutations = 0;
+    needed = 1;
+    rc = nu_txn_boot_pending(&w.env, &needed);
+    NUT_CHECK(rc == NU_E_FORMAT && !needed, "before the logon it is not finished: %s %d\n", nu_code_name(rc), needed);
+    rc = nu_txn_recover(&w.env, &res);
+    nu_txn_result_free(&res);
+    NUT_CHECK(rc == NU_E_FORMAT, "recovery leaves it: %s\n", nu_code_name(rc));
+    rc = nu_txn_unfinished(&w.env, &unfinished);
+    NUT_CHECK(rc == NU_E_FORMAT, "so does the question whether it is finished: %s\n", nu_code_name(rc));
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    nu_txn_result_free(&res);
+    NUT_CHECK(rc == NU_E_FORMAT && w.fs.mutations == 0 && bytes_are(&w, NU_P_JOURNAL, jc, jn), "and an apply; nothing is written: %s %u\n",
+              nu_code_name(rc), (unsigned)w.fs.mutations);
+    free(jc);
+    /* a journal of another format whose one line is not ended is not a torn record of ours: it is not removed */
+    nufs_put(&w.fs, NU_P_JOURNAL, torn, strlen(torn));
+    w.fs.mutations = 0;
+    rc = nu_txn_recover(&w.env, &res);
+    nu_txn_result_free(&res);
+    NUT_CHECK(rc == NU_E_FORMAT && w.fs.mutations == 0 && bytes_are(&w, NU_P_JOURNAL, (const uint8_t *)torn, strlen(torn)),
+              "an unended line of another format stays: %s\n", nu_code_name(rc));
+    w_free(&w);
+
+    for (unsigned i = 0; i < sizeof(records) / sizeof(records[0]); i++)
+    {
+        w_clone(&w, &s1);
+        rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == NU_OK && other_format(&w, records[i]), "%s carries a format number\n", records[i]);
+        w.fs.mutations = 0;
+        rc = nu_txn_format_check(w.env.fs);
+        NUT_CHECK(rc == NU_E_FORMAT, "%s: found: %s\n", records[i], nu_code_name(rc));
+        rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == NU_E_FORMAT, "%s: apply: %s\n", records[i], nu_code_name(rc));
+        rc = nu_txn_rollback(&w.env, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == NU_E_FORMAT, "%s: roll-back: %s\n", records[i], nu_code_name(rc));
+        rc = nu_txn_repair(&w.env, &r2.rel, &b, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == NU_E_FORMAT && w.fs.mutations == 0, "%s: repair, and nothing is written: %s %u\n", records[i], nu_code_name(rc), (unsigned)w.fs.mutations);
+        if (i == 0)
+        {
+            rc = nu_txn_verify(&w.env, &rep);
+            nu_txn_report_free(&rep);
+            NUT_CHECK(rc == NU_E_FORMAT, "verify does not judge by it: %s\n", nu_code_name(rc));
+        }
+        w_free(&w);
+    }
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
+}
+
+static int content_is(const nufs *fs, const char *path, const char *want);
+
+/* the journal with another text in place of its format number ("" takes the whole name out), every record chained again as the engine chains them */
+static int journal_with_number(world *w, const char *text)
+{
+    static const char own[] = "\"v\":1,";
+    const ff_ino *f = nufs_find(&w->fs, NU_P_JOURNAL);
+    char prev[65], hx[65], rep[64];
+    uint8_t *out, h[32];
+    size_t pos = 0, o = 0;
+
+    if (!f)
+        return 0;
+    snprintf(rep, sizeof(rep), text[0] ? "\"v\":%s," : "", text);
+    out = malloc(f->len * 2 + 256);
+    memset(prev, '0', 64);
+    while (pos < f->len)
+    {
+        const uint8_t *nl = memchr(f->data + pos, '\n', f->len - pos);
+        size_t line = nl ? (size_t)(nl - (f->data + pos)) : 0, len = line, tab, n = 0;
+        char *body;
+        nu_sha256 c;
+
+        while (len && f->data[pos + len - 1] == ' ')
+            len--;
+        if (!nl || len < 66)
+            break;
+        tab = len - 65;
+        body = malloc(tab + sizeof(rep) + 1);
+        for (size_t i = 0; i < tab; )
+            if (pos == 0 && i + sizeof(own) - 1 <= tab && !memcmp(f->data + i, own, sizeof(own) - 1))
+            {
+                memcpy(body + n, rep, strlen(rep));
+                n += strlen(rep);
+                i += sizeof(own) - 1;
+            }
+            else
+                body[n++] = (char)f->data[pos + i++];
+        nu_sha256_init(&c);
+        nu_sha256_update(&c, prev, 64);
+        nu_sha256_update(&c, body, n);
+        nu_sha256_final(&c, h);
+        nu_hex(h, 32, hx);
+        memcpy(out + o, body, n); o += n;
+        out[o++] = '\t';
+        memcpy(out + o, hx, 64); o += 64;
+        memset(out + o, ' ', line - len); o += line - len;
+        out[o++] = '\n';
+        memcpy(prev, hx, 65);
+        free(body);
+        pos += line + 1;
+    }
+    nufs_put(&w->fs, NU_P_JOURNAL, out, o);
+    free(out);
+    return pos > 0;
+}
+
+/* the record with another text in place of its number */
+static void record_with_number(world *w, const char *path, const char *text)
+{
+    const ff_ino *f = nufs_find(&w->fs, path);
+    size_t n, i, m;
+    char *d;
+
+    if (!f)
+    {
+        d = malloc(64);
+        n = (size_t)snprintf(d, 64, "{\"v\":%s}", text);
+        nufs_put(&w->fs, path, d, n);
+        free(d);
+        return;
+    }
+    d = malloc(f->len + 64);
+    for (i = 0; i + 5 <= f->len && memcmp(f->data + i, "\"v\":1", 5); i++)
+        ;
+    memcpy(d, f->data, i + 4);
+    m = strlen(text);
+    memcpy(d + i + 4, text, m);
+    memcpy(d + i + 4 + m, f->data + i + 5, f->len - i - 5);
+    nufs_put(&w->fs, path, d, f->len - 1 + m);
+    free(d);
+}
+
+/* what the journal and the records may say instead of the number, and what the step before the logon then does */
+static void t_format_values(void)
+{
+    static const struct { const char *text; int rc; } journal[] =
+    {
+        { "", NU_OK }, { "1", NU_OK },
+        { "0", NU_E_FORMAT }, { "2", NU_E_FORMAT }, { "4294967297", NU_E_FORMAT }, { "-1", NU_E_FORMAT }, { "\"1\"", NU_E_FORMAT },
+        { "\"2\"", NU_E_FORMAT }, { "null", NU_E_FORMAT }, { " 1", NU_E_FORMAT }, { " 2", NU_E_FORMAT }, { "2 ", NU_E_FORMAT },
+        { "1 ", NU_E_FORMAT }, { "01", NU_E_FORMAT }, { "2.0", NU_E_FORMAT }, { "1.0", NU_E_FORMAT }, { "10", NU_E_FORMAT },
+        { "12345678901234567890123", NU_E_FORMAT },
+    };
+    static const struct { const char *text; int rc; } record[] =
+    {
+        { "0", NU_E_FORMAT }, { "2", NU_E_FORMAT }, { "4294967297", NU_E_FORMAT }, { "-1", NU_E_FORMAT }, { "\"2\"", NU_E_FORMAT },
+        { "null", NU_E_FORMAT }, { "01", NU_E_STORE }, { "2.0", NU_E_STORE }, { "12345678901234567890123", NU_E_STORE },
+    };
+    static const char *const paths[] = { NU_P_INSTALLED, NU_P_LAST, NU_P_PREV, NU_P_REPAIRED };
+    static const char *const cut[] = { "{\"k\":\"PLAN\",\"v\":", "{\"k\":\"PLAN\",\"v\":1" };
+    world w, s1, armed;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    int rc, needed;
+
+    make_s1(&s1, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    w_clone(&armed, &s1);
+    nufs_set_busy(&armed.fs, "system32/b.dll", 1);
+    rc = nu_txn_apply(&armed.env, &r2.rel, &b, &res);
+    nu_txn_result_free(&res);
+    nufs_reboot(&armed.fs, FF_KEPT);
+
+    for (unsigned i = 0; i < sizeof(journal) / sizeof(journal[0]); i++)
+    {
+        w_clone(&w, &armed);
+        NUT_CHECK(journal_with_number(&w, journal[i].text), "journal written\n");
+        w.fs.mutations = 0;
+        rc = nu_txn_boot_pending(&w.env, &needed);
+        NUT_CHECK(rc == journal[i].rc && needed == (journal[i].rc == NU_OK), "journal number [%s]: %s needed %d\n", journal[i].text, nu_code_name(rc), needed);
+        rc = nu_txn_recover(&w.env, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == journal[i].rc && (journal[i].rc == NU_OK ? content_is(&w.fs, "system32/b.dll", "B2" PAD) : w.fs.mutations == 0),
+                  "journal number [%s]: recovery %s\n", journal[i].text, nu_code_name(rc));
+        w_free(&w);
+    }
+    /* a first line that a power cut ended inside the number is ours and is dropped */
+    for (unsigned i = 0; i < sizeof(cut) / sizeof(cut[0]); i++)
+    {
+        w_clone(&w, &s1);
+        nufs_put(&w.fs, NU_P_JOURNAL, cut[i], strlen(cut[i]));
+        rc = nu_txn_recover(&w.env, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == NU_OK && !nufs_find(&w.fs, NU_P_JOURNAL), "a torn first line of ours is removed: %s\n", nu_code_name(rc));
+        w_free(&w);
+    }
+    /* beside a waiting update: a record of another number, or one that cannot be read, and the step finishes nothing */
+    for (unsigned p = 0; p < sizeof(paths) / sizeof(paths[0]); p++)
+        for (unsigned i = 0; i < sizeof(record) / sizeof(record[0]); i++)
+        {
+            w_clone(&w, &armed);
+            record_with_number(&w, paths[p], record[i].text);
+            w.fs.mutations = 0;
+            rc = nu_txn_boot_pending(&w.env, &needed);
+            if (record[i].rc == NU_E_FORMAT)
+            {
+                NUT_CHECK(nu_txn_format_check(w.env.fs) == NU_E_FORMAT, "%s number [%s] is found\n", paths[p], record[i].text);
+                rc = nu_txn_recover(&w.env, &res);
+                nu_txn_result_free(&res);
+            }
+            else
+                NUT_CHECK(!needed, "%s number [%s]: nothing to finish\n", paths[p], record[i].text);
+            NUT_CHECK(rc == record[i].rc && w.fs.mutations == 0, "%s number [%s]: %s\n", paths[p], record[i].text, nu_code_name(rc));
+            w_free(&w);
+        }
+    w_free(&armed);
+    trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
 
 static void t_busy(void)
@@ -3117,6 +3745,11 @@ static void nut_run(int quick)
     t_installation_mark();
     t_stuck_journal();
     t_refusals();
+    t_kept_boot();
+    t_builtin_damaged();
+    t_mark_dropped();
+    t_other_format();
+    t_format_values();
     t_busy();
     t_journal_damage();
     t_boot_rbstart();

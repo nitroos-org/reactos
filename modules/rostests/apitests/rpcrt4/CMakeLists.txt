@@ -21,6 +21,7 @@ list(APPEND SOURCE
     AppContainerClient.c
     appcontainer_client_srv.c
     autolisten.c
+    BindingCopy.c
     BindServerBounds.c
     CallAttributes.c
     call_attributes_srv.c
@@ -45,6 +46,7 @@ list(APPEND SOURCE
     interface_access.c
     negotiate_auth.c
     ntlm_auth.c
+    PartialBinding.c
     PduAuthLenBounds.c
     primitive_handle.c
     FirstPipeInstance.c

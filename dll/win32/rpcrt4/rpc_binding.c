@@ -118,11 +118,11 @@ static RPC_STATUS RPCRT4_AllocBinding(RpcBinding** Binding, BOOL server)
 {
   RpcBinding* NewBinding;
 
-  NewBinding = calloc(1, sizeof(RpcBinding));
+  *Binding = NewBinding = calloc(1, sizeof(RpcBinding));
+  if (!NewBinding) return RPC_S_OUT_OF_MEMORY;
   NewBinding->refs = 1;
   NewBinding->server = server;
-
-  *Binding = NewBinding;
+  InitializeSRWLock(&NewBinding->resolve_lock);
 
   return RPC_S_OK;
 }
@@ -130,8 +130,10 @@ static RPC_STATUS RPCRT4_AllocBinding(RpcBinding** Binding, BOOL server)
 static RPC_STATUS RPCRT4_CreateBindingA(RpcBinding** Binding, BOOL server, LPCSTR Protseq)
 {
   RpcBinding* NewBinding;
+  RPC_STATUS status;
 
-  RPCRT4_AllocBinding(&NewBinding, server);
+  status = RPCRT4_AllocBinding(&NewBinding, server);
+  if (status != RPC_S_OK) return status;
   NewBinding->Protseq = strdup(Protseq);
 
   TRACE("binding: %p\n", NewBinding);
@@ -143,8 +145,10 @@ static RPC_STATUS RPCRT4_CreateBindingA(RpcBinding** Binding, BOOL server, LPCST
 static RPC_STATUS RPCRT4_CreateBindingW(RpcBinding** Binding, BOOL server, LPCWSTR Protseq)
 {
   RpcBinding* NewBinding;
+  RPC_STATUS status;
 
-  RPCRT4_AllocBinding(&NewBinding, server);
+  status = RPCRT4_AllocBinding(&NewBinding, server);
+  if (status != RPC_S_OK) return status;
   NewBinding->Protseq = RPCRT4_strdupWtoA(Protseq);
 
   TRACE("binding: %p\n", NewBinding);
@@ -211,23 +215,52 @@ static RPC_STATUS RPCRT4_CompleteBindingW(RpcBinding* Binding, LPCWSTR NetworkAd
   return RPC_S_OK;
 }
 
+/* TRUE: the binding has an endpoint, and its association with it */
+BOOL RPCRT4_HasEndpoint(RpcBinding* Binding)
+{
+  BOOL ret;
+
+  AcquireSRWLockShared(&Binding->resolve_lock);
+  ret = Binding->Endpoint && Binding->Endpoint[0];
+  ReleaseSRWLockShared(&Binding->resolve_lock);
+  return ret;
+}
+
+/* Gives a binding without an endpoint this one and the association for it, both together. A binding that got one
+ * meanwhile (from the first call of another thread) keeps it. */
 RPC_STATUS RPCRT4_ResolveBinding(RpcBinding* Binding, LPCSTR Endpoint)
 {
   RPC_STATUS status;
+  RpcAssoc *assoc, *old_assoc;
+  LPSTR endpoint, old_endpoint;
 
   TRACE("(RpcBinding == ^%p, EndPoint == \"%s\"\n", Binding, Endpoint);
 
-  free(Binding->Endpoint);
-  Binding->Endpoint = strdup(Endpoint);
-
-  if (Binding->Assoc) RpcAssoc_Release(Binding->Assoc);
-  Binding->Assoc = NULL;
-  status = RPCRT4_GetAssociation(Binding->Protseq, Binding->NetworkAddr,
-                                 Binding->Endpoint, Binding->NetworkOptions,
-                                 &Binding->Assoc);
+  if (!(endpoint = strdup(Endpoint))) return RPC_S_OUT_OF_MEMORY;
+  status = RPCRT4_GetAssociation(Binding->Protseq, Binding->NetworkAddr, endpoint, Binding->NetworkOptions, &assoc);
   if (status != RPC_S_OK)
-      return status;
+  {
+    free(endpoint);
+    return status;
+  }
 
+  AcquireSRWLockExclusive(&Binding->resolve_lock);
+  if (Binding->Endpoint && Binding->Endpoint[0])
+  {
+    old_endpoint = endpoint;
+    old_assoc = assoc;
+  }
+  else
+  {
+    old_endpoint = Binding->Endpoint;
+    old_assoc = Binding->Assoc;
+    Binding->Endpoint = endpoint;
+    Binding->Assoc = assoc;
+  }
+  ReleaseSRWLockExclusive(&Binding->resolve_lock);
+
+  free(old_endpoint);
+  if (old_assoc) RpcAssoc_Release(old_assoc);
   return RPC_S_OK;
 }
 
@@ -242,9 +275,11 @@ RPC_STATUS RPCRT4_SetBindingObject(RpcBinding* Binding, const UUID* ObjectUuid)
 RPC_STATUS RPCRT4_MakeBinding(RpcBinding** Binding, RpcConnection* Connection)
 {
   RpcBinding* NewBinding;
+  RPC_STATUS status;
   TRACE("(RpcBinding == ^%p, Connection == ^%p)\n", Binding, Connection);
 
-  RPCRT4_AllocBinding(&NewBinding, Connection->server);
+  status = RPCRT4_AllocBinding(&NewBinding, Connection->server);
+  if (status != RPC_S_OK) return status;
   NewBinding->Protseq = strdup(rpcrt4_conn_get_name(Connection));
   NewBinding->NetworkAddr = strdup(Connection->NetworkAddr);
   NewBinding->Endpoint = strdup(Connection->Endpoint);
@@ -968,8 +1003,10 @@ RPC_STATUS WINAPI RpcBindingToStringBindingA( RPC_BINDING_HANDLE Binding, RPC_CS
     if (ret != RPC_S_OK) return ret;
   }
 
+  AcquireSRWLockShared(&bind->resolve_lock);
   ret = RpcStringBindingComposeA(ObjectUuid, (unsigned char*)bind->Protseq, (unsigned char*) bind->NetworkAddr,
                                  (unsigned char*) bind->Endpoint, NULL, StringBinding);
+  ReleaseSRWLockShared(&bind->resolve_lock);
 
   RpcStringFreeA(&ObjectUuid);
 
@@ -1038,11 +1075,13 @@ RPC_STATUS RPC_ENTRY RpcBindingCopy(
   DestBinding->BlockingFn = SrcBinding->BlockingFn;
   DestBinding->Protseq = strdup(SrcBinding->Protseq);
   DestBinding->NetworkAddr = strdup(SrcBinding->NetworkAddr);
-  DestBinding->Endpoint = strdup(SrcBinding->Endpoint);
   DestBinding->NetworkOptions = wcsdup(SrcBinding->NetworkOptions);
   DestBinding->CookieAuth = wcsdup(SrcBinding->CookieAuth);
-  if (SrcBinding->Assoc) SrcBinding->Assoc->refs++;
+  AcquireSRWLockShared(&SrcBinding->resolve_lock);
+  DestBinding->Endpoint = strdup(SrcBinding->Endpoint);
+  if (SrcBinding->Assoc) RpcAssoc_AddRef(SrcBinding->Assoc);
   DestBinding->Assoc = SrcBinding->Assoc;
+  ReleaseSRWLockShared(&SrcBinding->resolve_lock);
 
   if (SrcBinding->AuthInfo) RpcAuthInfo_AddRef(SrcBinding->AuthInfo);
   DestBinding->AuthInfo = SrcBinding->AuthInfo;
@@ -1059,13 +1098,20 @@ RPC_STATUS RPC_ENTRY RpcBindingCopy(
 RPC_STATUS RPC_ENTRY RpcBindingReset(RPC_BINDING_HANDLE Binding)
 {
     RpcBinding *bind = Binding;
+    RpcAssoc *assoc;
+    LPSTR endpoint;
 
     TRACE("(%p)\n", Binding);
 
-    free(bind->Endpoint);
+    AcquireSRWLockExclusive(&bind->resolve_lock);
+    endpoint = bind->Endpoint;
+    assoc = bind->Assoc;
     bind->Endpoint = NULL;
-    if (bind->Assoc) RpcAssoc_Release(bind->Assoc);
     bind->Assoc = NULL;
+    ReleaseSRWLockExclusive(&bind->resolve_lock);
+
+    free(endpoint);
+    if (assoc) RpcAssoc_Release(assoc);
 
     return RPC_S_OK;
 }
@@ -2077,6 +2123,7 @@ RpcBindingServerFromClient(RPC_BINDING_HANDLE ClientBinding, RPC_BINDING_HANDLE*
 {
     RpcBinding* bind = ClientBinding;
     RpcBinding* NewBinding;
+    RPC_STATUS status;
 
     if (!bind)
         bind = I_RpcGetCurrentCallHandle();
@@ -2084,7 +2131,8 @@ RpcBindingServerFromClient(RPC_BINDING_HANDLE ClientBinding, RPC_BINDING_HANDLE*
     if (!bind->server)
         return RPC_S_INVALID_BINDING;
 
-    RPCRT4_AllocBinding(&NewBinding, TRUE);
+    status = RPCRT4_AllocBinding(&NewBinding, TRUE);
+    if (status != RPC_S_OK) return status;
     NewBinding->Protseq = strdup(bind->Protseq);
     NewBinding->NetworkAddr = strdup(bind->NetworkAddr);
 

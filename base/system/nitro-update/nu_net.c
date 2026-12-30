@@ -340,6 +340,7 @@ int nu_net_check(nu_net *n, const uint8_t *pinned_root, size_t pinned_len, const
                  nu_verified *out, size_t *used_mirror, char *log, size_t logcap)
 {
     int first = NU_E_MISSING;
+    int64_t need = 0;
 
     if (log && logcap)
         log[0] = 0;
@@ -386,11 +387,14 @@ int nu_net_check(nu_net *n, const uint8_t *pinned_root, size_t pinned_len, const
             return NU_OK;
         }
         nu_chainsrc_free(&cs);
+        if (out->need_base > need)
+            need = out->need_base;
         logf_(log, logcap, i, nu_code_name(rc));
         /* a mirror whose answer did not verify says more than one that did not answer */
         if (rc != NU_E_MISSING && (first == NU_E_MISSING || (first == NU_E_UNREACHABLE && rc != NU_E_UNREACHABLE)))
             first = rc;
     }
+    out->need_base = need;
     return first;
 }
 

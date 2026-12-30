@@ -3,6 +3,7 @@
 
 extern void func_AppContainerClient(void);
 extern void func_autolisten(void);
+extern void func_BindingCopy(void);
 extern void func_BindServerBounds(void);
 extern void func_CallAttributes(void);
 extern void func_conn_reuse(void);
@@ -24,6 +25,7 @@ extern void func_InqAuthInfoRows(void);
 extern void func_interface_access(void);
 extern void func_negotiate_auth(void);
 extern void func_ntlm_auth(void);
+extern void func_PartialBinding(void);
 extern void func_PduAuthLenBounds(void);
 extern void func_primitive_handle(void);
 extern void func_FirstPipeInstance(void);
@@ -41,6 +43,7 @@ const struct test winetest_testlist[] =
 {
     { "AppContainerClient", func_AppContainerClient },
     { "autolisten", func_autolisten },
+    { "BindingCopy", func_BindingCopy },
     { "BindServerBounds", func_BindServerBounds },
     { "CallAttributes", func_CallAttributes },
     { "conn_reuse", func_conn_reuse },
@@ -62,6 +65,7 @@ const struct test winetest_testlist[] =
     { "interface_access", func_interface_access },
     { "negotiate_auth", func_negotiate_auth },
     { "ntlm_auth", func_ntlm_auth },
+    { "PartialBinding", func_PartialBinding },
     { "PduAuthLenBounds", func_PduAuthLenBounds },
     { "primitive_handle", func_primitive_handle },
     { "FirstPipeInstance", func_FirstPipeInstance },

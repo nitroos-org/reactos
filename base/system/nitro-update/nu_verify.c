@@ -20,7 +20,7 @@ static const char *const code_names[NU_E_COUNT] =
     "ROOT_ROLLBACK", "ROOT_EXPIRED", "BAD_SIG", "CHANNEL_MISMATCH", "CHANNEL_EXPIRED", "CLOCK_FUTURE", "CLOCK_BACK",
     "STALE_CHANNEL", "HASH_MISMATCH", "SEQ_MISMATCH", "REVOKED", "BELOW_MIN", "RELEASE_OLDER", "BASE_TOO_OLD", "BLOB_SIZE",
     "BLOB_HASH", "FILE_SIZE", "FILE_HASH", "BAD_DEST", "BOOT_CRITICAL", "INSECURE_URL", "ROOT_CHAIN_LONG", "BOOT_LIST", "DIR_REFUSED", "CONFIG_CLASS", "HELD", "PENDING", "FS", "NOSPACE", "JOURNAL", "STORE", "RACE", "NOTHING", "NOMEM", "UNREACHABLE",
-    "STALE_RECORD"
+    "STALE_RECORD", "FORMAT"
 };
 
 const char *nu_code_name(int code)
@@ -983,6 +983,8 @@ done:
     nu_release_free(rel);
     if (rc)
         nu_verified_free(out);
+    if (rc == NU_E_BASE_TOO_OLD)
+        out->need_base = mbase;
     return rc;
 }
 

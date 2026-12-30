@@ -143,6 +143,12 @@ static int open_session(const nu_cmd_cfg *cfg, int create, sess *s)
         close_session(s);
         return NU_CMD_FAILED;
     }
+    if (nu_txn_format_check(s->fs))         /* every command: nothing is written beside records that another program's format owns */
+    {
+        say(cfg, "refused: " NU_FORMAT_TEXT);
+        close_session(s);
+        return NU_CMD_FORMAT;
+    }
     memset(&s->env, 0, sizeof(s->env));
     s->env.fs = s->fs;
     s->env.reserve = SPACE_RESERVE;
@@ -166,6 +172,11 @@ static int failed(const nu_cmd_cfg *cfg, const char *what, int rc, const char *o
 {
     unsigned long status = (unsigned long)nu_fs_win32_last_status();
 
+    if (rc == NU_E_FORMAT)
+    {
+        say(cfg, "%s: " NU_FORMAT_TEXT, what);
+        return NU_CMD_FORMAT;
+    }
     if (status)
         say(cfg, "%s: %s%s%s (status 0x%08lx)", what, nu_code_name(rc), offender && offender[0] ? " " : "", offender ? offender : "", status);
     else
@@ -263,7 +274,7 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
     rc = nu_txn_installed_seq(&s->env, &seq);
     if (rc)
     {
-        *exit_code = failed(cfg, "the installed release cannot be read", rc, "");
+        *exit_code = failed(cfg, "the installed release cannot be read", rc, rc == NU_E_STORE ? NU_P_INSTALLED : "");
         return rc;
     }
     s->record_seq = seq;
@@ -295,7 +306,10 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
                       sizeof(s->log));
     if (rc)
     {
-        say(cfg, "the mirrors' metadata did not verify: %s", nu_code_name(rc));
+        if (rc == NU_E_BASE_TOO_OLD)
+            say(cfg, "this system is older than the newest release needs: install the image of release %lld first", (long long)s->ver.need_base);
+        else
+            say(cfg, "the mirrors' metadata did not verify: %s", nu_code_name(rc));
         if (s->log[0])
             say_log(cfg, s->log);
         *exit_code = NU_CMD_FAILED;
@@ -333,7 +347,7 @@ static int refuse_unfinished(sess *s, int *exit_code)
 
     if (rc)
     {
-        *exit_code = failed(s->cfg, "the journal of the last update cannot be read", rc, "");
+        *exit_code = failed(s->cfg, "the journal of the last update cannot be read", rc, rc == NU_E_JOURNAL ? NU_P_JOURNAL : "");
         return rc;
     }
     if (unfinished)
@@ -369,7 +383,7 @@ static int refuse_stale_record(sess *s, int *exit_code)
 
     if (rc)
     {
-        *exit_code = failed(s->cfg, "the installed release cannot be read", rc, "");
+        *exit_code = failed(s->cfg, "the installed release cannot be read", rc, rc == NU_E_STORE ? NU_P_INSTALLED : "");
         return rc;
     }
     if (seq && seq < s->cfg->image_seq)
@@ -428,6 +442,14 @@ static int make_plan(sess *s, int *exit_code)
     }
     for (size_t i = 0; i < s->ol.nremove && i < 20; i++)
         say(s->cfg, "  removes: %s", s->ol.remove[i]);
+    if (s->ol.nleft_boot)
+        say(s->cfg, "%u boot file(s) the release no longer has were changed on this system and stay, the first: %s",
+            (unsigned)s->ol.nleft_boot, s->ol.left_boot);
+    if (s->plan.nforeign)
+        say(s->cfg, "%u boot file(s) of this system are not the release's and are left as they are: this system runs a driver or system file "
+            "the release was not tested with", (unsigned)s->plan.nforeign);
+    for (size_t i = 0; i < s->plan.nforeign && i < 20; i++)
+        say(s->cfg, "  kept: %s", s->plan.foreign[i]->dest);
     return NU_OK;
 }
 
@@ -551,7 +573,7 @@ static int settle(sess *s, int *exit_code)
 
     if (rc)
     {
-        *exit_code = failed(s->cfg, "the journal of the last update cannot be read", rc, "");
+        *exit_code = failed(s->cfg, "the journal of the last update cannot be read", rc, rc == NU_E_JOURNAL ? NU_P_JOURNAL : "");
         return rc;
     }
     if (!unfinished)
@@ -614,6 +636,7 @@ int nu_cmd_apply(const nu_cmd_cfg *cfg, const char *channel)
         blobs.get = cache_get;
         blobs.ctx = &s;
         memset(&res, 0, sizeof(res));
+        nu_sysview_refresh(s.sv);           /* the download took time: a driver may have been loaded since the plan */
         rc = nu_txn_apply(&s.env, s.ver.release, &blobs, &res);
         ec = report_result(&s, "the update", rc, &res);
         if (!rc && res.state == NU_TX_COMMITTED)
@@ -662,6 +685,10 @@ int nu_cmd_verify(const nu_cmd_cfg *cfg)
             (unsigned)rep.nfiles, (unsigned)rep.nok, (unsigned)rep.nmissing, (unsigned)rep.nchanged, (unsigned)rep.nconfig_changed);
         for (size_t i = 0; i < rep.nbad && i < 20; i++)
             say(cfg, "  differs: %s", rep.bad[i]);
+        if (rep.nkept)
+            say(cfg, "%u boot file(s) are not a release's and are left as they are (not checked)", (unsigned)rep.nkept);
+        for (size_t i = 0; i < rep.nk && i < 20; i++)
+            say(cfg, "  kept: %s", rep.kept[i]);
         ec = rep.nbad ? NU_CMD_FAILED : NU_CMD_OK;
     }
     nu_txn_report_free(&rep);
@@ -726,6 +753,12 @@ int nu_cmd_repair(const nu_cmd_cfg *cfg, const char *channel)
         ec = report_result(&s, "the repair", rc, &res);
         if (!rc && res.state == NU_TX_COMMITTED)
             say(cfg, "repaired %u file(s)", (unsigned)res.nrepaired);
+        if (res.nunrepairable)
+        {
+            say(cfg, "%u damaged boot file(s) cannot be repaired by the update program (upgrade from the install image): %s first",
+                (unsigned)res.nunrepairable, res.offender);
+            ec = NU_CMD_FAILED;
+        }
         nu_txn_result_free(&res);
     }
     nu_txn_report_free(&rep);

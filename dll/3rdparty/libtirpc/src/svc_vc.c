@@ -558,7 +558,7 @@ read_vc(xprtp, buf, len)
 
 fatal_err:
 	((struct cf_conn *)(xprt->xp_p1))->strm_stat = XPRT_DIED;
-	return (-1);
+	return (-2);	/* -1 is "nothing there yet" for the record reader */
 }
 
 /*

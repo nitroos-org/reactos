@@ -459,6 +459,8 @@ SysWOW64/mssign32.dll
 SysWOW64/mstask.dll
 SysWOW64/msutb.dll
 SysWOW64/objsel.dll
+# The OLE DB conversion library, error object and data links for 32-bit database providers
+SysWOW64/oledb32.dll
 SysWOW64/pstorec.dll
 SysWOW64/rasapi32.dll
 SysWOW64/rasdlg.dll
