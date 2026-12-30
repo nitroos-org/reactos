@@ -154,6 +154,7 @@ extern void func_RegCreateKeyTransacted(void);
 extern void func_RegDeleteTreeOpenHandles(void);
 extern void func_RegEnumKey(void);
 extern void func_RegEnumKeyClass(void);
+extern void func_RegEnumKeyClasses(void);
 extern void func_RegEnumValueW(void);
 extern void func_RegValueLookup(void);
 extern void func_RegFlushKey(void);
@@ -458,6 +459,7 @@ const struct test winetest_testlist[] =
     { "RegDeleteTreeOpenHandles", func_RegDeleteTreeOpenHandles },
     { "RegEnumKey", func_RegEnumKey },
     { "RegEnumKeyClass", func_RegEnumKeyClass },
+    { "RegEnumKeyClasses", func_RegEnumKeyClasses },
     { "RegEnumValueW", func_RegEnumValueW },
     { "RegValueLookup", func_RegValueLookup },
     { "RegFlushKey", func_RegFlushKey },

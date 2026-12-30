@@ -12,6 +12,7 @@
 
 extern BOOL RegInitialize(VOID);
 extern BOOL RegCleanup(VOID);
+extern VOID FreeEnumPositions(VOID);
 extern VOID UnloadNtMarta(VOID);
 extern VOID CloseKsecDdHandle(VOID);
 extern VOID RngCleanup(VOID);
@@ -33,6 +34,7 @@ DllMain(
         case DLL_PROCESS_DETACH:
             CloseLogonLsaHandle();
             RegCleanup();
+            FreeEnumPositions();
             UnloadNtMarta();
             RngCleanup();
             CloseKsecDdHandle();
