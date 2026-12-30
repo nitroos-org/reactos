@@ -3290,4 +3290,10 @@ ok(obj.atEnd(), "atEnd() = " + obj.atEnd());
 obj.moveFirst();
 ok(obj.atEnd(), "atEnd() = " + obj.atEnd());
 
+/* the source of a constructed function is put together from all arguments */
+ok(Function("a", "b", "return a+b")(1, 2) === 3, "Function(a, b) failed");
+ok(new Function("a, b", "c", "return a+b+c")("x", "y", "z") === "xyz", "Function with a list of parameters failed");
+ok(Function("return 7")() === 7, "Function(body) failed");
+ok(Function()() === undefined, "Function() failed");
+
 reportSuccess();

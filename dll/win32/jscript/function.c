@@ -1386,6 +1386,12 @@ static HRESULT construct_function(script_ctx_t *ctx, unsigned argc, jsval_t *arg
             if(FAILED(hres))
                 break;
             len += jsstr_length(params[i]);
+            /* checked after every argument, so that the sum cannot wrap */
+            if(len > JSSTR_MAX_LENGTH) {
+                hres = E_OUTOFMEMORY;
+                i++;
+                break;
+            }
         }
     }
 
