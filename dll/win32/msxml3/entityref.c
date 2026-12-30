@@ -67,7 +67,7 @@ static HRESULT WINAPI entityref_QueryInterface(IXMLDOMEntityReference *iface, RE
     {
         *obj = iface;
     }
-    else if (IsEqualGUID(riid, &IID_IUnknown))
+    else if (IsEqualGUID(riid, &IID_IUnknown) || node_is_msxml6_interface(ref->node, riid))
     {
         *obj = &ref->unknown.IUnknown_iface;
     }
