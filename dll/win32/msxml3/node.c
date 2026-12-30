@@ -143,6 +143,19 @@ bool node_query_interface(struct domnode *node, REFIID riid, void **obj)
     return false;
 }
 
+/* An interface applications ask MSXML 6.0 nodes for. Only the methods of IUnknown are known. */
+bool node_is_msxml6_interface(const struct domnode *node, REFIID riid)
+{
+    static const IID iid = { 0x88d96a02, 0xf192, 0x11d4, { 0xa6, 0x5f, 0x00, 0x40, 0x96, 0x32, 0x51, 0xe5 } };
+    const struct domnode *doc;
+
+    if (!IsEqualGUID(riid, &iid))
+        return false;
+
+    doc = node->owner ? node->owner : node;
+    return doc->type == NODE_DOCUMENT && domdoc_version(doc) == MSXML6;
+}
+
 /* common ISupportErrorInfo implementation */
 typedef struct {
    ISupportErrorInfo ISupportErrorInfo_iface;

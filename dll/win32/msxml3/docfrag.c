@@ -63,7 +63,8 @@ static HRESULT WINAPI docfrag_QueryInterface(IXMLDOMDocumentFragment *iface, REF
     if (IsEqualGUID( riid, &IID_IXMLDOMDocumentFragment) ||
         IsEqualGUID( riid, &IID_IXMLDOMNode) ||
         IsEqualGUID( riid, &IID_IDispatch) ||
-        IsEqualGUID( riid, &IID_IUnknown))
+        IsEqualGUID( riid, &IID_IUnknown) ||
+        node_is_msxml6_interface(docfrag->node, riid))
     {
         *obj = iface;
     }
