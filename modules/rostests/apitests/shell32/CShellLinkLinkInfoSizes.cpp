@@ -13,11 +13,23 @@ START_TEST(CShellLinkLinkInfoSizes)
     static const DWORD BlockSizes[] = { 0, 1, 2, 3, 4, 27, LINKINFO_SIZE + 64, 0x100001, 0x7FFFFFFF, 0xFFFFFFFF };
     static const DWORD VolumeSizes[] = { VOLUME_SIZE + 1, 0x1000, 0x7FFFFFFF, 0xFFFFFFFF };
     static const DWORD VolumeOfss[] = { LINKINFO_SIZE - 15, LINKINFO_SIZE, 0xFFFFFFF0, 0xFFFFFFFF };
+    static const DWORD FolderOfss[] = { 1, 2, 4, 7, 9, 12, 15, 17, IDLIST_SIZE, 0xFFFFFFFF };
     BYTE Link[256], Saved[1024];
     DWORD Size, SavedSize, i;
     HRESULT hr;
 
     CoInitialize(NULL);
+
+    /* a special folder offset that is not where an item starts: the id list stays as it is */
+    for (i = 0; i < _countof(FolderOfss); i++)
+    {
+        Size = BuildFolderLink(Link, FolderOfss[i]);
+        hr = LoadLink(Link, Size, Saved, sizeof(Saved), &SavedSize);
+        ok(hr == S_OK, "folder offset 0x%lx: hr 0x%lx\n", FolderOfss[i], hr);
+        ok(SavedSize > HEADER_SIZE + IDLIST_SIZE &&
+           !memcmp(Saved + HEADER_SIZE, Link + HEADER_SIZE, sizeof(WORD) + IDLIST_SIZE),
+           "folder offset 0x%lx: the id list changed\n", FolderOfss[i]);
+    }
 
     /* a block shorter than its header, or longer than the stream, is not loaded */
     for (i = 0; i < _countof(BlockSizes); i++)
