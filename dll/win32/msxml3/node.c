@@ -2601,9 +2601,15 @@ static int XMLCALL import_loader_io_close(void * context)
     return 0;
 }
 
+struct import_loader_context
+{
+    xmlParserCtxtPtr parser;
+    xmlParserInputPtr input;
+};
+
 static HRESULT import_loader_onDataAvailable(void *ctxt, char *ptr, DWORD len)
 {
-    xmlParserInputPtr *input = (xmlParserInputPtr *)ctxt;
+    struct import_loader_context *context = ctxt;
     xmlParserInputBufferPtr inputbuffer;
     struct import_buffer *buffer;
 
@@ -2616,11 +2622,12 @@ static HRESULT import_loader_onDataAvailable(void *ctxt, char *ptr, DWORD len)
 
     inputbuffer = xmlParserInputBufferCreateIO(import_loader_io_read, import_loader_io_close, buffer,
             XML_CHAR_ENCODING_NONE);
-    *input = xmlNewIOInputStream(NULL, inputbuffer, XML_CHAR_ENCODING_NONE);
-    if (!*input)
-        xmlFreeParserInputBuffer(inputbuffer);
+    if (!inputbuffer)
+        return E_OUTOFMEMORY;
+    /* Frees the buffer if it fails */
+    context->input = xmlNewIOInputStream(context->parser, inputbuffer, XML_CHAR_ENCODING_NONE);
 
-    return *input ? S_OK : E_FAIL;
+    return context->input ? S_OK : E_FAIL;
 }
 
 static HRESULT xslt_doc_get_uri(const xmlChar *uri, void *_ctxt, xsltLoadType type, IUri **doc_uri)
@@ -2918,7 +2925,7 @@ xmlDocPtr xslt_doc_default_loader(const xmlChar *uri, xmlDictPtr dict, int optio
     void *_ctxt, xsltLoadType type)
 {
     IUri *import_uri = NULL;
-    xmlParserInputPtr input = NULL;
+    struct import_loader_context context = { 0 };
     struct xslt_policy *policy;
     xmlParserCtxtPtr pctxt;
     xmlDocPtr doc = NULL;
@@ -2975,7 +2982,8 @@ xmlDocPtr xslt_doc_default_loader(const xmlChar *uri, xmlDictPtr dict, int optio
     if (FAILED(hr))
         goto failed;
 
-    hr = bind_url(moniker, import_loader_onDataAvailable, &input, &bsc);
+    context.parser = pctxt;
+    hr = bind_url(moniker, import_loader_onDataAvailable, &context, &bsc);
     IMoniker_Release(moniker);
     if (SUCCEEDED(hr))
         hr = detach_bsc(bsc);
@@ -2993,10 +3001,10 @@ xmlDocPtr xslt_doc_default_loader(const xmlChar *uri, xmlDictPtr dict, int optio
         goto failed;
     }
 
-    if (!input)
+    if (!context.input)
         goto failed;
 
-    inputPush(pctxt, input);
+    inputPush(pctxt, context.input);
     xmlParseDocument(pctxt);
 
     if (pctxt->wellFormed)

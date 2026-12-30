@@ -95,6 +95,11 @@ if(MSVC)
         # Disable warning C4267: 'function': conversion from 'size_t' to 'UINT', possible loss of data
         target_compile_options(msxml3 PRIVATE "/wd4267")
     endif()
+
+    # Disable warning C4996: 'function': was declared deprecated (by libxml2)
+    target_compile_options(msxml3 PRIVATE /wd4996)
+else()
+    target_compile_options(msxml3 PRIVATE -Wno-deprecated-declarations)
 endif()
 
 if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
