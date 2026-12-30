@@ -102,8 +102,9 @@ WmiTraceEvent(
     PVOID InputBuffer,
     KPROCESSOR_MODE PreviousMode)
 {
-    UNIMPLEMENTED_DBGBREAK();
-    return STATUS_SUCCESS;
+    /* Not implemented: the caller, which can be any program, is told so */
+    UNIMPLEMENTED;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 static
@@ -112,8 +113,9 @@ WmiTraceUserMessage(
     PVOID InputBuffer,
     ULONG InputBufferLength)
 {
-    UNIMPLEMENTED_DBGBREAK();
-    return STATUS_SUCCESS;
+    /* Not implemented: the caller, which can be any program, is told so */
+    UNIMPLEMENTED;
+    return STATUS_NOT_IMPLEMENTED;
 }
 
 static
@@ -520,9 +522,9 @@ WmipIoControl(
         }
 
         default:
+            /* Any program can send any code: an unknown one is an error of the caller */
             DPRINT1("Unsupported yet IOCTL: 0x%lx\n", IoControlCode);
             Status = STATUS_INVALID_DEVICE_REQUEST;
-            __debugbreak();
             break;
     }
 
