@@ -13,6 +13,7 @@ extern void func_DOMDocument(void);
 extern void func_PersistMoniker(void);
 extern void func_SchemaCache(void);
 extern void func_XPathFunc(void);
+extern void func_XmlCatalog(void);
 extern void func_XsltPolicy(void);
 
 const struct test winetest_testlist[] =
@@ -22,6 +23,7 @@ const struct test winetest_testlist[] =
     { "PersistMoniker", func_PersistMoniker },
     { "SchemaCache", func_SchemaCache },
     { "XPathFunc", func_XPathFunc },
+    { "XmlCatalog", func_XmlCatalog },
     { "XsltPolicy", func_XsltPolicy },
     { 0, 0 }
 };

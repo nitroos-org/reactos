@@ -5,6 +5,7 @@ list(APPEND SOURCE
     PersistMoniker.c
     SchemaCache.c
     XPathFunc.c
+    XmlCatalog.c
     XsltPolicy.c
     testlist.c)
 
