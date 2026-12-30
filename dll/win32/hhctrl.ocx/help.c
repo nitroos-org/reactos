@@ -242,10 +242,12 @@ static BOOL AppendFullPathURL(LPCWSTR file, LPWSTR buf, LPCWSTR index)
     static const WCHAR slash[] = {'/',0};
     static const WCHAR empty[] = {0};
     WCHAR full_path[MAX_PATH];
+    DWORD len;
 
     TRACE("%s %p %s\n", debugstr_w(file), buf, debugstr_w(index));
 
-    if (!GetFullPathNameW(file, ARRAY_SIZE(full_path), full_path, NULL)) {
+    len = GetFullPathNameW(file, ARRAY_SIZE(full_path), full_path, NULL);
+    if (!len || len >= ARRAY_SIZE(full_path)) {
         WARN("GetFullPathName failed: %lu\n", GetLastError());
         return FALSE;
     }
