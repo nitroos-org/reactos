@@ -178,6 +178,7 @@ list(APPEND SOURCE
     RegLoadKey.c
     RegOpenKeyExW.c
     RegOpenKeyFailed.c
+    RegOverridePredefKey.c
     RegPerformanceData.c
     InitiateShutdown.c
     RegMaxValueDataLen.c
