@@ -374,7 +374,7 @@ IntGdiPolyBezierTo(DC      *dc,
 
     if ( PATH_IsPathOpen(dc->dclevel) )
         ret = PATH_PolyBezierTo ( dc, pt, Count );
-    else /* We'll do it using PolyBezier */
+    else if (Count < MAXLONG / sizeof(POINT)) /* We'll do it using PolyBezier */
     {
         POINT *npt;
         npt = ExAllocatePoolWithTag(PagedPool,
@@ -423,6 +423,12 @@ IntGdiPolylineCont(DC      *dc,
     PPATH pPath;
     BOOL bPathOk;
     RECTL rclOuter;
+
+    /* The copy of the points is allocated with a 32 bit size */
+    if (Count < 0 || (ULONG)Count > MAXULONG / sizeof(POINT))
+    {
+        return FALSE;
+    }
 
     if (!dc->dclevel.pSurface)
     {
@@ -563,7 +569,7 @@ IntGdiPolylineTo(DC      *dc,
     {
         ret = PATH_PolylineTo(dc, pt, Count);
     }
-    else /* Do it using Polyline */
+    else if (Count < MAXLONG / sizeof(POINT)) /* Do it using Polyline */
     {
         POINT *pts = ExAllocatePoolWithTag(PagedPool,
                                            sizeof(POINT) * (Count + 1),

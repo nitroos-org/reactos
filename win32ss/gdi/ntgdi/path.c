@@ -1347,11 +1347,19 @@ PATH_PolyBezier(
     ASSERT(pts);
     ASSERT(cbPoints);
 
+    /* A start point and three points for every curve, as for the curves that are drawn (GDI_Bezier):
+       every reader of a path takes the points of a curve three at a time */
+    if (cbPoints == 1 || (cbPoints - 1) % 3 != 0) return FALSE;
+
     pPath = PATH_LockPath(dc->dclevel.hPath);
     if (!pPath) return FALSE;
 
     type = add_log_points(dc, pPath, pts, cbPoints, PT_BEZIERTO, FALSE);
-    if (!type) return FALSE;
+    if (!type)
+    {
+        PATH_UnlockPath(pPath);
+        return FALSE;
+    }
 
     type[0] = PT_MOVETO;
 
@@ -1451,7 +1459,7 @@ PATH_PolylineTo(
     DWORD cbPoints)
 {
     PPATH pPath;
-    BOOL ret;
+    BOOL ret, bExtraPt;
 
     ASSERT(dc);
     ASSERT(pts);
@@ -1462,10 +1470,12 @@ PATH_PolylineTo(
     pPath = PATH_LockPath(dc->dclevel.hPath);
     if (!pPath) return FALSE;
 
-    if (pPath->newStroke)
+    /* The extra point is the one the count is lowered by: without that there is none to copy */
+    bExtraPt = pPath->newStroke;
+    if (bExtraPt)
         cbPoints--;
 
-    ret = add_log_points_new_stroke(dc, pPath, pts, cbPoints, PT_LINETO , TRUE);
+    ret = add_log_points_new_stroke(dc, pPath, pts, cbPoints, PT_LINETO, bExtraPt);
     PATH_UnlockPath(pPath);
     return ret;
 }
@@ -1612,7 +1622,9 @@ PATH_FlattenPath(PPATH pPath)
                 }
                 break;
             case PT_BEZIERTO:
-                if(!PATH_AddFlatBezier(newPath, &pPath->pPoints[srcpt - 1], pPath->pFlags[srcpt + 2] & PT_CLOSEFIGURE))
+                /* A curve is the point before it and three points of its own */
+                if (srcpt < 1 || srcpt + 2 >= pPath->numEntriesUsed ||
+                    !PATH_AddFlatBezier(newPath, &pPath->pPoints[srcpt - 1], pPath->pFlags[srcpt + 2] & PT_CLOSEFIGURE))
                 {
                    PATH_UnlockPath(newPath);
                    PATH_Delete(newPath->BaseObject.hHmgr);
@@ -2816,7 +2828,8 @@ PATH_StrokePath(
                 break;
             case PT_BEZIERTO:
                 TRACE("Got PT_BEZIERTO\n");
-                if (pPath->pFlags[i + 1] != PT_BEZIERTO ||
+                if (i < 1 || i + 2 >= pPath->numEntriesUsed ||
+                        pPath->pFlags[i + 1] != PT_BEZIERTO ||
                         (pPath->pFlags[i + 2] & ~PT_CLOSEFIGURE) != PT_BEZIERTO)
                 {
                     ERR("Path didn't contain 3 successive PT_BEZIERTOs\n");
