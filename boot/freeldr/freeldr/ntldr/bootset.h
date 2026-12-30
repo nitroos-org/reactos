@@ -10,7 +10,8 @@
 /*
  * Decides whether the system at BootPath (with a separator at the end) is started from a boot set, and if so makes the PE
  * loader take the files of the set and adds the option BOOTSET=NEW or BOOTSET=PREV for the kernel. BOOTSET=NONE says that
- * there is a switch file that could not be followed. Without a switch file nothing changes.
+ * there is a switch file and no set is used. When the switch file names the new set the user is asked first, with a time limit.
+ * Without a switch file nothing changes.
  */
 VOID
 WinLdrSelectBootSet(

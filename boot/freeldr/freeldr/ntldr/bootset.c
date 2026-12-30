@@ -28,6 +28,7 @@ DBG_DEFAULT_CHANNEL(WINDOWS);
 #define BOOT_SET_LIST_MAX   (16 * 1024)
 #define BOOT_SET_MAX_FILES  128
 #define TAG_BOOT_SET        'teSB'
+#define BOOT_SET_ASK_SECONDS    10
 
 /* The switch file. Optional and Reserved are for later writers: this loader ignores them */
 typedef struct _BOOT_SET_SWITCH
@@ -231,13 +232,22 @@ BootSetImagePath(
     return Path;
 }
 
+static VOID
+BootSetFreeList(VOID)
+{
+    BootSetCount = 0;
+    if (BootSetList)
+        FrLdrTempFree(BootSetList, TAG_BOOT_SET);
+    BootSetList = NULL;
+}
+
 /* Makes the set the one that images are loaded from, when it is complete */
 static BOOLEAN
 BootSetUse(
     _In_ PCSTR BootPath,
     _In_ PCSTR Set)
 {
-    BootSetCount = 0;
+    BootSetFreeList();
     if (NT_SUCCESS(RtlStringCbCopyA(BootSetSystemRoot, sizeof(BootSetSystemRoot), BootPath)) &&
         NT_SUCCESS(RtlStringCbPrintfA(BootSetRoot, sizeof(BootSetRoot),
                                       "%s" BOOT_SET_DIRECTORY "boot\\%s\\", BootPath, Set)) &&
@@ -247,10 +257,7 @@ BootSetUse(
         return TRUE;
     }
 
-    BootSetCount = 0;
-    if (BootSetList)
-        FrLdrTempFree(BootSetList, TAG_BOOT_SET);
-    BootSetList = NULL;
+    BootSetFreeList();
     return FALSE;
 }
 
@@ -300,6 +307,36 @@ BootSetReadSwitch(
     return TRUE;
 }
 
+/*
+ * The switch file names the new set for as long as no start from it has got far enough to put its files in place and to
+ * delete the switch file. So every start that finds it may be the one after a start that failed, and the user is asked, with
+ * a time limit: a machine whose list of systems is hidden has no other moment to press a key. The limit stays whatever key is
+ * pressed, so a stuck key does not stop a machine that nobody watches. TRUE: not the new set.
+ */
+static BOOLEAN
+BootSetAskPrevious(
+    _In_ PCSTR BootOptions)
+{
+    PCSTR Items[] =
+    {
+        "Start the updated system",
+        "Previous Version (if the updated system does not start)"
+    };
+    ULONG Selected = 0;
+
+    UiDrawBackdrop(UiGetScreenHeight());
+    UiMenuKeepTimeOut = TRUE;
+    UiDisplayMenu("System files were updated. Please select what to start:", NULL, Items, RTL_NUMBER_OF(Items),
+                  0, BOOT_SET_ASK_SECONDS, &Selected, FALSE, NULL, NULL);
+    UiMenuKeepTimeOut = FALSE;
+
+    UiDrawBackdrop(UiGetScreenHeight());
+    UiDrawStatusText("Loading...");
+    if (!NtLdrGetOption(BootOptions, "SOS"))
+        UiDrawProgressBarCenter("Loading NT...");
+    return Selected == 1;
+}
+
 VOID
 WinLdrForgetBootSet(
     _Inout_updates_z_(BootOptionsSize) PSTR BootOptions,
@@ -319,7 +356,7 @@ WinLdrSelectBootSet(
     _In_ ULONG BootOptionsSize)
 {
     PCSTR Set;
-    BOOLEAN Present, Usable;
+    BOOLEAN Present, Usable, Previous;
 
     /* Only this function gives the option: the kernel relies on it */
     WinLdrForgetBootSet(BootOptions, BootOptionsSize);
@@ -328,27 +365,36 @@ WinLdrSelectBootSet(
     Usable = !NtLdrGetOption(BootOptions, "KERNEL=") && !NtLdrGetOption(BootOptions, "HAL=") &&
              !NtLdrGetOption(BootOptions, "PAE");
 
-    /* The choice in the F8 menu comes before the switch file */
-    if ((BootFlags & BOOT_PREVIOUS_VERSION) && Usable && BootSetUse(BootPath, "prev"))
+    Present = BootSetReadSwitch(BootPath, &Set);
+    if (Set && !(Usable && BootSetUse(BootPath, Set)))
+        Set = NULL;
+
+    /* The choice of the user, in the F8 menu or here, comes before the switch file */
+    Previous = (BootFlags & BOOT_PREVIOUS_VERSION) != 0;
+    if (Previous || (Set && *Set == 'n' && BootSetAskPrevious(BootOptions)))
     {
-        Present = TRUE;
-        Set = "prev";
-    }
-    else
-    {
-        if (BootFlags & BOOT_PREVIOUS_VERSION)
-            UiMessageBox("There is no previous version on this computer.\nThe installed version will be started.");
-        Present = BootSetReadSwitch(BootPath, &Set);
+        PeLdrImagePathCallback = NULL;
+        Set = NULL;
+        if (Usable && BootSetUse(BootPath, "prev"))
+        {
+            Present = TRUE;
+            Set = "prev";
+        }
+        else if (Previous)
+        {
+            UiMessageBox("There is no complete previous version on this computer.\n"
+                         "The installed version will be started.");
+        }
     }
     if (!Present)
         return;
-    if (PeLdrImagePathCallback || (Set && Usable && BootSetUse(BootPath, Set)))
+    if (Set)
     {
         Set = (*Set == 'n') ? "BOOTSET=NEW" : "BOOTSET=PREV";
     }
     else
     {
-        ERR("Boot set: the switch file or its set cannot be used, starting the system from its own files\n");
+        ERR("Boot set: no set is used, starting the system from its own files\n");
         Set = "BOOTSET=NONE";
     }
 

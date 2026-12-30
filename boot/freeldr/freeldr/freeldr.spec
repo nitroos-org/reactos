@@ -77,6 +77,7 @@
 @ cdecl UiGetScreenHeight()
 @ cdecl UiIndicateProgress()
 @ cdecl UiInitialize()
+@ extern UiMenuKeepTimeOut
 @ cdecl UiMessageBox()
 @ cdecl UiMessageBoxCritical()
 @ cdecl UiResetForSOS()
