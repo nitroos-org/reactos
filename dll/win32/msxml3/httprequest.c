@@ -89,6 +89,7 @@ typedef struct
 
     /* bind callback */
     BindStatusCallback *bsc;
+    struct list running; /* the ones that have no answer yet */
     LONG status;
     BSTR status_text;
 
@@ -190,7 +191,8 @@ struct BindStatusCallback
     LONG ref;
 
     IBinding *binding;
-    httprequest *request;
+    httprequest *request; /* NULL if it is gone */
+    struct list entry;    /* in the list of the request, until there is an answer */
 
     /* response data */
     IStream *stream;
@@ -223,6 +225,32 @@ static void BindStatusCallback_Detach(BindStatusCallback *bsc)
         if (bsc->binding) IBinding_Abort(bsc->binding);
         bsc->request->bsc = NULL;
         bsc->request = NULL;
+        IBindStatusCallback_Release(&bsc->IBindStatusCallback_iface);
+    }
+}
+
+static void set_running(httprequest *request, BindStatusCallback *bsc)
+{
+    list_add_tail(&request->running, &bsc->entry);
+}
+
+static void set_not_running(BindStatusCallback *bsc)
+{
+    list_remove(&bsc->entry);
+    list_init(&bsc->entry);
+}
+
+/* The request goes away before its answers came */
+static void abort_running(httprequest *request)
+{
+    BindStatusCallback *bsc;
+
+    while (!list_empty(&request->running))
+    {
+        bsc = LIST_ENTRY(list_head(&request->running), BindStatusCallback, entry);
+        set_not_running(bsc);
+        bsc->request = NULL;
+        if (bsc->binding) IBinding_Abort(bsc->binding);
         IBindStatusCallback_Release(&bsc->IBindStatusCallback_iface);
     }
 }
@@ -360,8 +388,9 @@ static HRESULT WINAPI BindStatusCallback_OnStopBinding(IBindStatusCallback *ifac
         This->binding = NULL;
     }
 
-    if (hr == S_OK && SUCCEEDED(This->refused))
+    if (hr == S_OK && This->request && SUCCEEDED(This->refused))
     {
+        set_not_running(This);
         BindStatusCallback_Detach(This->request->bsc);
         This->request->bsc = This;
         httprequest_setreadystate(This->request, READYSTATE_COMPLETE);
@@ -411,6 +440,8 @@ static HRESULT WINAPI BindStatusCallback_OnDataAvailable(IBindStatusCallback *if
 
     if (FAILED(This->refused))
         return This->refused;
+    if (!This->request)
+        return E_ABORT;
 
     do
     {
@@ -586,6 +617,8 @@ static HRESULT WINAPI BSCHttpNegotiate_OnResponse(IHttpNegotiate *iface, DWORD c
 
     if (FAILED(This->refused))
         return This->refused;
+    if (!This->request)
+        return E_ABORT;
 
     This->request->status = code;
     /* store headers and status text */
@@ -664,7 +697,7 @@ static HRESULT WINAPI Authenticate_Authenticate(IAuthenticate *iface,
 
     TRACE("(%p)->(%p %p %p)\n", This, hwnd, username, password);
 
-    if (request->user && *request->user)
+    if (request && request->user && *request->user)
     {
         if (hwnd) *hwnd = NULL;
         *username = CoTaskMemAlloc(SysStringByteLen(request->user)+sizeof(WCHAR));
@@ -709,6 +742,7 @@ static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback *
     bsc->stream = NULL;
     bsc->body = NULL;
     bsc->refused = S_OK;
+    list_init(&bsc->entry);
 
     TRACE("(%p)->(%p)\n", This, bsc);
 
@@ -802,6 +836,7 @@ static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback *
             SafeArrayUnaccessData(sa);
     }
 
+    set_running(This, bsc);
     hr = CreateBindCtx(0, &pbc);
     if (hr == S_OK)
         hr = RegisterBindStatusCallback(pbc, &bsc->IBindStatusCallback_iface, NULL, 0);
@@ -828,7 +863,13 @@ static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback *
 
     if (FAILED(hr))
     {
-        IBindStatusCallback_Release(&bsc->IBindStatusCallback_iface);
+        /* With an answer it belongs to the request */
+        if (!list_empty(&bsc->entry))
+        {
+            set_not_running(bsc);
+            bsc->request = NULL;
+            IBindStatusCallback_Release(&bsc->IBindStatusCallback_iface);
+        }
         bsc = NULL;
     }
 
@@ -1302,6 +1343,8 @@ static HRESULT httprequest_put_onreadystatechange(httprequest *This, IDispatch *
 
 static void httprequest_release(httprequest *This)
 {
+    abort_running(This);
+
     if (This->site)
         IUnknown_Release( This->site );
     if (This->uri)
@@ -2054,6 +2097,7 @@ static void init_httprequest(httprequest *req)
 
     list_init(&req->reqheaders);
     list_init(&req->respheaders);
+    list_init(&req->running);
 
     req->site = NULL;
     req->safeopt = 0;
