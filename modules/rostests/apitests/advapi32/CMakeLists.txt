@@ -154,6 +154,7 @@ list(APPEND SOURCE
     TokenDuplicateLimit.c
     ProcessThreadLabel.c
     ProcessTokenCopy.c
+    SuspendedChildToken.c
     QueryServiceConfig.c
     QueryServiceConfig2.c
     QueryServiceObjectSecurity.c
