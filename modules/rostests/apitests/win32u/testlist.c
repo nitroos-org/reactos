@@ -104,6 +104,7 @@ extern void func_NtUserRedrawWindow(void);
 extern void func_NtUserSBGetParms(void);
 extern void func_NtUserScrollDC(void);
 extern void func_NtUserSelectPalette(void);
+extern void func_NtUserListCounts(void);
 extern void func_NtUserSetTimer(void);
 extern void func_NtUserUmSimpleCall(void);
 extern void func_NtUserSetWindowsHookExModule(void);
@@ -230,6 +231,7 @@ const struct test winetest_testlist[] =
     { "NtUserSBGetParms", func_NtUserSBGetParms },
     { "NtUserScrollDC", func_NtUserScrollDC },
     { "NtUserSelectPalette", func_NtUserSelectPalette },
+    { "NtUserListCounts", func_NtUserListCounts },
     { "NtUserSetTimer", func_NtUserSetTimer },
     { "NtUserUmSimpleCall", func_NtUserUmSimpleCall },
     { "NtUserSetWindowsHookExModule", func_NtUserSetWindowsHookExModule },
