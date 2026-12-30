@@ -57,7 +57,6 @@ NtAcceptConnectPort(OUT PHANDLE PortHandle,
 {
     NTSTATUS Status;
     KPROCESSOR_MODE PreviousMode = KeGetPreviousMode();
-    PORT_VIEW CapturedServerView;
     PORT_MESSAGE CapturedReplyMessage;
     ULONG ConnectionInfoLength;
     PLPCP_PORT_OBJECT ConnectionPort, ServerPort, ClientPort;
@@ -98,14 +97,13 @@ NtAcceptConnectPort(OUT PHANDLE PortHandle,
 
             /* The following parameters are optional */
 
-            /* Capture the server view */
+            /* Check the server view */
             if (ServerView)
             {
                 ProbeForWrite(ServerView, sizeof(*ServerView), sizeof(ULONG));
-                CapturedServerView = *(volatile PORT_VIEW*)ServerView;
 
                 /* Validate the size of the server view */
-                if (CapturedServerView.Length != sizeof(CapturedServerView))
+                if (((volatile PORT_VIEW*)ServerView)->Length != sizeof(*ServerView))
                 {
                     /* Invalid size */
                     _SEH2_YIELD(return STATUS_INVALID_PARAMETER);
@@ -137,7 +135,7 @@ NtAcceptConnectPort(OUT PHANDLE PortHandle,
         CapturedReplyMessage = *ReplyMessage;
         ConnectionInfoLength = CapturedReplyMessage.u1.s1.DataLength;
 
-        /* Capture the server view */
+        /* Check the server view */
         if (ServerView)
         {
             /* Validate the size of the server view */
@@ -146,7 +144,6 @@ NtAcceptConnectPort(OUT PHANDLE PortHandle,
                 /* Invalid size */
                 return STATUS_INVALID_PARAMETER;
             }
-            CapturedServerView = *ServerView;
         }
 
         /* Capture the client view */
@@ -198,6 +195,15 @@ NtAcceptConnectPort(OUT PHANDLE PortHandle,
         ObDereferenceObject(ClientProcess);
         ObDereferenceObject(ClientThread);
         return STATUS_REPLY_MESSAGE_MISMATCH;
+    }
+
+    /* FIXME: A section of the server is not mapped into the client. Say so, and leave the client waiting */
+    if (AcceptConnection && ServerView)
+    {
+        KeReleaseGuardedMutex(&LpcpLock);
+        ObDereferenceObject(ClientProcess);
+        ObDereferenceObject(ClientThread);
+        return STATUS_NOT_IMPLEMENTED;
     }
 
     /* At this point, don't let other accept attempts happen */
@@ -330,14 +336,6 @@ NtAcceptConnectPort(OUT PHANDLE PortHandle,
                      SectionOffset);
             goto Cleanup;
         }
-    }
-
-    /* Check if there's a server section */
-    if (ServerView)
-    {
-        /* FIXME: TODO */
-        UNREFERENCED_PARAMETER(CapturedServerView);
-        ASSERT(FALSE);
     }
 
     /* Reference the server port until it's fully inserted */

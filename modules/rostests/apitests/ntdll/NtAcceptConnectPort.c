@@ -38,6 +38,8 @@ ServerThread(
     TEST_MESSAGE Message;
     HANDLE PortHandle;
     HANDLE ServerPortHandle = Parameter;
+    LARGE_INTEGER SectionSize;
+    PORT_VIEW ServerView;
 
     /* Listen, but refuse the connection */
     RtlZeroMemory(&Message, sizeof(Message));
@@ -90,6 +92,22 @@ ServerThread(
        "UniqueThread = %p, expected %x\n",
        Message.Header.ClientId.UniqueThread, ClientThreadId);
     ok(Message.Message == TEST_CONNECTION_INFO_SIGNATURE2, "Message = %lx\n", Message.Message);
+
+    /* An accept with a section of the server fails, and leaves the client waiting for the next answer */
+    RtlZeroMemory(&ServerView, sizeof(ServerView));
+    SectionSize.QuadPart = PAGE_SIZE;
+    Status = NtCreateSection((PHANDLE)&ServerView.SectionHandle, SECTION_ALL_ACCESS, NULL, &SectionSize,
+                             PAGE_READWRITE, SEC_COMMIT, NULL);
+    ok_hex(Status, STATUS_SUCCESS);
+    ServerView.ViewSize = PAGE_SIZE;
+    PortHandle = (PVOID)(ULONG_PTR)0x55555555;
+    Status = NtAcceptConnectPort(&PortHandle, &Context, &Message.Header, TRUE, &ServerView, NULL);
+    ok_hex(Status, STATUS_INVALID_PARAMETER);
+    ServerView.Length = sizeof(ServerView);
+    Status = NtAcceptConnectPort(&PortHandle, &Context, &Message.Header, TRUE, &ServerView, NULL);
+    ok_hex(Status, STATUS_NOT_IMPLEMENTED);
+    ok(PortHandle == (PVOID)(ULONG_PTR)0x55555555, "PortHandle = %p\n", PortHandle);
+    NtClose((HANDLE)ServerView.SectionHandle);
 
     Status = NtAcceptConnectPort(&PortHandle,
                                  &Context,
