@@ -1095,7 +1095,8 @@ NormalImeMsgHandling:
                 break;
             }
 
-            Result = SendMessageA(hwndIME, Msg, wParam, lParam);
+            /* with the record as it is: the message that came here does not say how it was sent */
+            Result = IntSendMessageA(hwndIME, Msg, wParam, lParam);
             break;
         }
 

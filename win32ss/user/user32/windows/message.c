@@ -2746,10 +2746,70 @@ SendMessageW(HWND Wnd,
 
 
 /*
+ * WM_IME_CONTROL IMC_GETCOMPOSITIONFONT and IMC_SETCOMPOSITIONFONT carry a LOGFONT. An ANSI send to a wide
+ * window gives the window a LOGFONTW, and a record that the window changes comes back as a LOGFONTA.
+ */
+typedef struct _IME_FONT_RECORD
+{
+    LOGFONTW Record; /* what the window gets */
+    LOGFONTW Sent;   /* the same as sent, to see whether the window changed it */
+} IME_FONT_RECORD;
+
+static BOOL
+IntIsImeFontForWideWindow(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+    return Msg == WM_IME_CONTROL &&
+           (wParam == IMC_GETCOMPOSITIONFONT || wParam == IMC_SETCOMPOSITIONFONT) &&
+           lParam && IsWindowUnicode(hWnd);
+}
+
+static VOID
+IntImeFontFromAnsi(IME_FONT_RECORD *Font, const LOGFONTA *Ansi)
+{
+    ULONG Bytes = 0;
+
+    ZeroMemory(&Font->Record, sizeof(Font->Record));
+    CopyMemory(&Font->Record, Ansi, FIELD_OFFSET(LOGFONTA, lfFaceName));
+    RtlMultiByteToUnicodeN(Font->Record.lfFaceName, (LF_FACESIZE - 1) * sizeof(WCHAR), &Bytes,
+                           Ansi->lfFaceName, (ULONG)strnlen(Ansi->lfFaceName, LF_FACESIZE));
+    Font->Sent = Font->Record;
+}
+
+static VOID
+IntImeFontToAnsi(const IME_FONT_RECORD *Font, LOGFONTA *Ansi)
+{
+    ULONG Bytes = 0;
+
+    if (!memcmp(&Font->Record, &Font->Sent, sizeof(Font->Record)))
+        return;
+
+    CopyMemory(Ansi, &Font->Record, FIELD_OFFSET(LOGFONTA, lfFaceName));
+    ZeroMemory(Ansi->lfFaceName, sizeof(Ansi->lfFaceName));
+    RtlUnicodeToMultiByteN(Ansi->lfFaceName, LF_FACESIZE - 1, &Bytes, Font->Record.lfFaceName,
+                           (ULONG)wcsnlen(Font->Record.lfFaceName, LF_FACESIZE) * sizeof(WCHAR));
+}
+
+/*
  * @implemented
  */
 LRESULT WINAPI
 SendMessageA(HWND Wnd, UINT Msg, WPARAM wParam, LPARAM lParam)
+{
+  IME_FONT_RECORD Font;
+  LRESULT Result;
+
+  if (!IntIsImeFontForWideWindow(Wnd, Msg, wParam, lParam))
+      return IntSendMessageA(Wnd, Msg, wParam, lParam);
+
+  IntImeFontFromAnsi(&Font, (const LOGFONTA *)lParam);
+  Result = SendMessageW(Wnd, Msg, wParam, (LPARAM)&Font.Record);
+  IntImeFontToAnsi(&Font, (LOGFONTA *)lParam);
+  return Result;
+}
+
+/* SendMessageA with the record of the message as it is */
+LRESULT FASTCALL
+IntSendMessageA(HWND Wnd, UINT Msg, WPARAM wParam, LPARAM lParam)
 {
   MSG AnsiMsg, UcMsg, KMMsg;
   LRESULT Result = 0;
@@ -2942,6 +3002,20 @@ SendMessageTimeoutA(
   }
 
   if (lpdwResult) *lpdwResult = 0;
+
+  if (IntIsImeFontForWideWindow(hWnd, Msg, wParam, lParam))
+  {
+      IME_FONT_RECORD *Font = HeapAlloc(GetProcessHeap(), 0, sizeof(*Font));
+
+      if (!Font) return 0;
+      IntImeFontFromAnsi(Font, (const LOGFONTA *)lParam);
+      Result = SendMessageTimeoutW(hWnd, Msg, wParam, (LPARAM)&Font->Record, fuFlags, uTimeout, lpdwResult);
+      /* After a failed send the window may still be working with the record, which then stays allocated */
+      if (!Result) return 0;
+      IntImeFontToAnsi(Font, (LOGFONTA *)lParam);
+      HeapFree(GetProcessHeap(), 0, Font);
+      return Result;
+  }
 
   SPY_EnterMessage(SPY_SENDMESSAGE, hWnd, Msg, wParam, lParam);
 

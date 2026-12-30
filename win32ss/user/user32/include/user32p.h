@@ -87,6 +87,7 @@ BOOL WINAPI ClearUserApiHook(HINSTANCE hInstance);
 /* definitions for message.c */
 BOOL FASTCALL MessageInit(VOID);
 VOID FASTCALL MessageCleanup(VOID);
+LRESULT FASTCALL IntSendMessageA(HWND Wnd, UINT Msg, WPARAM wParam, LPARAM lParam);
 
 /*
  * Exception filter of the places that swallow a fault raised by a procedure that something else supplied (dialog,

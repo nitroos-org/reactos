@@ -3600,8 +3600,8 @@ static const MSG_MARSHAL_ENTRY g_MsgMarshal[] =
    record of an IMC_SET* command goes in (no write-back, the result as the receiver gave it); an IMC_GET* command
    gives the receiver a buffer of its own and the sender 0 (nothing comes back); either with lParam NULL is not
    delivered (0, the last error unchanged). The other commands take no memory. The records have one layout for
-   32-bit and 64-bit; IMC_*COMPOSITIONFONT carries a LOGFONTW (on Windows user32 converts the LOGFONTA of an ANSI
-   sender, ours does not yet). 0: no record. */
+   32-bit and 64-bit; IMC_*COMPOSITIONFONT carries a LOGFONTW (user32 converts the LOGFONTA of an ANSI sender).
+   0: no record. */
 static SIZE_T
 IntImeControlSize(WPARAM wParam)
 {
