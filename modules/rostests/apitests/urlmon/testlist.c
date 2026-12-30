@@ -9,11 +9,13 @@
 #include <apitest.h>
 
 extern void func_HttpError(void);
+extern void func_RefusedRedirect(void);
 extern void func_TaskQueue(void);
 
 const struct test winetest_testlist[] =
 {
     { "HttpError", func_HttpError },
+    { "RefusedRedirect", func_RefusedRedirect },
     { "TaskQueue", func_TaskQueue },
     { 0, 0 }
 };
