@@ -310,7 +310,8 @@ static bool_t xdr_nfsace4(
     if (xdr->x_op == XDR_FREE)
         return TRUE;
 
-    return xdr_string(xdr, &who, NFS4_OPAQUE_LIMIT);
+    /* the maximum does not count the terminator that xdr_string() adds */
+    return xdr_string(xdr, &who, NFS4_OPAQUE_LIMIT - 1);
 }
 
 static bool_t xdr_nfsdacl41(
@@ -1804,16 +1805,18 @@ static bool_t decode_file_attrs(
         if (attrs->attrmask.arr[1] & FATTR4_WORD1_OWNER) {
             char *ptr = &info->owner[0];
             uint32_t owner_len;
+            /* leave room for the terminator */
             if (!xdr_bytes(xdr, &ptr, &owner_len, 
-                            NFS4_OPAQUE_LIMIT))
+                            NFS4_OPAQUE_LIMIT - 1))
                 return FALSE;
             info->owner[owner_len] = '\0';
         }
         if (attrs->attrmask.arr[1] & FATTR4_WORD1_OWNER_GROUP) {
             char *ptr = &info->owner_group[0];
             uint32_t owner_group_len;
+            /* leave room for the terminator */
             if (!xdr_bytes(xdr, &ptr, &owner_group_len, 
-                            NFS4_OPAQUE_LIMIT))
+                            NFS4_OPAQUE_LIMIT - 1))
                 return FALSE;
             info->owner_group[owner_group_len] = '\0';
         }
