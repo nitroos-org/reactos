@@ -258,6 +258,54 @@ static void test_grow_and_vcns(void)
 	CHECK(ngf_vcn_bn(3, 12, IBS) == 3, "VCN 3 of 4 KiB blocks is block 3");
 }
 
+/* Block sizes no index can have: nothing is divided by them. */
+static void test_block_sizes(void)
+{
+	static const u32 bad[] = { 0, 1, 256, 511, 513, 4095, 4097, 6144, 65535, 65537, 131072, 0x80000000u, 0xFFFFFFFFu };
+	u32 i, ibs;
+	s64 pos;
+
+	for (i = 0; i < ARRAY_SIZE(bad); i++) {
+		CHECK(!ngf_ibs_ok(bad[i]), "a block size that is not a power of two from 512 to 65536 refused");
+		CHECK(ngf_vcn_bn(0, 9, bad[i]) == ~0ULL, "no block number with such a size");
+		CHECK(ngf_vcn_bn(8, 12, bad[i]) == ~0ULL, "no block number with such a size, a later block");
+		CHECK(!ngf_vcn_pos(0, 9, bad[i], 1LL << 40, &pos), "no position with such a size");
+	}
+	for (ibs = 512; ibs <= 65536; ibs *= 2) {
+		CHECK(ngf_ibs_ok(ibs), "a valid block size");
+		CHECK(ngf_vcn_bn(2 * (ibs / 512), 9, ibs) == 2, "block 2 of a valid size");
+		CHECK(ngf_vcn_pos(ibs / 512, 9, ibs, 2 * ibs, &pos) && pos == ibs, "the last block of a valid size");
+	}
+}
+
+/* Subnode pointers of a root: found in the entries inside the header, nowhere else. */
+static void test_node_entries(void)
+{
+	u8 buf[256];
+	struct index_header *ih = (struct index_header *)buf;
+	struct index_entry *a = (struct index_entry *)(buf + 16), *b = (struct index_entry *)(buf + 16 + 24);
+	memset(buf, 0, sizeof(buf));
+	ih->entries_offset = cpu_to_le32(16);
+	ih->index_length = cpu_to_le32(16 + 24 + 24);
+	ih->allocated_size = cpu_to_le32(16 + 24 + 24);
+	a->length = cpu_to_le16(24);
+	a->key_length = cpu_to_le16(0);
+	b->length = cpu_to_le16(24);
+	b->flags = INDEX_ENTRY_END;
+	CHECK(!ngf_ih_has_node(ih, 16 + 48), "a root of leaf entries has no subnode");
+	a->flags = INDEX_ENTRY_NODE;
+	CHECK(ngf_ih_has_node(ih, 16 + 48), "a node entry before the end entry");
+	a->flags = 0;
+	b->flags = INDEX_ENTRY_END | INDEX_ENTRY_NODE;
+	CHECK(ngf_ih_has_node(ih, 16 + 48), "the end entry points at a subnode");
+	CHECK(!ngf_ih_has_node(ih, 16 + 40), "a header outside its room is not searched");
+	a->length = 0;
+	CHECK(!ngf_ih_has_node(ih, 16 + 48), "an entry of length 0 ends the search");
+	a->length = cpu_to_le16(24);
+	a->flags = INDEX_ENTRY_END;
+	CHECK(!ngf_ih_has_node(ih, 16 + 48), "entries after the end entry are not looked at");
+}
+
 /* A $FILE_NAME of @name (ASCII) in directory record 5 sequence 5, namespace @type, in @buf. */
 static struct file_name_attr *build_name(u8 *buf, const char *name, u8 type)
 {
@@ -432,6 +480,8 @@ int main(void)
 	test_ext_records();
 	test_index();
 	test_grow_and_vcns();
+	test_block_sizes();
+	test_node_entries();
 	test_keys();
 	test_two_parents();
 	printf("ngfsck_acc_test: %d cases, %d failed\n", cases, fails);
