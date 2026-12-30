@@ -1,4 +1,6 @@
 list(APPEND SOURCE
+    FciFdi.c
+    FdiBounds.c
     FdiNotify.c
     testlist.c)
 

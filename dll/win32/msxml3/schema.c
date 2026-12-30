@@ -111,6 +111,9 @@ typedef struct
     int pending_count;
     BOOL pending_changed; /* something was added or removed since they were tried */
     BOOL pending_compile; /* they are being compiled, one may use another */
+
+    /* Validating a document compiles what waits. Protects that, and the collection while it changes */
+    CRITICAL_SECTION cs;
 } schema_cache;
 
 struct pending_schema
@@ -125,6 +128,7 @@ typedef struct
     xmlSchemaPtr schema;
     xmlDocPtr doc;
     LONG ref;
+    BOOL linked; /* it does not compile without other schemas of the collection */
 } cache_entry;
 
 /* Scheme of the locations given to imports that are resolved from the collection */
@@ -250,8 +254,6 @@ static inline HRESULT Schema_validate_tree(xmlSchemaPtr schema, xmlNodePtr tree)
     int err;
 
     TRACE("(%p, %p)\n", schema, tree);
-    /* TODO: if validateOnLoad property is false,
-     *       we probably need to validate the schema here. */
     svctx = xmlSchemaNewValidCtxt(schema);
     xmlSchemaSetValidErrors(svctx, validate_error, validate_warning, NULL);
     xmlSchemaSetValidStructuredErrors(svctx, validate_serror, NULL);
@@ -605,12 +607,6 @@ static inline cache_entry* get_entry(schema_cache* This, xmlChar const* nsURI)
 {
     return (!nsURI)? xmlHashLookup(This->cache, BAD_CAST "") :
                      xmlHashLookup(This->cache, nsURI);
-}
-
-static inline xmlSchemaPtr get_node_schema(schema_cache* This, xmlNodePtr node)
-{
-    cache_entry* entry = get_entry(This, get_node_nsURI(node));
-    return (!entry)? NULL : entry->schema;
 }
 
 static xmlExternalEntityLoader _external_entity_loader;
@@ -1051,8 +1047,9 @@ static void xsd_rewrite_patterns(xmlNodePtr node, pattern_orig **orig, int *coun
     }
 }
 
-/* The document of the schema that the collection has for a namespace ("" for none), or NULL */
-static xmlDocPtr get_cached_schema_doc(schema_cache *cache, const xmlChar *ns)
+/* The document of the schema that the collection has for a namespace ("" for none), or NULL. One that waits
+ * is as it was added, and may need other ones */
+static xmlDocPtr get_cached_schema_doc(schema_cache *cache, const xmlChar *ns, BOOL *waits, BOOL *linked)
 {
     cache_entry *entry;
     xmlDocPtr doc = NULL;
@@ -1066,8 +1063,14 @@ static xmlDocPtr get_cached_schema_doc(schema_cache *cache, const xmlChar *ns)
             doc = cache->pending[i].doc;
     }
 
+    if (waits) *waits = doc != NULL;
+    if (linked) *linked = TRUE;
+
     if (!doc && (entry = xmlHashLookup(cache->cache, ns)) && entry->schema)
+    {
         doc = entry->schema->doc;
+        if (linked) *linked = entry->linked;
+    }
     if (!doc)
         return NULL;
 
@@ -1103,21 +1106,23 @@ static xmlNodePtr find_import(xmlNodePtr root, const xmlChar *ns)
 
 /* libxml2 compiles a schema alone and loads an imported one only from a schemaLocation. Imports without one
  * get a location that leads the entity loader to the schema in the collection. A namespace of the collection
- * that the schema declares a prefix for needs no import, so one is added for it. */
-static void link_cached_imports(xmlDocPtr doc, const import_context *context)
+ * that the schema declares a prefix for needs no import, so one is added for it. Returns whether there was
+ * anything to link. */
+static BOOL link_cached_imports(xmlDocPtr doc, const import_context *context)
 {
     xmlNodePtr root = xmlDocGetRootElement(doc), first, node;
+    BOOL linked = FALSE;
     xmlChar *own_ns;
     xmlNsPtr decl;
 
     if (!root)
-        return;
+        return FALSE;
 
     own_ns = xmlGetNoNsProp(root, BAD_CAST "targetNamespace");
     for (decl = root->nsDef; decl; decl = decl->next)
     {
         if (!decl->href || xmlStrEqual(decl->href, own_ns) || xmlStrEqual(decl->href, context->target_ns) ||
-            find_import(root, decl->href) || !get_cached_schema_doc(context->cache, decl->href))
+            find_import(root, decl->href) || !get_cached_schema_doc(context->cache, decl->href, NULL, NULL))
             continue;
 
         first = xmlFirstElementChild(root);
@@ -1141,16 +1146,18 @@ static void link_cached_imports(xmlDocPtr doc, const import_context *context)
             ns = xmlStrdup(BAD_CAST "");
 
         /* a schema that imports the one being compiled finds it there already */
-        if (ns && !xmlStrEqual(ns, context->target_ns) && get_cached_schema_doc(context->cache, ns))
+        if (ns && !xmlStrEqual(ns, context->target_ns) && get_cached_schema_doc(context->cache, ns, NULL, NULL))
         {
             escaped = xmlURIEscapeStr(ns, NULL);
             location = escaped ? xmlStrncatNew(BAD_CAST CACHE_URI_PREFIX, escaped, -1) : NULL;
-            if (location) xmlSetProp(node, BAD_CAST "schemaLocation", location);
+            if (location && xmlSetProp(node, BAD_CAST "schemaLocation", location)) linked = TRUE;
             xmlFree(location);
             xmlFree(escaped);
         }
         xmlFree(ns);
     }
+
+    return linked;
 }
 
 static void unlink_cached_imports(xmlDocPtr doc)
@@ -1167,6 +1174,36 @@ static void unlink_cached_imports(xmlDocPtr doc)
     }
 }
 
+/* The copy of a waiting schema is parsed again, with entities. The schema itself is compiled without its external
+ * ones */
+static void remove_external_entities(xmlDocPtr doc)
+{
+    xmlNodePtr node = xmlDocGetRootElement(doc), next;
+    xmlEntityPtr entity;
+
+    if (!doc->intSubset)
+        return;
+
+    while (node)
+    {
+        if (node->type == XML_ELEMENT_NODE && node->children)
+            next = node->children;
+        else
+        {
+            for (next = node; next && !next->next; next = next->parent) ;
+            if (next) next = next->next;
+        }
+
+        if (node->type == XML_ENTITY_REF_NODE && (entity = xmlGetDocEntity(doc, node->name))
+                && entity->etype == XML_EXTERNAL_GENERAL_PARSED_ENTITY)
+        {
+            xmlUnlinkNode(node);
+            xmlFreeNode(node);
+        }
+        node = next;
+    }
+}
+
 static xmlParserInputPtr load_cached_schema(const char *name, xmlParserCtxtPtr ctxt)
 {
     import_context *context = TlsGetValue(import_context_tls);
@@ -1174,6 +1211,7 @@ static xmlParserInputPtr load_cached_schema(const char *name, xmlParserCtxtPtr c
     xmlParserInputPtr input = NULL;
     xmlDocPtr doc = NULL;
     xmlChar *text = NULL;
+    BOOL waits, linked;
     char *ns;
     int size = 0;
 
@@ -1182,7 +1220,7 @@ static xmlParserInputPtr load_cached_schema(const char *name, xmlParserCtxtPtr c
 
     TRACE("loading the schema for %s from the collection\n", debugstr_a(ns));
 
-    if ((doc = get_cached_schema_doc(context->cache, BAD_CAST ns)))
+    if ((doc = get_cached_schema_doc(context->cache, BAD_CAST ns, &waits, &linked)))
         doc = xmlCopyDoc(doc, 1);
     xmlFree(ns);
 
@@ -1191,7 +1229,12 @@ static xmlParserInputPtr load_cached_schema(const char *name, xmlParserCtxtPtr c
         pattern_orig *orig = NULL;
         int i, orig_count = 0, orig_cap = 0;
 
-        link_cached_imports(doc, context);
+        if (waits)
+        {
+            remove_external_entities(doc);
+            link_datatypes(doc);
+        }
+        if (linked) link_cached_imports(doc, context);
         xsd_rewrite_patterns(doc->children, &orig, &orig_count, &orig_cap);
         for (i = 0; i < orig_count; i++) xmlFree(orig[i].orig);
         free(orig);
@@ -1211,9 +1254,9 @@ static xmlParserInputPtr load_cached_schema(const char *name, xmlParserCtxtPtr c
     return input;
 }
 
-static cache_entry* cache_entry_from_xsd_doc(schema_cache *cache, xmlDocPtr doc, xmlChar const* nsURI)
+static cache_entry* compile_xsd_doc(schema_cache *cache, xmlDocPtr doc, xmlChar const* nsURI, BOOL linked)
 {
-    cache_entry* entry = malloc(sizeof(cache_entry));
+    cache_entry* entry;
     xmlSchemaParserCtxtPtr spctx;
     xmlDocPtr new_doc = xmlCopyDoc(doc, 1);
     pattern_orig *orig = NULL;
@@ -1226,14 +1269,20 @@ static cache_entry* cache_entry_from_xsd_doc(schema_cache *cache, xmlDocPtr doc,
     context.target_ns = target_ns ? target_ns : BAD_CAST "";
 
     link_datatypes(new_doc);
-    if (cache->version == MSXML6)
-        link_cached_imports(new_doc, &context);
+    if (linked && !link_cached_imports(new_doc, &context))
+    {
+        xmlFree(target_ns);
+        xmlFreeDoc(new_doc);
+        return NULL;
+    }
     xsd_rewrite_patterns(new_doc->children, &orig, &orig_count, &orig_cap);
 
     /* TODO: if the nsURI is different from the default xmlns or targetNamespace,
      *       do we need to do something special here? */
+    entry = malloc(sizeof(*entry));
     entry->type = CacheEntryType_XSD;
     entry->ref = 0;
+    entry->linked = linked;
     spctx = xmlSchemaNewDocParserCtxt(new_doc);
 
     old_context = TlsGetValue(import_context_tls);
@@ -1262,6 +1311,20 @@ static cache_entry* cache_entry_from_xsd_doc(schema_cache *cache, xmlDocPtr doc,
     return entry;
 }
 
+static cache_entry* cache_entry_from_xsd_doc(schema_cache *cache, xmlDocPtr doc, xmlChar const* nsURI)
+{
+    cache_entry *entry;
+
+    EnterCriticalSection(&cache->cs);
+    /* Other schemas of the collection are only used, and read again, for one that needs them */
+    entry = compile_xsd_doc(cache, doc, nsURI, FALSE);
+    if (!entry && cache->version == MSXML6)
+        entry = compile_xsd_doc(cache, doc, nsURI, TRUE);
+    LeaveCriticalSection(&cache->cs);
+
+    return entry;
+}
+
 static cache_entry* cache_entry_from_xdr_doc(xmlDocPtr doc, xmlChar const* nsURI, MSXML_VERSION version)
 {
     cache_entry* entry = malloc(sizeof(cache_entry));
@@ -1272,6 +1335,7 @@ static cache_entry* cache_entry_from_xdr_doc(xmlDocPtr doc, xmlChar const* nsURI
 
     entry->type = CacheEntryType_XDR;
     entry->ref = 0;
+    entry->linked = FALSE;
     spctx = xmlSchemaNewDocParserCtxt(xsd_doc);
 
     if ((entry->schema = Schema_parse(spctx)))
@@ -1389,28 +1453,35 @@ static void cache_remove_pending(schema_cache *cache, const xmlChar *uri)
 static HRESULT cache_add_pending(schema_cache *cache, const xmlChar *uri, xmlDocPtr doc)
 {
     struct pending_schema *pending;
+    HRESULT hr = S_OK;
     xmlChar *copy;
 
+    EnterCriticalSection(&cache->cs);
     cache_remove_pending(cache, uri);
 
     pending = realloc(cache->pending, (cache->pending_count + 1) * sizeof(*pending));
     if (pending)
         cache->pending = pending;
-    if (!pending || !(copy = strdupxmlChar(uri)))
+    if (pending && (copy = strdupxmlChar(uri)))
+    {
+        pending[cache->pending_count].uri = copy;
+        pending[cache->pending_count++].doc = doc;
+    }
+    else
     {
         xmlFreeDoc(doc);
-        return E_OUTOFMEMORY;
+        hr = E_OUTOFMEMORY;
     }
+    LeaveCriticalSection(&cache->cs);
 
-    pending[cache->pending_count].uri = copy;
-    pending[cache->pending_count++].doc = doc;
-    return S_OK;
+    return hr;
 }
 
 static void cache_add_entry(schema_cache *cache, const xmlChar *uri, cache_entry *entry)
 {
     int i;
 
+    EnterCriticalSection(&cache->cs);
     cache_remove_pending(cache, uri);
 
     /* meaning no entry found with this name */
@@ -1428,62 +1499,73 @@ static void cache_add_entry(schema_cache *cache, const xmlChar *uri, cache_entry
 
     cache->uris[i] = strdupxmlChar(uri);
     xmlHashAddEntry(cache->cache, uri, entry);
+    LeaveCriticalSection(&cache->cs);
 }
 
 static void cache_remove_entry(schema_cache *cache, const xmlChar *uri)
 {
+    EnterCriticalSection(&cache->cs);
     cache_remove_pending(cache, uri);
 
     /* adjust index if entry was really removed */
     if (xmlHashRemoveEntry(cache->cache, uri, cache_free) == 0)
     {
         int i = cache_free_uri(cache, uri);
-        if (i == -1) return;
         /* shift array */
-        if (i != --cache->count)
+        if (i != -1 && i != --cache->count)
             memmove(&cache->uris[i], &cache->uris[i+1], (cache->count-i)*sizeof(xmlChar*));
     }
+    LeaveCriticalSection(&cache->cs);
 }
 
 /* Compiles the schemas that wait. One that does not compile goes on waiting, it may need another one that is
  * added later. */
 static HRESULT cache_compile_pending(schema_cache *cache)
 {
-    HRESULT hr = S_OK;
-    int i = 0;
+    BOOL compiled = TRUE;
+    HRESULT hr;
+    int i;
 
-    if (cache->pending_count && !cache->pending_changed)
-        return E_FAIL;
+    EnterCriticalSection(&cache->cs);
 
-    while (i < cache->pending_count)
+    /* Each one that compiles may be what another one was missing */
+    while (compiled && cache->pending_count && cache->pending_changed)
     {
-        cache_entry *entry;
-        xmlChar *uri;
-
-        cache->pending_compile = TRUE;
-        entry = cache_entry_from_xsd_doc(cache, cache->pending[i].doc, cache->pending[i].uri);
-        cache->pending_compile = FALSE;
-
-        if (!entry)
+        compiled = FALSE;
+        for (i = 0; i < cache->pending_count;)
         {
-            hr = E_FAIL;
-            i++;
-            continue;
-        }
+            cache_entry *entry;
+            xmlChar *uri;
 
-        if (!(uri = xmlStrdup(cache->pending[i].uri)))
-        {
+            cache->pending_compile = TRUE;
+            entry = cache_entry_from_xsd_doc(cache, cache->pending[i].doc, cache->pending[i].uri);
+            cache->pending_compile = FALSE;
+
+            if (!entry)
+            {
+                i++;
+                continue;
+            }
+
+            if (!(uri = xmlStrdup(cache->pending[i].uri)))
+            {
+                cache_entry_add_ref(entry);
+                cache_entry_release(entry);
+                LeaveCriticalSection(&cache->cs);
+                return E_OUTOFMEMORY;
+            }
+
+            /* this takes it out of the pending ones */
             cache_entry_add_ref(entry);
-            cache_entry_release(entry);
-            return E_OUTOFMEMORY;
+            cache_add_entry(cache, uri, entry);
+            xmlFree(uri);
+            compiled = TRUE;
         }
-
-        /* this takes it out of the pending ones */
-        cache_entry_add_ref(entry);
-        cache_add_entry(cache, uri, entry);
-        xmlFree(uri);
     }
     cache->pending_changed = FALSE;
+    hr = cache->pending_count ? E_FAIL : S_OK;
+
+    LeaveCriticalSection(&cache->cs);
 
     return hr;
 }
@@ -1546,6 +1628,7 @@ HRESULT cache_from_doc_ns(IXMLDOMSchemaCollection2 *iface, struct domnode *node)
                 entry = malloc(sizeof(cache_entry));
                 entry->type = CacheEntryType_NS;
                 entry->ref = 1;
+                entry->linked = FALSE;
                 entry->schema = NULL;
                 entry->doc = NULL;
 
@@ -1642,6 +1725,7 @@ static ULONG WINAPI schema_cache_Release(IXMLDOMSchemaCollection2* iface)
         xmlHashFree(cache->cache, cache_free);
         if (cache->site)
             IUnknown_Release(cache->site);
+        DeleteCriticalSection(&cache->cs);
         free(cache);
     }
 
@@ -1901,6 +1985,10 @@ static HRESULT WINAPI schema_cache_get_namespaceURI(IXMLDOMSchemaCollection2* if
 
     TRACE("%p, %ld, %p.\n", iface, index, uri);
 
+    /* As far outside as one that is too large */
+    if (index < 0)
+        index = MAXLONG;
+
     if (!uri)
         return E_POINTER;
 
@@ -1912,6 +2000,18 @@ static HRESULT WINAPI schema_cache_get_namespaceURI(IXMLDOMSchemaCollection2* if
 
     *uri = bstr_from_xmlChar(This->uris[index]);
     return S_OK;
+}
+
+static HRESULT WINAPI schema_cache_get_namespaceURI_locked(IXMLDOMSchemaCollection2 *iface, LONG index, BSTR *uri)
+{
+    schema_cache *cache = impl_from_IXMLDOMSchemaCollection2(iface);
+    HRESULT hr;
+
+    EnterCriticalSection(&cache->cs);
+    hr = schema_cache_get_namespaceURI(iface, index, uri);
+    LeaveCriticalSection(&cache->cs);
+
+    return hr;
 }
 
 static void cache_copy(void* data, void* dest, const xmlChar* name)
@@ -1930,7 +2030,7 @@ static HRESULT WINAPI schema_cache_addCollection(IXMLDOMSchemaCollection2 *iface
         IXMLDOMSchemaCollection *collection)
 {
     schema_cache* This = impl_from_IXMLDOMSchemaCollection2(iface);
-    schema_cache* That;
+    schema_cache *That, *first, *second;
 
     TRACE("%p, %p.\n", iface, collection);
 
@@ -1944,10 +2044,19 @@ static HRESULT WINAPI schema_cache_addCollection(IXMLDOMSchemaCollection2 *iface
         return E_FAIL;
     }
 
+    /* always in the same order, another thread may add them the other way round */
+    first = This < That ? This : That;
+    second = This < That ? That : This;
+    EnterCriticalSection(&first->cs);
+    EnterCriticalSection(&second->cs);
+
     cache_compile_pending(That);
 
     /* TODO: detect errors while copying & return E_FAIL */
     xmlHashScan(That->cache, cache_copy, This);
+
+    LeaveCriticalSection(&second->cs);
+    LeaveCriticalSection(&first->cs);
 
     return S_OK;
 }
@@ -1972,9 +2081,11 @@ static HRESULT WINAPI schema_cache_validate(IXMLDOMSchemaCollection2* iface)
         TRACE("%p.\n", iface);
 
         /* a schema that does not compile now is not in the collection any more */
+        EnterCriticalSection(&cache->cs);
         hr = cache_compile_pending(cache);
         while (hr == E_FAIL && cache->pending_count)
             cache_remove_pending(cache, cache->pending[0].uri);
+        LeaveCriticalSection(&cache->cs);
         return hr;
     }
 
@@ -2049,7 +2160,7 @@ static const struct IXMLDOMSchemaCollection2Vtbl XMLDOMSchemaCollection2Vtbl =
     schema_cache_get,
     schema_cache_remove,
     schema_cache_get_length,
-    schema_cache_get_namespaceURI,
+    schema_cache_get_namespaceURI_locked,
     schema_cache_addCollection,
     schema_cache_get__newEnum,
     schema_cache_validate,
@@ -2096,7 +2207,8 @@ static inline xmlNodePtr lookup_schema_element(xmlSchemaPtr schema, const xmlCha
 HRESULT SchemaCache_validate_tree(IXMLDOMSchemaCollection2* iface, xmlNodePtr tree)
 {
     schema_cache* This = impl_from_IXMLDOMSchemaCollection2(iface);
-    xmlSchemaPtr schema;
+    cache_entry *entry;
+    HRESULT hr = E_FAIL;
 
     TRACE("(%p, %p)\n", This, tree);
 
@@ -2106,17 +2218,23 @@ HRESULT SchemaCache_validate_tree(IXMLDOMSchemaCollection2* iface, xmlNodePtr tr
     if (tree->type == XML_DOCUMENT_NODE)
         tree = xmlDocGetRootElement(tree->doc);
 
+    EnterCriticalSection(&This->cs);
     cache_compile_pending(This);
+    if ((entry = get_entry(This, get_node_nsURI(tree))))
+        cache_entry_add_ref(entry);
+    LeaveCriticalSection(&This->cs);
 
-    schema = get_node_schema(This, tree);
     /* TODO: if the ns is not in the cache, and it's a URL,
      *       do we try to load from that? */
-    if (schema)
-        return Schema_validate_tree(schema, tree);
+    if (entry && entry->schema)
+        hr = Schema_validate_tree(entry->schema, tree);
     else
         WARN("no schema found for xmlns=%s\n", get_node_nsURI(tree));
 
-    return E_FAIL;
+    if (entry)
+        cache_entry_release(entry);
+
+    return hr;
 }
 
 XDR_DT SchemaCache_get_node_dt(IXMLDOMSchemaCollection2* iface, const WCHAR *nameW, const WCHAR *uriW)
@@ -2129,13 +2247,17 @@ XDR_DT SchemaCache_get_node_dt(IXMLDOMSchemaCollection2* iface, const WCHAR *nam
 
     TRACE("%p, %s, %s.\n", cache, debugstr_w(nameW), debugstr_w(uriW));
 
-    cache_compile_pending(cache);
-
     uri = uriW ? xmlchar_from_wchar(uriW) : NULL;
     name = xmlchar_from_wchar(nameW);
 
+    EnterCriticalSection(&cache->cs);
+    cache_compile_pending(cache);
     if ((entry = get_entry(cache, uri)))
+    {
+        cache_entry_add_ref(entry);
         schema = entry->schema;
+    }
+    LeaveCriticalSection(&cache->cs);
 
     if (uri && xmlStrEqual(uri, DT_nsURI))
     {
@@ -2154,6 +2276,8 @@ XDR_DT SchemaCache_get_node_dt(IXMLDOMSchemaCollection2* iface, const WCHAR *nam
         }
     }
 
+    if (entry)
+        cache_entry_release(entry);
     free(uri);
     free(name);
 
@@ -2249,6 +2373,7 @@ HRESULT SchemaCache_create(MSXML_VERSION version, void **ret)
 
     object->IXMLDOMSchemaCollection2_iface.lpVtbl = &XMLDOMSchemaCollection2Vtbl;
     object->IObjectWithSite_iface.lpVtbl = &schema_cache_site_vtbl;
+    InitializeCriticalSection(&object->cs);
     object->cache = xmlHashCreate(DEFAULT_HASHTABLE_SIZE);
     object->allocated = 10;
     object->uris = malloc(object->allocated * sizeof(xmlChar*));

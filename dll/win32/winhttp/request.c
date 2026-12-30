@@ -2105,29 +2105,36 @@ static DWORD refill_buffer( struct request *request, BOOL notify )
     return ERROR_SUCCESS;
 }
 
+/* the value of the Connection header, else of Proxy-Connection; FALSE if neither is there and fits the buffer.
+ * A query that fails for a long value stores the size it needs, so each one gets the buffer size anew */
+static BOOL query_connection_header( struct request *request, DWORD flags, WCHAR *buffer, DWORD buflen )
+{
+    DWORD size = buflen;
+
+    if (!query_headers( request, WINHTTP_QUERY_CONNECTION | flags, NULL, buffer, &size, NULL )) return TRUE;
+    size = buflen;
+    return !query_headers( request, WINHTTP_QUERY_PROXY_CONNECTION | flags, NULL, buffer, &size, NULL );
+}
+
 static void finished_reading( struct request *request )
 {
     BOOL close = FALSE, close_request_headers;
     WCHAR connection[20];
-    DWORD size = sizeof(connection);
     struct netconn *conn = request_take_netconn( request );
 
     if (!conn) return;
 
     if (conn->socket == -1 || conn->cancelled) close = TRUE;   /* cancelled: never back to the pool */
     else if (request->hdr.disable_flags & WINHTTP_DISABLE_KEEP_ALIVE) close = TRUE;
-    else if (!query_headers( request, WINHTTP_QUERY_CONNECTION, NULL, connection, &size, NULL ) ||
-             !query_headers( request, WINHTTP_QUERY_PROXY_CONNECTION, NULL, connection, &size, NULL ))
+    else if (query_connection_header( request, 0, connection, sizeof(connection) ))
     {
         if (!wcsicmp( connection, L"close" )) close = TRUE;
     }
     else if (!wcscmp( request->version, L"HTTP/1.0" )) close = TRUE;
 
-    size = sizeof(connection);
     close_request_headers =
-            (!query_headers( request, WINHTTP_QUERY_CONNECTION | WINHTTP_QUERY_FLAG_REQUEST_HEADERS, NULL, connection, &size, NULL )
-             || !query_headers( request, WINHTTP_QUERY_PROXY_CONNECTION | WINHTTP_QUERY_FLAG_REQUEST_HEADERS, NULL, connection, &size, NULL ))
-             && !wcsicmp( connection, L"close" );
+            query_connection_header( request, WINHTTP_QUERY_FLAG_REQUEST_HEADERS, connection, sizeof(connection) )
+            && !wcsicmp( connection, L"close" );
     if (close || close_request_headers)
     {
         if (close_request_headers) send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_CLOSING_CONNECTION, 0, 0 );

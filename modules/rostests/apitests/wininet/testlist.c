@@ -3,6 +3,7 @@
 #include <apitest.h>
 
 extern void func_CookieEx2(void);
+extern void func_CookieExpires(void);
 extern void func_HttpGzip(void);
 extern void func_InternetOpen(void);
 extern void func_ProxyBypass(void);
@@ -10,6 +11,7 @@ extern void func_ProxyBypass(void);
 const struct test winetest_testlist[] =
 {
     { "CookieEx2", func_CookieEx2 },
+    { "CookieExpires", func_CookieExpires },
     { "HttpGzip", func_HttpGzip },
     { "InternetOpen", func_InternetOpen },
     { "ProxyBypass", func_ProxyBypass },
