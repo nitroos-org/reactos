@@ -12,6 +12,7 @@ extern void func_AttributeEntities(void);
 extern void func_BoundsCheck(void);
 extern void func_DOMDocument(void);
 extern void func_ExternalEntity(void);
+extern void func_NamespaceManager(void);
 extern void func_NodeInterface(void);
 extern void func_PersistMoniker(void);
 extern void func_SaxAttributes(void);
@@ -24,6 +25,7 @@ const struct test winetest_testlist[] =
     { "BoundsCheck", func_BoundsCheck },
     { "DOMDocument", func_DOMDocument },
     { "ExternalEntity", func_ExternalEntity },
+    { "NamespaceManager", func_NamespaceManager },
     { "NodeInterface", func_NodeInterface },
     { "PersistMoniker", func_PersistMoniker },
     { "SaxAttributes", func_SaxAttributes },
