@@ -454,7 +454,7 @@ static BOOL is_guid(parse_buffer* buf)
   if (buf->rem_bytes < 38 || *buf->buffer != '<')
     return FALSE;
   tmp[0] = '<';
-  while (pos < sizeof(tmp) - 2 && *(buf->buffer+pos) != '>')
+  while (pos < sizeof(tmp) - 2 && pos < buf->rem_bytes && *(buf->buffer+pos) != '>')
   {
     tmp[pos] = *(buf->buffer+pos);
     pos++;
@@ -765,7 +765,7 @@ static WORD parse_TOKEN(parse_buffer * buf)
 
           if (!read_bytes(buf, &count, 4))
             return TOKEN_ERROR;
-          if (!read_bytes(buf, name, count))
+          if (count >= sizeof(buf->value) || !read_bytes(buf, name, count))
             return TOKEN_ERROR;
           name[count] = 0;
           TRACE("name = %s\n", name);
@@ -804,7 +804,7 @@ static WORD parse_TOKEN(parse_buffer * buf)
 
           if (!read_bytes(buf, &count, 4))
             return TOKEN_ERROR;
-          if (!read_bytes(buf, string, count))
+          if (count >= sizeof(buf->value) || !read_bytes(buf, string, count))
             return TOKEN_ERROR;
           string[count] = 0;
           TRACE("string = %s\n", string);
@@ -916,7 +916,12 @@ static BOOL parse_template_option_info(parse_buffer * buf)
     {
       if (get_TOKEN(buf) != TOKEN_NAME)
         return FALSE;
-      strcpy(cur_template->children[cur_template->nb_children], (char*)buf->value);
+      if (cur_template->nb_children >= MAX_CHILDREN)
+      {
+        FIXME("Too many children\n");
+        return FALSE;
+      }
+      lstrcpynA(cur_template->children[cur_template->nb_children], (char*)buf->value, MAX_NAME_LEN);
       if (check_TOKEN(buf) == TOKEN_GUID)
         get_TOKEN(buf);
       cur_template->nb_children++;
@@ -939,6 +944,14 @@ static BOOL parse_template_members_list(parse_buffer * buf)
   {
     BOOL array = FALSE;
     int nb_dims = 0;
+
+    if (idx_member >= MAX_MEMBERS)
+    {
+      if (check_TOKEN(buf) == TOKEN_CBRACE || check_TOKEN(buf) == TOKEN_OBRACKET)
+        break;
+      FIXME("Too many members\n");
+      return FALSE;
+    }
     cur_member = &buf->pdxf->xtemplates[buf->pdxf->nb_xtemplates].members[idx_member];
 
     if (check_TOKEN(buf) == TOKEN_ARRAY)
@@ -978,7 +991,7 @@ static BOOL parse_template_members_list(parse_buffer * buf)
 
     if (get_TOKEN(buf) != TOKEN_NAME)
       return FALSE;
-    strcpy(cur_member->name, (char*)buf->value);
+    lstrcpynA(cur_member->name, (char*)buf->value, sizeof(cur_member->name));
 
     if (array)
     {
@@ -1065,6 +1078,13 @@ static BOOL parse_template(parse_buffer * buf)
 {
   if (get_TOKEN(buf) != TOKEN_TEMPLATE)
     return FALSE;
+  if (buf->pdxf->nb_xtemplates >= MAX_TEMPLATES)
+  {
+    FIXME("Too many templates\n");
+    return FALSE;
+  }
+  /* A template that was not correct can have left something here */
+  memset(&buf->pdxf->xtemplates[buf->pdxf->nb_xtemplates], 0, sizeof(xtemplate));
   if (get_TOKEN(buf) != TOKEN_NAME)
     return FALSE;
   strcpy(buf->pdxf->xtemplates[buf->pdxf->nb_xtemplates].name, (char*)buf->value);
@@ -1148,7 +1168,13 @@ static BOOL parse_object_members_list(parse_buffer * buf)
       if (pt->members[i].dim_fixed[k])
         nb_elems *= pt->members[i].dim_value[k];
       else
-        nb_elems *= *(DWORD*)(buf->pxo->root->pdata + buf->pxo->members[pt->members[i].dim_value[k]].start);
+      {
+        ULONG start = buf->pxo->members[pt->members[i].dim_value[k]].start;
+
+        if (buf->cur_pos_data < sizeof(DWORD) || start > buf->cur_pos_data - sizeof(DWORD))
+          return FALSE;
+        nb_elems *= *(DWORD*)(buf->pxo->root->pdata + start);
+      }
     }
 
     TRACE("Elements to consider: %lu.\n", nb_elems);
@@ -1161,6 +1187,11 @@ static BOOL parse_object_members_list(parse_buffer * buf)
 
         TRACE("Found sub-object %s\n", buf->pdxf->xtemplates[pt->members[i].idx_template].name);
         basic_type = FALSE;
+        if (buf->level >= MAX_SUBOBJECTS - 1)
+        {
+          FIXME("Too many levels\n");
+          return FALSE;
+        }
         buf->level++;
         /* To do template lookup */
         for (j = 0; j < buf->pdxf->nb_xtemplates; j++)
@@ -1306,7 +1337,8 @@ static BOOL parse_object_parts(parse_buffer * buf, BOOL allow_optional)
         {
           for (j = 0; j < (buf->pxo_globals[i])[0].nb_subobjects; j++)
           {
-            if (!strcmp((buf->pxo_globals[i])[j].name, (char*)buf->value))
+            /* References have no name */
+            if (!(buf->pxo_globals[i])[j].ptarget && !strcmp((buf->pxo_globals[i])[j].name, (char*)buf->value))
               goto _exit;
           }
         }
@@ -1317,9 +1349,9 @@ _exit:
           return FALSE;
         }
 
-        if (buf->pxo->root->nb_subobjects >= MAX_SUBOBJECTS)
+        if (buf->pxo->root->nb_subobjects >= MAX_SUBOBJECTS || buf->pxo->nb_children >= MAX_CHILDREN)
         {
-            FIXME("Too many sub-objects\n");
+            FIXME("Too many sub-objects or children\n");
             return FALSE;
         }
 
@@ -1332,9 +1364,9 @@ _exit:
       {
         xobject* pxo = buf->pxo;
 
-        if (buf->pxo->root->nb_subobjects >= MAX_SUBOBJECTS)
+        if (buf->pxo->root->nb_subobjects >= MAX_SUBOBJECTS || buf->pxo->nb_children >= MAX_CHILDREN)
         {
-            FIXME("Too many sub-objects\n");
+            FIXME("Too many sub-objects or children\n");
             return FALSE;
         }
 
@@ -1355,12 +1387,6 @@ _exit:
       else
         break;
     }
-  }
-
-  if (buf->pxo->nb_children > MAX_CHILDREN)
-  {
-    FIXME("Too many children: %lu.\n", buf->pxo->nb_children);
-    return FALSE;
   }
 
   return TRUE;

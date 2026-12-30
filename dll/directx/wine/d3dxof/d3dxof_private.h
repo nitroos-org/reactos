@@ -30,7 +30,8 @@
 
 #include "wine/debug.h"
 
-#define MAX_NAME_LEN 40
+#define MAX_TOKEN_LEN 512 /* a name or string of a file, with its end */
+#define MAX_NAME_LEN 41 /* what is kept of the name of a member or child, with its end */
 #define MAX_ARRAY_DIM 4
 #define MAX_MEMBERS 50
 #define MAX_CHILDREN 200
@@ -49,7 +50,7 @@ typedef struct {
 } member;
 
 typedef struct {
-    char name[MAX_NAME_LEN];
+    char name[MAX_TOKEN_LEN];
     GUID class_id;
     BOOL open;
     BOOL binary;
@@ -68,7 +69,7 @@ typedef struct {
 struct _xobject {
    BOOL binary;
    struct _xobject* ptarget;
-   char name[MAX_NAME_LEN];
+   char name[MAX_TOKEN_LEN];
    GUID class_id;
    GUID type;
    LPBYTE pdata;
@@ -130,7 +131,7 @@ typedef struct {
   BOOL list_separator;
   ULONG cur_pos_data;
   LPBYTE cur_pstrings;
-  BYTE value[512];
+  BYTE value[MAX_TOKEN_LEN];
   xobject** pxo_globals;
   ULONG nb_pxo_globals;
   xobject* pxo_tab;
