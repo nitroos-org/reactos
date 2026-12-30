@@ -313,9 +313,10 @@ static void remove_event_listener(EventTarget *event_target, const WCHAR *type_n
 
     LIST_FOR_EACH_ENTRY(listener, &container->listeners, event_listener_t, entry) {
         if(listener->function == function && listener->type == type) {
-            IDispatch_Release(listener->function);
+            /* the release can run code that uses this list */
             list_remove(&listener->entry);
             free(listener);
+            IDispatch_Release(function);
             break;
         }
     }
@@ -3103,7 +3104,7 @@ static HRESULT WINAPI DOMCustomEvent_initCustomEvent(IDOMCustomEvent *iface, BST
     if(FAILED(hres))
         return hres;
 
-    return VariantCopy(&This->detail, detail);
+    return store_variant_copy(&This->detail, detail);
 }
 
 static const IDOMCustomEventVtbl DOMCustomEventVtbl = {
@@ -3253,9 +3254,10 @@ static HRESULT WINAPI DOMMessageEvent_initMessageEvent(IDOMMessageEvent *iface, 
         goto fail;
 
     if(new_data) {
-        VariantClear(&This->data);
-        V_VT(&This->data) = VT_BSTR;
-        V_BSTR(&This->data) = new_data;
+        VARIANT v;
+        V_VT(&v) = VT_BSTR;
+        V_BSTR(&v) = new_data;
+        replace_stored_variant(&This->data, &v);
     }
     if(new_origin) {
         SysFreeString(This->origin);
@@ -4700,18 +4702,17 @@ static void remove_event_handler(EventTarget *event_target, eventid_t eid)
 
     hres = get_event_dispex_ref(event_target, eid, FALSE, &store);
     if(SUCCEEDED(hres))
-        VariantClear(store);
+        clear_stored_variant(store);
 
     listener = get_onevent_listener(event_target, eid, FALSE);
-    if(listener && listener->function) {
-        IDispatch_Release(listener->function);
-        listener->function = NULL;
-    }
+    if(listener)
+        unlink_ref(&listener->function);
 }
 
 static HRESULT set_event_handler_disp(EventTarget *event_target, eventid_t eid, IDispatch *disp)
 {
     event_listener_t *listener;
+    IDispatch *old;
 
     if(event_info[eid].flags & EVENT_FIXME)
         FIXME("unimplemented event %s\n", debugstr_w(event_info[eid].name));
@@ -4724,10 +4725,10 @@ static HRESULT set_event_handler_disp(EventTarget *event_target, eventid_t eid, 
     if(!listener)
         return E_OUTOFMEMORY;
 
-    if(listener->function)
-        IDispatch_Release(listener->function);
-
+    old = listener->function;
     IDispatch_AddRef(listener->function = disp);
+    if(old)
+        IDispatch_Release(old);
     return S_OK;
 }
 

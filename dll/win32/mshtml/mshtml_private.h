@@ -1733,6 +1733,36 @@ static inline void unlink_variant(VARIANT *v)
         unlink_ref(&V_UNKNOWN(v));
 }
 
+/* Releasing a stored value can run code that uses the same object, so its place is empty by then.
+ * The place must not be used through this pointer afterwards. */
+static inline void clear_stored_variant(VARIANT *place)
+{
+    VARIANT old = *place;
+    V_VT(place) = VT_EMPTY;
+    VariantClear(&old);
+}
+
+/* Moves a value to a place that holds another one, which is released when the new one is there. */
+static inline void replace_stored_variant(VARIANT *place, const VARIANT *v)
+{
+    VARIANT old = *place;
+    *place = *v;
+    VariantClear(&old);
+}
+
+/* The same with a copy of the value. The old value stays when it cannot be copied. */
+static inline HRESULT store_variant_copy(VARIANT *place, const VARIANT *v)
+{
+    VARIANT copy;
+    HRESULT hres;
+
+    V_VT(&copy) = VT_EMPTY;
+    hres = VariantCopy(&copy, v);
+    if(SUCCEEDED(hres))
+        replace_stored_variant(place, &copy);
+    return hres;
+}
+
 static inline void traverse_variant(VARIANT *v, const char *name, nsCycleCollectionTraversalCallback *cb)
 {
     if(V_VT(v) == VT_DISPATCH || V_VT(v) == VT_UNKNOWN)
