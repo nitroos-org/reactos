@@ -4035,6 +4035,58 @@ static void __stdcall oplock_complete(PVOID Context, PIRP Irp) {
     KeSetEvent(&ctx->event, 0, false);
 }
 
+static bool has_access(fcb* fcb, ACCESS_STATE* access_state, KPROCESSOR_MODE processor_mode, ACCESS_MASK access, NTSTATUS* Status) {
+    ACCESS_MASK granted;
+    bool ret;
+
+    ExAcquireResourceSharedLite(fcb->Header.Resource, true);
+
+    ret = SeAccessCheck(fcb->sd, &access_state->SubjectSecurityContext, true, access, 0, NULL,
+                        IoGetFileObjectGenericMapping(), processor_mode, &granted, Status);
+
+    ExReleaseResourceLite(fcb->Header.Resource);
+
+    return ret;
+}
+
+// A disposition that throws away what is in the file needs the rights to do that, also when the caller doesn't ask for them.
+// This says only whether the open may go on, the handle doesn't get these rights from it.
+static bool check_replace_access(device_extension* Vcb, file_ref* fileref, ULONG disposition, PIRP Irp, NTSTATUS* Status) {
+    PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    ACCESS_STATE* access_state = IrpSp->Parameters.Create.SecurityContext->AccessState;
+    KPROCESSOR_MODE processor_mode = IrpSp->Flags & SL_FORCE_ACCESS_CHECK ? UserMode : Irp->RequestorMode;
+    fcb* sd_fcb = (fileref->fcb->ads || fileref->fcb == Vcb->dummy_fcb) ? fileref->parent->fcb : fileref->fcb;
+    ACCESS_MASK needed;
+    bool ret;
+
+    // Set by the I/O manager when the open has backup intent and the caller holds the privilege
+    if (access_state->Flags & TOKEN_HAS_RESTORE_PRIVILEGE)
+        return true;
+
+    if (disposition != FILE_SUPERSEDE)
+        needed = FILE_WRITE_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES;
+    else if (fileref->fcb->ads)
+        needed = DELETE;
+    else
+        needed = DELETE | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES;
+
+    SeLockSubjectContext(&access_state->SubjectSecurityContext);
+
+    ret = has_access(sd_fcb, access_state, processor_mode, needed, Status);
+
+    // the right to delete the files of a directory stands for DELETE on the file
+    if (!ret && needed & DELETE && !fileref->fcb->ads && fileref->parent)
+        ret = has_access(sd_fcb, access_state, processor_mode, needed & ~DELETE, Status) &&
+              has_access(fileref->parent->fcb, access_state, processor_mode, FILE_DELETE_CHILD, Status);
+
+    SeUnlockSubjectContext(&access_state->SubjectSecurityContext);
+
+    if (!ret)
+        TRACE("not allowed to replace the file, returning %08lx\n", *Status);
+
+    return ret;
+}
+
 static NTSTATUS open_file2(device_extension* Vcb, ULONG RequestedDisposition, file_ref* fileref, ACCESS_MASK* granted_access,
                            PFILE_OBJECT FileObject, UNICODE_STRING* fn, ULONG options, PIRP Irp, LIST_ENTRY* rollback,
                            oplock_context** opctx) {
@@ -4055,6 +4107,9 @@ static NTSTATUS open_file2(device_extension* Vcb, ULONG RequestedDisposition, fi
             Status = STATUS_MEDIA_WRITE_PROTECTED;
             goto end;
         }
+
+        if (!check_replace_access(Vcb, fileref, RequestedDisposition, Irp, &Status))
+            goto end;
 
         zero.QuadPart = 0;
         if (!MmCanFileBeTruncated(&fileref->fcb->nonpaged->segment_object, &zero)) {
