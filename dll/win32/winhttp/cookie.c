@@ -344,7 +344,12 @@ BOOL set_cookies( struct request *request, const WCHAR *cookies )
         }
     }
     if (!cookie_domain) cookie_domain = host;
-    if (!cookie_path && !(cookie_path = wcsdup( request->path ))) goto end;
+    if (!cookie_path)
+    {
+        if (!(cookie_path = wcsdup( request->path ))) goto end;
+        /* without a path attribute the cookie is for the directory of the request */
+        if ((p = wcsrchr( cookie_path, '/' )) && p == cookie_path) p[1] = 0;
+    }
 
     if ((p = wcsrchr( cookie_path, '/' )) && p != cookie_path) *p = 0;
     ret = add_cookie( session, cookie, cookie_domain, cookie_path );
