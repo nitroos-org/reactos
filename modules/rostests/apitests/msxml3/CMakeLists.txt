@@ -4,6 +4,7 @@ list(APPEND SOURCE
     DOMDocument.c
     PersistMoniker.c
     SchemaCache.c
+    UntrustedLoad.c
     XPathFunc.c
     XsltPolicy.c
     testlist.c)
@@ -11,5 +12,5 @@ list(APPEND SOURCE
 add_executable(msxml3_apitest ${SOURCE})
 set_module_type(msxml3_apitest win32cui)
 target_link_libraries(msxml3_apitest uuid)
-add_importlibs(msxml3_apitest urlmon user32 shlwapi oleaut32 ole32 msvcrt kernel32)
+add_importlibs(msxml3_apitest ws2_32 urlmon user32 shlwapi oleaut32 ole32 msvcrt kernel32)
 add_rostests_file(TARGET msxml3_apitest)

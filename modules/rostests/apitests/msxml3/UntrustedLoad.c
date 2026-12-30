@@ -1,0 +1,698 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     What a document, a stylesheet and a request load and save when a page uses them:
+ *              only from the scheme and the host of the page, also after a redirection, and no
+ *              file is written. An object without safety options is not restricted.
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+
+#define COBJMACROS
+#define CONST_VTABLE
+
+#include <apitest.h>
+#include <winsock2.h>
+#include <stdio.h>
+#include <ole2.h>
+#include <oleauto.h>
+#include <objsafe.h>
+#include <servprov.h>
+#include <mshtml.h>
+#include <msxml6.h>
+
+#define DEFINE_CLSID(name, a, b, c, d0, d1, d2, d3, d4, d5, d6, d7) \
+    static const CLSID name = { a, b, c, { d0, d1, d2, d3, d4, d5, d6, d7 } }
+
+DEFINE_CLSID(TEST_DOMDocument30, 0xF5078F32, 0xC551, 0x11D3, 0x89, 0xB9, 0x00, 0x00, 0xF8, 0x1F, 0xE2, 0x21);
+DEFINE_CLSID(TEST_DOMDocument60, 0x88D96A05, 0xF192, 0x11D4, 0xA6, 0x5F, 0x00, 0x40, 0x96, 0x32, 0x51, 0xE5);
+DEFINE_CLSID(TEST_XMLHTTP30, 0xF5078F35, 0xC551, 0x11D3, 0x89, 0xB9, 0x00, 0x00, 0xF8, 0x1F, 0xE2, 0x21);
+
+#define CALLER  INTERFACESAFE_FOR_UNTRUSTED_CALLER
+#define DATA    INTERFACESAFE_FOR_UNTRUSTED_DATA
+#define MANAGER INTERFACE_USES_SECURITY_MANAGER
+
+static USHORT g_Port;
+static LONG g_Subset;    /* requests for the external subset */
+static LONG g_OtherHost; /* requests that came to the other name of this machine */
+static WCHAR g_PageUrl[100], g_File[MAX_PATH], g_FileUrl[MAX_PATH + 10];
+
+/* A server with a few answers, for as long as the test runs */
+static DWORD WINAPI Server(void *Argument)
+{
+    SOCKET Listener = (SOCKET)Argument, Client;
+    char Request[2048], Answer[1024], Location[MAX_PATH + 60], Path[64];
+    const char *Body;
+    int Length, Got;
+
+    while ((Client = accept(Listener, NULL, NULL)) != INVALID_SOCKET)
+    {
+        Length = 0;
+        while (Length < (int)sizeof(Request) - 1
+               && (Got = recv(Client, Request + Length, sizeof(Request) - 1 - Length, 0)) > 0)
+        {
+            Length += Got;
+            Request[Length] = 0;
+            if (strstr(Request, "\r\n\r\n"))
+                break;
+        }
+        Request[Length] = 0;
+        if (strstr(Request, "/subset.dtd"))
+            InterlockedIncrement(&g_Subset);
+        if (strstr(Request, "Host: localhost"))
+            InterlockedIncrement(&g_OtherHost);
+
+        Path[0] = 0;
+        sscanf(Request, "%*s %63s", Path);
+        Body = "<d/>";
+        Location[0] = 0;
+        if (!strcmp(Path, "/dir/same"))
+            sprintf(Location, "http://127.0.0.1:%u/data.xml", g_Port);
+        else if (!strcmp(Path, "/dir/other"))
+            sprintf(Location, "http://localhost:%u/data.xml", g_Port);
+        else if (!strcmp(Path, "/dir/twice"))
+            strcpy(Location, "/dir/other");
+        else if (!strcmp(Path, "/dir/file"))
+            sprintf(Location, "%S", g_FileUrl);
+        else if (!strcmp(Path, "/dir/sheet.xsl"))
+            Body = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>"
+                   "<xsl:template match='/'><imported/></xsl:template></xsl:stylesheet>";
+
+        if (Location[0])
+            sprintf(Answer, "HTTP/1.0 302 Found\r\nLocation: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", Location);
+        else
+            sprintf(Answer, "HTTP/1.0 200 OK\r\nContent-Type: text/xml\r\nContent-Length: %u\r\nConnection: close\r\n\r\n%s",
+                    (UINT)strlen(Body), Body);
+        send(Client, Answer, (int)strlen(Answer), 0);
+        shutdown(Client, SD_SEND);
+        while (recv(Client, Request, sizeof(Request), 0) > 0)
+            ;
+        closesocket(Client);
+    }
+    return 0;
+}
+
+/* The page: a site that gives an HTML document, which says nothing but its address */
+static HRESULT WINAPI Page_QueryInterface(IHTMLDocument2 *This, REFIID Iid, void **Object)
+{
+    *Object = This;
+    return S_OK;
+}
+
+static ULONG WINAPI Page_AddRef(IHTMLDocument2 *This)
+{
+    return 2;
+}
+
+static HRESULT WINAPI Page_get_URL(IHTMLDocument2 *This, BSTR *Url)
+{
+    *Url = SysAllocString(g_PageUrl);
+    return S_OK;
+}
+
+static const IHTMLDocument2Vtbl g_PageVtbl =
+{
+    .QueryInterface = Page_QueryInterface,
+    .AddRef = Page_AddRef,
+    .Release = Page_AddRef,
+    .get_URL = Page_get_URL,
+};
+static IHTMLDocument2 g_Page = { (IHTMLDocument2Vtbl *)&g_PageVtbl };
+
+static HRESULT WINAPI Site_QueryInterface(IServiceProvider *This, REFIID Iid, void **Object)
+{
+    if (IsEqualIID(Iid, &IID_IUnknown) || IsEqualIID(Iid, &IID_IServiceProvider))
+    {
+        *Object = This;
+        return S_OK;
+    }
+    *Object = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI Site_AddRef(IServiceProvider *This)
+{
+    return 2;
+}
+
+static HRESULT WINAPI Site_QueryService(IServiceProvider *This, REFGUID Service, REFIID Iid, void **Object)
+{
+    if (IsEqualIID(Iid, &IID_IHTMLDocument2))
+    {
+        *Object = &g_Page;
+        return S_OK;
+    }
+    *Object = NULL;
+    return E_NOINTERFACE;
+}
+
+static const IServiceProviderVtbl g_SiteVtbl = { Site_QueryInterface, Site_AddRef, Site_AddRef, Site_QueryService };
+static IServiceProvider g_Site = { (IServiceProviderVtbl *)&g_SiteVtbl };
+
+static void Restrict(IUnknown *Object, DWORD Options, BOOL WithSite)
+{
+    IObjectWithSite *Site;
+    IObjectSafety *Safety;
+    HRESULT hr;
+
+    hr = IUnknown_QueryInterface(Object, &IID_IObjectSafety, (void **)&Safety);
+    ok(hr == S_OK, "no IObjectSafety, 0x%lx\n", hr);
+    if (hr == S_OK)
+    {
+        hr = IObjectSafety_SetInterfaceSafetyOptions(Safety, &IID_IDispatch, Options, Options);
+        ok(hr == S_OK, "SetInterfaceSafetyOptions(%lu) returned 0x%lx\n", Options, hr);
+        IObjectSafety_Release(Safety);
+    }
+    if (!WithSite)
+        return;
+    hr = IUnknown_QueryInterface(Object, &IID_IObjectWithSite, (void **)&Site);
+    ok(hr == S_OK, "no IObjectWithSite, 0x%lx\n", hr);
+    if (hr == S_OK)
+    {
+        hr = IObjectWithSite_SetSite(Site, (IUnknown *)&g_Site);
+        ok(hr == S_OK, "SetSite returned 0x%lx\n", hr);
+        IObjectWithSite_Release(Site);
+    }
+}
+
+static IXMLDOMDocument2 *CreateDocument(REFCLSID Clsid, DWORD Options, BOOL WithSite)
+{
+    IXMLDOMDocument2 *Doc = NULL;
+    HRESULT hr;
+
+    hr = CoCreateInstance(Clsid, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLDOMDocument2, (void **)&Doc);
+    ok(hr == S_OK, "CoCreateInstance returned 0x%lx\n", hr);
+    if (hr != S_OK)
+        return NULL;
+    IXMLDOMDocument2_put_async(Doc, VARIANT_FALSE);
+    if (Options || WithSite)
+        Restrict((IUnknown *)Doc, Options, WithSite);
+    return Doc;
+}
+
+/* A name of the test: P is the page's server, O the same server with another name, F a file */
+static void MakeUrl(WCHAR *Url, PCWSTR Name)
+{
+    if (Name[0] == 'P')
+        wsprintfW(Url, L"http://127.0.0.1:%u%s", g_Port, Name + 1);
+    else if (Name[0] == 'O')
+        wsprintfW(Url, L"http://localhost:%u%s", g_Port, Name + 1);
+    else if (Name[0] == 'F')
+        wcscpy(Url, Name[1] ? g_File : g_FileUrl);
+    else
+        wcscpy(Url, Name);
+}
+
+static HRESULT Load(IXMLDOMDocument *Doc, PCWSTR Name, BOOL *Loaded)
+{
+    IXMLDOMElement *Root = NULL;
+    VARIANT_BOOL Success = 5;
+    WCHAR Url[MAX_PATH + 20];
+    VARIANT Source;
+    HRESULT hr;
+
+    MakeUrl(Url, Name);
+    V_VT(&Source) = VT_BSTR;
+    V_BSTR(&Source) = SysAllocString(Url);
+    hr = IXMLDOMDocument_load(Doc, Source, &Success);
+    VariantClear(&Source);
+
+    *Loaded = IXMLDOMDocument_get_documentElement(Doc, &Root) == S_OK && Root;
+    if (Root)
+        IXMLDOMElement_Release(Root);
+    ok(Success == (*Loaded ? VARIANT_TRUE : VARIANT_FALSE), "%S: result %d, loaded %d\n", Name, Success, *Loaded);
+    return hr;
+}
+
+#define ExpectLoad(Doc, What, Name, Allowed) ExpectLoad_(__LINE__, (IXMLDOMDocument *)(Doc), What, Name, Allowed)
+static void ExpectLoad_(int Line, IXMLDOMDocument *Doc, const char *What, PCWSTR Name, BOOL Allowed)
+{
+    IXMLDOMParseError *Error;
+    BOOL Loaded;
+    LONG Code = -1;
+    HRESULT hr;
+
+    hr = Load(Doc, Name, &Loaded);
+    ok_(__FILE__, Line)(Loaded == Allowed, "%s: %S is %sloaded\n", What, Name, Loaded ? "" : "not ");
+    ok_(__FILE__, Line)(hr == (Allowed ? S_OK : E_ACCESSDENIED), "%s: %S returned 0x%lx\n", What, Name, hr);
+
+    hr = IXMLDOMDocument_get_parseError(Doc, &Error);
+    ok(hr == S_OK, "get_parseError returned 0x%lx\n", hr);
+    if (hr == S_OK)
+    {
+        IXMLDOMParseError_get_errorCode(Error, &Code);
+        ok_(__FILE__, Line)(Code == (Allowed ? S_OK : E_ACCESSDENIED), "%s: %S, error code 0x%lx\n", What, Name, Code);
+        IXMLDOMParseError_Release(Error);
+    }
+}
+
+static void TestLoad(REFCLSID Clsid, const char *Class)
+{
+    static const struct
+    {
+        PCWSTR Name;
+        BOOL Page;       /* a page with a known address */
+        BOOL Contacted;  /* the other name may be asked, the answer is not used */
+    } Tests[] =
+    {
+        { L"P/data.xml", TRUE },
+        { L"data.xml", TRUE },
+        { L"/data.xml", TRUE },
+        { L"P/dir/same", TRUE },
+        { L"O/data.xml", FALSE },
+        { L"P/dir/other", FALSE, TRUE },
+        { L"P/dir/twice", FALSE, TRUE },
+        { L"F", FALSE },
+        { L"FN", FALSE },
+    };
+    static const DWORD Options[] = { CALLER, DATA, CALLER | MANAGER, CALLER | DATA | MANAGER };
+    IXMLDOMDocument2 *Doc;
+    char What[100];
+    BOOL Loaded;
+    HRESULT hr;
+    UINT i, j;
+
+    for (j = 0; j < RTL_NUMBER_OF(Options); j++)
+    {
+        sprintf(What, "%s, options %lu, page", Class, Options[j]);
+        /* The same document for all: what is refused leaves the restriction in place */
+        if ((Doc = CreateDocument(Clsid, Options[j], TRUE)))
+        {
+            for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
+            {
+                g_OtherHost = 0;
+                ExpectLoad(Doc, What, Tests[i].Name, Tests[i].Page);
+                ok(Tests[i].Contacted || !g_OtherHost, "%s: %S asked the other host\n", What, Tests[i].Name);
+            }
+
+            /* http does not go on to a file by itself, so the code can be the one of a failed download */
+            hr = Load((IXMLDOMDocument *)Doc, L"P/dir/file", &Loaded);
+            ok(!Loaded, "%s: loaded a file through the server\n", What);
+            ok(hr == E_ACCESSDENIED || hr == S_FALSE, "%s: returned 0x%lx\n", What, hr);
+            IXMLDOMDocument2_Release(Doc);
+        }
+
+        sprintf(What, "%s, options %lu, no page", Class, Options[j]);
+        if ((Doc = CreateDocument(Clsid, Options[j], FALSE)))
+        {
+            ExpectLoad(Doc, What, L"P/data.xml", FALSE);
+            ExpectLoad(Doc, What, L"O/data.xml", FALSE);
+            ExpectLoad(Doc, What, L"F", FALSE);
+            IXMLDOMDocument2_Release(Doc);
+        }
+    }
+
+    /* Nobody restricted it, with a page or without */
+    for (j = 0; j < 2; j++)
+    {
+        sprintf(What, "%s, no options, %s page", Class, j ? "a" : "no");
+        if (!(Doc = CreateDocument(Clsid, 0, FALSE)))
+            continue;
+        if (j)
+            Restrict((IUnknown *)Doc, 0, TRUE);
+        for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
+        {
+            if (Tests[i].Name[0] != 'P' && Tests[i].Name[0] != 'O' && Tests[i].Name[0] != 'F')
+                continue;
+            /* No redirection goes to a file */
+            if (!wcscmp(Tests[i].Name, L"P/dir/file"))
+            {
+                hr = Load((IXMLDOMDocument *)Doc, Tests[i].Name, &Loaded);
+                ok(hr == S_FALSE && !Loaded, "%s: returned 0x%lx\n", What, hr);
+                continue;
+            }
+            ExpectLoad(Doc, What, Tests[i].Name, TRUE);
+        }
+        IXMLDOMDocument2_Release(Doc);
+    }
+}
+
+static void LoadText(IXMLDOMDocument2 *Doc, PCWSTR Text)
+{
+    BSTR Str = SysAllocString(Text);
+    VARIANT_BOOL Success;
+    HRESULT hr;
+
+    hr = IXMLDOMDocument2_loadXML(Doc, Str, &Success);
+    ok(hr == S_OK, "loadXML returned 0x%lx for %S\n", hr, Text);
+    SysFreeString(Str);
+}
+
+/* Every way to a document from a document gives one that is as restricted */
+static void TestOtherObjects(REFCLSID Clsid, const char *Class)
+{
+    IXMLDOMDocument *Owner = NULL, *Clone = NULL;
+    IXMLDOMElement *Root = NULL;
+    IXMLDOMDocument2 *Doc;
+    IXMLDOMNode *Node = NULL;
+    char What[100];
+
+    if (!(Doc = CreateDocument(Clsid, CALLER | MANAGER, TRUE)))
+        return;
+    LoadText(Doc, L"<r/>");
+
+    IXMLDOMDocument2_get_documentElement(Doc, &Root);
+    if (Root)
+    {
+        IXMLDOMElement_get_ownerDocument(Root, &Owner);
+        IXMLDOMElement_Release(Root);
+    }
+    ok(Owner != NULL, "%s: no owner document\n", Class);
+    if (Owner)
+    {
+        sprintf(What, "%s, owner document", Class);
+        ExpectLoad(Owner, What, L"F", FALSE);
+        ExpectLoad(Owner, What, L"O/data.xml", FALSE);
+        ExpectLoad(Owner, What, L"P/data.xml", TRUE);
+        IXMLDOMDocument_Release(Owner);
+    }
+
+    IXMLDOMDocument2_cloneNode(Doc, VARIANT_TRUE, &Node);
+    if (Node)
+    {
+        IXMLDOMNode_QueryInterface(Node, &IID_IXMLDOMDocument, (void **)&Clone);
+        IXMLDOMNode_Release(Node);
+    }
+    ok(Clone != NULL, "%s: no clone\n", Class);
+    if (Clone)
+    {
+        sprintf(What, "%s, clone", Class);
+        ExpectLoad(Clone, What, L"F", FALSE);
+        ExpectLoad(Clone, What, L"O/data.xml", FALSE);
+        ExpectLoad(Clone, What, L"P/data.xml", TRUE);
+        IXMLDOMDocument_Release(Clone);
+    }
+    IXMLDOMDocument2_Release(Doc);
+}
+
+static void TestSave(REFCLSID Clsid, const char *Class)
+{
+    static const DWORD Options[] = { 0, CALLER, DATA, CALLER | MANAGER };
+    WCHAR Path[MAX_PATH];
+    IXMLDOMDocument2 *Doc;
+    VARIANT Target;
+    BSTR Name;
+    HRESULT hr;
+    BOOL Written;
+    UINT i;
+
+    GetTempPathW(MAX_PATH - 20, Path);
+    wcscat(Path, L"loadorigin-save.xml");
+    for (i = 0; i < RTL_NUMBER_OF(Options); i++)
+    {
+        if (!(Doc = CreateDocument(Clsid, Options[i], TRUE)))
+            continue;
+        LoadText(Doc, L"<r/>");
+        DeleteFileW(Path);
+        Name = SysAllocString(Path);
+        V_VT(&Target) = (i & 1) ? VT_BSTR | VT_BYREF : VT_BSTR;
+        if (i & 1)
+            V_BSTRREF(&Target) = &Name;
+        else
+            V_BSTR(&Target) = Name;
+        hr = IXMLDOMDocument2_save(Doc, Target);
+        Written = GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES;
+        ok(hr == (Options[i] ? E_ACCESSDENIED : S_OK), "%s, options %lu: save returned 0x%lx\n", Class, Options[i], hr);
+        ok(Written == !Options[i], "%s, options %lu: the file is %swritten\n", Class, Options[i], Written ? "" : "not ");
+        SysFreeString(Name);
+        IXMLDOMDocument2_Release(Doc);
+    }
+    DeleteFileW(Path);
+}
+
+static void TestRequest(void)
+{
+    static const struct
+    {
+        DWORD Options;
+        BOOL Page;
+        PCWSTR Name;
+        HRESULT Open, Send;
+    } Tests[] =
+    {
+        { CALLER | MANAGER, TRUE, L"P/data.xml", S_OK, S_OK },
+        { CALLER | MANAGER, TRUE, L"/data.xml", S_OK, S_OK },
+        { CALLER | MANAGER, TRUE, L"P/dir/same", S_OK, S_OK },
+        { CALLER | MANAGER, TRUE, L"O/data.xml", E_ACCESSDENIED },
+        { CALLER | MANAGER, TRUE, L"F", E_ACCESSDENIED },
+        { CALLER | MANAGER, TRUE, L"P/dir/other", S_OK, E_ACCESSDENIED },
+        { CALLER | MANAGER, TRUE, L"P/dir/twice", S_OK, E_ACCESSDENIED },
+        { CALLER | MANAGER, FALSE, L"P/data.xml", E_ACCESSDENIED },
+        { DATA, TRUE, L"P/data.xml", S_OK, S_OK },
+        { DATA, TRUE, L"O/data.xml", E_ACCESSDENIED },
+        { DATA, TRUE, L"P/dir/other", S_OK, E_ACCESSDENIED },
+        { 0, FALSE, L"O/data.xml", S_OK, S_OK },
+        { 0, FALSE, L"P/dir/other", S_OK, S_OK },
+        { 0, TRUE, L"O/data.xml", S_OK, S_OK },
+    };
+    IXMLHTTPRequest *Request;
+    VARIANT Async, Empty;
+    IDispatch *Answer;
+    WCHAR Url[MAX_PATH + 20];
+    BSTR Method, Str, Text;
+    HRESULT hr;
+    UINT i;
+
+    VariantInit(&Empty);
+    V_VT(&Async) = VT_BOOL;
+    V_BOOL(&Async) = VARIANT_FALSE;
+    Method = SysAllocString(L"GET");
+    for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
+    {
+        hr = CoCreateInstance(&TEST_XMLHTTP30, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLHTTPRequest, (void **)&Request);
+        ok(hr == S_OK, "CoCreateInstance returned 0x%lx\n", hr);
+        if (hr != S_OK)
+            break;
+        Restrict((IUnknown *)Request, Tests[i].Options, Tests[i].Page);
+        MakeUrl(Url, Tests[i].Name);
+        Str = SysAllocString(Url);
+        hr = IXMLHTTPRequest_open(Request, Method, Str, Async, Empty, Empty);
+        ok(hr == Tests[i].Open, "%u, %S: open returned 0x%lx\n", i, Tests[i].Name, hr);
+        SysFreeString(Str);
+        if (hr == S_OK)
+        {
+            hr = IXMLHTTPRequest_send(Request, Empty);
+            ok(hr == Tests[i].Send, "%u, %S: send returned 0x%lx\n", i, Tests[i].Name, hr);
+            Text = NULL;
+            hr = IXMLHTTPRequest_get_responseText(Request, &Text);
+            if (Tests[i].Send == S_OK)
+                ok(hr == S_OK && Text && !wcscmp(Text, L"<d/>"), "%u, %S: text 0x%lx %S\n", i, Tests[i].Name, hr, Text);
+            else
+                ok(FAILED(hr) || !SysStringLen(Text), "%u, %S: text 0x%lx %S\n", i, Tests[i].Name, hr, Text);
+            SysFreeString(Text);
+
+            /* The document of the answer belongs to the same page */
+            Answer = NULL;
+            if (Tests[i].Send == S_OK && Tests[i].Options
+                && IXMLHTTPRequest_get_responseXML(Request, &Answer) == S_OK && Answer)
+            {
+                IXMLDOMDocument *Doc = NULL;
+
+                IDispatch_QueryInterface(Answer, &IID_IXMLDOMDocument, (void **)&Doc);
+                if (Doc)
+                {
+                    ExpectLoad(Doc, "document of the answer", L"F", FALSE);
+                    ExpectLoad(Doc, "document of the answer", L"O/data.xml", FALSE);
+                    ExpectLoad(Doc, "document of the answer", L"P/data.xml", TRUE);
+                    IXMLDOMDocument_Release(Doc);
+                }
+                IDispatch_Release(Answer);
+            }
+        }
+        IXMLHTTPRequest_Release(Request);
+    }
+    SysFreeString(Method);
+}
+
+/* What a stylesheet of a page loads itself: xsl:import and document() */
+static void TestTransform(REFCLSID Clsid, BOOL Version6)
+{
+    static const WCHAR Import[] = L"<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>"
+        L"<xsl:import href='%s'/></xsl:stylesheet>";
+    static const WCHAR Function[] = L"<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>"
+        L"<xsl:template match='/'><out><xsl:copy-of select=\"document('%s')\"/></out></xsl:template></xsl:stylesheet>";
+    static const struct
+    {
+        const WCHAR *Sheet;
+        DWORD Options;
+        PCWSTR Name;
+        PCWSTR Found; /* NULL: refused */
+    } Tests[] =
+    {
+        { Import, CALLER | MANAGER, L"P/dir/sheet.xsl", L"<imported" },
+        { Import, CALLER | MANAGER, L"O/dir/sheet.xsl", NULL },
+        { Import, 0, L"O/dir/sheet.xsl", L"<imported" },
+        { Function, CALLER | MANAGER, L"P/data.xml", L"<d" },
+        { Function, CALLER | MANAGER, L"P/dir/same", L"<d" },
+        { Function, CALLER | MANAGER, L"P/dir/other", NULL },
+        { Function, CALLER | MANAGER, L"O/data.xml", NULL },
+        { Function, CALLER | MANAGER, L"F", NULL },
+        { Function, DATA, L"F", NULL },
+        { Function, 0, L"O/data.xml", L"<d" },
+        { Function, 0, L"F", L"<d" },
+    };
+    WCHAR Text[1100], Url[MAX_PATH + 20];
+    IXMLDOMDocument2 *Doc, *Sheet;
+    BSTR Result, Name;
+    VARIANT True;
+    HRESULT hr;
+    UINT i;
+
+    if (!(Doc = CreateDocument(Clsid, 0, FALSE)))
+        return;
+    LoadText(Doc, L"<r/>");
+    V_VT(&True) = VT_BOOL;
+    V_BOOL(&True) = VARIANT_TRUE;
+    Name = SysAllocString(L"AllowDocumentFunction");
+    for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
+    {
+        if (!(Sheet = CreateDocument(Clsid, Tests[i].Options, Tests[i].Options != 0)))
+            continue;
+        if (Version6)
+        {
+            IXMLDOMDocument2_put_resolveExternals(Sheet, VARIANT_TRUE);
+            IXMLDOMDocument2_setProperty(Sheet, Name, True);
+        }
+        MakeUrl(Url, Tests[i].Name);
+        wsprintfW(Text, Tests[i].Sheet, Url);
+        LoadText(Sheet, Text);
+        Result = NULL;
+        hr = IXMLDOMDocument2_transformNode(Doc, (IXMLDOMNode *)Sheet, &Result);
+        if (Tests[i].Found)
+            ok(hr == S_OK && Result && wcsstr(Result, Tests[i].Found), "%u, %S: 0x%lx %S\n", i, Tests[i].Name, hr, Result);
+        else
+            ok(hr == (Version6 && Tests[i].Sheet == Import ? E_FAIL : E_ACCESSDENIED) && !SysStringLen(Result),
+               "%u, %S: 0x%lx %S\n", i, Tests[i].Name, hr, Result);
+        SysFreeString(Result);
+        IXMLDOMDocument2_Release(Sheet);
+    }
+    SysFreeString(Name);
+    IXMLDOMDocument2_Release(Doc);
+}
+
+/* The external subset of a document type is not loaded for a page, so nothing in the result comes from it */
+static void TestValidate(REFCLSID Clsid, const char *Class)
+{
+    static const struct
+    {
+        DWORD Options;
+        PCWSTR Name;
+        HRESULT Expected;
+    } Tests[] =
+    {
+        { 0, L"F", S_OK },
+        { CALLER | MANAGER, L"F", S_FALSE },
+        { DATA, L"F", S_FALSE },
+        { CALLER | MANAGER, L"file:///C:/there/is/no/such.dtd", S_FALSE },
+        { CALLER | MANAGER, L"P/subset.dtd", S_FALSE },
+        { CALLER | MANAGER, L"O/subset.dtd", S_FALSE },
+        { CALLER | MANAGER, NULL, S_OK },
+    };
+    IXMLDOMParseError *Error;
+    IXMLDOMDocument2 *Doc;
+    WCHAR Text[600], Url[MAX_PATH + 20];
+    VARIANT False;
+    BSTR Name;
+    HRESULT hr;
+    UINT i;
+
+    V_VT(&False) = VT_BOOL;
+    V_BOOL(&False) = VARIANT_FALSE;
+    Name = SysAllocString(L"ProhibitDTD");
+    for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
+    {
+        if (!(Doc = CreateDocument(Clsid, Tests[i].Options, TRUE)))
+            continue;
+        IXMLDOMDocument2_setProperty(Doc, Name, False);
+        if (Tests[i].Name)
+        {
+            MakeUrl(Url, Tests[i].Name);
+            if (!wcscmp(Tests[i].Name, L"F"))
+                wcscpy(Url + wcslen(Url) - 3, L"dtd");
+            wsprintfW(Text, L"<!DOCTYPE d SYSTEM '%s' [<!ELEMENT d EMPTY>]><d/>", Url);
+        }
+        else
+            wcscpy(Text, L"<!DOCTYPE d [<!ELEMENT d EMPTY>]><d/>");
+        LoadText(Doc, Text);
+        g_Subset = 0;
+        Error = NULL;
+        hr = IXMLDOMDocument2_validate(Doc, &Error);
+        ok(hr == Tests[i].Expected, "%s, %u: validate returned 0x%lx\n", Class, i, hr);
+        ok(!g_Subset, "%s, %u: asked for the subset\n", Class, i);
+        if (Error)
+            IXMLDOMParseError_Release(Error);
+        IXMLDOMDocument2_Release(Doc);
+    }
+    SysFreeString(Name);
+}
+
+START_TEST(UntrustedLoad)
+{
+    struct sockaddr_in Address = { AF_INET };
+    int Size = sizeof(Address);
+    HANDLE Thread, File;
+    SOCKET Listener;
+    WSADATA Data;
+    DWORD Written, Id;
+    WCHAR *Char, Subset[MAX_PATH];
+
+    if (WSAStartup(MAKEWORD(2, 2), &Data))
+    {
+        skip("no sockets\n");
+        return;
+    }
+    Listener = socket(AF_INET, SOCK_STREAM, 0);
+    Address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (Listener == INVALID_SOCKET || bind(Listener, (struct sockaddr *)&Address, sizeof(Address))
+        || listen(Listener, 5) || getsockname(Listener, (struct sockaddr *)&Address, &Size))
+    {
+        skip("no listener, %d\n", WSAGetLastError());
+        return;
+    }
+    g_Port = ntohs(Address.sin_port);
+    wsprintfW(g_PageUrl, L"http://127.0.0.1:%u/dir/page.html", g_Port);
+    /* A relative name is one of the page's directory; the server has the same document there */
+
+    GetTempPathW(MAX_PATH - 20, g_File);
+    wcscat(g_File, L"loadorigin.xml");
+    File = CreateFileW(g_File, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "no file, %lu\n", GetLastError());
+    WriteFile(File, "<d/>", 4, &Written, NULL);
+    CloseHandle(File);
+    /* A document type that says nothing about the element of the test */
+    wcscpy(Subset, g_File);
+    wcscpy(Subset + wcslen(Subset) - 3, L"dtd");
+    File = CreateFileW(Subset, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "no file, %lu\n", GetLastError());
+    WriteFile(File, "<!ELEMENT e EMPTY>", 18, &Written, NULL);
+    CloseHandle(File);
+    wsprintfW(g_FileUrl, L"file:///%s", g_File);
+    for (Char = g_FileUrl; *Char; Char++)
+        if (*Char == '\\')
+            *Char = '/';
+
+    Thread = CreateThread(NULL, 0, Server, (void *)Listener, 0, &Id);
+    CoInitialize(NULL);
+
+    TestLoad(&TEST_DOMDocument30, "3.0");
+    TestLoad(&TEST_DOMDocument60, "6.0");
+    TestOtherObjects(&TEST_DOMDocument30, "3.0");
+    TestOtherObjects(&TEST_DOMDocument60, "6.0");
+    TestSave(&TEST_DOMDocument30, "3.0");
+    TestSave(&TEST_DOMDocument60, "6.0");
+    TestValidate(&TEST_DOMDocument30, "3.0");
+    TestValidate(&TEST_DOMDocument60, "6.0");
+    TestRequest();
+    TestTransform(&TEST_DOMDocument30, FALSE);
+    TestTransform(&TEST_DOMDocument60, TRUE);
+
+    CoUninitialize();
+    closesocket(Listener);
+    if (Thread)
+    {
+        WaitForSingleObject(Thread, 5000);
+        CloseHandle(Thread);
+    }
+    DeleteFileW(g_File);
+    DeleteFileW(Subset);
+    WSACleanup();
+}

@@ -12,6 +12,7 @@ extern void func_AttributeEntities(void);
 extern void func_DOMDocument(void);
 extern void func_PersistMoniker(void);
 extern void func_SchemaCache(void);
+extern void func_UntrustedLoad(void);
 extern void func_XPathFunc(void);
 extern void func_XsltPolicy(void);
 
@@ -21,6 +22,7 @@ const struct test winetest_testlist[] =
     { "DOMDocument", func_DOMDocument },
     { "PersistMoniker", func_PersistMoniker },
     { "SchemaCache", func_SchemaCache },
+    { "UntrustedLoad", func_UntrustedLoad },
     { "XPathFunc", func_XPathFunc },
     { "XsltPolicy", func_XsltPolicy },
     { 0, 0 }
