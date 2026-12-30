@@ -6,6 +6,7 @@ list(APPEND SOURCE
     ExternalEntity.c
     NodeInterface.c
     PersistMoniker.c
+    ProcessorParameter.c
     SaxAttributes.c
     SchemaCache.c
     XPathFunc.c
