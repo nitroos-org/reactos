@@ -108,6 +108,7 @@ NTSTATUS
 HandleDataIntersection(
     IN PIO_STATUS_BLOCK IoStatus,
     IN PKSIDENTIFIER Request,
+    IN ULONG RequestLength,
     IN OUT PVOID  Data,
     IN ULONG DataLength,
     IN PSUBDEVICE_DESCRIPTOR Descriptor,
@@ -115,20 +116,62 @@ HandleDataIntersection(
 {
     KSP_PIN * Pin = (KSP_PIN*)Request;
     PKSMULTIPLE_ITEM MultipleItem;
-    PKSDATARANGE DataRange;
+    PKSDATARANGE DataRange, ClientRange;
+    KSDATARANGE_AUDIO AudioRange;
+    const KSPIN_DESCRIPTOR *PinDescriptor;
     NTSTATUS Status = STATUS_NO_MATCH;
-    ULONG Index, Length;
+    ULONG Index, Length, Remaining, Offset;
+
+    if (RequestLength < sizeof(KSP_PIN) + sizeof(KSMULTIPLE_ITEM))
+    {
+        // the request has no data range list
+        IoStatus->Status = STATUS_INVALID_BUFFER_SIZE;
+        return STATUS_INVALID_BUFFER_SIZE;
+    }
+
+    if (Pin->PinId >= Descriptor->Factory.PinDescriptorCount)
+    {
+        // there is no such pin
+        IoStatus->Status = STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    PinDescriptor = &Descriptor->Factory.KsPinDescriptor[Pin->PinId];
+    if (!PinDescriptor->DataRangesCount || !PinDescriptor->DataRanges || !PinDescriptor->DataRanges[0])
+    {
+        // the pin has no data range to intersect with
+        IoStatus->Status = STATUS_NO_MATCH;
+        return STATUS_NO_MATCH;
+    }
 
     // Access parameters
     MultipleItem = (PKSMULTIPLE_ITEM)(Pin + 1);
     DataRange = (PKSDATARANGE)(MultipleItem + 1);
+    Remaining = RequestLength - sizeof(KSP_PIN) - sizeof(KSMULTIPLE_ITEM);
 
     for(Index = 0; Index < MultipleItem->Count; Index++)
     {
+        // every data range has to be inside of the request
+        if (Remaining < sizeof(KSDATARANGE) ||
+            DataRange->FormatSize < sizeof(KSDATARANGE) ||
+            DataRange->FormatSize > Remaining)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            break;
+        }
+
+        ClientRange = DataRange;
+        if (DataRange->FormatSize < sizeof(KSDATARANGE_AUDIO))
+        {
+            // miniports read the audio members of a range without a look at its size
+            RtlZeroMemory(&AudioRange, sizeof(AudioRange));
+            RtlMoveMemory(&AudioRange, DataRange, DataRange->FormatSize);
+            ClientRange = (PKSDATARANGE)&AudioRange;
+        }
+
         // Call miniport's proprietary handler
-        PC_ASSERT(Descriptor->Factory.KsPinDescriptor[Pin->PinId].DataRangesCount);
-        PC_ASSERT(Descriptor->Factory.KsPinDescriptor[Pin->PinId].DataRanges[0]);
-        Status = SubDevice->DataRangeIntersection(Pin->PinId, DataRange, (PKSDATARANGE)Descriptor->Factory.KsPinDescriptor[Pin->PinId].DataRanges[0],
+        Length = 0;
+        Status = SubDevice->DataRangeIntersection(Pin->PinId, ClientRange, (PKSDATARANGE)PinDescriptor->DataRanges[0],
                                                   DataLength, Data, &Length);
 
         if (Status == STATUS_SUCCESS)
@@ -136,7 +179,14 @@ HandleDataIntersection(
             IoStatus->Information = Length;
             break;
         }
-        DataRange = (PKSDATARANGE)((PUCHAR)DataRange + DataRange->FormatSize);
+
+        // the ranges are aligned to 8 bytes, only the last one may end without the padding
+        Offset = (DataRange->FormatSize + 7) & ~7;
+        if (Offset > Remaining)
+            Offset = Remaining;
+
+        Remaining -= Offset;
+        DataRange = (PKSDATARANGE)((PUCHAR)DataRange + Offset);
     }
 
     IoStatus->Status = Status;
@@ -285,7 +335,7 @@ PinPropertyHandler(
             break;
 
         case KSPROPERTY_PIN_DATAINTERSECTION:
-            Status = HandleDataIntersection(&Irp->IoStatus, Request, Data, IoStack->Parameters.DeviceIoControl.OutputBufferLength, Descriptor, SubDevice);
+            Status = HandleDataIntersection(&Irp->IoStatus, Request, IoStack->Parameters.DeviceIoControl.InputBufferLength, Data, IoStack->Parameters.DeviceIoControl.OutputBufferLength, Descriptor, SubDevice);
             break;
         case KSPROPERTY_PIN_PHYSICALCONNECTION:
             Status = HandlePhysicalConnection(&Irp->IoStatus, Request, IoStack->Parameters.DeviceIoControl.InputBufferLength, Data, IoStack->Parameters.DeviceIoControl.OutputBufferLength, Descriptor);

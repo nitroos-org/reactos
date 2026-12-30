@@ -19,7 +19,7 @@ Pin_fnDeviceIoControl(
 {
     PDISPATCH_CONTEXT Context;
     NTSTATUS Status;
-    ULONG BytesReturned;
+    ULONG BytesReturned = 0;
     PFILE_OBJECT FileObject = NULL;
     PIO_STACK_LOCATION IoStack;
 
@@ -45,8 +45,8 @@ Pin_fnDeviceIoControl(
         return Status;
     }
 
-    /* Re-dispatch the request to the real target pin */
-    Status = KsSynchronousIoControlDevice(FileObject, KernelMode, IoStack->Parameters.DeviceIoControl.IoControlCode,
+    /* Re-dispatch the request to the real target pin, which checks the buffers */
+    Status = KsSynchronousIoControlDevice(FileObject, Irp->RequestorMode, IoStack->Parameters.DeviceIoControl.IoControlCode,
                                           IoStack->Parameters.DeviceIoControl.Type3InputBuffer,
                                           IoStack->Parameters.DeviceIoControl.InputBufferLength,
                                           Irp->UserBuffer,
@@ -396,6 +396,7 @@ GetConnectRequest(
     PIO_STACK_LOCATION IoStack;
     ULONG ObjectLength, ParametersLength;
     PVOID Buffer;
+    PKSDATAFORMAT DataFormat;
 
     /* get current irp stack */
     IoStack = IoGetCurrentIrpStackLocation(Irp);
@@ -404,11 +405,11 @@ GetConnectRequest(
     ObjectLength = (wcslen(KSSTRING_Pin) + 1) * sizeof(WCHAR);
 
     /* check for minium length requirement */
-    if (ObjectLength  + sizeof(KSPIN_CONNECT) > IoStack->FileObject->FileName.MaximumLength)
+    if (ObjectLength + sizeof(KSPIN_CONNECT) + sizeof(KSDATAFORMAT) > IoStack->FileObject->FileName.Length)
         return STATUS_UNSUCCESSFUL;
 
     /* extract parameters length */
-    ParametersLength = IoStack->FileObject->FileName.MaximumLength - ObjectLength;
+    ParametersLength = IoStack->FileObject->FileName.Length - ObjectLength;
 
     /* allocate buffer */
     Buffer = AllocateItem(NonPagedPool, ParametersLength);
@@ -417,6 +418,15 @@ GetConnectRequest(
 
     /* copy parameters */
     RtlMoveMemory(Buffer, &IoStack->FileObject->FileName.Buffer[ObjectLength / sizeof(WCHAR)], ParametersLength);
+
+    /* the data format has to be complete */
+    DataFormat = (PKSDATAFORMAT)((PKSPIN_CONNECT)Buffer + 1);
+    if (DataFormat->FormatSize < sizeof(KSDATAFORMAT) ||
+        DataFormat->FormatSize > ParametersLength - sizeof(KSPIN_CONNECT))
+    {
+        FreeItem(Buffer);
+        return STATUS_INVALID_PARAMETER;
+    }
 
     /* store result */
     *Result = (PKSPIN_CONNECT)Buffer;
@@ -445,11 +455,17 @@ DispatchCreateSysAudioPin(
 
     /* sanity checks */
     ASSERT(IoStack->FileObject);
-    ASSERT(IoStack->FileObject->RelatedFileObject);
-    ASSERT(IoStack->FileObject->RelatedFileObject->FsContext);
 
     /* get current attached virtual device */
-    DeviceEntry = (PKSAUDIO_DEVICE_ENTRY)IoStack->FileObject->RelatedFileObject->FsContext;
+    DeviceEntry = NULL;
+    if (IoStack->FileObject->RelatedFileObject)
+        DeviceEntry = (PKSAUDIO_DEVICE_ENTRY)IoStack->FileObject->RelatedFileObject->FsContext;
+
+    if (!DeviceEntry)
+    {
+        /* no virtual device has been selected on the parent */
+        Status = STATUS_INVALID_DEVICE_STATE;
+    }
 
     /* check for success */
     if (!NT_SUCCESS(Status))
@@ -478,6 +494,7 @@ DispatchCreateSysAudioPin(
     if (!DispatchContext)
     {
         /* failed */
+        FreeItem(Connect);
         Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -491,6 +508,7 @@ DispatchCreateSysAudioPin(
     if (!NT_SUCCESS(Status))
     {
         /* failed */
+        FreeItem(Connect);
         FreeItem(DispatchContext);
         Irp->IoStatus.Status = Status;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -499,6 +517,10 @@ DispatchCreateSysAudioPin(
 
     /* now instantiate the pins */
     Status = InstantiatePins(DeviceEntry, Connect, DispatchContext, (PSYSAUDIODEVEXT)DeviceObject->DeviceExtension);
+
+    /* the audio pin has a copy of the connect details */
+    FreeItem(Connect);
+
     if (!NT_SUCCESS(Status))
     {
         /* failed */

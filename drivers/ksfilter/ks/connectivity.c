@@ -39,19 +39,16 @@ KsCreatePin(
     IN  ACCESS_MASK DesiredAccess,
     OUT PHANDLE ConnectionHandle)
 {
-    UINT ConnectSize = sizeof(KSPIN_CONNECT);
+    PKSDATAFORMAT Format = (PKSDATAFORMAT)(Connect + 1);
 
-    PKSDATAFORMAT_WAVEFORMATEX Format = (PKSDATAFORMAT_WAVEFORMATEX)(Connect + 1);
-    if (Format->DataFormat.FormatSize == sizeof(KSDATAFORMAT) ||
-        Format->DataFormat.FormatSize == sizeof(KSDATAFORMAT) + sizeof(WAVEFORMATEX) + Format->WaveFormatEx.cbSize)
-    {
-        ConnectSize += Format->DataFormat.FormatSize;
-    }
+    /* the data format follows the connect request, and the request carries all of it */
+    if (Format->FormatSize < sizeof(KSDATAFORMAT) || Format->FormatSize > MAXUSHORT)
+        return STATUS_INVALID_PARAMETER;
 
     return KspCreateObjectType(FilterHandle,
                                KSSTRING_Pin,
                                (PVOID)Connect,
-                               ConnectSize,
+                               sizeof(KSPIN_CONNECT) + Format->FormatSize,
                                DesiredAccess,
                                ConnectionHandle);
 }
@@ -65,6 +62,7 @@ KspValidateConnectRequest(
     OUT PKSPIN_CONNECT* Connect)
 {
     PKSPIN_CONNECT ConnectDetails;
+    PKSDATAFORMAT DataFormat;
     PKSPIN_INTERFACE Interface;
     PKSPIN_MEDIUM Medium;
     ULONG Size;
@@ -91,6 +89,16 @@ KspValidateConnectRequest(
     /* check for success */
     if (!NT_SUCCESS(Status))
         return Status;
+
+    /* the users of the request take the data format behind it with the size it states */
+    DataFormat = (PKSDATAFORMAT)(ConnectDetails + 1);
+    if (Size - sizeof(KSPIN_CONNECT) < sizeof(KSDATAFORMAT) ||
+        DataFormat->FormatSize < sizeof(KSDATAFORMAT) ||
+        DataFormat->FormatSize > Size - sizeof(KSPIN_CONNECT))
+    {
+        FreeItem(ConnectDetails);
+        return STATUS_INVALID_PARAMETER;
+    }
 
     /* is pin id out of bounds */
     if (ConnectDetails->PinId >= DescriptorsCount)
@@ -206,8 +214,7 @@ KspValidateConnectRequest(
         return STATUS_NO_MATCH;
     }
 
-    /// FIXME
-    /// implement format checking
+    /* FIXME: the data format is not compared with the data ranges of the pin */
 
     *Connect = ConnectDetails;
     return STATUS_SUCCESS;
@@ -447,23 +454,25 @@ KspPinPropertyHandler(
                 break;
             }
 
+            if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < Size)
+            {
+                /* the data ranges do not fit */
+                Irp->IoStatus.Information = Size;
+                Status = STATUS_BUFFER_TOO_SMALL;
+                break;
+            }
+
             /* now copy all dataranges */
             Data = (PUCHAR)(Item +1);
 
             /* alignment assert */
             ASSERT(((ULONG_PTR)Data & 0x7) == 0);
 
+            /* the padding between the data ranges is returned too */
+            RtlZeroMemory(Data, Size - sizeof(KSMULTIPLE_ITEM));
+
             for (Index = 0; Index < Count; Index++)
             {
-                UNICODE_STRING GuidString;
-                /* convert the guid to string */
-                RtlStringFromGUID(&DataRanges[Index]->MajorFormat, &GuidString);
-                DPRINT("Index %lu MajorFormat %S\n", Index, GuidString.Buffer);
-                RtlStringFromGUID(&DataRanges[Index]->SubFormat, &GuidString);
-                DPRINT("Index %lu SubFormat %S\n", Index, GuidString.Buffer);
-                RtlStringFromGUID(&DataRanges[Index]->Specifier, &GuidString);
-                DPRINT("Index %lu Specifier %S\n", Index, GuidString.Buffer);
-                RtlStringFromGUID(&DataRanges[Index]->Specifier, &GuidString);
                 DPRINT("Index %lu FormatSize %lu Flags %lu SampleSize %lu Reserved %lu KSDATAFORMAT %lu\n", Index,
                        DataRanges[Index]->FormatSize, DataRanges[Index]->Flags, DataRanges[Index]->SampleSize, DataRanges[Index]->Reserved, sizeof(KSDATAFORMAT));
 
@@ -673,6 +682,43 @@ KsPinPropertyHandler(
     return KspPinPropertyHandler(Irp, Property, Data, DescriptorsCount, Descriptor, sizeof(KSPIN_DESCRIPTOR));
 }
 
+/* Returns the data range that follows Current in the list behind Item, the first one without Current.
+ * Remaining counts the bytes of the list from the current data range on.
+ * NULL is returned when the next data range is not completely inside of the list */
+PKSDATARANGE
+KspGetNextDataRange(
+    IN PKSMULTIPLE_ITEM Item,
+    IN PKSDATARANGE Current OPTIONAL,
+    IN OUT PULONG Remaining)
+{
+    PKSDATARANGE DataRange;
+    ULONG Offset;
+
+    if (Current)
+    {
+        /* Current has been checked, so the rounded size does not overflow */
+        Offset = (Current->FormatSize + 7) & ~7;
+        if (Offset >= *Remaining)
+            return NULL;
+
+        *Remaining -= Offset;
+        DataRange = (PKSDATARANGE)((PUCHAR)Current + Offset);
+    }
+    else
+    {
+        DataRange = (PKSDATARANGE)(Item + 1);
+    }
+
+    if (*Remaining < sizeof(KSDATARANGE) ||
+        DataRange->FormatSize < sizeof(KSDATARANGE) ||
+        DataRange->FormatSize > *Remaining)
+    {
+        return NULL;
+    }
+
+    return DataRange;
+}
+
 /*
     @unimplemented
 */
@@ -710,6 +756,7 @@ KsPinDataIntersection(
     PIO_STACK_LOCATION IoStack;
     ULONG Size;
     ULONG Index;
+    ULONG Remaining;
     NTSTATUS Status;
 
     /* get current irp stack location */
@@ -736,10 +783,20 @@ KsPinDataIntersection(
     /* get start item */
     Item = (KSMULTIPLE_ITEM*)(Pin + 1);
     /* get first data range */
-    DataRange = (KSDATARANGE*)(Item + 1);
+    DataRange = NULL;
+    Remaining = IoStack->Parameters.DeviceIoControl.InputBufferLength - sizeof(KSP_PIN) - sizeof(KSMULTIPLE_ITEM);
     /* iterate through all data ranges */
-    for(Index = 0; Index < Item->Count; Index++, DataRange++)
+    for(Index = 0; Index < Item->Count; Index++)
     {
+        /* every data range has to be inside of the request */
+        DataRange = KspGetNextDataRange(Item, DataRange, &Remaining);
+        if (!DataRange)
+        {
+            Irp->IoStatus.Information = 0;
+            Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+            return STATUS_INVALID_PARAMETER;
+        }
+
         /* call intersect handler */
         Status = IntersectHandler(Irp, Pin, DataRange, Data);
         if (NT_SUCCESS(Status))
@@ -751,7 +808,7 @@ KsPinDataIntersection(
                 Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
                 return STATUS_BUFFER_TOO_SMALL;
             }
-            RtlMoveMemory(Irp->UserBuffer, DataRange, sizeof(KSDATARANGE));
+            /* the intersect handler has stored the result in Data */
             Irp->IoStatus.Information = sizeof(KSDATARANGE);
             Irp->IoStatus.Status = STATUS_SUCCESS;
             return STATUS_SUCCESS;

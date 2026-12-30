@@ -320,6 +320,19 @@ PcHandlePropertyWithTable(
     IN PKSPROPERTY_SET PropertySet,
     IN PSUBDEVICE_DESCRIPTOR Descriptor);
 
+// checks a data format in the captured buffer of a request against the length of the buffer
+FORCEINLINE
+BOOLEAN
+PcIsDataFormatComplete(
+    IN PVOID Data,
+    IN ULONG Length)
+{
+    return Data &&
+           Length >= sizeof(KSDATAFORMAT) &&
+           ((PKSDATAFORMAT)Data)->FormatSize >= sizeof(KSDATAFORMAT) &&
+           ((PKSDATAFORMAT)Data)->FormatSize <= Length;
+}
+
 NTSTATUS
 NTAPI
 PcHandleEnableEventWithTable(

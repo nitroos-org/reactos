@@ -457,6 +457,13 @@ IKsPin_PinDataFormatPropertyHandler(
             /* format cannot be changed */
             Status = STATUS_INVALID_DEVICE_REQUEST;
         }
+        else if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(KSDATAFORMAT) ||
+                 ((PKSDATAFORMAT)Data)->FormatSize < sizeof(KSDATAFORMAT) ||
+                 ((PKSDATAFORMAT)Data)->FormatSize > IoStack->Parameters.DeviceIoControl.OutputBufferLength)
+        {
+            /* the size that the format states does not match the request */
+            Status = STATUS_INVALID_BUFFER_SIZE;
+        }
         else
         {
             /* FIXME check if the format is supported */
@@ -1896,19 +1903,26 @@ IKsPin_DispatchKsStream(
         return Status;
     }
 
-    /* calculate num headers */
+    /* calculate num headers, the probe has checked that all of them have the same size */
     NumHeaders = IoStack->Parameters.DeviceIoControl.OutputBufferLength / Header->Size;
 
-    /* assume headers of same length */
-    ASSERT(IoStack->Parameters.DeviceIoControl.OutputBufferLength % Header->Size == 0);
-
-    /* FIXME support multiple stream headers */
-    ASSERT(NumHeaders == 1);
+    if (NumHeaders != 1)
+    {
+        /* FIXME support multiple stream headers */
+        DPRINT1("Only the first of %lu stream headers is used\n", NumHeaders);
+    }
 
     if (Irp->RequestorMode == UserMode)
     {
         /* prepare header */
-        ASSERT(Irp->MdlAddress);
+        if (!Irp->MdlAddress || !Header->FrameExtent)
+        {
+            /* the first stream header describes no buffer */
+            Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
+            CompleteRequest(Irp, IO_NO_INCREMENT);
+            return STATUS_INVALID_PARAMETER;
+        }
+
         Header->Data = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
 
         if (!Header->Data)
@@ -2024,8 +2038,16 @@ IKsPin_DispatchDeviceIoControl(
     Property = (PKSPROPERTY)IoStack->Parameters.DeviceIoControl.Type3InputBuffer;
 
     /* sanity check */
-    ASSERT(IoStack->Parameters.DeviceIoControl.InputBufferLength >= sizeof(KSIDENTIFIER));
     ASSERT(This->Pin.Descriptor->AutomationTable);
+
+    if (IoStack->Parameters.DeviceIoControl.IoControlCode != IOCTL_KS_METHOD &&
+        IoStack->Parameters.DeviceIoControl.IoControlCode != IOCTL_KS_PROPERTY &&
+        IoStack->Parameters.DeviceIoControl.IoControlCode != IOCTL_KS_ENABLE_EVENT &&
+        IoStack->Parameters.DeviceIoControl.IoControlCode != IOCTL_KS_DISABLE_EVENT)
+    {
+        /* a pin has no other requests */
+        return KsDefaultDeviceIoCompletion(DeviceObject, Irp);
+    }
 
     /* T54: Property points at the raw user Type3InputBuffer; guard the debug
      * formatting so a bad/unmapped buffer cannot bugcheck the dispatcher. */
@@ -2079,10 +2101,6 @@ IKsPin_DispatchDeviceIoControl(
     }
     else
     {
-        /* sanity check */
-        ASSERT(IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_ENABLE_EVENT ||
-               IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_DISABLE_EVENT);
-
         if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_ENABLE_EVENT)
         {
             /* call enable event handlers */

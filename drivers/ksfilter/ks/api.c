@@ -1123,12 +1123,17 @@ KsSynchronousIoControlDevice(
     if (!DeviceObject)
         return STATUS_UNSUCCESSFUL;
 
+    if (RequestorMode != KernelMode && METHOD_FROM_CTL_CODE(IoControl) != METHOD_NEITHER)
+    {
+        /* the buffers of a user mode request are left to the target device, which gets them only with METHOD_NEITHER */
+        return STATUS_INVALID_DEVICE_REQUEST;
+    }
 
     /* get object header */
     ObjectHeader = (PKSIOBJECT_HEADER)FileObject->FsContext2;
 
-    /* check if there is fast device io function */
-    if (ObjectHeader && ObjectHeader->DispatchTable.FastDeviceIoControl)
+    /* check if there is fast device io function, it does not get the requestor mode */
+    if (RequestorMode == KernelMode && ObjectHeader && ObjectHeader->DispatchTable.FastDeviceIoControl)
     {
         IoStatusBlock.Status = STATUS_UNSUCCESSFUL;
         IoStatusBlock.Information = 0;
@@ -1163,7 +1168,14 @@ KsSynchronousIoControlDevice(
     IoStack = IoGetNextIrpStackLocation(Irp);
     IoStack->FileObject = FileObject;
 
-    if (IoControl == IOCTL_KS_WRITE_STREAM)
+    /* the target device probes and copies the buffers of a user mode request */
+    Irp->RequestorMode = RequestorMode;
+
+    if (RequestorMode != KernelMode)
+    {
+        /* the stream headers are not in a system buffer */
+    }
+    else if (IoControl == IOCTL_KS_WRITE_STREAM)
     {
         Irp->AssociatedIrp.SystemBuffer = OutBuffer;
     }
@@ -1177,7 +1189,8 @@ KsSynchronousIoControlDevice(
     Status = IoCallDriver(DeviceObject, Irp);
     if (Status == STATUS_PENDING)
     {
-        KeWaitForSingleObject(&Event, Executive, RequestorMode, FALSE, NULL);
+        /* the event and the status block are on this stack, the wait must not end before the request */
+        KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
         Status = IoStatusBlock.Status;
     }
 
