@@ -29,6 +29,8 @@ typedef struct
     LONG ref;
     IBackgroundCopyFile2 **files;
     ULONG numFiles;
+    /* Protects the position; the array does not change */
+    CRITICAL_SECTION cs;
     ULONG indexFiles;
 } EnumBackgroundCopyFilesImpl;
 
@@ -77,6 +79,7 @@ static ULONG WINAPI EnumBackgroundCopyFiles_Release(IEnumBackgroundCopyFiles *if
         for(i = 0; i < This->numFiles; i++)
             IBackgroundCopyFile2_Release(This->files[i]);
         free(This->files);
+        DeleteCriticalSection(&This->cs);
         free(This);
     }
 
@@ -88,7 +91,7 @@ static HRESULT WINAPI EnumBackgroundCopyFiles_Next(IEnumBackgroundCopyFiles *ifa
         ULONG celt, IBackgroundCopyFile **rgelt, ULONG *pceltFetched)
 {
     EnumBackgroundCopyFilesImpl *This = impl_from_IEnumBackgroundCopyFiles(iface);
-    ULONG fetched;
+    ULONG fetched, first;
     ULONG i;
     IBackgroundCopyFile2 *file;
 
@@ -97,10 +100,7 @@ static HRESULT WINAPI EnumBackgroundCopyFiles_Next(IEnumBackgroundCopyFiles *ifa
     /* Despite documented behavior, Windows (tested on XP) is not verifying
        that the caller set pceltFetched to zero.  No check here. */
 
-    fetched = min(celt, This->numFiles - This->indexFiles);
-    if (pceltFetched)
-        *pceltFetched = fetched;
-    else
+    if (!pceltFetched)
     {
         /* We need to initialize this array if the caller doesn't request
            the length because length_is will default to celt.  */
@@ -112,10 +112,19 @@ static HRESULT WINAPI EnumBackgroundCopyFiles_Next(IEnumBackgroundCopyFiles *ifa
             return E_INVALIDARG;
     }
 
+    /* These files are for this call only */
+    EnterCriticalSection(&This->cs);
+    first = This->indexFiles;
+    fetched = min(celt, This->numFiles - first);
+    This->indexFiles += fetched;
+    LeaveCriticalSection(&This->cs);
+    if (pceltFetched)
+        *pceltFetched = fetched;
+
     /* Fill in the array of objects */
     for (i = 0; i < fetched; i++)
     {
-        file = This->files[This->indexFiles++];
+        file = This->files[first + i];
         IBackgroundCopyFile2_AddRef(file);
         rgelt[i] = (IBackgroundCopyFile *)file;
     }
@@ -128,17 +137,20 @@ static HRESULT WINAPI EnumBackgroundCopyFiles_Skip(IEnumBackgroundCopyFiles *ifa
         ULONG celt)
 {
     EnumBackgroundCopyFilesImpl *This = impl_from_IEnumBackgroundCopyFiles(iface);
+    HRESULT hr = S_OK;
 
     TRACE("(%p)->(%ld)\n", This, celt);
 
+    EnterCriticalSection(&This->cs);
     if (celt > This->numFiles - This->indexFiles)
     {
         This->indexFiles = This->numFiles;
-        return S_FALSE;
+        hr = S_FALSE;
     }
-
-    This->indexFiles += celt;
-    return S_OK;
+    else
+        This->indexFiles += celt;
+    LeaveCriticalSection(&This->cs);
+    return hr;
 }
 
 static HRESULT WINAPI EnumBackgroundCopyFiles_Reset(IEnumBackgroundCopyFiles *iface)
@@ -147,7 +159,9 @@ static HRESULT WINAPI EnumBackgroundCopyFiles_Reset(IEnumBackgroundCopyFiles *if
 
     TRACE("(%p)\n", This);
 
+    EnterCriticalSection(&This->cs);
     This->indexFiles = 0;
+    LeaveCriticalSection(&This->cs);
     return S_OK;
 }
 
@@ -219,6 +233,7 @@ HRESULT EnumBackgroundCopyFilesConstructor(BackgroundCopyJobImpl *job, IEnumBack
         ++i;
     }
     LeaveCriticalSection(&job->cs);
+    InitializeCriticalSection(&This->cs);
 
     *enum_files = &This->IEnumBackgroundCopyFiles_iface;
     return S_OK;

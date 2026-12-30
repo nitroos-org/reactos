@@ -7,6 +7,7 @@ list(APPEND SOURCE
     enum_jobs.c
     file.c
     job.c
+    lifetime.c
     qmgr.c
     ranges.c
     testlist.c)

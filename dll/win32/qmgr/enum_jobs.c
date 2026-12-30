@@ -29,6 +29,8 @@ typedef struct
     LONG ref;
     IBackgroundCopyJob4 **jobs;
     ULONG numJobs;
+    /* Protects the position; the array does not change */
+    CRITICAL_SECTION cs;
     ULONG indexJobs;
 } EnumBackgroundCopyJobsImpl;
 
@@ -77,6 +79,7 @@ static ULONG WINAPI EnumBackgroundCopyJobs_Release(IEnumBackgroundCopyJobs *ifac
         for(i = 0; i < This->numJobs; i++)
             IBackgroundCopyJob4_Release(This->jobs[i]);
         free(This->jobs);
+        DeleteCriticalSection(&This->cs);
         free(This);
     }
 
@@ -87,15 +90,12 @@ static HRESULT WINAPI EnumBackgroundCopyJobs_Next(IEnumBackgroundCopyJobs *iface
         IBackgroundCopyJob **rgelt, ULONG *pceltFetched)
 {
     EnumBackgroundCopyJobsImpl *This = impl_from_IEnumBackgroundCopyJobs(iface);
-    ULONG fetched;
+    ULONG fetched, first;
     ULONG i;
 
     TRACE("(%p)->(%ld %p %p)\n", This, celt, rgelt, pceltFetched);
 
-    fetched = min(celt, This->numJobs - This->indexJobs);
-    if (pceltFetched)
-        *pceltFetched = fetched;
-    else
+    if (!pceltFetched)
     {
         /* We need to initialize this array if the caller doesn't request
            the length because length_is will default to celt.  */
@@ -107,10 +107,19 @@ static HRESULT WINAPI EnumBackgroundCopyJobs_Next(IEnumBackgroundCopyJobs *iface
             return E_INVALIDARG;
     }
 
+    /* These jobs are for this call only */
+    EnterCriticalSection(&This->cs);
+    first = This->indexJobs;
+    fetched = min(celt, This->numJobs - first);
+    This->indexJobs += fetched;
+    LeaveCriticalSection(&This->cs);
+    if (pceltFetched)
+        *pceltFetched = fetched;
+
     /* Fill in the array of objects */
     for (i = 0; i < fetched; ++i)
     {
-        rgelt[i] = (IBackgroundCopyJob *)This->jobs[This->indexJobs++];
+        rgelt[i] = (IBackgroundCopyJob *)This->jobs[first + i];
         IBackgroundCopyJob_AddRef(rgelt[i]);
     }
 
@@ -120,17 +129,20 @@ static HRESULT WINAPI EnumBackgroundCopyJobs_Next(IEnumBackgroundCopyJobs *iface
 static HRESULT WINAPI EnumBackgroundCopyJobs_Skip(IEnumBackgroundCopyJobs *iface, ULONG celt)
 {
     EnumBackgroundCopyJobsImpl *This = impl_from_IEnumBackgroundCopyJobs(iface);
+    HRESULT hr = S_OK;
 
     TRACE("(%p)->(%ld)\n", This, celt);
 
+    EnterCriticalSection(&This->cs);
     if (This->numJobs - This->indexJobs < celt)
     {
         This->indexJobs = This->numJobs;
-        return S_FALSE;
+        hr = S_FALSE;
     }
-
-    This->indexJobs += celt;
-    return S_OK;
+    else
+        This->indexJobs += celt;
+    LeaveCriticalSection(&This->cs);
+    return hr;
 }
 
 static HRESULT WINAPI EnumBackgroundCopyJobs_Reset(IEnumBackgroundCopyJobs *iface)
@@ -139,7 +151,9 @@ static HRESULT WINAPI EnumBackgroundCopyJobs_Reset(IEnumBackgroundCopyJobs *ifac
 
     TRACE("(%p)\n", This);
 
+    EnterCriticalSection(&This->cs);
     This->indexJobs = 0;
+    LeaveCriticalSection(&This->cs);
     return S_OK;
 }
 
@@ -218,6 +232,7 @@ HRESULT enum_copy_job_create(BackgroundCopyManagerImpl *qmgr, HANDLE caller, BOO
     }
     This->numJobs = i;
     LeaveCriticalSection(&qmgr->cs);
+    InitializeCriticalSection(&This->cs);
 
     *enumjob = &This->IEnumBackgroundCopyJobs_iface;
     return S_OK;
