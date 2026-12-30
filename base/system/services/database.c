@@ -3120,12 +3120,17 @@ ScmGetServiceByStatusHandle(_In_ ULONG64 hServiceStatus)
 }
 
 
+/*
+ * Takes the record out of the list and frees it with all it owns (database lock held exclusively). Nobody may have
+ * a reference to it.
+ */
 VOID
-ScmDeleteServiceRecord(PSERVICE lpService)
+ScmFreeServiceRecord(PSERVICE lpService)
 {
-    DPRINT("Deleting Service %S\n", lpService->lpServiceName);
+    ASSERT(lpService->RefCount == 0);
 
-    ScmNotifyEvent(lpService, SERVICE_NOTIFY_DELETED);
+    /* Remove the Service from the List */
+    RemoveEntryList(&lpService->ServiceListEntry);
 
     /* Delete the display name */
     if (lpService->lpDisplayName != NULL &&
@@ -3151,15 +3156,23 @@ ScmDeleteServiceRecord(PSERVICE lpService)
     if (lpService->pSecurityDescriptor != NULL)
         HeapFree(GetProcessHeap(), 0, lpService->pSecurityDescriptor);
 
-    /* Remove the Service from the List */
-    RemoveEntryList(&lpService->ServiceListEntry);
-
     DPRINT("Deleted Service %S\n", lpService->lpServiceName);
 
     /* Delete the service record */
     HeapFree(GetProcessHeap(), 0, lpService);
 
     DPRINT("Done\n");
+}
+
+
+VOID
+ScmDeleteServiceRecord(PSERVICE lpService)
+{
+    DPRINT("Deleting Service %S\n", lpService->lpServiceName);
+
+    ScmNotifyEvent(lpService, SERVICE_NOTIFY_DELETED);
+
+    ScmFreeServiceRecord(lpService);
 }
 
 DWORD ScmDeleteService(PSERVICE lpService)
@@ -4700,7 +4713,6 @@ ScmLoadService(PSERVICE Service,
                DWORD argc,
                const PCWSTR* argv)
 {
-    PSERVICE_GROUP Group = Service->lpGroup;
     PSERVICE_IMAGE pImage = NULL;
     HANDLE hControlPipe;
     BOOL bNewImage;
@@ -4796,10 +4808,11 @@ ScmLoadService(PSERVICE Service,
 
     if (dwError == ERROR_SUCCESS)
     {
-        if (Group != NULL)
-        {
-            Group->ServicesRunning = TRUE;
-        }
+        /* The configuration can have changed during the start: the group the service has now. The lock keeps it alive */
+        ScmLockDatabaseExclusive();
+        if (Service->lpGroup != NULL)
+            Service->lpGroup->ServicesRunning = TRUE;
+        ScmUnlockDatabase();
 
         /* Log a successful service start */
         LoadStringW(GetModuleHandle(NULL), IDS_SERVICE_START, szLogBuffer, 80);
