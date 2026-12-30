@@ -146,6 +146,7 @@ struct header
     WCHAR *value;
     BOOL is_request; /* part of request headers? */
     BOOL is_logon;   /* made from the server credentials, not given by the application */
+    BOOL is_proxy_logon; /* made from the proxy credentials, not given by the application */
 };
 
 enum auth_target

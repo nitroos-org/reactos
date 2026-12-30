@@ -1398,8 +1398,15 @@ static BOOL do_authorization( struct request *request, DWORD target, DWORD schem
     ret = !process_header( request, auth_target, auth_reply, flags, TRUE );
     /* the new header is the last one */
     if (ret && target == WINHTTP_AUTH_TARGET_SERVER) request->headers[request->num_headers - 1].is_logon = TRUE;
+    if (ret && target == WINHTTP_AUTH_TARGET_PROXY) request->headers[request->num_headers - 1].is_proxy_logon = TRUE;
     free( auth_reply );
     return ret;
+}
+
+/* The proxy reads the CONNECT request in plain text, so the cookies and the logon of the server are not in it */
+static BOOL is_connect_header( const struct header *header )
+{
+    return header->is_request && wcsicmp( header->field, L"Cookie" ) && wcsicmp( header->field, L"Authorization" );
 }
 
 static WCHAR *build_proxy_connect_string( struct request *request )
@@ -1419,7 +1426,7 @@ static WCHAR *build_proxy_connect_string( struct request *request )
 
     for (i = 0; i < request->num_headers; i++)
     {
-        if (request->headers[i].is_request)
+        if (is_connect_header( &request->headers[i] ))
             len += lstrlenW( request->headers[i].field ) + lstrlenW( request->headers[i].value ) + 4; /* '\r\n: ' */
     }
     len += 4; /* '\r\n\r\n' */
@@ -1434,7 +1441,7 @@ static WCHAR *build_proxy_connect_string( struct request *request )
 
         for (i = 0; i < request->num_headers; i++)
         {
-            if (request->headers[i].is_request)
+            if (is_connect_header( &request->headers[i] ))
             {
                 lstrcatW( ret, L"\r\n" );
                 lstrcatW( ret, request->headers[i].field );
@@ -2371,6 +2378,16 @@ static char *build_wire_path( struct request *request, DWORD *ret_len )
     return ret;
 }
 
+/* The proxy credentials are for the proxy: they do not go through a tunnel, and not to a server that is reached without
+ * a proxy. There a header of the application is sent as it is. */
+static BOOL is_wire_header( const struct request *request, const struct header *header )
+{
+    if (!header->is_request) return FALSE;
+    if (wcsicmp( header->field, L"Proxy-Authorization" )) return TRUE;
+    if (!wcsicmp( request->connect->hostname, request->connect->servername )) return !header->is_proxy_logon;
+    return !(request->hdr.flags & WINHTTP_FLAG_SECURE);
+}
+
 static char *build_wire_request( struct request *request, DWORD *len )
 {
     char *path, *ptr, *ret;
@@ -2384,7 +2401,7 @@ static char *build_wire_request( struct request *request, DWORD *len )
 
     for (i = 0; i < request->num_headers; i++)
     {
-        if (request->headers[i].is_request)
+        if (is_wire_header( request, &request->headers[i] ))
         {
             *len += str_to_wire( request->headers[i].field, -1, NULL, 0 ) + 2; /* ': ' */
             *len += str_to_wire( request->headers[i].value, -1, NULL, 0 ) + 2; /* '\r\n' */
@@ -2403,7 +2420,7 @@ static char *build_wire_request( struct request *request, DWORD *len )
 
         for (i = 0; i < request->num_headers; i++)
         {
-            if (request->headers[i].is_request)
+            if (is_wire_header( request, &request->headers[i] ))
             {
                 *ptr++ = '\r';
                 *ptr++ = '\n';
