@@ -1361,6 +1361,7 @@ _exit:
 
       buf->pxo->children[buf->pxo->nb_children] = &buf->pxo_tab[buf->pxo->root->nb_subobjects++];
       buf->pxo->children[buf->pxo->nb_children]->ptarget = &(buf->pxo_globals[i])[j];
+      buf->pxo->children[buf->pxo->nb_children]->name = NULL;
       buf->pxo->children[buf->pxo->nb_children]->binary = FALSE;
       buf->pxo->nb_children++;
     }
@@ -1401,6 +1402,7 @@ BOOL parse_object(parse_buffer * buf)
 
   buf->pxo->pos_data = buf->cur_pos_data;
   buf->pxo->ptarget = NULL;
+  buf->pxo->name = NULL;
   buf->pxo->binary = FALSE;
   buf->pxo->root = buf->pxo_tab;
 
@@ -1426,10 +1428,12 @@ BOOL parse_object(parse_buffer * buf)
   if (check_TOKEN(buf) == TOKEN_NAME)
   {
     get_TOKEN(buf);
-    strcpy(buf->pxo->name, (char*)buf->value);
+    buf->pxo->name = strdup((char*)buf->value);
   }
   else
-    buf->pxo->name[0] = 0;
+    buf->pxo->name = strdup("");
+  if (!buf->pxo->name)
+    return FALSE;
 
   if (get_TOKEN(buf) != TOKEN_OBRACE)
     return FALSE;
