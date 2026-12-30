@@ -4527,15 +4527,25 @@ IntDeferWindowPos( HDWP hdwp,
     if (pDWP->ccvr >= pDWP->ccvrAlloc)
     {
         PCVR newpos;
+        SIZE_T cbNew;
 
-        newpos = ExAllocatePoolWithTag(PagedPool, pDWP->ccvrAlloc * 2 * sizeof(CVR), USERTAG_SWP);
+        /* Twice the entries: the new count has to stay a count and its size in bytes a size,
+           or the list stays as it is and the window is not added */
+        if (pDWP->ccvrAlloc <= 0 || pDWP->ccvrAlloc > MAXLONG / 2 ||
+            !NT_SUCCESS(RtlSIZETMult((SIZE_T)pDWP->ccvrAlloc * 2, sizeof(CVR), &cbNew)))
+        {
+            retvalue = NULL;
+            goto END;
+        }
+
+        newpos = ExAllocatePoolWithTag(PagedPool, cbNew, USERTAG_SWP);
         if (!newpos)
         {
             retvalue = NULL;
             goto END;
         }
-        RtlZeroMemory(newpos, pDWP->ccvrAlloc * 2 * sizeof(CVR));
-        RtlCopyMemory(newpos, pDWP->acvr, pDWP->ccvrAlloc * sizeof(CVR));
+        RtlZeroMemory(newpos, cbNew);
+        RtlCopyMemory(newpos, pDWP->acvr, (SIZE_T)pDWP->ccvrAlloc * sizeof(CVR));
         ExFreePoolWithTag(pDWP->acvr, USERTAG_SWP);
         pDWP->ccvrAlloc *= 2;
         pDWP->acvr = newpos;

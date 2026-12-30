@@ -99,6 +99,7 @@ list(APPEND SOURCE
     ntuser/NtUserSBGetParms.c
     ntuser/NtUserScrollDC.c
     ntuser/NtUserSelectPalette.c
+    ntuser/NtUserListCounts.c
     ntuser/NtUserSetTimer.c
     ntuser/NtUserUmSimpleCall.c
     ntuser/NtUserLogonProcess.c
