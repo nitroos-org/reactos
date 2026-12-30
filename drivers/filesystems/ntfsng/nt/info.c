@@ -1293,13 +1293,15 @@ static NTSTATUS NgRenameOrLink(PNG_FCB Fcb, PNG_CCB Ccb, PIO_STACK_LOCATION Stac
     UNICODE_STRING NewDirLong, NewLong = { 0, 0, NULL };   /* the long spellings; NewLong is NewPath when they do not differ */
     ULONGLONG NewDirMftNo;
     PNG_FCB TargetFcb = NULL;
-    ngc_node *OldDir = NULL, *NewDir = NULL, *Target = NULL;
+    ngc_node *OldDir = NULL, *NewDir = NULL, *Target = NULL, *Source = NULL;
     struct ngc_stat TSt;
     PWCHAR RealT = NULL;
     unsigned int RealTLen = 0;
     NTSTATUS Status = STATUS_SUCCESS;
     NG_RETITLE *Spare = NULL;
     PWCHAR DelPath = NULL;
+    PSECURITY_DESCRIPTOR NewDirSd = NULL, SourceSd = NULL;
+    BOOLEAN CheckDir = Check && !TargetFo;  /* a target directory that was opened was checked by that open */
     ULONG n, i, Spares = 0, Used = 0;
     int Err;
 
@@ -1343,6 +1345,10 @@ static NTSTATUS NgRenameOrLink(PNG_FCB Fcb, PNG_CCB Ccb, PIO_STACK_LOCATION Stac
         if (i)
             return STATUS_INVALID_PARAMETER;
         NewDirMftNo = Ccb->ParentMftNo;
+        /* A rename to the very same name adds nothing (Windows 10: it succeeds where the caller may not add a file; with
+         * only the case changed it is refused there) */
+        if (!IsLink && NgSameName(NewName.Buffer, NewName.Length / sizeof(WCHAR), Ccb->Name, Ccb->NameLength))
+            CheckDir = FALSE;
     }
     if (Vcb->DeletedMftNo && NewDirMftNo == Vcb->DeletedMftNo)
         return STATUS_ACCESS_DENIED;   /* $Extend\$Deleted holds only the files POSIX deletes put there */
@@ -1374,7 +1380,18 @@ static NTSTATUS NgRenameOrLink(PNG_FCB Fcb, PNG_CCB Ccb, PIO_STACK_LOCATION Stac
     /* Look the new name up first: a replaced file's caches are dealt with outside CoreLock. */
     NgAcquireCore(Vcb);
     Err = ngc_iget(Vcb->Core, NewDirMftNo, &NewDir);
-    if (!Err)
+    if (!Err && CheckDir)
+        Status = NgReadSecurity(Vcb, NewDir, &NewDirSd);
+    if (!Err && NT_SUCCESS(Status) && Check && IsLink)
+    {
+        Err = ngc_iget(Vcb->Core, Fcb->MftNo, &Source);
+        if (!Err)
+        {
+            Status = NgReadSecurity(Vcb, Source, &SourceSd);
+            ngc_put(Source);
+        }
+    }
+    if (!Err && NT_SUCCESS(Status))
     {
         Err = ngc_lookup(Vcb->Core, NewDir, NewName.Buffer, NewName.Length / sizeof(WCHAR), &Target, RealT, &RealTLen);
         if (!Err)
@@ -1387,6 +1404,22 @@ static NTSTATUS NgRenameOrLink(PNG_FCB Fcb, PNG_CCB Ccb, PIO_STACK_LOCATION Stac
     {
         Status = NgErrnoToStatus(Err);
         goto out;
+    }
+    if (CheckDir)
+    {
+        /* A bare name adds an entry to the file's own directory: the caller needs what the open of a target directory
+         * asks for.  Checked before anything is told about the name. */
+        if (NT_SUCCESS(Status))
+            Status = NgCheckAddEntry(NewDirSd, Fcb->IsDirectory);
+        if (!NT_SUCCESS(Status))
+            goto out;
+    }
+    if (Check && IsLink)
+    {
+        if (NT_SUCCESS(Status))
+            Status = NgCheckLinkSource(SourceSd);
+        if (!NT_SUCCESS(Status))
+            goto out;
     }
     if (Target && (TSt.mft_ref & 0xffffffffffffULL) < 16)
     {
@@ -1662,6 +1695,10 @@ out:
     }
     if (TargetFcb)
         NgDereferenceFcb(TargetFcb);
+    if (NewDirSd)
+        ExFreePoolWithTag(NewDirSd, TAG_NTFSNG);
+    if (SourceSd)
+        ExFreePoolWithTag(SourceSd, TAG_NTFSNG);
     NgFreeRetitles(Spare, Spares);
     if (DelPath)
         ExFreePoolWithTag(DelPath, TAG_NTFSNG);

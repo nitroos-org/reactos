@@ -294,3 +294,177 @@ START_TEST(NtfsBackup)
     }
     NtCleanup();
 }
+
+/* FileLinkInformation or FileRenameInformation on H with the name Name (a bare one, or an NT path) */
+static NTSTATUS SetName(HANDLE H, FILE_INFORMATION_CLASS Class, PCWSTR Name, BOOLEAN Replace)
+{
+    ULONG_PTR Buffer[(sizeof(FILE_RENAME_INFORMATION) + (MAX_PATH + 4) * sizeof(WCHAR)) / sizeof(ULONG_PTR) + 1];
+    PFILE_RENAME_INFORMATION Info = (PFILE_RENAME_INFORMATION)Buffer;
+    IO_STATUS_BLOCK Iosb;
+
+    RtlZeroMemory(Buffer, sizeof(Buffer));
+    Info->ReplaceIfExists = Replace;
+    Info->FileNameLength = (ULONG)wcslen(Name) * sizeof(WCHAR);
+    RtlCopyMemory(Info->FileName, Name, Info->FileNameLength);
+    return NtSetInformationFile(H, &Iosb, Info, FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + Info->FileNameLength, Class);
+}
+
+/* The same through a handle opened for it with Access */
+static NTSTATUS OpenAndSetName(PCWSTR File, ACCESS_MASK Access, FILE_INFORMATION_CLASS Class, PCWSTR Name, BOOLEAN Replace)
+{
+    WCHAR Path[MAX_PATH];
+    HANDLE H;
+    NTSTATUS Status;
+
+    NtPath(Path, File);
+    Status = NtOpen(Path, Access | SYNCHRONIZE, SHARE_ALL, FILE_OPEN, 0, NULL, &H);
+    ok(NT_SUCCESS(Status), "%ls: open 0x%08lx\n", File, Status);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = SetName(H, Class, Name, Replace);
+    NtClose(H);
+    return Status;
+}
+
+static BOOLEAN Exists(PCWSTR File)
+{
+    WCHAR Path[MAX_PATH];
+    NtPath(Path, File);
+    return GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES;
+}
+
+/* A rename or link by a bare name adds an entry to the file's own directory; a link needs FILE_WRITE_ATTRIBUTES on the file */
+START_TEST(NtfsBareNameAccess)
+{
+    static const struct
+    {
+        PCWSTR Name;
+        ACCESS_MASK Rights;
+    } Dirs[] =
+    {
+        { L"closed", 0 },
+        { L"addfile", FILE_ADD_FILE },
+        { L"adddir", FILE_ADD_SUBDIRECTORY },
+    };
+    const ACCESS_MASK Attributes = FILE_READ_ATTRIBUTES;
+    WCHAR Path[MAX_PATH], File[MAX_PATH], NtName[MAX_PATH + 4];
+    NT_ACE Aces[2];
+    HANDLE H, Process;
+    NTSTATUS Status;
+    ULONG i;
+
+    if (!NtInit("NtfsBareNameAccess") || !NtHaveUser())
+        return;
+    Aces[0].Sid = SidAdmins; Aces[0].Mask = FILE_ALL_ACCESS; Aces[0].Flags = 0; Aces[0].Deny = FALSE;
+    Aces[1].Sid = SidUser; Aces[1].Flags = 0; Aces[1].Deny = FALSE;
+    for (i = 0; i < _countof(Dirs); i++)
+    {
+        /* In each directory: a file the user reads, one whose attributes he may write as well, two he may delete as well, and a subdirectory he may delete */
+        NtPath(Path, Dirs[i].Name);
+        Aces[1].Mask = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE | Dirs[i].Rights;
+        ok_hex(NtMakeDir(Path, Aces, 2, TRUE), STATUS_SUCCESS);
+        Aces[1].Mask = FILE_GENERIC_READ;
+        _snwprintf(File, _countof(File), L"%s\\read.txt", Dirs[i].Name);
+        NtPath(Path, File);
+        ok_hex(NtMakeFile(Path, Aces, 2, TRUE, "read"), STATUS_SUCCESS);
+        Aces[1].Mask = FILE_GENERIC_READ | FILE_WRITE_ATTRIBUTES;
+        _snwprintf(File, _countof(File), L"%s\\link-me.txt", Dirs[i].Name);
+        NtPath(Path, File);
+        ok_hex(NtMakeFile(Path, Aces, 2, TRUE, "link"), STATUS_SUCCESS);
+        Aces[1].Mask = FILE_GENERIC_READ | DELETE;
+        _snwprintf(File, _countof(File), L"%s\\delete.txt", Dirs[i].Name);
+        NtPath(Path, File);
+        ok_hex(NtMakeFile(Path, Aces, 2, TRUE, "delete"), STATUS_SUCCESS);
+        _snwprintf(File, _countof(File), L"%s\\target.txt", Dirs[i].Name);
+        NtPath(Path, File);
+        ok_hex(NtMakeFile(Path, Aces, 2, TRUE, "target"), STATUS_SUCCESS);
+        _snwprintf(File, _countof(File), L"%s\\sub", Dirs[i].Name);
+        NtPath(Path, File);
+        ok_hex(NtMakeDir(Path, Aces, 2, TRUE), STATUS_SUCCESS);
+    }
+
+    NtBeginUser();
+    /* No right to add a file: no link and no new name, with a bare name as with a path */
+    ok_hex(OpenAndSetName(L"closed\\read.txt", Attributes, FileLinkInformation, L"link.txt", FALSE), STATUS_ACCESS_DENIED);
+    ok_hex(OpenAndSetName(L"closed\\read.txt", Attributes, FileLinkInformation, L"target.txt", FALSE), STATUS_ACCESS_DENIED);
+    ok_hex(OpenAndSetName(L"closed\\read.txt", Attributes, FileLinkInformation, L"target.txt", TRUE), STATUS_ACCESS_DENIED);
+    ok_hex(OpenAndSetName(L"closed\\delete.txt", DELETE, FileRenameInformation, L"new.txt", FALSE), STATUS_ACCESS_DENIED);
+    ok_hex(OpenAndSetName(L"closed\\delete.txt", DELETE, FileRenameInformation, L"DELETE.TXT", FALSE), STATUS_ACCESS_DENIED);
+    ok_hex(OpenAndSetName(L"closed\\delete.txt", DELETE, FileRenameInformation, L"delete.txt", FALSE), STATUS_SUCCESS);
+    ok_hex(OpenAndSetName(L"closed\\link-me.txt", Attributes, FileLinkInformation, L"link.txt", FALSE), STATUS_ACCESS_DENIED);
+    ok_hex(OpenAndSetName(L"closed\\delete.txt", DELETE, FileRenameInformation, L"target.txt", TRUE), STATUS_ACCESS_DENIED);
+    ok_hex(OpenAndSetName(L"closed\\sub", DELETE, FileRenameInformation, L"newsub", FALSE), STATUS_ACCESS_DENIED);
+    NtPath(Path, L"closed\\link.txt");
+    _snwprintf(NtName, _countof(NtName), L"\\??\\%s", Path);
+    ok_hex(OpenAndSetName(L"closed\\read.txt", Attributes, FileLinkInformation, NtName, FALSE), STATUS_ACCESS_DENIED);
+
+    /* The right to add files is for files, the right to add directories for directories */
+    ok_hex(OpenAndSetName(L"adddir\\read.txt", Attributes, FileLinkInformation, L"link.txt", FALSE), STATUS_ACCESS_DENIED);
+    ok_hex(OpenAndSetName(L"adddir\\delete.txt", DELETE, FileRenameInformation, L"new.txt", FALSE), STATUS_ACCESS_DENIED);
+    ok_hex(OpenAndSetName(L"adddir\\sub", DELETE, FileRenameInformation, L"newsub", FALSE), STATUS_SUCCESS);
+    ok_hex(OpenAndSetName(L"addfile\\sub", DELETE, FileRenameInformation, L"newsub", FALSE), STATUS_ACCESS_DENIED);
+    ok_hex(OpenAndSetName(L"adddir\\link-me.txt", Attributes, FileLinkInformation, L"link.txt", FALSE), STATUS_ACCESS_DENIED);
+    /* The link gives the file another name: it needs the right to write the file's attributes, too */
+    ok_hex(OpenAndSetName(L"addfile\\read.txt", Attributes, FileLinkInformation, L"link.txt", FALSE), STATUS_ACCESS_DENIED);
+    NtPath(Path, L"addfile\\link.txt");
+    _snwprintf(NtName, _countof(NtName), L"\\??\\%s", Path);
+    ok_hex(OpenAndSetName(L"addfile\\read.txt", Attributes, FileLinkInformation, NtName, FALSE), STATUS_ACCESS_DENIED);
+    ok_hex(OpenAndSetName(L"addfile\\link-me.txt", Attributes, FileLinkInformation, L"link.txt", FALSE), STATUS_SUCCESS);
+    NtPath(Path, L"addfile\\link-path.txt");
+    _snwprintf(NtName, _countof(NtName), L"\\??\\%s", Path);
+    ok_hex(OpenAndSetName(L"addfile\\link-me.txt", Attributes, FileLinkInformation, NtName, FALSE), STATUS_SUCCESS);
+    ok_hex(OpenAndSetName(L"addfile\\link-me.txt", Attributes, FileLinkInformation, L"target.txt", FALSE), STATUS_OBJECT_NAME_COLLISION);
+    ok_hex(OpenAndSetName(L"addfile\\delete.txt", DELETE, FileRenameInformation, L"new.txt", FALSE), STATUS_SUCCESS);
+    /* A replaced file is deleted: that needs the right to delete it */
+    ok_hex(OpenAndSetName(L"addfile\\new.txt", DELETE, FileRenameInformation, L"read.txt", TRUE), STATUS_ACCESS_DENIED);
+    ok_hex(OpenAndSetName(L"addfile\\new.txt", DELETE, FileRenameInformation, L"target.txt", TRUE), STATUS_SUCCESS);
+    NtEndUser();
+
+    ok(!Exists(L"closed\\link.txt") && !Exists(L"closed\\new.txt") && !Exists(L"closed\\newsub"), "a new name\n");
+    ok(Exists(L"closed\\read.txt") && Exists(L"closed\\delete.txt") && Exists(L"closed\\target.txt") &&
+       Exists(L"closed\\sub"), "a name is gone\n");
+    ok(!Exists(L"adddir\\link.txt") && !Exists(L"adddir\\new.txt") && Exists(L"adddir\\newsub"), "wrong names\n");
+    ok(Exists(L"addfile\\link.txt") && Exists(L"addfile\\link-path.txt") && !Exists(L"addfile\\new.txt") && Exists(L"addfile\\read.txt") &&
+       Exists(L"addfile\\target.txt") && Exists(L"addfile\\sub"), "wrong names\n");
+
+    /* What counts is who asks, not who opened the handle */
+    NtPath(Path, L"closed\\read.txt");
+    ok_hex(NtOpen(Path, Attributes | SYNCHRONIZE, SHARE_ALL, FILE_OPEN, 0, NULL, &H), STATUS_SUCCESS);
+    NtBeginUser();
+    ok_hex(SetName(H, FileLinkInformation, L"link1.txt", FALSE), STATUS_ACCESS_DENIED);
+    NtEndUser();
+    ok_hex(SetName(H, FileLinkInformation, L"link2.txt", FALSE), STATUS_SUCCESS);
+    NtClose(H);
+    NtBeginUser();
+    Status = NtOpen(Path, Attributes | SYNCHRONIZE, SHARE_ALL, FILE_OPEN, 0, NULL, &H);
+    NtEndUser();
+    ok_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        ok_hex(SetName(H, FileLinkInformation, L"link3.txt", FALSE), STATUS_SUCCESS);
+        NtClose(H);
+    }
+    ok(!Exists(L"closed\\link1.txt") && Exists(L"closed\\link2.txt") && Exists(L"closed\\link3.txt"), "wrong links\n");
+
+    /* A directory that grants the administrator nothing: only the restore privilege adds to it */
+    Aces[0].Sid = SidSystem;
+    NtPath(Path, L"system");
+    ok_hex(NtMakeDir(Path, Aces, 1, TRUE), STATUS_SUCCESS);
+    NtPath(Path, L"system\\file.txt");
+    Aces[0].Sid = SidAdmins;
+    Status = NtOpen(Path, READ_CONTROL | SYNCHRONIZE, 0, FILE_CREATE, FILE_NON_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT, NULL, &H);
+    ok_hex(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        ok_hex(SetName(H, FileLinkInformation, L"link1.txt", FALSE), STATUS_SUCCESS);
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &Process))
+        {
+            NtSetPrivilege(Process, L"SeRestorePrivilege", FALSE);
+            ok_hex(SetName(H, FileLinkInformation, L"link2.txt", FALSE), STATUS_ACCESS_DENIED);
+            NtSetPrivilege(Process, L"SeRestorePrivilege", TRUE);
+            CloseHandle(Process);
+        }
+        NtClose(H);
+    }
+    NtCleanup();
+}

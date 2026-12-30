@@ -13,6 +13,7 @@ extern void func_NtfsAllInformation(void);
 extern void func_NtfsAllocatedRanges(void);
 extern void func_NtfsArchiveAttribute(void);
 extern void func_NtfsBackup(void);
+extern void func_NtfsBareNameAccess(void);
 extern void func_NtfsBigDirectory(void);
 extern void func_NtfsBigDirectorySearch(void);
 extern void func_NtfsBigDirectoryStat(void);
@@ -70,6 +71,7 @@ const struct test winetest_testlist[] =
     { "NtfsAllocatedRanges", func_NtfsAllocatedRanges },
     { "NtfsArchiveAttribute", func_NtfsArchiveAttribute },
     { "NtfsBackup", func_NtfsBackup },
+    { "NtfsBareNameAccess", func_NtfsBareNameAccess },
     { "NtfsBigDirectory", func_NtfsBigDirectory },
     { "NtfsBigDirectorySearch", func_NtfsBigDirectorySearch },
     { "NtfsBigDirectoryStat", func_NtfsBigDirectoryStat },
