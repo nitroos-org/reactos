@@ -295,6 +295,14 @@ BOOL
 FASTCALL
 GdiSetLDC(HDC hdc, PVOID pvLDC);
 
+/* Whether win32k mirrors the DC: a memory DC with the right-to-left layout that is not a page of a printer */
+FORCEINLINE
+BOOL
+GdiIsMirroredDC(HDC hdc, PDC_ATTR pdcattr)
+{
+    return (pdcattr->dwLayout & LAYOUT_RTL) && !pdcattr->pvLDC && GetObjectType(hdc) == OBJ_MEMDC;
+}
+
 HGDIOBJ
 WINAPI
 GdiFixUpHandle(HGDIOBJ hGO);

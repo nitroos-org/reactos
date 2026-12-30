@@ -553,7 +553,7 @@ PATH_CheckRect(
 
     /* Convert points to device coordinates */
     RECTL_vSetRect(rect, x1, y1, x2, y2);
-    IntLPtoDP(dc, (PPOINT)rect, 2);
+    IntLPtoDPShape(dc, rect);
 
     /* Make sure first corner is top left and second corner is bottom right */
     RECTL_vMakeWellOrdered(rect);
@@ -2081,6 +2081,7 @@ PATH_PaintDeviceRgn(
     PBRUSH pbrFill)
 {
     INT   mapMode, graphicsMode;
+    DWORD dwLayout;
     SIZE  ptViewportExt, ptWindowExt;
     POINTL ptViewportOrg, ptWindowOrg;
     XFORML xform;
@@ -2096,6 +2097,7 @@ PATH_PaintDeviceRgn(
 
     /* Save the information about the old mapping mode */
     mapMode = pdcattr->iMapMode;
+    dwLayout = dc->dwLayout;
     ptViewportExt = pdcattr->szlViewportExt;
     ptViewportOrg = pdcattr->ptlViewportOrg;
     ptWindowExt   = pdcattr->szlWindowExt;
@@ -2109,7 +2111,8 @@ PATH_PaintDeviceRgn(
      */
     MatrixS2XForm(&xform, &dc->pdcattr->mxWorldToPage);
 
-    /* Set MM_TEXT */
+    /* Set MM_TEXT, without the right-to-left layout */
+    DC_vUseLayout(dc, dwLayout & ~LAYOUT_RTL);
     IntGdiSetMapMode(dc, MM_TEXT);
     pdcattr->ptlViewportOrg.x = 0;
     pdcattr->ptlViewportOrg.y = 0;
@@ -2123,7 +2126,8 @@ PATH_PaintDeviceRgn(
 
     /* Paint the region */
     IntGdiFillRgn(dc, Rgn, pbrFill);
-    /* Restore the old mapping mode */
+    /* Restore the old mapping mode and layout */
+    DC_vUseLayout(dc, dwLayout);
     IntGdiSetMapMode(dc, mapMode);
     pdcattr->szlViewportExt = ptViewportExt;
     pdcattr->ptlViewportOrg = ptViewportOrg;
@@ -2707,7 +2711,7 @@ PATH_StrokePath(
     POINT *pLinePts = NULL;
     POINT ptViewportOrg, ptWindowOrg;
     SIZE szViewportExt, szWindowExt;
-    DWORD mapMode, graphicsMode;
+    DWORD mapMode, graphicsMode, dwLayout;
     XFORM xform;
     PDC_ATTR pdcattr = dc->pdcattr;
     PBRUSH pbrLine;
@@ -2751,6 +2755,7 @@ PATH_StrokePath(
        PATH_FillPathEx does (IntGdiSetMapMode marks the transforms as changed, a plain write of iMapMode does not: the
        page to device scale of the old mode (a flipped isotropic mapping) would stay in the matrix) */
     mapMode = pdcattr->iMapMode;
+    dwLayout = dc->dwLayout;
     szViewportExt = *DC_pszlViewportExt(dc);
     ptViewportOrg = dc->pdcattr->ptlViewportOrg;
     szWindowExt = dc->pdcattr->szlWindowExt;
@@ -2758,7 +2763,8 @@ PATH_StrokePath(
 
     MatrixS2XForm(&xform, &dc->pdcattr->mxWorldToPage);
 
-    /* Set MM_TEXT */
+    /* Set MM_TEXT, without the right-to-left layout */
+    DC_vUseLayout(dc, dwLayout & ~LAYOUT_RTL);
     IntGdiSetMapMode(dc, MM_TEXT);
     pdcattr->ptlViewportOrg.x = 0;
     pdcattr->ptlViewportOrg.y = 0;
@@ -2878,7 +2884,8 @@ PATH_StrokePath(
 end:
     if (pLinePts) ExFreePoolWithTag(pLinePts, TAG_PATH);
 
-    /* Restore the old mapping mode */
+    /* Restore the old mapping mode and layout */
+    DC_vUseLayout(dc, dwLayout);
     IntGdiSetMapMode(dc, mapMode);
     pdcattr->szlWindowExt = szWindowExt;
     pdcattr->ptlWindowOrg = ptWindowOrg;
@@ -2897,7 +2904,7 @@ end:
        dc->CurPosX|Y so that their values are in the correct mapping
        mode.
     */
-    if (i > 0)
+    if (i > 0 && !DC_bMirrored(dc))
     {
         POINT pt;
         IntGetCurrentPositionEx(dc, &pt);

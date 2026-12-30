@@ -116,6 +116,8 @@ typedef struct _DC
   RECTL       erclClip;
   POINTL      ptlDCOrig;
   POINTL      ptlDrawShift;   /* arc fills: the DC origin, added where a box is written (IntFillRect), the shape itself is computed without it */
+  DWORD       dwLayout;       /* the layout of the attributes as the call that holds the DC found it, see DC_vReadLayout */
+  BOOL        bMirrored;      /* x runs from the right side to the left one */
   RECTL       erclWindow;
   RECTL       erclBounds;
   RECTL       erclBoundsApp;
@@ -471,6 +473,44 @@ DC_vApplyRedirAttrDirty(PDC pdc)
     }
 }
 
+/* The layout that counts for the call that holds the DC. Only a memory DC is mirrored, and not one that stands for a page
+   of a printer (gdi32 keeps its data for the page at pvLDC). */
+FORCEINLINE
+VOID
+DC_vUseLayout(PDC pdc, DWORD dwLayout)
+{
+    pdc->dwLayout = dwLayout;
+    pdc->bMirrored = (dwLayout & LAYOUT_RTL) && pdc->dctype == DCTYPE_MEMORY && pdc->pdcattr->pvLDC == NULL;
+}
+
+/* User mode can write the attributes at any time, so the layout is read once, when a call gets the DC */
+FORCEINLINE
+VOID
+DC_vReadLayout(PDC pdc)
+{
+    DC_vUseLayout(pdc, *(volatile DWORD *)&pdc->pdcattr->dwLayout);
+}
+
+/* The same for DCs that were locked together: one that the caller held before keeps what was read then */
+FORCEINLINE
+VOID
+DC_vReadLayouts(PGDIOBJ *apObj, ULONG cObj)
+{
+    ULONG i, j, cLocks;
+
+    for (i = 0; i < cObj; i++)
+    {
+        PDC pdc = (PDC)apObj[i];
+
+        if (!pdc)
+            continue;
+        for (j = 0, cLocks = 0; j < cObj; j++)
+            cLocks += (apObj[j] == apObj[i]);
+        if (pdc->BaseObject.cExclusiveLock == cLocks)
+            DC_vReadLayout(pdc);
+    }
+}
+
 FORCEINLINE
 PDC
 DC_LockDc(HDC hdc)
@@ -485,6 +525,8 @@ DC_LockDc(HDC hdc)
         ASSERT(pdc->dclevel.plfnt != NULL);
         ASSERT(GDI_HANDLE_GET_TYPE(((POBJ)pdc->dclevel.plfnt)->hHmgr) == GDILoObjType_LO_FONT_TYPE);
         DC_vApplyRedirAttrDirty(pdc);
+        if (pdc->BaseObject.cExclusiveLock == 1)
+            DC_vReadLayout(pdc);
     }
 
     return pdc;
@@ -493,7 +535,8 @@ DC_LockDc(HDC hdc)
 /* Lock a DC whatever process owns it. Only for the window manager's own
  * bookkeeping of the DCs it hands out: a DC that is in use by another process
  * is owned by that process, and DC_LockDc cannot reach it. Such a DC is not
- * waited for (see GDIOBJ_LockObjectEx): the result is NULL if it stays locked. */
+ * waited for (see GDIOBJ_LockObjectEx): the result is NULL if it stays locked.
+ * The layout is not read: the attributes can belong to another process. */
 FORCEINLINE
 PDC
 DC_LockDcAnyOwner(HDC hdc)

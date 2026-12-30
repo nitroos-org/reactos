@@ -585,7 +585,7 @@ NtGdiEllipse(
     RectBounds.top    = Top;
     RectBounds.bottom = Bottom;
 
-    IntLPtoDP(dc, (LPPOINT)&RectBounds, 2);
+    IntLPtoDPShape(dc, &RectBounds);
 
     /* Device coordinates beyond +-2^27 wrap around to 28 bits, as on Windows (see IntWrapShapeCoord). The result also
        keeps the ring rasterisers and the rectangles derived from the box inside the int range */
@@ -1032,7 +1032,7 @@ IntRectangle(PDC dc,
     DestRect.right  = RightRect;
     DestRect.bottom = BottomRect;
 
-    IntLPtoDP(dc, (LPPOINT)&DestRect, 2);
+    IntLPtoDPShape(dc, &DestRect);
     /* A box whose sides are exchanged, and not because the mapping turns them round */
     bTurned = (LeftRect > RightRect && DestRect.left > DestRect.right) || (TopRect > BottomRect && DestRect.top > DestRect.bottom);
     RECTL_vMakeWellOrdered(&DestRect);
@@ -1163,6 +1163,14 @@ IntRectangle(PDC dc,
                 ptCorner[1].x = DestRect.right - dc->ptlDCOrig.x; ptCorner[1].y = ptCorner[0].y;
                 ptCorner[2].x = ptCorner[1].x;                    ptCorner[2].y = DestRect.bottom - dc->ptlDCOrig.y;
                 ptCorner[3].x = ptCorner[0].x;                    ptCorner[3].y = ptCorner[2].y;
+                if (DC_bMirrored(dc))
+                {
+                    /* A wide pen lies one more logical unit towards the start of the line */
+                    POINT ptUnit[2] = { { 0, 0 }, { -1, 0 } };
+
+                    IntLPtoDP(dc, (PPOINTL)ptUnit, 2);
+                    for (i = 0; i < 4; i++) ptCorner[i].x += ptUnit[1].x - ptUnit[0].x;
+                }
             }
             else
             {
@@ -1172,6 +1180,14 @@ IntRectangle(PDC dc,
                 ptCorner[1].x = RightRect; ptCorner[1].y = TopRect;
                 ptCorner[2].x = RightRect; ptCorner[2].y = BottomRect;
                 ptCorner[3].x = LeftRect;  ptCorner[3].y = BottomRect;
+                if (DC_bMirrored(dc))
+                {
+                    /* The outline lies where the box is, see IntLPtoDPShape */
+                    for (i = 0; i < 4; i++)
+                    {
+                        if (ptCorner[i].x != LONG_MIN) ptCorner[i].x--;
+                    }
+                }
                 IntLPtoDP(dc, (PPOINTL)ptCorner, 4);
             }
 
@@ -1355,7 +1371,7 @@ IntRoundRect(
     RectBounds.right = Right;
     RectBounds.bottom = Bottom;
 
-    IntLPtoDP(dc, (LPPOINT)&RectBounds, 2);
+    IntLPtoDPShape(dc, &RectBounds);
 
     /* Device coordinates beyond +-2^27 wrap around to 28 bits, as on Windows (see IntWrapShapeCoord). The result also
        keeps the ring rasterisers and the rectangles derived from the box inside the int range */
@@ -1510,7 +1526,7 @@ GreGradientFill(
     RECTL rclExtent;
     POINTL ptlDitherOrg;
     ULONG i;
-    BOOL bRet;
+    BOOL bRet, bMirror = FALSE;
 
     /* Check parameters */
     if (ulMode == GRADIENT_FILL_TRIANGLE)
@@ -1566,7 +1582,12 @@ GreGradientFill(
         rclExtent.top = min(rclExtent.top, (pVertex + i)->y);
         rclExtent.bottom = max(rclExtent.bottom, (pVertex + i)->y);
     }
-    IntLPtoDP(pdc, (LPPOINT)&rclExtent, 2);
+    IntLPtoDPBox(pdc, &rclExtent);
+    if (DC_bMirrored(pdc))
+    {
+        bMirror = rclExtent.left > rclExtent.right;
+        RECTL_vMakeWellOrdered(&rclExtent);
+    }
 
     rclExtent.left   += pdc->ptlDCOrig.x;
     rclExtent.right  += pdc->ptlDCOrig.x;
@@ -1585,7 +1606,10 @@ GreGradientFill(
     {
         for (i = 0; i < nVertex; i++)
         {
+            /* The corners of a rectangle, as IntLPtoDPBox takes them */
             IntLPtoDP(pdc, (LPPOINT)&pVertex[i], 1);
+            if (DC_bMirrored(pdc) && pVertex[i].x != LONG_MAX)
+                pVertex[i].x++;
             pVertex[i].x += pdc->ptlDCOrig.x;
             pVertex[i].y += pdc->ptlDCOrig.y;
         }
@@ -1628,6 +1652,20 @@ GreGradientFill(
     psurf = pdc->dclevel.pSurface;
 
     EXLATEOBJ_vInitialize(&exlo, &gpalRGB, psurf->ppal, 0, 0, 0);
+
+    /* The engine starts with the first vertex on the left side */
+    if (ulMode == GRADIENT_FILL_RECT_H && bMirror)
+    {
+        PGRADIENT_RECT pgr = pMesh;
+
+        for (i = 0; i < nMesh; i++)
+        {
+            ULONG ulFirst = pgr[i].UpperLeft;
+
+            pgr[i].UpperLeft = pgr[i].LowerRight;
+            pgr[i].LowerRight = ulFirst;
+        }
+    }
 
     bRet = IntEngGradientFill(&psurf->SurfObj,
                              (CLIPOBJ *)&pdc->co,

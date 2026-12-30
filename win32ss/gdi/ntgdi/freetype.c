@@ -8619,7 +8619,20 @@ IntExtTextOutW(
         /* Nothing is drawn outside the 28-bit coordinate space, and clamping
            to it keeps the offset and the extents below from overflowing for a
            rectangle reaching INT_MAX (DrawText, WinForms TextRenderer) */
-        IntLPtoDP(dc, (POINT*)lprc, 2);
+        if (DC_bMirrored(dc))
+        {
+            /* One whose left side is the greater one covers the pixels between its sides (measured on Windows 10) */
+            BOOL bReversed = lprc->left > lprc->right;
+
+            IntLPtoDPBox(dc, lprc);
+            RECTL_vMakeWellOrdered(lprc);
+            if (bReversed && lprc->right != LONG_MIN)
+                lprc->right--;
+        }
+        else
+        {
+            IntLPtoDP(dc, (POINT*)lprc, 2);
+        }
         lprc->left   = INTERNAL_lClampCoord((LONGLONG)lprc->left + dc->ptlDCOrig.x);
         lprc->top    = INTERNAL_lClampCoord((LONGLONG)lprc->top + dc->ptlDCOrig.y);
         lprc->right  = INTERNAL_lClampCoord((LONGLONG)lprc->right + dc->ptlDCOrig.x);

@@ -693,7 +693,7 @@ NtGdiSetDIBitsToDeviceInternal(
     }
 
     /* A mirrored DC takes the older way too */
-    if (bScans && (pDC->pdcattr->dwLayout & LAYOUT_RTL))
+    if (bScans && (pDC->dwLayout & LAYOUT_RTL))
     {
         bScans = FALSE;
         if (YDest < 0)
@@ -716,6 +716,9 @@ NtGdiSetDIBitsToDeviceInternal(
     rcDest.top = YDest;
     if (bTransformCoordinates)
     {
+        /* In the right-to-left layout the picture starts at the place of its last column, with the columns in their order */
+        if (DC_bMirrored(pDC))
+            rcDest.left = (LONG)((ULONG)XDest + Width - 1);
         IntLPtoDP(pDC, (LPPOINT)&rcDest, 2);
     }
     rcDest.left += pDC->ptlDCOrig.x;
@@ -1543,19 +1546,19 @@ NtGdiStretchDIBitsInternal(
     IN UINT cjMaxBits,
     IN HANDLE hcmXform)
 {
-    SIZEL sizel;
-    RECTL rcSrc, rcDst, rcHazard;
+    RECTL rcSrc, rcDst, rcHazard, rclReach, rclNeeded;
     PDC pdc;
     HBITMAP hbmTmp = 0;
-    PSURFACE psurfTmp = 0, psurfDst = 0;
+    PSURFACE psurfTmp = 0, psurfDst = 0, psurfMirror = NULL;
+    BOOL bMirror = FALSE, bFailed = FALSE;
     PPALETTE ppalDIB = 0;
     EXLATEOBJ exlo;
     PBYTE pvBits;
 
     LPBITMAPINFO pbmiSafe;
     UINT cjAlloc;
-    HBITMAP hBitmap, hOldBitmap = NULL;
-    HDC hdcMem;
+    HBITMAP hBitmap = NULL, hOldBitmap = NULL;
+    HDC hdcMem = NULL;
     HPALETTE hPal = NULL;
     ULONG BmpFormat = 0;
     INT LinesCopied = 0;
@@ -1634,10 +1637,6 @@ NtGdiStretchDIBitsInternal(
         return LinesCopied;
     }
 
-    /* Transform dest size */
-    sizel.cx = cxDst;
-    sizel.cy = cyDst;
-    IntLPtoDP(pdc, (POINTL*)&sizel, 1);
     DC_UnlockDc(pdc);
 
     if (pjInit && (cjMaxBits > 0))
@@ -1672,9 +1671,9 @@ NtGdiStretchDIBitsInternal(
         pvBits = NULL;
     }
 
-    /* Here we select between the dwRop with SRCCOPY or not. */
     if (dwRop == SRCCOPY)
     {
+        /* Nothing may be locked here, NtGdiSelectBitmap relies on it */
         hdcMem = NtGdiCreateCompatibleDC(hdc);
         if (hdcMem == NULL)
         {
@@ -1717,6 +1716,24 @@ NtGdiStretchDIBitsInternal(
                          cjMaxBits, pbmiSafe, cjMaxInfo, dwUsage);
             DC_UnlockDc(pdc);
         }
+    }
+
+    /* The layout of the DC decides about the way */
+    pdc = DC_LockDc(hdc);
+    if (!pdc || !pdc->dclevel.pSurface)
+    {
+        /* Another thread has deleted it or made an information DC of it */
+        if (!pdc)
+            EngSetLastError(ERROR_INVALID_HANDLE);
+        bFailed = TRUE;
+    }
+    /* LAYOUT_BITMAPORIENTATIONPRESERVED does not count here: the columns are turned round below */
+    else if (dwRop == SRCCOPY &&
+             !(cxSrc > 0 && cySrc > 0 && DC_bMirrored(pdc) && (pdc->dwLayout & LAYOUT_BITMAPORIENTATIONPRESERVED)))
+    {
+        /* The copy locks both DCs itself, in their order: none may be locked here */
+        DC_UnlockDc(pdc);
+        pdc = NULL;
 
         /* Origin for DIBitmap may be bottom left (positive biHeight) or top
            left (negative biHeight) */
@@ -1732,28 +1749,9 @@ NtGdiStretchDIBitsInternal(
                             hdcMem, xSrc, abs(pbmiSafe->bmiHeader.biHeight) - cySrc - ySrc,
                             cxSrc, cySrc, dwRop, CLR_INVALID);
         }
-
-        /* cleanup */
-        if (hPal)
-            GdiSelectPalette(hdcMem, hPal, FALSE);
-
-        if (hOldBitmap)
-            NtGdiSelectBitmap(hdcMem, hOldBitmap);
-
-        NtGdiDeleteObjectApp(hdcMem);
-        GreDeleteObject(hBitmap);
-
-    } /* End of dwRop == SRCCOPY */
+    }
     else
-    { /* Start of dwRop != SRCCOPY */
-        /* FIXME: Locking twice is cheesy, coord tranlation in UM will fix it */
-        if (!(pdc = DC_LockDc(hdc)))
-        {
-            DPRINT1("Could not lock dc\n");
-            EngSetLastError(ERROR_INVALID_HANDLE);
-            goto cleanup;
-        }
-
+    {
         /* Calculate source and destination rect */
         rcSrc.left = xSrc;
         rcSrc.top = ySrc;
@@ -1763,7 +1761,12 @@ NtGdiStretchDIBitsInternal(
         rcDst.top = yDst;
         rcDst.right = rcDst.left + cxDst;
         rcDst.bottom = rcDst.top + cyDst;
-        IntLPtoDP(pdc, (POINTL*)&rcDst, 2);
+        IntLPtoDPBox(pdc, &rcDst);
+        if (DC_bMirrored(pdc))
+        {
+            bMirror = rcDst.left > rcDst.right;
+            RECTL_vMakeWellOrdered(&rcDst);
+        }
         RECTL_vOffsetRect(&rcDst, pdc->ptlDCOrig.x, pdc->ptlDCOrig.y);
 
         if (pdc->fs & (DC_ACCUM_APP|DC_ACCUM_WMGR))
@@ -1807,6 +1810,21 @@ NtGdiStretchDIBitsInternal(
 
         psurfDst = pdc->dclevel.pSurface;
 
+        if (bMirror)
+        {
+            /* The columns run from the right to the left. A flipped stretch writes a pixel beside rcDst */
+            IntGetReachOfCopy(pdc, CLIPLIM_NOTRIVIAL, &rclReach);
+            RECTL_vInflateRect(&rclReach, 1, 1);
+            IntGetNeededSource(&rcDst, &rclReach, &rcSrc, FALSE, &rclNeeded);
+            psurfMirror = IntMirrorSource(psurfTmp, &rclNeeded, &rcSrc);
+            if (!psurfMirror)
+            {
+                EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                DC_vFinishBlit(pdc, NULL);
+                goto cleanup;
+            }
+        }
+
         /* Initialize XLATEOBJ */
         EXLATEOBJ_vInitialize(&exlo,
                               ppalDIB,
@@ -1817,7 +1835,7 @@ NtGdiStretchDIBitsInternal(
 
         /* Perform the stretch operation */
         IntEngStretchBlt(&psurfDst->SurfObj,
-                         &psurfTmp->SurfObj,
+                         psurfMirror ? &psurfMirror->SurfObj : &psurfTmp->SurfObj,
                          NULL,
                          (CLIPOBJ *)&pdc->co,
                          &exlo.xlo,
@@ -1836,11 +1854,31 @@ NtGdiStretchDIBitsInternal(
     cleanup:
         if (ppalDIB) PALETTE_ShareUnlockPalette(ppalDIB);
         if (psurfTmp) SURFACE_ShareUnlockSurface(psurfTmp);
+        if (psurfMirror) GDIOBJ_vDeleteObject(&psurfMirror->BaseObject);
         if (hbmTmp) GreDeleteObject(hbmTmp);
-        if (pdc) DC_UnlockDc(pdc);
+    }
+
+    if (pdc) DC_UnlockDc(pdc);
+
+    if (hdcMem)
+    {
+        if (hPal)
+            GdiSelectPalette(hdcMem, hPal, FALSE);
+
+        if (hOldBitmap)
+            NtGdiSelectBitmap(hdcMem, hOldBitmap);
+
+        NtGdiDeleteObjectApp(hdcMem);
+        GreDeleteObject(hBitmap);
     }
 
     if (pvBits) ExFreePoolWithTag(pvBits, TAG_DIB);
+
+    if (bFailed)
+    {
+        ExFreePoolWithTag(pbmiSafe, 'imBG');
+        return 0;
+    }
 
     /* This is not what MSDN says is returned from this function, but it
      * follows Wine's dlls/gdi32/dib.c function nulldrv_StretchDIBits

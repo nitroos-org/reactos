@@ -341,7 +341,11 @@ IntArc( DC *dc,
     RectSEpts.right  = XRadialEnd;
     RectSEpts.bottom = YRadialEnd;
 
-    IntLPtoDP(dc, (LPPOINT)&RectBounds, 2);
+    /* The circle of AngleArc contains its right side, see below */
+    if (dc->dclevel.flPath & DCPATH_ANGLEARC)
+        IntLPtoDP(dc, (LPPOINT)&RectBounds, 2);
+    else
+        IntLPtoDPShape(dc, &RectBounds);
     IntLPtoDP(dc, (LPPOINT)&RectSEpts, 2);
 
     /* Device coordinates beyond +-2^27 wrap around to 28 bits, as on Windows (see IntWrapShapeCoord). The result also

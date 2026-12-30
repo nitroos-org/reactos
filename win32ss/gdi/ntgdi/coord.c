@@ -139,6 +139,73 @@ DC_vFixIsotropicMapping(PDC pdc)
     pdc->pdcattr->flXform |= PAGE_XLATE_CHANGED;
 }
 
+/* The width of the device that the right-to-left layout mirrors: the bitmap of a memory DC, the window of another one */
+LONG
+FASTCALL
+DC_lMirrorWidth(
+    _In_ PDC pdc)
+{
+    if (pdc->dctype == DCTYPE_MEMORY)
+        return pdc->dclevel.pSurface ? pdc->dclevel.pSurface->SurfObj.sizlBitmap.cx : 1;
+
+    return pdc->erclWindow.right - pdc->erclWindow.left;
+}
+
+/* The corners of a rectangle that does not contain its right side. In the right-to-left layout that side is the left one on
+   the device: the rectangle lies one pixel further to the right and covers the mirrored pixels. FALSE if the numbers do not
+   fit. */
+BOOL
+FASTCALL
+IntLPtoDPBox(
+    _In_ PDC pdc,
+    _Inout_ PRECTL prcl)
+{
+    BOOL bOk = IntLPtoDP(pdc, (PPOINTL)prcl, 2);
+
+    if (DC_bMirrored(pdc))
+    {
+        if (prcl->left != LONG_MAX) prcl->left++;
+        if (prcl->right != LONG_MAX) prcl->right++;
+    }
+    return bOk;
+}
+
+/* The corners of a shape. In the right-to-left layout they are taken one logical unit before (measured on Windows 10: under a
+   scale that is another place than the one of IntLPtoDPBox). */
+VOID
+FASTCALL
+IntLPtoDPShape(
+    _In_ PDC pdc,
+    _Inout_ PRECTL prcl)
+{
+    if (DC_bMirrored(pdc))
+    {
+        if (prcl->left != LONG_MIN) prcl->left--;
+        if (prcl->right != LONG_MIN) prcl->right--;
+    }
+
+    IntLPtoDP(pdc, (PPOINTL)prcl, 2);
+}
+
+/* The other way round. The left and right side are in order in the right-to-left layout, also when the extents turn x round
+   once more. */
+VOID
+FASTCALL
+IntDPtoLPBox(
+    _In_ PDC pdc,
+    _Inout_ PRECTL prcl)
+{
+    IntDPtoLP(pdc, (PPOINTL)prcl, 2);
+
+    if (DC_bMirrored(pdc))
+    {
+        LONG lLeft = min(prcl->left, prcl->right), lRight = max(prcl->left, prcl->right);
+
+        prcl->left = lLeft != LONG_MAX ? lLeft + 1 : LONG_MAX;
+        prcl->right = lRight != LONG_MAX ? lRight + 1 : LONG_MAX;
+    }
+}
+
 VOID
 FASTCALL
 DC_vGetPageToDevice(PDC pdc, MATRIX *pmx)
@@ -146,6 +213,7 @@ DC_vGetPageToDevice(PDC pdc, MATRIX *pmx)
     PDC_ATTR pdcattr = pdc->pdcattr;
     PSIZEL pszlViewPortExt;
     SIZEL szlWindowExt;
+    LONG lWindowOrgx, cxViewport;
 
     /* Get the viewport extension */
     pszlViewPortExt = DC_pszlViewportExt(pdc);
@@ -180,8 +248,21 @@ DC_vGetPageToDevice(PDC pdc, MATRIX *pmx)
     if (pdcattr->iMapMode == MM_ISOTROPIC && pszlViewPortExt->cx == 0)
         FLOATOBJ_SetLong(&pmx->efM22, 0);
 
+    /* In the right-to-left layout x runs from the last column of the device to the left. The viewport origin is kept
+       with the other sign. */
+    lWindowOrgx = pdcattr->ptlWindowOrg.x;
+    if (DC_bMirrored(pdc))
+    {
+        FLOATOBJ_Neg(&pmx->efM11);
+        /* The last column of the device in whole logical units (measured on Windows 10: at two pixels for a unit, 0 is
+           column 38 of 40) */
+        cxViewport = *(volatile LONG *)&pszlViewPortExt->cx; /* Read once, user mode can write it */
+        if (cxViewport != 0)
+            lWindowOrgx += (LONG)((LONGLONG)(DC_lMirrorWidth(pdc) - 1) * szlWindowExt.cx / cxViewport);
+    }
+
     /* Calculate x offset */
-    FLOATOBJ_SetLong(&pmx->efDx, -pdcattr->ptlWindowOrg.x);
+    FLOATOBJ_SetLong(&pmx->efDx, -lWindowOrgx);
     FLOATOBJ_TruncMul(&pmx->efDx, &pmx->efM11);
     FLOATOBJ_TruncAddLong(&pmx->efDx, pdcattr->ptlViewportOrg.x);
 
@@ -637,7 +718,7 @@ NtGdiOffsetViewportOrgEx(
             ProbeForWrite(UnsafePoint, sizeof(POINT), 1);
             UnsafePoint->x = pdcattr->ptlViewportOrg.x;
             UnsafePoint->y = pdcattr->ptlViewportOrg.y;
-            if (pdcattr->dwLayout & LAYOUT_RTL)
+            if (dc->dwLayout & LAYOUT_RTL)
             {
                 UnsafePoint->x = -UnsafePoint->x;
             }
@@ -656,7 +737,7 @@ NtGdiOffsetViewportOrgEx(
         }
     }
 
-    if (pdcattr->dwLayout & LAYOUT_RTL)
+    if (dc->dwLayout & LAYOUT_RTL)
     {
         XOffset = -XOffset;
     }
@@ -837,7 +918,7 @@ NtGdiScaleWindowExtEx(
             ProbeForWrite(pSize, sizeof(SIZE), 1);
 
             X = pdcattr->szlWindowExt.cx;
-            if (pdcattr->dwLayout & LAYOUT_RTL) X = -X;
+            if ((pDC->dwLayout & LAYOUT_RTL) && !DC_bMirrored(pDC)) X = -X;
             pSize->cx = X;
             pSize->cy = pdcattr->szlWindowExt.cy;
         }
@@ -971,7 +1052,7 @@ IntGdiSetMapMode(
 
     /* Save the old map mode and set the new one */
     iPrevMapMode = pdcattr->iMapMode;
-    pdcattr->iMapMode = MapMode;
+    pdcattr->iMapMode = DC_bMirrored(dc) ? MM_ANISOTROPIC : MapMode;
 
     /* Update xform flags */
     pdcattr->flXform = flXform | (PAGE_XLATE_CHANGED | PAGE_EXTENTS_CHANGED |
@@ -1136,26 +1217,31 @@ IntMirrorWindowOrg(PDC dc)
 
     pdcattr = dc->pdcattr;
 
-    if (!(pdcattr->dwLayout & LAYOUT_RTL))
+    if (DC_bMirrored(dc))
+    {
+        /* The mirror is in the page-to-device transform (DC_vGetPageToDevice), the origin itself stays */
+        pdcattr->flXform |= PAGE_XLATE_CHANGED | WORLD_XFORM_CHANGED | DEVICE_TO_WORLD_INVALID;
+        return;
+    }
+
+    if (!(dc->dwLayout & LAYOUT_RTL))
     {
         pdcattr->ptlWindowOrg.x = pdcattr->lWindowOrgx; // Flip it back.
         return;
     }
 
     /* Copy the window extension, so no one can mess with it */
-    cx = pdcattr->szlViewportExt.cx;
+    cx = *(volatile LONG *)&pdcattr->szlViewportExt.cx;
     if (cx == 0) return;
     //
     // WOrgx = wox - (Width - 1) * WExtx / VExtx
     //
     X = (dc->erclWindow.right - dc->erclWindow.left) - 1; // Get device width - 1
 
-    X = (X * pdcattr->szlWindowExt.cx) / cx;
+    X = (LONG)((LONGLONG)X * pdcattr->szlWindowExt.cx / cx);
 
     pdcattr->ptlWindowOrg.x = pdcattr->lWindowOrgx - X; // Now set the inverted win origion.
     pdcattr->flXform |= PAGE_XLATE_CHANGED | WORLD_XFORM_CHANGED | DEVICE_TO_WORLD_INVALID;
-
-    return;
 }
 
 VOID
@@ -1166,10 +1252,22 @@ DC_vSetLayout(
     IN DWORD dwLayout)
 {
     PDC_ATTR pdcattr = pdc->pdcattr;
-    BOOL bWasOriented = (pdcattr->dwLayout & LAYOUT_ORIENTATIONMASK) != 0;
+    BOOL bWasOriented = (pdc->dwLayout & LAYOUT_ORIENTATIONMASK) != 0;
     BOOL bOriented = (dwLayout & LAYOUT_ORIENTATIONMASK) != 0;
+    BOOL bWasMirrored = DC_bMirrored(pdc);
 
     pdcattr->dwLayout = dwLayout;
+    DC_vUseLayout(pdc, dwLayout);
+
+    /* The text alignment follows the mirror, and the viewport origin has the other sign in it */
+    if (DC_bMirrored(pdc) != bWasMirrored)
+    {
+        pdcattr->ptlViewportOrg.x = -pdcattr->ptlViewportOrg.x;
+        pdcattr->flTextAlign = pdcattr->lTextAlign & TA_MASK;
+        if (!bWasMirrored && (pdcattr->flTextAlign & TA_CENTER) != TA_CENTER)
+            pdcattr->flTextAlign ^= TA_RIGHT;
+        pdcattr->flXform |= PAGE_XLATE_CHANGED | WORLD_XFORM_CHANGED | DEVICE_TO_WORLD_INVALID;
+    }
 
     /* The direction of the arcs turns round with the layout, and turns back with it: a layout that is set again, or set back
        to the default, does not leave the direction of the DC as the layout of before made it (measured on Windows 10: an arc
@@ -1190,15 +1288,7 @@ DC_vSetLayout(
         pdcattr->flXform &= ~PAGE_TO_DEVICE_IDENTITY;
     }
 
-    //pdcattr->szlWindowExt.cy = -pdcattr->szlWindowExt.cy;
-    //pdcattr->ptlWindowOrg.x  = -pdcattr->ptlWindowOrg.x;
-
-    //if (wox == -1)
-    //    IntMirrorWindowOrg(pdc);
-    //else
-    //    pdcattr->ptlWindowOrg.x = wox - pdcattr->ptlWindowOrg.x;
-
-    if (!(pdcattr->flTextAlign & TA_CENTER)) pdcattr->flTextAlign |= TA_RIGHT;
+    if (!DC_bMirrored(pdc) && !(pdcattr->flTextAlign & TA_CENTER)) pdcattr->flTextAlign |= TA_RIGHT;
 
     if (!bWasOriented)
     {
@@ -1239,7 +1329,7 @@ NtGdiSetLayout(
         return GDI_ERROR;
     }
 
-    dwOldLayout = pdc->pdcattr->dwLayout;
+    dwOldLayout = pdc->dwLayout;
     DC_vSetLayout(pdc, wox, dwLayout);
 
     DC_UnlockDc(pdc);
@@ -1262,7 +1352,7 @@ NtGdiGetDeviceWidth(
         EngSetLastError(ERROR_INVALID_HANDLE);
         return 0;
     }
-    Ret = dc->erclWindow.right - dc->erclWindow.left;
+    Ret = DC_bMirrored(dc) ? DC_lMirrorWidth(dc) : dc->erclWindow.right - dc->erclWindow.left;
     DC_UnlockDc(dc);
     return Ret;
 }
