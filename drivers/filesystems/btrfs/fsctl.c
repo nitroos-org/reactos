@@ -58,7 +58,7 @@ static NTSTATUS get_file_ids(PFILE_OBJECT FileObject, void* data, ULONG length) 
 
     fcb = FileObject->FsContext;
 
-    if (!fcb)
+    if (!fcb || !fcb->subvol)
         return STATUS_INVALID_PARAMETER;
 
     bgfi = data;
@@ -2278,6 +2278,10 @@ static NTSTATUS get_object_id(PFILE_OBJECT FileObject, FILE_OBJECTID_BUFFER* buf
         return STATUS_INVALID_PARAMETER;
     }
 
+    // the volume itself is in no subvolume
+    if (!fcb->subvol)
+        return STATUS_INVALID_PARAMETER;
+
     ExAcquireResourceSharedLite(fcb->Header.Resource, true);
 
     RtlCopyMemory(&buf->ObjectId[0], &fcb->inode, sizeof(uint64_t));
@@ -3280,7 +3284,7 @@ end:
     return Status;
 }
 
-static NTSTATUS get_integrity_information(device_extension* Vcb, PFILE_OBJECT FileObject, void* data, ULONG datalen) {
+static NTSTATUS get_integrity_information(device_extension* Vcb, PFILE_OBJECT FileObject, void* data, ULONG datalen, ULONG_PTR* retlen) {
     FSCTL_GET_INTEGRITY_INFORMATION_BUFFER* fgiib = (FSCTL_GET_INTEGRITY_INFORMATION_BUFFER*)data;
 
     TRACE("FSCTL_GET_INTEGRITY_INFORMATION\n");
@@ -3298,6 +3302,8 @@ static NTSTATUS get_integrity_information(device_extension* Vcb, PFILE_OBJECT Fi
     fgiib->Flags = 0;
     fgiib->ChecksumChunkSizeInBytes = Vcb->superblock.sectorsize;
     fgiib->ClusterSizeInBytes = Vcb->superblock.sectorsize;
+
+    *retlen = sizeof(FSCTL_GET_INTEGRITY_INFORMATION_BUFFER);
 
     return STATUS_SUCCESS;
 }
@@ -4293,7 +4299,7 @@ end:
     return Status;
 }
 
-static NTSTATUS fsctl_get_xattrs(device_extension* Vcb, PFILE_OBJECT FileObject, void* data, ULONG datalen, KPROCESSOR_MODE processor_mode) {
+static NTSTATUS fsctl_get_xattrs(device_extension* Vcb, PFILE_OBJECT FileObject, void* data, ULONG datalen, ULONG_PTR* retlen, KPROCESSOR_MODE processor_mode) {
     LIST_ENTRY* le;
     btrfs_set_xattr* bsxa;
     ULONG reqlen = (ULONG)offsetof(btrfs_set_xattr, data[0]);
@@ -4352,6 +4358,8 @@ static NTSTATUS fsctl_get_xattrs(device_extension* Vcb, PFILE_OBJECT FileObject,
 
     bsxa->namelen = 0;
     bsxa->valuelen = 0;
+
+    *retlen = reqlen;
 
     ExReleaseResourceLite(fcb->Header.Resource);
 
@@ -4712,9 +4720,10 @@ static NTSTATUS get_subvol_path(device_extension* Vcb, uint64_t id, WCHAR* out, 
 
     Status = fileref_get_filename(fr, &us, NULL, NULL);
 
-    if (NT_SUCCESS(Status) || Status == STATUS_BUFFER_OVERFLOW)
+    if (NT_SUCCESS(Status) || Status == STATUS_BUFFER_OVERFLOW) {
         out[us.Length / sizeof(WCHAR)] = 0;
-    else
+        Irp->IoStatus.Information = us.Length + sizeof(WCHAR);
+    } else
         ERR("fileref_get_filename returned %08lx\n", Status);
 
     free_fileref(fr);
@@ -5786,7 +5795,7 @@ NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
             break;
 
         case FSCTL_GET_OBJECT_ID:
-            Status = get_object_id(IrpSp->FileObject, Irp->UserBuffer, IrpSp->Parameters.FileSystemControl.OutputBufferLength,
+            Status = get_object_id(IrpSp->FileObject, Irp->AssociatedIrp.SystemBuffer, IrpSp->Parameters.FileSystemControl.OutputBufferLength,
                                    &Irp->IoStatus.Information);
             break;
 
@@ -5829,7 +5838,7 @@ NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
             break;
 
         case FSCTL_CREATE_OR_GET_OBJECT_ID:
-            Status = get_object_id(IrpSp->FileObject, Irp->UserBuffer, IrpSp->Parameters.FileSystemControl.OutputBufferLength,
+            Status = get_object_id(IrpSp->FileObject, Irp->AssociatedIrp.SystemBuffer, IrpSp->Parameters.FileSystemControl.OutputBufferLength,
                                    &Irp->IoStatus.Information);
             break;
 
@@ -6113,8 +6122,8 @@ NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
             break;
 
         case FSCTL_GET_INTEGRITY_INFORMATION:
-            Status = get_integrity_information(DeviceObject->DeviceExtension, IrpSp->FileObject, map_user_buffer(Irp, NormalPagePriority),
-                                               IrpSp->Parameters.FileSystemControl.OutputBufferLength);
+            Status = get_integrity_information(DeviceObject->DeviceExtension, IrpSp->FileObject, Irp->AssociatedIrp.SystemBuffer,
+                                               IrpSp->Parameters.FileSystemControl.OutputBufferLength, &Irp->IoStatus.Information);
             break;
 
         case FSCTL_SET_INTEGRITY_INFORMATION:
@@ -6220,7 +6229,8 @@ NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
             break;
 
         case FSCTL_BTRFS_GET_XATTRS:
-            Status = fsctl_get_xattrs(DeviceObject->DeviceExtension, IrpSp->FileObject, Irp->UserBuffer, IrpSp->Parameters.FileSystemControl.OutputBufferLength, Irp->RequestorMode);
+            Status = fsctl_get_xattrs(DeviceObject->DeviceExtension, IrpSp->FileObject, Irp->AssociatedIrp.SystemBuffer,
+                                      IrpSp->Parameters.FileSystemControl.OutputBufferLength, &Irp->IoStatus.Information, Irp->RequestorMode);
             break;
 
         case FSCTL_BTRFS_SET_XATTR:
@@ -6234,7 +6244,7 @@ NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
 
         case FSCTL_BTRFS_FIND_SUBVOL:
             Status = find_subvol(DeviceObject->DeviceExtension, Irp->AssociatedIrp.SystemBuffer, IrpSp->Parameters.FileSystemControl.InputBufferLength,
-                                 Irp->UserBuffer, IrpSp->Parameters.FileSystemControl.OutputBufferLength, Irp);
+                                 Irp->AssociatedIrp.SystemBuffer, IrpSp->Parameters.FileSystemControl.OutputBufferLength, Irp);
             break;
 
         case FSCTL_BTRFS_SEND_SUBVOL:
