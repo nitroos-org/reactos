@@ -819,6 +819,8 @@ typedef struct _WND
     UINT HasOwned:1; /* win32k: this window has been the owner of a window at some time (WndSetOwner) */
     UINT ShellCreated:1; /* win32k: the shell was told the window was created, and not yet that it went away */
     UINT Painted:1; /* win32k: a part of this window was painted or validated since it was shown */
+    UINT MaxMoved:1; /* win32k: SetWindowPos moved the maximized window: InternalPos.MaxPos is where it went */
+    UINT MaxMovedHidden:1; /* win32k: and it was hidden, so showing it maximized maximizes it again */
 
     /* Scrollbar info */
     KFIELD(PSBINFOEX, pSBInfoex); // convert to PSBINFO

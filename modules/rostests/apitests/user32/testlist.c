@@ -249,6 +249,7 @@ extern void func_ModeChangeDdGlobalFailure(void);
 extern void func_MenuProcessExit(void);
 extern void func_MenuTreeDepth(void);
 extern void func_MenuTwoProcesses(void);
+extern void func_MaximizedMovedHidden(void);
 extern void func_MaximizedRefit(void);
 extern void func_MaximizedRefitBlock(void);
 extern void func_MaximizedRefitNormal(void);
@@ -668,6 +669,7 @@ const struct test winetest_testlist[] =
     { "MenuProcessExit", func_MenuProcessExit },
     { "MenuTreeDepth", func_MenuTreeDepth },
     { "MenuTwoProcesses", func_MenuTwoProcesses },
+    { "MaximizedMovedHidden", func_MaximizedMovedHidden },
     { "MaximizedRefit", func_MaximizedRefit },
     { "MaximizedRefitBlock", func_MaximizedRefitBlock },
     { "MaximizedRefitNormal", func_MaximizedRefitNormal },

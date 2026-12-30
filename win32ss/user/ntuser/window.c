@@ -217,6 +217,7 @@ IntSetStyle( PWND pwnd, ULONG set_bits, ULONG clear_bits )
     {
        if (styleOld & WS_VISIBLE) pwnd->head.pti->cVisWindows--;
        if (styleNew & WS_VISIBLE) pwnd->head.pti->cVisWindows++;
+       if (styleNew & WS_VISIBLE) pwnd->MaxMovedHidden = 0;
        DceResetActiveDCEs( pwnd );
     }
     return styleOld;
@@ -5157,6 +5158,7 @@ co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue
                if (Style.styleNew & WS_VISIBLE) Window->head.pti->cVisWindows++;
                /* Shown or hidden through its style: a parent-clip DC keeps the parent's region */
                Window->state2 &= ~WNDS2_HIDDENBYSWP;
+               if (Style.styleNew & WS_VISIBLE) Window->MaxMovedHidden = 0;
             }
             Window->style = (DWORD)Style.styleNew;
             /* The visible regions of the DCs follow the style the window has now */

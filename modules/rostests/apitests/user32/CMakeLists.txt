@@ -220,6 +220,7 @@ list(APPEND SOURCE
     MenuProcessExit.c
     MenuTwoProcesses.c
     MenuTreeDepth.c
+    MaximizedMovedHidden.c
     MaximizedRefit.c
     MaximizedRefitBlock.c
     MaximizedRefitNormal.c
