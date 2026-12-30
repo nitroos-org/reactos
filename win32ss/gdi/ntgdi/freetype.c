@@ -2237,6 +2237,11 @@ CleanupAndFail:
     return 0;
 }
 
+/* FreeType reads the face number from bits 0-15 of a face index and the number of
+ * a named instance of a variation font from bits 16-30: only faces are loaded here */
+#define MAX_FACE_INDEX 0xFFFF
+
+/* Every font, from a file or from memory, reaches FreeType through this function */
 static INT FASTCALL
 IntGdiLoadFontByIndexFromMemory(PGDI_LOAD_FONT pLoadFont, FT_Long FontIndex)
 {
@@ -2245,6 +2250,12 @@ IntGdiLoadFontByIndexFromMemory(PGDI_LOAD_FONT pLoadFont, FT_Long FontIndex)
     FT_Long iFace, num_faces;
     PSHARED_FACE SharedFace;
     INT FaceCount = 0, FacesLoaded;
+
+    if (FontIndex < -1 || FontIndex > MAX_FACE_INDEX)
+    {
+        DPRINT1("Invalid face index %ld\n", FontIndex);
+        return 0; /* Failure */
+    }
 
     IntLockFreeType();
 
@@ -2286,7 +2297,7 @@ IntGdiLoadFontByIndexFromMemory(PGDI_LOAD_FONT pLoadFont, FT_Long FontIndex)
     }
 
     pLoadFont->IsTrueType = FT_IS_SFNT(Face);
-    num_faces = Face->num_faces;
+    num_faces = min(Face->num_faces, MAX_FACE_INDEX + 1);
     SharedFace = SharedFace_Create(Face, pLoadFont->Memory);
     /* The loader's own reference: once an entry is published, a removal can drop
      * the entry and the creator references while the charset entries are added */
