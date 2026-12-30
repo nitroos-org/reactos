@@ -380,6 +380,7 @@ HaliSetSystemInformation(
 );
 
 extern BOOLEAN (NTAPI *HalpSetLineInputPolarity)(_In_ ULONG Input, _In_ BOOLEAN ActiveLow);
+extern BOOLEAN HalpNoPciLineInputs;
 
 BOOLEAN
 NTAPI

@@ -18,6 +18,7 @@
 BOOLEAN HalpOnlyBootProcessor;
 //#endif
 BOOLEAN HalpPciLockSettings;
+BOOLEAN HalpNoPciLineInputs;
 BOOLEAN HalBootViaEfi;
 static ULONG HalpStallScaleFactor = INITIAL_STALL_COUNT;
 
@@ -44,6 +45,10 @@ HalpGetParameters(
         /* Check if PCI is locked */
         if (strstr(CommandLine, "PCILOCK"))
             HalpPciLockSettings = TRUE;
+
+        /* Check if PCI devices keep the interrupt numbers of the 8259 */
+        if (strstr(CommandLine, "NOPCILINE"))
+            HalpNoPciLineInputs = TRUE;
 
         /* Check for initial breakpoint */
         if (strstr(CommandLine, "BREAK"))

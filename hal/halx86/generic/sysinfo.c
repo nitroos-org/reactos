@@ -196,7 +196,7 @@ HaliSetSystemInformation(IN HAL_SET_INFORMATION_CLASS InformationClass,
 
         if (BufferSize != sizeof(*Information))
             return STATUS_INFO_LENGTH_MISMATCH;
-        if (!HalpSetLineInputPolarity)
+        if (!HalpSetLineInputPolarity || HalpNoPciLineInputs)
             return STATUS_NOT_SUPPORTED;
         if (Information->Input == 0)
             return STATUS_SUCCESS;
@@ -213,7 +213,7 @@ HaliSetSystemInformation(IN HAL_SET_INFORMATION_CLASS InformationClass,
 
         if (BufferSize != sizeof(*Information))
             return STATUS_INFO_LENGTH_MISMATCH;
-        if (!HalpSetLineInputPolarity)
+        if (!HalpSetLineInputPolarity || HalpNoPciLineInputs)
             return STATUS_NOT_SUPPORTED;
         if ((Information->Input < PCI_LINE_FIRST_INPUT) || (Information->Input > PCI_LINE_LAST_INPUT))
             return STATUS_INVALID_PARAMETER;
