@@ -153,7 +153,10 @@ DWORD ScmOpenServiceKey(LPWSTR lpServiceName,
 
 DWORD ScmCreateServiceKey(LPCWSTR lpServiceName,
                           REGSAM samDesired,
-                          PHKEY phKey);
+                          PHKEY phKey,
+                          PBOOL pbCreated);
+
+DWORD ScmDeleteServiceKey(LPCWSTR lpServiceName);
 
 BOOL ScmGetAnsiDependencyLength(LPCSTR lpDependencies,
                                 DWORD cbSize,
@@ -183,7 +186,7 @@ ScmReadDependencies(HKEY hServiceKey,
 DWORD
 ScmSetServicePassword(
     _In_ PCWSTR pszServiceName,
-    _In_ PCWSTR pszPassword);
+    _In_opt_ PCWSTR pszPassword);
 
 DWORD
 ScmWriteSecurityDescriptor(

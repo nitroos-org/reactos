@@ -68,16 +68,19 @@ ScmOpenServiceKey(LPWSTR lpServiceName,
 }
 
 
+/* *pbCreated: the key was not there before */
 DWORD
 ScmCreateServiceKey(LPCWSTR lpServiceName,
                     REGSAM samDesired,
-                    PHKEY phKey)
+                    PHKEY phKey,
+                    PBOOL pbCreated)
 {
     HKEY hServicesKey = NULL;
     DWORD dwDisposition;
     DWORD dwError;
 
     *phKey = NULL;
+    *pbCreated = FALSE;
 
     dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
                             L"System\\CurrentControlSet\\Services",
@@ -105,6 +108,32 @@ ScmCreateServiceKey(LPCWSTR lpServiceName,
         dwError = ERROR_SERVICE_EXISTS;
     }
 #endif
+
+    if (dwError == ERROR_SUCCESS)
+        *pbCreated = (dwDisposition == REG_CREATED_NEW_KEY);
+
+    RegCloseKey(hServicesKey);
+
+    return dwError;
+}
+
+
+/* Deletes the key of a service with all its subkeys */
+DWORD
+ScmDeleteServiceKey(LPCWSTR lpServiceName)
+{
+    HKEY hServicesKey;
+    DWORD dwError;
+
+    dwError = RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                            L"System\\CurrentControlSet\\Services",
+                            0,
+                            KEY_READ,
+                            &hServicesKey);
+    if (dwError != ERROR_SUCCESS)
+        return dwError;
+
+    dwError = ScmDeleteRegKey(hServicesKey, lpServiceName);
 
     RegCloseKey(hServicesKey);
 
