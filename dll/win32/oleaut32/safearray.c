@@ -158,22 +158,48 @@ static inline DWORD SAFEARRAY_GetHiddenDWORD(SAFEARRAY* psa)
   return lpDw[-1];
 }
 
-/* Get the number of cells in a SafeArray */
-static ULONG SAFEARRAY_GetCellCount(const SAFEARRAY *psa)
+/* Multiply two sizes; FALSE if the product does not fit in a ULONG */
+static BOOL SAFEARRAY_Multiply(ULONG a, ULONG b, ULONG *result)
+{
+  ULONGLONG product = (ULONGLONG)a * b;
+
+  if (product > ~(ULONG)0)
+    return FALSE;
+
+  *result = (ULONG)product;
+  return TRUE;
+}
+
+/* Get the number of cells in a SafeArray; FALSE if it does not fit in a ULONG */
+static BOOL SAFEARRAY_GetCellCount(const SAFEARRAY *psa, ULONG *count)
 {
   const SAFEARRAYBOUND* psab = psa->rgsabound;
   USHORT cCount = psa->cDims;
   ULONG ulNumCells = 1;
+  BOOL fits = TRUE;
 
   while (cCount--)
   {
     /* This is a valid bordercase. See testcases. -Marcus */
     if (!psab->cElements)
-      return 0;
-    ulNumCells *= psab->cElements;
+    {
+      *count = 0;
+      return TRUE;
+    }
+    if (fits)
+      fits = SAFEARRAY_Multiply(ulNumCells, psab->cElements, &ulNumCells);
     psab++;
   }
-  return ulNumCells;
+  *count = ulNumCells;
+  return fits;
+}
+
+/* Get the size of the data of a SafeArray; FALSE if it does not fit in a ULONG */
+static BOOL SAFEARRAY_GetDataSize(const SAFEARRAY *psa, ULONG *size)
+{
+  ULONG count;
+
+  return SAFEARRAY_GetCellCount(psa, &count) && SAFEARRAY_Multiply(count, psa->cbElements, size);
 }
 
 /* Allocate a descriptor for an array */
@@ -252,11 +278,17 @@ static SAFEARRAY* SAFEARRAY_Create(VARTYPE vt, UINT cDims, const SAFEARRAYBOUND 
 static SAFEARRAY* SAFEARRAY_CreateVector(VARTYPE vt, LONG lLbound, ULONG cElements, ULONG ulSize)
 {
   SAFEARRAY *psa = NULL;
+  ULONG ulDataSize;
 
   if (ulSize || (vt == VT_RECORD))
   {
+    /* The header, the hidden data and the elements share one allocation */
+    if (!SAFEARRAY_Multiply(ulSize, cElements, &ulDataSize) ||
+        ulDataSize > ~(ULONG)0 - (ULONG)(sizeof(SAFEARRAY) + SAFEARRAY_HIDDEN_SIZE))
+      return NULL;
+
     /* Allocate the header and data together */
-    if (SUCCEEDED(SAFEARRAY_AllocDescriptor(sizeof(SAFEARRAY) + ulSize * cElements, &psa)))
+    if (SUCCEEDED(SAFEARRAY_AllocDescriptor(sizeof(SAFEARRAY) + ulDataSize, &psa)))
     {
       SAFEARRAY_SetFeatures(vt, psa);
 
@@ -284,7 +316,10 @@ static HRESULT SAFEARRAY_DestroyData(SAFEARRAY *psa, ULONG ulStartCell)
 {
   if (psa->pvData && !(psa->fFeatures & FADF_DATADELETED))
   {
-    ULONG ulCellCount = SAFEARRAY_GetCellCount(psa);
+    ULONG ulCellCount;
+
+    if (!SAFEARRAY_GetCellCount(psa, &ulCellCount))
+      return E_UNEXPECTED;
 
     if (ulStartCell > ulCellCount) {
       FIXME("unexpected ulCellCount %ld, start %ld\n", ulCellCount, ulStartCell);
@@ -357,7 +392,11 @@ static HRESULT SAFEARRAY_CopyData(SAFEARRAY *psa, SAFEARRAY *dest)
     return E_INVALIDARG;
   else
   {
-    ULONG ulCellCount = SAFEARRAY_GetCellCount(psa);
+    ULONG ulCellCount, ulDataSize;
+
+    if (!SAFEARRAY_GetCellCount(psa, &ulCellCount) ||
+        !SAFEARRAY_Multiply(ulCellCount, psa->cbElements, &ulDataSize))
+      return E_OUTOFMEMORY;
 
     dest->fFeatures = (dest->fFeatures & FADF_CREATEVECTOR) | (psa->fFeatures & ~ignored_copy_features);
 
@@ -439,7 +478,7 @@ static HRESULT SAFEARRAY_CopyData(SAFEARRAY *psa, SAFEARRAY *dest)
     else
     {
       /* Copy the data over */
-      memcpy(dest->pvData, psa->pvData, ulCellCount * psa->cbElements);
+      memcpy(dest->pvData, psa->pvData, ulDataSize);
     }
 
     if (psa->fFeatures & FADF_HAVEIID)
@@ -562,15 +601,19 @@ HRESULT WINAPI SafeArrayAllocData(SAFEARRAY *psa)
   
   if (psa)
   {
-    ULONG ulSize = SAFEARRAY_GetCellCount(psa);
+    ULONG ulSize, ulDataSize;
 
-    psa->pvData = SAFEARRAY_Malloc(ulSize * psa->cbElements);
+    if (!SAFEARRAY_GetCellCount(psa, &ulSize) ||
+        !SAFEARRAY_Multiply(ulSize, psa->cbElements, &ulDataSize))
+      return E_OUTOFMEMORY;
+
+    psa->pvData = SAFEARRAY_Malloc(ulDataSize);
 
     if (psa->pvData)
     {
       hRet = S_OK;
       TRACE("%lu bytes allocated for data at %p (%lu objects).\n",
-            ulSize * psa->cbElements, psa->pvData, ulSize);
+            ulDataSize, psa->pvData, ulSize);
     }
     else
       hRet = E_OUTOFMEMORY;
@@ -1274,7 +1317,11 @@ HRESULT WINAPI SafeArrayDestroyData(SAFEARRAY *psa)
   {
     if (psa->fFeatures & FADF_STATIC)
     {
-      ZeroMemory(psa->pvData, SAFEARRAY_GetCellCount(psa) * psa->cbElements);
+      ULONG ulDataSize;
+
+      if (!SAFEARRAY_GetDataSize(psa, &ulDataSize))
+        return E_UNEXPECTED;
+      ZeroMemory(psa->pvData, ulDataSize);
       return S_OK;
     }
     /* If this is not a vector, free the data memory block */
@@ -1379,6 +1426,7 @@ HRESULT WINAPI SafeArrayDestroy(SAFEARRAY *psa)
 HRESULT WINAPI SafeArrayCopy(SAFEARRAY *psa, SAFEARRAY **ppsaOut)
 {
   HRESULT hRet;
+  ULONG ulDataSize;
 
   TRACE("(%p,%p)\n", psa, ppsaOut);
 
@@ -1416,7 +1464,7 @@ HRESULT WINAPI SafeArrayCopy(SAFEARRAY *psa, SAFEARRAY **ppsaOut)
     /* Copy dimension bounds */
     memcpy((*ppsaOut)->rgsabound, psa->rgsabound, psa->cDims * sizeof(SAFEARRAYBOUND));
 
-    (*ppsaOut)->pvData = SAFEARRAY_Malloc(SAFEARRAY_GetCellCount(psa) * psa->cbElements);
+    (*ppsaOut)->pvData = SAFEARRAY_GetDataSize(psa, &ulDataSize) ? SAFEARRAY_Malloc(ulDataSize) : NULL;
     if (!(*ppsaOut)->pvData)
     {
       SafeArrayDestroyDescriptor(*ppsaOut);
@@ -1456,6 +1504,7 @@ HRESULT WINAPI SafeArrayCopy(SAFEARRAY *psa, SAFEARRAY **ppsaOut)
 HRESULT WINAPI SafeArrayRedim(SAFEARRAY *psa, SAFEARRAYBOUND *psabound)
 {
   SAFEARRAYBOUND *oldBounds;
+  LONG lOldLbound;
   HRESULT hr;
 
   TRACE("(%p,%p)\n", psa, psabound);
@@ -1471,6 +1520,7 @@ HRESULT WINAPI SafeArrayRedim(SAFEARRAY *psa, SAFEARRAYBOUND *psabound)
     return hr;
 
   oldBounds = psa->rgsabound;
+  lOldLbound = oldBounds->lLbound;
   oldBounds->lLbound = psabound->lLbound;
 
   if (psabound->cElements != oldBounds->cElements)
@@ -1478,9 +1528,11 @@ HRESULT WINAPI SafeArrayRedim(SAFEARRAY *psa, SAFEARRAYBOUND *psabound)
     if (psabound->cElements < oldBounds->cElements)
     {
       /* Shorten the final dimension. */
-      ULONG ulStartCell = psabound->cElements *
-                          (SAFEARRAY_GetCellCount(psa) / oldBounds->cElements);
-      SAFEARRAY_DestroyData(psa, ulStartCell);
+      ULONG ulCellCount;
+
+      if (!SAFEARRAY_GetCellCount(psa, &ulCellCount))
+        goto too_large;
+      SAFEARRAY_DestroyData(psa, psabound->cElements * (ulCellCount / oldBounds->cElements));
     }
     else
     {
@@ -1488,14 +1540,21 @@ HRESULT WINAPI SafeArrayRedim(SAFEARRAY *psa, SAFEARRAYBOUND *psabound)
       ULONG ulOldSize, ulNewSize;
       PVOID pvNewData;
 
-      ulOldSize = SAFEARRAY_GetCellCount(psa) * psa->cbElements;
+      if (!SAFEARRAY_GetDataSize(psa, &ulOldSize))
+        goto too_large;
       if (ulOldSize)
-        ulNewSize = (ulOldSize / oldBounds->cElements) * psabound->cElements;
+      {
+        if (!SAFEARRAY_Multiply(ulOldSize / oldBounds->cElements, psabound->cElements, &ulNewSize))
+          goto too_large;
+      }
       else {
 	int oldelems = oldBounds->cElements;
+	BOOL fits;
 	oldBounds->cElements = psabound->cElements;
-        ulNewSize = SAFEARRAY_GetCellCount(psa) * psa->cbElements;
+	fits = SAFEARRAY_GetDataSize(psa, &ulNewSize);
 	oldBounds->cElements = oldelems;
+	if (!fits)
+	  goto too_large;
       }
 
       if (!(pvNewData = SAFEARRAY_Malloc(ulNewSize)))
@@ -1513,6 +1572,12 @@ HRESULT WINAPI SafeArrayRedim(SAFEARRAY *psa, SAFEARRAYBOUND *psabound)
 
   SafeArrayUnlock(psa);
   return S_OK;
+
+too_large:
+  /* the array stays as it was */
+  oldBounds->lLbound = lOldLbound;
+  SafeArrayUnlock(psa);
+  return E_OUTOFMEMORY;
 }
 
 /************************************************************************
