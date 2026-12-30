@@ -869,7 +869,43 @@ UefiGopGetEdidSize(
     return Found;
 }
 
-/* Switches to a usable mode of the display's preferred resolution, if there is an EDID and such a mode */
+/* Finds the usable mode with the most pixels that is not wider or higher than Width x Height, and only one that has
+   more pixels than the current mode */
+static
+UINT32
+UefiGopFindLargestMode(
+    _In_ ULONG Width,
+    _In_ ULONG Height)
+{
+    EFI_GRAPHICS_OUTPUT_MODE_INFORMATION* Info = UefiGop->Mode->Info;
+    UINT32 Mode, Best = GOP_NO_MODE;
+    ULONGLONG Area, BestArea = 0;
+
+    if (Info && UefiGopIsModeUsable(Info))
+        BestArea = (ULONGLONG)Info->HorizontalResolution * Info->VerticalResolution;
+
+    for (Mode = 0; Mode < UefiGop->Mode->MaxMode; Mode++)
+    {
+        Info = UefiGopQueryMode(Mode);
+        if (!Info || !UefiGopIsModeUsable(Info) ||
+            (Info->HorizontalResolution > Width) || (Info->VerticalResolution > Height))
+        {
+            continue;
+        }
+
+        Area = (ULONGLONG)Info->HorizontalResolution * Info->VerticalResolution;
+        if (Area > BestArea)
+        {
+            BestArea = Area;
+            Best = Mode;
+        }
+    }
+
+    return Best;
+}
+
+/* Switches to a usable mode of the display's preferred resolution, or to the largest one below it, if there is an EDID
+   and such a mode */
 static
 VOID
 UefiGopSetPreferredMode(VOID)
@@ -894,6 +930,8 @@ UefiGopSetPreferredMode(VOID)
     }
 
     Mode = UefiGopFindMode(Width, Height);
+    if (Mode == GOP_NO_MODE)
+        Mode = UefiGopFindLargestMode(Width, Height);
     if (Mode != GOP_NO_MODE)
         UefiGopSetMode(Mode);
 }
