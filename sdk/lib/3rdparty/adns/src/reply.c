@@ -382,6 +382,17 @@ void adns__procdgram(adns_state ads, const byte *dgram, int dglen,
       ads->tcpstate == server_disconnected && !ads->tcpw.head)
     ads->tcpserver= serv;
 
+  /* ReactOS: the query asked again over TCP is a new query with a new transaction id (one made
+   * anew from the alias below gets its own) */
+  if (!qu->cname_dgram) {
+    unsigned short rid;
+
+    if (!adns__random(&rid,sizeof(rid))) { adns__query_fail(qu,adns_s_systemfail); return; }
+    qu->id= rid;
+    qu->query_dgram[0]= (rid>>8)&0x0ff;
+    qu->query_dgram[1]= rid&0x0ff;
+  }
+
  x_restartquery:
   if (qu->cname_dgram) {
     st= adns__mkquery_frdgram(qu->ads,&qu->vb,&qu->id,

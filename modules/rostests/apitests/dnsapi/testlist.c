@@ -5,6 +5,7 @@ extern void func_DnscacheHandles(void);
 extern void func_DnsCache(void);
 extern void func_DnsQuery(void);
 extern void func_DnsQueryConfig(void);
+extern void func_DnsQueryId(void);
 extern void func_DnsQueryAaaa(void);
 extern void func_DnsQueryChain(void);
 extern void func_DnsQueryMany(void);
@@ -19,6 +20,7 @@ const struct test winetest_testlist[] =
     { "DnsCache", func_DnsCache },
     { "DnsQuery", func_DnsQuery },
     { "DnsQueryConfig", func_DnsQueryConfig },
+    { "DnsQueryId", func_DnsQueryId },
     { "DnsQueryAaaa", func_DnsQueryAaaa },
     { "DnsQueryChain", func_DnsQueryChain },
     { "DnsQueryMany", func_DnsQueryMany },

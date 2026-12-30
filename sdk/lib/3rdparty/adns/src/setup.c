@@ -488,7 +488,6 @@ static int init_begin(adns_state *ads_r, adns_initflags flags, FILE *diagfile) {
   LIST_INIT(ads->childw);
   LIST_INIT(ads->output);
   ads->forallnext= 0;
-  ads->nextid= 0x311f;
   ads->udpsocket= ads->tcpsocket= ads->udpsocket6= -1;
   adns__vbuf_init(&ads->tcpsend);
   adns__vbuf_init(&ads->tcprecv);
@@ -521,6 +520,41 @@ static int init_begin(adns_state *ads_r, adns_initflags flags, FILE *diagfile) {
   return 0;
 }
 
+/* ReactOS: a UDP socket for queries, on a random port of the dynamic range 49152-65535. The
+ * stack gives an unbound socket the port after the last one it gave out, which anybody who has
+ * seen one datagram of this machine can work out. */
+static ADNS_SOCKET udp_query_socket(int family, int protocol) {
+  struct sockaddr_in addr4;
+  struct sockaddr_in6 addr6;
+  unsigned short port;
+  ADNS_SOCKET fd;
+  int attempt, r;
+
+  for (attempt= 0; attempt < 32; attempt++) {
+    if (!adns__random(&port,sizeof(port))) break;
+    port= 0xc000 | (port & 0x3fff);
+
+    fd= socket(family,SOCK_DGRAM,protocol);
+    if (fd == (ADNS_SOCKET)-1) return fd;
+    if (family == AF_INET6) {
+      memset(&addr6,0,sizeof(addr6));
+      addr6.sin6_family= AF_INET6;
+      addr6.sin6_port= htons(port);
+      r= bind(fd,(const struct sockaddr*)&addr6,sizeof(addr6));
+    } else {
+      memset(&addr4,0,sizeof(addr4));
+      addr4.sin_family= AF_INET;
+      addr4.sin_port= htons(port);
+      r= bind(fd,(const struct sockaddr*)&addr4,sizeof(addr4));
+    }
+    if (!r) return fd;
+    /* the port is taken: draw another one */
+    adns_socket_close(fd);
+  }
+  /* No port could be had this way: the stack chooses, rather than no lookups at all */
+  return socket(family,SOCK_DGRAM,protocol);
+}
+
 static int init_finish(adns_state ads) {
   struct protoent *proto;
   int r;
@@ -536,7 +570,7 @@ static int init_finish(adns_state ads) {
 #endif
   proto= getprotobyname("udp"); if (!proto) { r= ENOPROTOOPT; goto x_free; }
   ADNS_CLEAR_ERRNO;
-  ads->udpsocket= socket(AF_INET,SOCK_DGRAM,proto->p_proto);
+  ads->udpsocket= udp_query_socket(AF_INET,proto->p_proto);
   ADNS_CAPTURE_ERRNO;
   if (ads->udpsocket<0) { r= errno; goto x_free; }
 
@@ -729,7 +763,7 @@ int adns_addserver6(adns_state ads, const struct in6_addr *addr, unsigned long s
     /* No IPv6 on this system (the socket cannot be made): the server is not one */
     proto= getprotobyname("udp"); if (!proto) return 0;
     ADNS_CLEAR_ERRNO;
-    ads->udpsocket6= socket(AF_INET6,SOCK_DGRAM,proto->p_proto);
+    ads->udpsocket6= udp_query_socket(AF_INET6,proto->p_proto);
     ADNS_CAPTURE_ERRNO;
     if (ads->udpsocket6 == (ADNS_SOCKET)-1) return 0;
     if (adns__setnonblock(ads,ads->udpsocket6)) {

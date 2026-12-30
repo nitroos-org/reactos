@@ -4,6 +4,7 @@ list(APPEND SOURCE
     DnsCache.c
     DnsQuery.c
     DnsQueryConfig.c
+    DnsQueryId.c
     DnsQueryAaaa.c
     DnsQueryChain.c
     DnsQueryMany.c
