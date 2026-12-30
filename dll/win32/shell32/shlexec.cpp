@@ -1371,7 +1371,7 @@ static unsigned dde_connect(HKEY hkRoot, const WCHAR* key, const WCHAR* start, W
     WCHAR       app[256], topic[256], ifexec[256], static_res[256];
     CHeapPtr<WCHAR, CLocalAllocator> dynamic_res;
     WCHAR *     res;
-    LONG        applen, topiclen, ifexeclen;
+    LONG        applen, topiclen, ifexeclen, lRet;
     WCHAR *     exec;
     DWORD       ddeInst = 0;
     DWORD       tid;
@@ -1507,24 +1507,40 @@ static unsigned dde_connect(HKEY hkRoot, const WCHAR* key, const WCHAR* start, W
             /* for reason why we use 42 here and also "Shell32_apitest ShellExecuteW" regression test */
             return 42;
         }
-        hConv = DdeConnect(ddeInst, hszApp, hszTopic, NULL);
-        if (!hConv)
-        {
-            TRACE("Couldn't connect. ret=%d\n", ret);
-            DdeUninitialize(ddeInst);
-            SetLastError(ERROR_DDE_FAIL);
-            return 30; /* whatever */
-        }
+        /* A program that was started for this file gets the ifexec text, unless that is empty */
         if (strlenW(L"\\ifexec") + 1 > endkeyLen)
         {
             FIXME("endkey %s overruns buffer\n", debugstr_w(L"\\ifexec"));
             return 2;
         }
         strcpyW(endkey, L"\\ifexec");
+        /* A value without data leaves the buffer as it is, one without a terminator fills it */
+        ifexec[0] = UNICODE_NULL;
         ifexeclen = sizeof(ifexec);
-        if (RegQueryValueW(hkRoot, regkey, ifexec, &ifexeclen) == ERROR_SUCCESS)
+        lRet = RegQueryValueW(hkRoot, regkey, ifexec, &ifexeclen);
+        ifexec[ARRAY_SIZE(ifexec) - 1] = UNICODE_NULL;
+        if (lRet == ERROR_SUCCESS && ifexec[0])
         {
             exec = ifexec;
+            if (wcscmp(ifexec, L"[]") == 0)
+            {
+                TRACE("ifexec holds no command, no conversation\n");
+                goto error;
+            }
+        }
+
+        hConv = DdeConnect(ddeInst, hszApp, hszTopic, NULL);
+        if (!hConv)
+        {
+            TRACE("Couldn't connect. ret=%d\n", ret);
+            if (exec == ifexec)
+            {
+                /* The program runs. That it does not take the ifexec text is no failure */
+                goto error;
+            }
+            DdeUninitialize(ddeInst);
+            SetLastError(ERROR_DDE_FAIL);
+            return 30; /* whatever */
         }
     }
 
