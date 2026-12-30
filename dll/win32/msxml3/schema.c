@@ -110,6 +110,7 @@ typedef struct
     struct pending_schema *pending;
     int pending_count;
     BOOL pending_changed; /* something was added or removed since they were tried */
+    BOOL pending_compile; /* they are being compiled, one may use another */
 } schema_cache;
 
 struct pending_schema
@@ -1059,7 +1060,7 @@ static xmlDocPtr get_cached_schema_doc(schema_cache *cache, const xmlChar *ns)
     BOOL match;
     int i;
 
-    for (i = 0; i < cache->pending_count; i++)
+    for (i = 0; cache->pending_compile && i < cache->pending_count; i++)
     {
         if (xmlStrEqual(cache->pending[i].uri, ns))
             doc = cache->pending[i].doc;
@@ -1456,8 +1457,12 @@ static HRESULT cache_compile_pending(schema_cache *cache)
 
     while (i < cache->pending_count)
     {
-        cache_entry *entry = cache_entry_from_xsd_doc(cache, cache->pending[i].doc, cache->pending[i].uri);
+        cache_entry *entry;
         xmlChar *uri;
+
+        cache->pending_compile = TRUE;
+        entry = cache_entry_from_xsd_doc(cache, cache->pending[i].doc, cache->pending[i].uri);
+        cache->pending_compile = FALSE;
 
         if (!entry)
         {
@@ -1902,8 +1907,6 @@ static HRESULT WINAPI schema_cache_get_namespaceURI(IXMLDOMSchemaCollection2* if
     if (This->version == MSXML6)
         *uri = NULL;
 
-    cache_compile_pending(This);
-
     if (index >= This->count)
         return E_FAIL;
 
@@ -1964,8 +1967,15 @@ static HRESULT WINAPI schema_cache_validate(IXMLDOMSchemaCollection2* iface)
 
     if (cache->version == MSXML6)
     {
+        HRESULT hr;
+
         TRACE("%p.\n", iface);
-        return cache_compile_pending(cache);
+
+        /* a schema that does not compile now is not in the collection any more */
+        hr = cache_compile_pending(cache);
+        while (hr == E_FAIL && cache->pending_count)
+            cache_remove_pending(cache, cache->pending[0].uri);
+        return hr;
     }
 
     FIXME("%p: stub\n", iface);
@@ -1982,8 +1992,8 @@ static HRESULT WINAPI schema_cache_put_validateOnLoad(IXMLDOMSchemaCollection2* 
     {
         TRACE("%p, %d.\n", iface, value);
 
+        /* what waits goes on waiting */
         This->validateOnLoad = value;
-        if (value) cache_compile_pending(This);
         return S_OK;
     }
 
