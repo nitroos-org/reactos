@@ -382,13 +382,28 @@ static void dom_document_use_xpath(IXMLDOMDocument3 *doc)
 }
 
 /* The viewed document names its stylesheet, whose scripts may not create any object they like. The
-   scripts are given nodes of the viewed document, so both get the options */
-static HRESULT set_safety_options(IXMLDOMDocument3 *doc)
+   scripts are given nodes of the viewed document, so both get the options. What they load has to come
+   from the server that the document itself is from */
+static HRESULT set_safety_options(IXMLDOMDocument3 *doc, IMoniker *viewed)
 {
     const DWORD options = INTERFACESAFE_FOR_UNTRUSTED_CALLER | INTERFACESAFE_FOR_UNTRUSTED_DATA |
             INTERFACE_USES_SECURITY_MANAGER;
     IObjectSafety *safety;
+    LPOLESTR url;
+    IBindCtx *pbc;
     HRESULT hres;
+
+    hres = CreateBindCtx(0, &pbc);
+    if(FAILED(hres))
+        return hres;
+    hres = IMoniker_GetDisplayName(viewed, pbc, NULL, &url);
+    IBindCtx_Release(pbc);
+    if(FAILED(hres))
+        return hres;
+
+    /* Without an address nothing is loaded */
+    dom_document_set_address(doc, url);
+    CoTaskMemFree(url);
 
     hres = IXMLDOMDocument3_QueryInterface(doc, &IID_IObjectSafety, (void **)&safety);
     if(FAILED(hres))
@@ -423,7 +438,7 @@ static inline HRESULT handle_xml_load(BindStatusCallback *This)
         return display_error_page(This);
     dom_document_use_xpath(xml);
 
-    hres = set_safety_options(xml);
+    hres = set_safety_options(xml, This->mon);
     if(FAILED(hres)) {
         IXMLDOMDocument3_Release(xml);
         return display_error_page(This);
@@ -509,16 +524,10 @@ static inline HRESULT handle_xml_load(BindStatusCallback *This)
     }
     dom_document_use_xpath(xsl);
 
-    hres = set_safety_options(xsl);
-    if(FAILED(hres)) {
-        VariantClear(&var);
-        IXMLDOMDocument3_Release(xsl);
-        IXMLDOMDocument3_Release(xml);
-        return display_error_page(This);
-    }
-
     /* TODO: do the binding asynchronously */
     hres = IXMLDOMDocument3_load(xsl, var, &succ);
+    if(SUCCEEDED(hres) && succ)
+        hres = set_safety_options(xsl, This->mon);
     VariantClear(&var);
     if(FAILED(hres) || !succ) {
         IXMLDOMDocument3_Release(xsl);

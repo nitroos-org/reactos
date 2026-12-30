@@ -29,6 +29,7 @@
 #include "urlmon.h"
 #include "winreg.h"
 #include "shlwapi.h"
+#include "objsafe.h"
 
 #include "wine/debug.h"
 
@@ -47,7 +48,76 @@ struct bsc_t {
     IBinding *binding;
     IStream *memstream;
     HRESULT hres;
+
+    struct load_origin origin;
+    HRESULT refused; /* why a redirection is not followed */
 };
+
+/* A page or another caller that is not trusted uses the object. A host sets one of the two options or both */
+bool is_untrusted(DWORD safety_options)
+{
+    return !!(safety_options & (INTERFACESAFE_FOR_UNTRUSTED_CALLER | INTERFACESAFE_FOR_UNTRUSTED_DATA));
+}
+
+/* An object that a page uses loads only from the scheme and the host of that page, and nothing if the page is not known */
+HRESULT check_load_origin(const struct load_origin *origin, IUri *uri)
+{
+    DWORD scheme, origin_scheme;
+    BSTR host, origin_host;
+    HRESULT hr;
+
+    if (!is_untrusted(origin->safety_options))
+        return S_OK;
+
+    if (!origin->uri)
+    {
+        WARN("The address of the page is not known.\n");
+        return E_ACCESSDENIED;
+    }
+
+    if (FAILED(hr = IUri_GetScheme(uri, &scheme)))
+        return hr;
+    if (FAILED(hr = IUri_GetScheme(origin->uri, &origin_scheme)))
+        return hr;
+
+    if (scheme != origin_scheme || scheme == URL_SCHEME_UNKNOWN)
+    {
+        WARN("Schemes don't match.\n");
+        return E_ACCESSDENIED;
+    }
+
+    if (FAILED(hr = IUri_GetHost(uri, &host)))
+        return hr;
+    if (SUCCEEDED(hr = IUri_GetHost(origin->uri, &origin_host)))
+    {
+        hr = S_OK;
+        if (wcsicmp(host, origin_host))
+        {
+            WARN("Hosts don't match.\n");
+            hr = E_ACCESSDENIED;
+        }
+        SysFreeString(origin_host);
+    }
+    SysFreeString(host);
+
+    return hr;
+}
+
+HRESULT check_redirection(const struct load_origin *origin, const WCHAR *url)
+{
+    HRESULT hr;
+    IUri *uri;
+
+    if (!is_untrusted(origin->safety_options))
+        return S_OK;
+
+    if (!url || FAILED(CreateUri(url, 0, 0, &uri)))
+        return E_ACCESSDENIED;
+
+    hr = check_load_origin(origin, uri);
+    IUri_Release(uri);
+    return hr;
+}
 
 static inline bsc_t *impl_from_IBindStatusCallback( IBindStatusCallback *iface )
 {
@@ -97,6 +167,8 @@ static ULONG WINAPI bsc_Release(
             IBinding_Release(bsc->binding);
         if (bsc->memstream)
             IStream_Release(bsc->memstream);
+        if (bsc->origin.uri)
+            IUri_Release(bsc->origin.uri);
         free(bsc);
     }
 
@@ -144,7 +216,12 @@ static HRESULT WINAPI bsc_OnProgress(
         ULONG ulStatusCode,
         LPCWSTR szStatusText)
 {
-    return S_OK;
+    bsc_t *bsc = impl_from_IBindStatusCallback(iface);
+
+    if (ulStatusCode == BINDSTATUS_REDIRECTING && SUCCEEDED(bsc->refused))
+        bsc->refused = check_redirection(&bsc->origin, szStatusText);
+
+    return bsc->refused;
 }
 
 static HRESULT WINAPI bsc_OnStopBinding(
@@ -162,7 +239,7 @@ static HRESULT WINAPI bsc_OnStopBinding(
         This->binding = NULL;
     }
 
-    if(This->obj && SUCCEEDED(hresult)) {
+    if(This->obj && SUCCEEDED(hresult) && SUCCEEDED(This->refused)) {
         HGLOBAL hglobal;
         hr = GetHGlobalFromStream(This->memstream, &hglobal);
         if(SUCCEEDED(hr))
@@ -202,6 +279,9 @@ static HRESULT WINAPI bsc_OnDataAvailable(
     HRESULT hr;
 
     TRACE("%p, %lx, %lu, %p, %p.\n", iface, grfBSCF, dwSize, pformatetc, pstgmed);
+
+    if (FAILED(bsc->refused))
+        return bsc->refused;
 
     do
     {
@@ -330,7 +410,7 @@ static HRESULT load_stream(bsc_t *bsc, IStream *stream)
     return S_OK;
 }
 
-HRESULT bind_url(IMoniker *mon, HRESULT (*onDataAvailable)(void*,char*,DWORD),
+HRESULT bind_url(IMoniker *mon, const struct load_origin *origin, HRESULT (*onDataAvailable)(void*,char*,DWORD),
         void *obj, bsc_t **ret)
 {
     bsc_t *bsc;
@@ -352,6 +432,12 @@ HRESULT bind_url(IMoniker *mon, HRESULT (*onDataAvailable)(void*,char*,DWORD),
     bsc->binding = NULL;
     bsc->memstream = NULL;
     bsc->hres = S_OK;
+    memset(&bsc->origin, 0, sizeof(bsc->origin));
+    if (origin)
+        bsc->origin = *origin;
+    if (bsc->origin.uri)
+        IUri_AddRef(bsc->origin.uri);
+    bsc->refused = S_OK;
 
     hr = RegisterBindStatusCallback(pbc, &bsc->IBindStatusCallback_iface, NULL, 0);
     if(SUCCEEDED(hr))
@@ -363,6 +449,8 @@ HRESULT bind_url(IMoniker *mon, HRESULT (*onDataAvailable)(void*,char*,DWORD),
             hr = load_stream(bsc, stream);
         if(stream)
             IStream_Release(stream);
+        if(FAILED(bsc->refused))
+            hr = bsc->refused;
     }
     IBindCtx_Release(pbc);
 

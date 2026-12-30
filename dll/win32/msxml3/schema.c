@@ -1106,7 +1106,7 @@ static cache_entry* cache_entry_from_url(const WCHAR *url, xmlChar const* nsURI,
         return NULL;
     }
 
-    hr = bind_url(moniker, cache_entry_on_data_available, &doc, &bsc);
+    hr = bind_url(moniker, NULL, cache_entry_on_data_available, &doc, &bsc);
     IMoniker_Release(moniker);
     if (FAILED(hr))
         return NULL;

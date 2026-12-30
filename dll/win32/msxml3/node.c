@@ -2787,6 +2787,8 @@ struct xslt_policy
     HRESULT hr; /* why the stylesheet or the transform fails */
     bool script_skipped;
     DWORD script_safety; /* the options that the scripts run with */
+    struct load_origin origin; /* for everything the stylesheet loads; valid as long as its document */
+    HRESULT stylesheet_refused; /* the error for a stylesheet that the origin does not allow */
     bool function_gap; /* a missing function may be one that is not implemented here */
 };
 
@@ -2801,6 +2803,13 @@ static void xslt_policy_init(struct xslt_policy *policy, const struct domdoc_pro
     policy->allow_stylesheets = properties->version != MSXML6 || properties->resolve_externals;
     policy->load_external_entities = properties->external_entities;
     policy->prohibit_dtd = properties->prohibit_dtd;
+    policy->origin.safety_options = properties->safety_options;
+    policy->origin.uri = properties->site_uri;
+    policy->stylesheet_refused = properties->version == MSXML6 ? E_FAIL : E_ACCESSDENIED;
+
+    /* libxml2 loads these on its own, without a look at where they are */
+    if (is_untrusted(properties->safety_options))
+        policy->load_external_entities = false;
 }
 
 static void xslt_policy_fail(struct xslt_policy *policy, HRESULT hr)
@@ -3074,12 +3083,22 @@ xmlDocPtr xslt_doc_default_loader(const xmlChar *uri, xmlDictPtr dict, int optio
     if (FAILED(hr))
         goto failed;
 
+    if (FAILED(hr = check_load_origin(&policy->origin, import_uri)))
+    {
+        if (type == XSLT_LOAD_STYLESHEET && hr == E_ACCESSDENIED)
+            hr = policy->stylesheet_refused;
+        xslt_policy_fail(policy, hr);
+        if (type == XSLT_LOAD_DOCUMENT)
+            ((xsltTransformContextPtr)_ctxt)->state = XSLT_STATE_STOPPED;
+        goto failed;
+    }
+
     hr = CreateURLMonikerEx2(NULL, import_uri, &moniker, 0);
     if (FAILED(hr))
         goto failed;
 
     context.parser = pctxt;
-    hr = bind_url(moniker, import_loader_onDataAvailable, &context, &bsc);
+    hr = bind_url(moniker, &policy->origin, import_loader_onDataAvailable, &context, &bsc);
     IMoniker_Release(moniker);
     if (SUCCEEDED(hr))
         hr = detach_bsc(bsc);
@@ -5694,7 +5713,17 @@ HRESULT node_validate(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOMParseEr
         vctx->warning = validate_warning;
         ++validated;
 
-        ret = node->type == NODE_DOCUMENT ? xmlValidateDocument(vctx, xmldoc) : xmlValidateElement(vctx, xmldoc, xmlnode);
+        if (node->type != NODE_DOCUMENT)
+            ret = xmlValidateElement(vctx, xmldoc, xmlnode);
+        else if (is_untrusted(doc->properties->safety_options) && xmldoc->intSubset && !xmldoc->extSubset
+                && (xmldoc->intSubset->SystemID || xmldoc->intSubset->ExternalID))
+        {
+            /* libxml2 would load it without a look at where it is. This is the result for one that cannot be loaded */
+            WARN("Refused to load an external subset.\n");
+            ret = 0;
+        }
+        else
+            ret = xmlValidateDocument(vctx, xmldoc);
         if (!ret)
         {
             /* TODO: get a real error code here */

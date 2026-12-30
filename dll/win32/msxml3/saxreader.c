@@ -6399,8 +6399,8 @@ static HRESULT saxreader_parse_url(struct saxreader *reader, const WCHAR *url, b
     if (FAILED(hr))
         return hr;
 
-    if (vbInterface) hr = bind_url(mon, internal_vbonDataAvailable, reader, &bsc);
-    else hr = bind_url(mon, internal_onDataAvailable, reader, &bsc);
+    if (vbInterface) hr = bind_url(mon, NULL, internal_vbonDataAvailable, reader, &bsc);
+    else hr = bind_url(mon, NULL, internal_onDataAvailable, reader, &bsc);
     IMoniker_Release(mon);
 
     if (FAILED(hr))
