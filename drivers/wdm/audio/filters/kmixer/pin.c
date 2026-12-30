@@ -418,6 +418,37 @@ PerformQualityConversion(
 }
 
 
+/* Copies the property request and the format from the caller */
+static
+NTSTATUS
+PinCaptureFormatRequest(
+    IN  PIRP Irp,
+    OUT PKSP_PIN Property,
+    OUT PKSDATAFORMAT_WAVEFORMATEX WaveFormat)
+{
+    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    _SEH2_TRY
+    {
+        if (Irp->RequestorMode != KernelMode)
+        {
+            ProbeForRead(IoStack->Parameters.DeviceIoControl.Type3InputBuffer, sizeof(KSP_PIN), sizeof(UCHAR));
+            ProbeForRead(Irp->UserBuffer, sizeof(KSDATAFORMAT_WAVEFORMATEX), sizeof(UCHAR));
+        }
+
+        RtlCopyMemory(Property, IoStack->Parameters.DeviceIoControl.Type3InputBuffer, sizeof(KSP_PIN));
+        RtlCopyMemory(WaveFormat, Irp->UserBuffer, sizeof(KSDATAFORMAT_WAVEFORMATEX));
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Status = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 Pin_fnDeviceIoControl(
@@ -425,45 +456,58 @@ Pin_fnDeviceIoControl(
     PIRP Irp)
 {
     PIO_STACK_LOCATION IoStack;
-    PKSP_PIN Property;
-    //DPRINT1("Pin_fnDeviceIoControl called DeviceObject %p Irp %p\n", DeviceObject);
+    KSP_PIN Property;
+    KSDATAFORMAT_WAVEFORMATEX WaveFormat;
+    PKSDATAFORMAT_WAVEFORMATEX Formats;
+    NTSTATUS Status = STATUS_UNSUCCESSFUL;
 
     IoStack = IoGetCurrentIrpStackLocation(Irp);
+    Formats = (PKSDATAFORMAT_WAVEFORMATEX)IoStack->FileObject->FsContext;
 
-    if (IoStack->Parameters.DeviceIoControl.InputBufferLength == sizeof(KSP_PIN) && IoStack->Parameters.DeviceIoControl.OutputBufferLength == sizeof(KSDATAFORMAT_WAVEFORMATEX))
+    if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_PROPERTY &&
+        IoStack->Parameters.DeviceIoControl.InputBufferLength == sizeof(KSP_PIN) &&
+        IoStack->Parameters.DeviceIoControl.OutputBufferLength == sizeof(KSDATAFORMAT_WAVEFORMATEX))
     {
-        Property = (PKSP_PIN)IoStack->Parameters.DeviceIoControl.Type3InputBuffer;
+        Status = PinCaptureFormatRequest(Irp, &Property, &WaveFormat);
 
-        if (IsEqualGUIDAligned(&Property->Property.Set, &KSPROPSETID_Connection))
+        if (NT_SUCCESS(Status))
         {
-            if (Property->Property.Id == KSPROPERTY_CONNECTION_DATAFORMAT && Property->Property.Flags == KSPROPERTY_TYPE_SET)
+            if (!IsEqualGUIDAligned(&Property.Property.Set, &KSPROPSETID_Connection) ||
+                Property.Property.Id != KSPROPERTY_CONNECTION_DATAFORMAT ||
+                Property.Property.Flags != KSPROPERTY_TYPE_SET)
             {
-                PKSDATAFORMAT_WAVEFORMATEX Formats;
-                PKSDATAFORMAT_WAVEFORMATEX WaveFormat;
-
-                Formats = (PKSDATAFORMAT_WAVEFORMATEX)IoStack->FileObject->FsContext2;
-                WaveFormat = (PKSDATAFORMAT_WAVEFORMATEX)Irp->UserBuffer;
-
-                ASSERT(Property->PinId == 0 || Property->PinId == 1);
-                ASSERT(Formats);
-                ASSERT(WaveFormat);
-
-                Formats[Property->PinId].WaveFormatEx.nChannels = WaveFormat->WaveFormatEx.nChannels;
-                Formats[Property->PinId].WaveFormatEx.wBitsPerSample = WaveFormat->WaveFormatEx.wBitsPerSample;
-                Formats[Property->PinId].WaveFormatEx.nSamplesPerSec = WaveFormat->WaveFormatEx.nSamplesPerSec;
-
-                Irp->IoStatus.Information = 0;
-                Irp->IoStatus.Status = STATUS_SUCCESS;
-                IoCompleteRequest(Irp, IO_NO_INCREMENT);
-                return STATUS_SUCCESS;
+                /* not supported */
+                Status = STATUS_UNSUCCESSFUL;
+            }
+            else if (Property.PinId > 1)
+            {
+                /* there is one input and one output format */
+                Status = STATUS_INVALID_PARAMETER;
+            }
+            else if (!WaveFormat.WaveFormatEx.nChannels ||
+                     !WaveFormat.WaveFormatEx.nSamplesPerSec ||
+                     WaveFormat.WaveFormatEx.wBitsPerSample < 8)
+            {
+                /* the conversions divide by these values */
+                Status = STATUS_INVALID_PARAMETER;
+            }
+            else
+            {
+                Formats[Property.PinId].WaveFormatEx.nChannels = WaveFormat.WaveFormatEx.nChannels;
+                Formats[Property.PinId].WaveFormatEx.wBitsPerSample = WaveFormat.WaveFormatEx.wBitsPerSample;
+                Formats[Property.PinId].WaveFormatEx.nSamplesPerSec = WaveFormat.WaveFormatEx.nSamplesPerSec;
             }
         }
     }
-    DPRINT1("Size %u Expected %u\n",IoStack->Parameters.DeviceIoControl.OutputBufferLength,  sizeof(KSDATAFORMAT_WAVEFORMATEX));
+    else
+    {
+        DPRINT1("Size %u Expected %u\n",IoStack->Parameters.DeviceIoControl.OutputBufferLength,  sizeof(KSDATAFORMAT_WAVEFORMATEX));
+    }
+
     Irp->IoStatus.Information = 0;
-    Irp->IoStatus.Status = STATUS_UNSUCCESSFUL;
+    Irp->IoStatus.Status = Status;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    return STATUS_UNSUCCESSFUL;
+    return Status;
 }
 
 NTSTATUS
@@ -514,7 +558,14 @@ Pin_fnClose(
     PDEVICE_OBJECT DeviceObject,
     PIRP Irp)
 {
-    UNIMPLEMENTED;
+    PIO_STACK_LOCATION IoStack = IoGetCurrentIrpStackLocation(Irp);
+
+    /* free the formats */
+    if (IoStack->FileObject->FsContext)
+    {
+        ExFreePool(IoStack->FileObject->FsContext);
+        IoStack->FileObject->FsContext = NULL;
+    }
 
     Irp->IoStatus.Status = STATUS_SUCCESS;
     Irp->IoStatus.Information = 0;
@@ -609,7 +660,7 @@ Pin_fnFastWrite(
 
     DPRINT("Pin_fnFastWrite called DeviceObject %p Irp %p\n", DeviceObject);
 
-    Formats = (PKSDATAFORMAT_WAVEFORMATEX)FileObject->FsContext2;
+    Formats = (PKSDATAFORMAT_WAVEFORMATEX)FileObject->FsContext;
 
     InputFormat = Formats;
     OutputFormat = (Formats + 1);
@@ -712,10 +763,16 @@ CreatePin(
     RtlZeroMemory(DataFormat, sizeof(KSDATAFORMAT_WAVEFORMATEX) * 2);
 
     IoStack = IoGetCurrentIrpStackLocation(Irp);
-    IoStack->FileObject->FsContext2 = (PVOID)DataFormat;
 
-    /* allocate object header */
+    /* allocate object header, it is stored in FsContext2 */
     Status = KsAllocateObjectHeader(&ObjectHeader, 0, NULL, Irp, &PinTable);
+    if (!NT_SUCCESS(Status))
+    {
+        ExFreePool(DataFormat);
+        return Status;
+    }
+
+    IoStack->FileObject->FsContext = (PVOID)DataFormat;
     return Status;
 }
 

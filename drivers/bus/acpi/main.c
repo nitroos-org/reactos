@@ -227,6 +227,7 @@ ACPIDispatchDeviceControl(
     PCOMMON_DEVICE_DATA     commonData;
     ULONG Caps = 0;
     HANDLE ThreadHandle;
+    OBJECT_ATTRIBUTES ObjectAttributes;
 
     irpStack = IoGetCurrentIrpStackLocation (Irp);
     ASSERT (IRP_MJ_DEVICE_CONTROL == irpStack->MajorFunction);
@@ -241,6 +242,13 @@ ACPIDispatchDeviceControl(
        {
             case IOCTL_ACPI_ASYNC_EVAL_METHOD:
             {
+                /* only drivers evaluate methods */
+                if (Irp->RequestorMode != KernelMode)
+                {
+                    status = STATUS_ACCESS_DENIED;
+                    break;
+                }
+
                 ASSERT(KeGetCurrentIrql() <= DISPATCH_LEVEL);
 
                 status = Bus_PDO_EvalMethod((PPDO_DEVICE_DATA)commonData, Irp);
@@ -249,6 +257,12 @@ ACPIDispatchDeviceControl(
 
             case IOCTL_ACPI_EVAL_METHOD:
             {
+                if (Irp->RequestorMode != KernelMode)
+                {
+                    status = STATUS_ACCESS_DENIED;
+                    break;
+                }
+
                 ASSERT(KeGetCurrentIrql() < DISPATCH_LEVEL);
 
                 status = Bus_PDO_EvalMethod((PPDO_DEVICE_DATA)commonData, Irp);
@@ -309,11 +323,34 @@ ACPIDispatchDeviceControl(
               break;
 
            case IOCTL_GET_SYS_BUTTON_EVENT:
-              PsCreateSystemThread(&ThreadHandle, THREAD_ALL_ACCESS, 0, 0, 0, ButtonWaitThread, Irp);
-              ZwClose(ThreadHandle);
+              /* the power manager waits for the buttons, one thread for each of its requests */
+              if (Irp->RequestorMode != KernelMode)
+              {
+                  status = STATUS_ACCESS_DENIED;
+                  break;
+              }
 
-              status = STATUS_PENDING;
-              break;
+              if (irpStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(ULONG))
+              {
+                  status = STATUS_BUFFER_TOO_SMALL;
+                  break;
+              }
+
+              InitializeObjectAttributes(&ObjectAttributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+
+              /* the thread can complete the request before this function returns */
+              IoMarkIrpPending(Irp);
+              status = PsCreateSystemThread(&ThreadHandle, THREAD_ALL_ACCESS, &ObjectAttributes, NULL, NULL, ButtonWaitThread, Irp);
+              if (NT_SUCCESS(status))
+              {
+                  ZwClose(ThreadHandle);
+              }
+              else
+              {
+                  Irp->IoStatus.Status = status;
+                  IoCompleteRequest(Irp, IO_NO_INCREMENT);
+              }
+              return STATUS_PENDING;
 
            case IOCTL_BATTERY_QUERY_TAG:
               DPRINT("IOCTL_BATTERY_QUERY_TAG is not supported!\n");
@@ -327,13 +364,8 @@ ACPIDispatchDeviceControl(
     else
        DPRINT1("IOCTL sent to the ACPI FDO! Kill the caller!\n");
 
-    if (status != STATUS_PENDING)
-    {
-       Irp->IoStatus.Status = status;
-       IoCompleteRequest(Irp, IO_NO_INCREMENT);
-    }
-    else
-       IoMarkIrpPending(Irp);
+    Irp->IoStatus.Status = status;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
 
     return status;
 }

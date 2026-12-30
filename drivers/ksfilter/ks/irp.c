@@ -828,6 +828,12 @@ ProbeMdl:
         {
             do
             {
+                if (Length < sizeof(KSSTREAM_HEADER))
+                {
+                    /* there is no complete stream header left */
+                    ExRaiseStatus(STATUS_INVALID_BUFFER_SIZE);
+                }
+
                 if (HeaderSize)
                 {
                     /* does the supplied header size match stream header size and no type changed */
@@ -909,9 +915,8 @@ ProbeMdl:
 
                 if (StreamHeader->FrameExtent)
                 {
-                    /* allocate an mdl */
-                    ASSERT(Irp->MdlAddress == NULL);
-                    Mdl = IoAllocateMdl(StreamHeader->Data, StreamHeader->FrameExtent, FALSE, TRUE, Irp);
+                    /* allocate an mdl, it is added behind those of the previous headers */
+                    Mdl = IoAllocateMdl(StreamHeader->Data, StreamHeader->FrameExtent, Irp->MdlAddress != NULL, TRUE, Irp);
                     if (!Mdl)
                     {
                         /* not enough memory */
@@ -936,8 +941,14 @@ ProbeMdl:
             DPRINT("Status %x\n", Status);
             return Status;
         }
-        else
-            goto ProbeMdl;
+
+        if (!Irp->MdlAddress)
+        {
+            /* no stream header describes a buffer, there is nothing to lock */
+            return STATUS_SUCCESS;
+        }
+
+        goto ProbeMdl;
     }
 
     /* probe user mode buffers */
@@ -952,8 +963,9 @@ ProbeMdl:
             return STATUS_INSUFFICIENT_RESOURCES;
         }
 
-        /* mark irp as buffered so that changes the stream headers are propagated back */
-        Irp->Flags = IRP_DEALLOCATE_BUFFER | IRP_BUFFERED_IO;
+        /* mark irp as buffered so that changes the stream headers are propagated back,
+         * the flags of the I/O manager decide who completes the request and stay set */
+        Irp->Flags |= IRP_DEALLOCATE_BUFFER | IRP_BUFFERED_IO;
 
         _SEH2_TRY
         {
@@ -1001,6 +1013,12 @@ ProbeMdl:
         {
             do
             {
+                if (Length < sizeof(KSSTREAM_HEADER))
+                {
+                    /* there is no complete stream header left */
+                    ExRaiseStatus(STATUS_INVALID_BUFFER_SIZE);
+                }
+
                 if (HeaderSize)
                 {
                     /* does the supplied header size match stream header size and no type changed */

@@ -715,6 +715,9 @@ IKsFilter_DispatchClose(
     /* get our real implementation */
     This = (IKsFilterImpl*)CONTAINING_RECORD(Filter, IKsFilterImpl, Header.OuterUnknown);
 
+    /* free the events which were not disabled */
+    KsFreeEventList(IoGetCurrentIrpStackLocation(Irp)->FileObject, &This->Header.EventList, KSEVENTS_SPINLOCK, &This->Header.EventListLock);
+
     /* does the driver support notifications */
     if (This->Filter.Descriptor && This->Filter.Descriptor->Dispatch && This->Filter.Descriptor->Dispatch->Close)
     {
@@ -767,7 +770,13 @@ KspHandlePropertyInstances(
 
     /* ignore custom structs for now */
     ASSERT(This->Filter.Descriptor->PinDescriptorSize == sizeof(KSPIN_DESCRIPTOR_EX));
-    ASSERT(This->Filter.Descriptor->PinDescriptorsCount > Pin->PinId);
+
+    if (Pin->PinId >= This->Filter.Descriptor->PinDescriptorsCount)
+    {
+        /* there is no such pin */
+        IoStatus->Status = STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
+    }
 
     Instances = (KSPIN_CINSTANCES*)Data;
     /* max instance count */
@@ -799,7 +808,13 @@ KspHandleNecessaryPropertyInstances(
 
     /* ignore custom structs for now */
     ASSERT(This->Filter.Descriptor->PinDescriptorSize == sizeof(KSPIN_DESCRIPTOR_EX));
-    ASSERT(This->Filter.Descriptor->PinDescriptorsCount > Pin->PinId);
+
+    if (Pin->PinId >= This->Filter.Descriptor->PinDescriptorsCount)
+    {
+        /* there is no such pin */
+        IoStatus->Status = STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
+    }
 
     Result = (PULONG)Data;
     *Result = This->Filter.Descriptor->PinDescriptors[Pin->PinId].InstancesNecessary;
@@ -821,7 +836,7 @@ KspHandleDataIntersection(
     PKSMULTIPLE_ITEM MultipleItem;
     PKSDATARANGE DataRange;
     NTSTATUS Status = STATUS_NO_MATCH;
-    ULONG Index, Length;
+    ULONG Index, Length, Remaining;
     PIO_STACK_LOCATION IoStack;
     KSP_PIN * Pin = (KSP_PIN*)Request;
 
@@ -831,12 +846,17 @@ KspHandleDataIntersection(
     /* sanity check */
     ASSERT(DataLength == IoStack->Parameters.DeviceIoControl.OutputBufferLength);
 
+    if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(KSP_PIN) + sizeof(KSMULTIPLE_ITEM))
+    {
+        /* the request has no data range list */
+        IoStatus->Status = STATUS_INVALID_BUFFER_SIZE;
+        return STATUS_INVALID_BUFFER_SIZE;
+    }
+
     /* Access parameters */
     MultipleItem = (PKSMULTIPLE_ITEM)(Pin + 1);
-    DataRange = (PKSDATARANGE)(MultipleItem + 1);
-
-    /* FIXME make sure its 64 bit aligned */
-    ASSERT(((ULONG_PTR)DataRange & 0x7) == 0);
+    DataRange = NULL;
+    Remaining = IoStack->Parameters.DeviceIoControl.InputBufferLength - sizeof(KSP_PIN) - sizeof(KSMULTIPLE_ITEM);
 
     if (!This->Filter.Descriptor || !This->Filter.Descriptor->PinDescriptorsCount)
     {
@@ -847,7 +867,13 @@ KspHandleDataIntersection(
 
     /* ignore custom structs for now */
     ASSERT(This->Filter.Descriptor->PinDescriptorSize == sizeof(KSPIN_DESCRIPTOR_EX));
-    ASSERT(This->Filter.Descriptor->PinDescriptorsCount > Pin->PinId);
+
+    if (Pin->PinId >= This->Filter.Descriptor->PinDescriptorsCount)
+    {
+        /* there is no such pin */
+        IoStatus->Status = STATUS_INVALID_PARAMETER;
+        return STATUS_INVALID_PARAMETER;
+    }
 
     if (This->Filter.Descriptor->PinDescriptors[Pin->PinId].IntersectHandler == NULL ||
         This->Filter.Descriptor->PinDescriptors[Pin->PinId].PinDescriptor.DataRanges == NULL ||
@@ -860,14 +886,18 @@ KspHandleDataIntersection(
 
     for(Index = 0; Index < MultipleItem->Count; Index++)
     {
-        UNICODE_STRING MajorFormat, SubFormat, Specifier;
-        /* convert the guid to string */
-        RtlStringFromGUID(&DataRange->MajorFormat, &MajorFormat);
-        RtlStringFromGUID(&DataRange->SubFormat, &SubFormat);
-        RtlStringFromGUID(&DataRange->Specifier, &Specifier);
+        /* every data range has to be inside of the request */
+        DataRange = KspGetNextDataRange(MultipleItem, DataRange, &Remaining);
+        if (!DataRange)
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            break;
+        }
 
-        DPRINT("KspHandleDataIntersection Index %lu PinId %lu MajorFormat %S SubFormat %S Specifier %S FormatSize %lu SampleSize %lu Align %lu Flags %lx Reserved %lx DataLength %lu\n", Index, Pin->PinId, MajorFormat.Buffer, SubFormat.Buffer, Specifier.Buffer,
+        DPRINT("KspHandleDataIntersection Index %lu PinId %lu FormatSize %lu SampleSize %lu Align %lu Flags %lx Reserved %lx DataLength %lu\n", Index, Pin->PinId,
                DataRange->FormatSize, DataRange->SampleSize, DataRange->Alignment, DataRange->Flags, DataRange->Reserved, DataLength);
+
+        Length = 0;
 
         /* FIXME implement KsPinDataIntersectionEx */
         /* Call miniport's proprietary handler */
@@ -883,14 +913,9 @@ KspHandleDataIntersection(
 
         if (Status == STATUS_SUCCESS || Status == STATUS_BUFFER_OVERFLOW || Status == STATUS_BUFFER_TOO_SMALL)
         {
-            ASSERT(Length);
             IoStatus->Information = Length;
             break;
         }
-
-        DataRange = (PKSDATARANGE)((PUCHAR)DataRange + DataRange->FormatSize);
-        /* FIXME make sure its 64 bit aligned */
-        ASSERT(((ULONG_PTR)DataRange & 0x7) == 0);
     }
     IoStatus->Status = Status;
     return Status;
@@ -933,7 +958,11 @@ FilterGeneralComponentIdHandler(
 
     /* get current stack location */
     IoStack = IoGetCurrentIrpStackLocation(Irp);
-    ASSERT(IoStack->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(KSCOMPONENTID));
+    if (IoStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(KSCOMPONENTID))
+    {
+        Irp->IoStatus.Information = sizeof(KSCOMPONENTID);
+        return STATUS_BUFFER_TOO_SMALL;
+    }
 
     if (This->Filter.Descriptor->ComponentId != NULL)
     {
@@ -1040,10 +1069,19 @@ IKsFilter_DispatchDeviceIoControl(
     FilterInstance = Filter->lpVtbl->GetStruct(Filter);
 
     /* sanity check */
-    ASSERT(IoStack->Parameters.DeviceIoControl.InputBufferLength >= sizeof(KSIDENTIFIER));
     ASSERT(FilterInstance);
     ASSERT(FilterInstance->Descriptor);
     ASSERT(FilterInstance->Descriptor->AutomationTable);
+
+    if (IoStack->Parameters.DeviceIoControl.IoControlCode != IOCTL_KS_METHOD &&
+        IoStack->Parameters.DeviceIoControl.IoControlCode != IOCTL_KS_PROPERTY &&
+        IoStack->Parameters.DeviceIoControl.IoControlCode != IOCTL_KS_ENABLE_EVENT &&
+        IoStack->Parameters.DeviceIoControl.IoControlCode != IOCTL_KS_DISABLE_EVENT)
+    {
+        /* a filter has no other requests */
+        Filter->lpVtbl->Release(Filter);
+        return KsDefaultDeviceIoCompletion(DeviceObject, Irp);
+    }
 
     /* acquire control mutex */
     KeWaitForSingleObject(This->Header.ControlMutex, Executive, KernelMode, FALSE, NULL);
@@ -1068,18 +1106,38 @@ IKsFilter_DispatchDeviceIoControl(
     {
         const KSPROPERTY_SET *PropertySet = NULL;
         ULONG PropertyItemSize = 0;
+        PKSPROPERTY Request = NULL;
+
+        /* the node is selected from the copy that the property handler gets */
+        Status = KspCapturePropertyRequest(Irp, NULL, &Request);
 
         /* check if the driver supports method sets */
-        if (Property->Flags & KSPROPERTY_TYPE_TOPOLOGY)
+        if (!NT_SUCCESS(Status))
         {
-            ASSERT(IoStack->Parameters.DeviceIoControl.InputBufferLength >= sizeof(KSP_NODE));
-            NodeProperty = (PKSP_NODE)Property;
-            NodeDescriptor = (PKSNODE_DESCRIPTOR)((ULONG_PTR)FilterInstance->Descriptor->NodeDescriptors + FilterInstance->Descriptor->NodeDescriptorSize * NodeProperty->NodeId);
-            if (NodeDescriptor->AutomationTable != NULL)
+            /* the request cannot be read */
+        }
+        else if (Request->Flags & KSPROPERTY_TYPE_TOPOLOGY)
+        {
+            NodeProperty = (PKSP_NODE)Request;
+            if (IoStack->Parameters.DeviceIoControl.InputBufferLength < sizeof(KSP_NODE))
             {
-                SetCount = NodeDescriptor->AutomationTable->PropertySetsCount;
-                PropertySet = NodeDescriptor->AutomationTable->PropertySets;
-                PropertyItemSize = 0;
+                /* the request does not name a node */
+                Status = STATUS_INVALID_BUFFER_SIZE;
+            }
+            else if (NodeProperty->NodeId >= FilterInstance->Descriptor->NodeDescriptorsCount)
+            {
+                /* there is no such node */
+                Status = STATUS_INVALID_PARAMETER;
+            }
+            else
+            {
+                NodeDescriptor = (PKSNODE_DESCRIPTOR)((ULONG_PTR)FilterInstance->Descriptor->NodeDescriptors + FilterInstance->Descriptor->NodeDescriptorSize * NodeProperty->NodeId);
+                if (NodeDescriptor->AutomationTable != NULL)
+                {
+                    SetCount = NodeDescriptor->AutomationTable->PropertySetsCount;
+                    PropertySet = NodeDescriptor->AutomationTable->PropertySets;
+                    PropertyItemSize = 0;
+                }
             }
         }
         else if (FilterInstance->Descriptor->AutomationTable->PropertySetsCount)
@@ -1096,14 +1154,11 @@ IKsFilter_DispatchDeviceIoControl(
         KSPROPERTY_ITEM_IRP_STORAGE(Irp) = (KSPROPERTY_ITEM*)This;
 
         /* call property handler */
-        Status = KspPropertyHandler(Irp, SetCount, PropertySet, NULL, PropertyItemSize);
+        if (NT_SUCCESS(Status))
+            Status = KspPropertyHandler(Irp, SetCount, PropertySet, NULL, PropertyItemSize);
     }
     else
     {
-        /* sanity check */
-        ASSERT(IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_ENABLE_EVENT ||
-               IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_DISABLE_EVENT);
-
         if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_ENABLE_EVENT)
         {
             /* call enable event handlers */

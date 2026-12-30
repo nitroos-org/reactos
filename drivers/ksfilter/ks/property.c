@@ -134,24 +134,18 @@ FindPropertyHandler(
 }
 
 
-static
+/* Copies the request of the caller to the system buffer of the irp when that has not been done yet,
+ * and returns the copy. All decisions on the request have to be taken from the copy */
 NTSTATUS
-KspCaptureAndCallPropertyHandler(
+KspCapturePropertyRequest(
     IN PIRP Irp,
-    IN  ULONG PropertySetsCount,
-    IN  const KSPROPERTY_SET* PropertySet,
-    IN  PFNKSALLOCATOR Allocator OPTIONAL,
-    IN  ULONG PropertyItemSize OPTIONAL)
+    IN PFNKSALLOCATOR Allocator OPTIONAL,
+    OUT PKSPROPERTY *OutProperty)
 {
     PKSPROPERTY Property;
-    PKSPROPERTY_ITEM PropertyItem;
-    PKSPROPERTY_SET Set;
     PIO_STACK_LOCATION IoStack;
     NTSTATUS Status;
-    PFNKSHANDLER PropertyHandler = NULL;
-    ULONG Index, InputBufferLength, OutputBufferLength, TotalSize;
-    LPGUID Guid;
-    //UNICODE_STRING GuidBuffer;
+    ULONG InputBufferLength, OutputBufferLength, TotalSize;
 
     /* get current irp stack */
     IoStack = IoGetCurrentIrpStackLocation(Irp);
@@ -314,6 +308,40 @@ KspCaptureAndCallPropertyHandler(
         /* use new property buffer */
         Property = (PKSPROPERTY)((ULONG_PTR)Irp->AssociatedIrp.SystemBuffer + OutputBufferLength);
     }
+
+    *OutProperty = Property;
+    return STATUS_SUCCESS;
+}
+
+static
+NTSTATUS
+KspCaptureAndCallPropertyHandler(
+    IN PIRP Irp,
+    IN  ULONG PropertySetsCount,
+    IN  const KSPROPERTY_SET* PropertySet,
+    IN  PFNKSALLOCATOR Allocator OPTIONAL,
+    IN  ULONG PropertyItemSize OPTIONAL)
+{
+    PKSPROPERTY Property;
+    PKSPROPERTY_ITEM PropertyItem;
+    PKSPROPERTY_SET Set;
+    PIO_STACK_LOCATION IoStack;
+    NTSTATUS Status;
+    PFNKSHANDLER PropertyHandler = NULL;
+    ULONG Index, InputBufferLength, OutputBufferLength;
+    LPGUID Guid;
+    //UNICODE_STRING GuidBuffer;
+
+    Status = KspCapturePropertyRequest(Irp, Allocator, &Property);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    /* get current irp stack */
+    IoStack = IoGetCurrentIrpStackLocation(Irp);
+
+    /* the lengths have been checked by the capture */
+    OutputBufferLength = (IoStack->Parameters.DeviceIoControl.OutputBufferLength + 7) & ~7;
+    InputBufferLength = IoStack->Parameters.DeviceIoControl.InputBufferLength;
 
     //RtlStringFromGUID(&Property->Set, &GuidBuffer);
 

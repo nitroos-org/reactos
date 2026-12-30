@@ -58,7 +58,7 @@ Modifications: added .spec file
 
 Title: libpng
 Path: dll/3rdparty/libpng
-Used Version: 1.6.51
+Used Version: 1.6.59
 License: PNG Reference Library version 2
 URL: http://libpng.sourceforge.net/
 Modifications: added .spec file
@@ -75,7 +75,7 @@ Modifications: built as libsmb2.dll; SSPI authentication backend, bcrypt random 
 
 Title: libtiff
 Path: dll/3rdparty/libtiff
-Used Version: 4.7.1
+Used Version: 4.7.2
 License: libtiff (https://spdx.org/licenses/libtiff.html)
 URL: http://www.simplesystems.org/libtiff/
 Modifications: added .spec file
@@ -447,7 +447,7 @@ URL: https://github.com/microsoft/symcrypt
 
 Title: ZLib
 Path: sdk/lib/3rdparty/zlib
-Used Version: 1.2.13
+Used Version: 1.4
 License: Zlib (https://spdx.org/licenses/Zlib.html)
 URL: http://www.zlib.net
 

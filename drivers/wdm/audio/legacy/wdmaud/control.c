@@ -93,7 +93,7 @@ WdmAudControlDeviceState(
 
     DPRINT("WdmAudControlDeviceState\n");
 
-    Status = ObReferenceObjectByHandle(DeviceInfo->hDevice, GENERIC_READ | GENERIC_WRITE, *IoFileObjectType, KernelMode, (PVOID*)&FileObject, NULL);
+    Status = WdmAudReferencePin(ClientInfo, DeviceInfo->hDevice, GENERIC_READ | GENERIC_WRITE, &FileObject, NULL);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Error: invalid device handle provided %p Type %x\n", DeviceInfo->hDevice, DeviceInfo->DeviceType);
@@ -128,6 +128,8 @@ WdmAudCapabilities(
 
     DeviceExtension = (PWDMAUD_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
 
+    WdmAudAcquireLock(&MixerLibraryLock);
+
     if (DeviceInfo->DeviceType == MIXER_DEVICE_TYPE)
     {
         Status = WdmAudMixerCapabilities(DeviceObject, DeviceInfo, ClientInfo, DeviceExtension);
@@ -141,6 +143,8 @@ WdmAudCapabilities(
         Status = WdmAudMidiCapabilities(DeviceObject, DeviceInfo, ClientInfo, DeviceExtension);
     }
 
+    WdmAudReleaseLock(&MixerLibraryLock);
+
     return SetIrpIoStatus(Irp, Status, sizeof(WDMAUD_DEVICE_INFO));
 }
 
@@ -153,23 +157,34 @@ WdmAudIoctlClose(
     IN  PWDMAUD_CLIENT ClientInfo)
 {
     ULONG Index;
+    HANDLE PinHandle;
 
-    for(Index = 0; Index < ClientInfo->NumPins; Index++)
+    WdmAudAcquireLock(&ClientInfo->Lock);
+
+    /* entries of closed pins have no handle */
+    for(Index = 0; DeviceInfo->hDevice && Index < ClientInfo->NumPins; Index++)
     {
         if (ClientInfo->hPins[Index].Handle == DeviceInfo->hDevice && ClientInfo->hPins[Index].Type != MIXER_DEVICE_TYPE)
         {
-            DPRINT1("Closing device %p\n", DeviceInfo->hDevice);
-            ZwClose(DeviceInfo->hDevice);
+            PinHandle = ClientInfo->hPins[Index].Handle;
             ClientInfo->hPins[Index].Handle = NULL;
+            WdmAudReleaseLock(&ClientInfo->Lock);
+
+            DPRINT1("Closing device %p\n", PinHandle);
+            ZwClose(PinHandle);
             SetIrpIoStatus(Irp, STATUS_SUCCESS, sizeof(WDMAUD_DEVICE_INFO));
             return STATUS_SUCCESS;
         }
         else if (ClientInfo->hPins[Index].Handle == DeviceInfo->hDevice && ClientInfo->hPins[Index].Type == MIXER_DEVICE_TYPE)
         {
+            WdmAudReleaseLock(&ClientInfo->Lock);
+
             DPRINT1("Closing mixer %p\n", DeviceInfo->hDevice);
             return WdmAudControlCloseMixer(DeviceObject, Irp, DeviceInfo, ClientInfo, Index);
         }
     }
+
+    WdmAudReleaseLock(&ClientInfo->Lock);
 
     SetIrpIoStatus(Irp, STATUS_INVALID_PARAMETER, sizeof(WDMAUD_DEVICE_INFO));
     return STATUS_INVALID_PARAMETER;
@@ -190,7 +205,7 @@ WdmAudFrameSize(
     NTSTATUS Status;
 
     /* Get sysaudio pin file object */
-    Status = ObReferenceObjectByHandle(DeviceInfo->hDevice, GENERIC_WRITE, *IoFileObjectType, KernelMode, (PVOID*)&FileObject, NULL);
+    Status = WdmAudReferencePin(ClientInfo, DeviceInfo->hDevice, GENERIC_WRITE, &FileObject, NULL);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Invalid buffer handle %p\n", DeviceInfo->hDevice);
@@ -232,7 +247,9 @@ WdmAudGetDeviceInterface(
     Size = DeviceInfo->u.Interface.DeviceInterfaceStringSize;
 
    /* get mixer info */
+   WdmAudAcquireLock(&MixerLibraryLock);
    Status = WdmAudGetPnpNameByIndexAndType(DeviceInfo->DeviceIndex, DeviceInfo->DeviceType, &Device);
+   WdmAudReleaseLock(&MixerLibraryLock);
 
    /* check for success */
    if (!NT_SUCCESS(Status))
@@ -260,7 +277,8 @@ WdmAudGetDeviceInterface(
     {
         _SEH2_TRY
         {
-            ProbeForWrite(DeviceInfo->u.Interface.DeviceInterfaceString, Length, sizeof(WCHAR));
+            if (Irp->RequestorMode != KernelMode)
+                ProbeForWrite(DeviceInfo->u.Interface.DeviceInterfaceString, Length, sizeof(WCHAR));
             RtlMoveMemory(DeviceInfo->u.Interface.DeviceInterfaceString, Device, Length);
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -280,7 +298,8 @@ NTAPI
 WdmAudResetStream(
     IN  PDEVICE_OBJECT DeviceObject,
     IN  PIRP Irp,
-    IN  PWDMAUD_DEVICE_INFO DeviceInfo)
+    IN  PWDMAUD_DEVICE_INFO DeviceInfo,
+    IN  PWDMAUD_CLIENT ClientInfo)
 {
     KSRESET ResetStream;
     NTSTATUS Status;
@@ -289,15 +308,16 @@ WdmAudResetStream(
 
     DPRINT("WdmAudResetStream\n");
 
-    Status = ObReferenceObjectByHandle(DeviceInfo->hDevice, GENERIC_READ | GENERIC_WRITE, *IoFileObjectType, KernelMode, (PVOID*)&FileObject, NULL);
+    ResetStream = DeviceInfo->u.ResetStream;
+    if (ResetStream != KSRESET_BEGIN && ResetStream != KSRESET_END)
+        return SetIrpIoStatus(Irp, STATUS_INVALID_PARAMETER, 0);
+
+    Status = WdmAudReferencePin(ClientInfo, DeviceInfo->hDevice, GENERIC_READ | GENERIC_WRITE, &FileObject, NULL);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("Error: invalid device handle provided %p Type %x\n", DeviceInfo->hDevice, DeviceInfo->DeviceType);
         return SetIrpIoStatus(Irp, STATUS_UNSUCCESSFUL, 0);
     }
-
-    ResetStream = DeviceInfo->u.ResetStream;
-    ASSERT(ResetStream == KSRESET_BEGIN || ResetStream == KSRESET_END);
 
     Status = KsSynchronousIoControlDevice(FileObject, KernelMode, IOCTL_KS_RESET_STATE, (PVOID)&ResetStream, sizeof(KSRESET), NULL, 0, &BytesReturned);
 
@@ -374,9 +394,9 @@ WdmAudDeviceControl(
         case IOCTL_GET_MIXER_EVENT:
             return WdmAudGetMixerEvent(DeviceObject, Irp, DeviceInfo, ClientInfo);
         case IOCTL_RESET_STREAM:
-            return WdmAudResetStream(DeviceObject, Irp, DeviceInfo);
+            return WdmAudResetStream(DeviceObject, Irp, DeviceInfo, ClientInfo);
         case IOCTL_GETPOS:
-            return WdmAudGetPosition(DeviceObject, Irp, DeviceInfo);
+            return WdmAudGetPosition(DeviceObject, Irp, DeviceInfo, ClientInfo);
         case IOCTL_GETDEVID:
         case IOCTL_GETVOLUME:
         case IOCTL_SETVOLUME:
@@ -388,6 +408,30 @@ WdmAudDeviceControl(
     return SetIrpIoStatus(Irp, STATUS_NOT_IMPLEMENTED, 0);
 }
 
+/* releases the mdls which KsProbeStreamIrp allocated */
+static
+VOID
+WdmAudFreeStreamMdls(
+    IN PMDL Mdl)
+{
+    PMDL NextMdl;
+
+    while (Mdl)
+    {
+        /* get next mdl */
+        NextMdl = Mdl->Next;
+
+        /* unlock pages, probing may have stopped before this mdl */
+        if (Mdl->MdlFlags & MDL_PAGES_LOCKED)
+            MmUnlockPages(Mdl);
+
+        IoFreeMdl(Mdl);
+
+        /* grab next mdl */
+        Mdl = NextMdl;
+    }
+}
+
 NTSTATUS
 NTAPI
 IoCompletion (
@@ -396,7 +440,6 @@ IoCompletion (
     PVOID Ctx)
 {
     PKSSTREAM_HEADER Header;
-    PMDL Mdl, NextMdl;
     PWDMAUD_COMPLETION_CONTEXT Context = (PWDMAUD_COMPLETION_CONTEXT)Ctx;
 
     /* get stream header */
@@ -406,21 +449,9 @@ IoCompletion (
     ASSERT(Header);
 
     /* time to free all allocated mdls */
-    Mdl = Irp->MdlAddress;
+    WdmAudFreeStreamMdls(Irp->MdlAddress);
 
-    while(Mdl)
-    {
-        /* get next mdl */
-        NextMdl = Mdl->Next;
-
-        /* unlock pages */
-        MmUnlockPages(Mdl);
-
-        /* grab next mdl */
-        Mdl = NextMdl;
-    }
-    //IoFreeMdl(Mdl);
-    /* clear mdl list */
+    /* restore the mdl of the request */
     Irp->MdlAddress = Context->Mdl;
 
 
@@ -456,6 +487,26 @@ WdmAudReadWrite(
     PMDL Mdl;
     BOOLEAN Read = TRUE;
     PWDMAUD_COMPLETION_CONTEXT Context;
+    PWDMAUD_CLIENT ClientInfo;
+    SOUND_DEVICE_TYPE DeviceType;
+    HANDLE PinHandle;
+
+    /* get current irp stack location */
+    IoStack = IoGetCurrentIrpStackLocation(Irp);
+
+    if (!IoStack->FileObject || !IoStack->FileObject->FsContext)
+    {
+        /* file object parameter */
+        return SetIrpIoStatus(Irp, STATUS_UNSUCCESSFUL, 0);
+    }
+    ClientInfo = (PWDMAUD_CLIENT)IoStack->FileObject->FsContext;
+
+    /* get the length of the request length */
+    Length = IoStack->Parameters.Write.Length;
+
+    /* a request without data has no mdl */
+    if (!Irp->MdlAddress || Length < sizeof(WDMAUD_DEVICE_INFO))
+        return SetIrpIoStatus(Irp, STATUS_INVALID_PARAMETER, 0);
 
     /* allocate completion context */
     Context = AllocateItem(NonPagedPool, sizeof(WDMAUD_COMPLETION_CONTEXT));
@@ -470,17 +521,8 @@ WdmAudReadWrite(
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    /* get current irp stack location */
-    IoStack = IoGetCurrentIrpStackLocation(Irp);
-
     /* store the input buffer in UserBuffer - as KsProbeStreamIrp operates on IRP_MJ_DEVICE_CONTROL */
     Irp->UserBuffer = MmGetMdlVirtualAddress(Irp->MdlAddress);
-
-    /* sanity check */
-    ASSERT(Irp->UserBuffer);
-
-    /* get the length of the request length */
-    Length = IoStack->Parameters.Write.Length;
 
     /* store outputbuffer length */
     IoStack->Parameters.DeviceIoControl.OutputBufferLength = Length;
@@ -508,23 +550,39 @@ WdmAudReadWrite(
         Status = KsProbeStreamIrp(Irp, KSPROBE_STREAMREAD | KSPROBE_ALLOCATEMDL | KSPROBE_PROBEANDLOCK, Length);
     }
 
+    if (NT_SUCCESS(Status) && !Irp->MdlAddress)
+    {
+        /* the stream header describes no buffer */
+        Status = STATUS_INVALID_PARAMETER;
+    }
+
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("KsProbeStreamIrp failed with Status %x Cancel %u\n", Status, Irp->Cancel);
+        WdmAudFreeStreamMdls(Irp->MdlAddress);
         Irp->MdlAddress = Mdl;
         FreeItem(Context);
         return SetIrpIoStatus(Irp, Status, 0);
     }
 
-    /* get device info */
+    /* get device info, this is the captured copy */
     DeviceInfo = (PWDMAUD_DEVICE_INFO)Irp->AssociatedIrp.SystemBuffer;
     ASSERT(DeviceInfo);
+    PinHandle = DeviceInfo->hDevice;
 
     /* now get sysaudio file object */
-    Status = ObReferenceObjectByHandle(DeviceInfo->hDevice, GENERIC_WRITE, *IoFileObjectType, KernelMode, (PVOID*)&FileObject, NULL);
+    Status = WdmAudReferencePin(ClientInfo, PinHandle, GENERIC_WRITE, &FileObject, &DeviceType);
+    if (NT_SUCCESS(Status) && Read != (DeviceType == WAVE_IN_DEVICE_TYPE || DeviceType == MIDI_IN_DEVICE_TYPE))
+    {
+        /* a capture pin is read and a render pin is written */
+        ObDereferenceObject(FileObject);
+        Status = STATUS_INVALID_HANDLE;
+    }
+
     if (!NT_SUCCESS(Status))
     {
-        DPRINT1("Invalid pin handle %p\n", DeviceInfo->hDevice);
+        DPRINT1("Invalid pin handle %p\n", PinHandle);
+        WdmAudFreeStreamMdls(Irp->MdlAddress);
         Irp->MdlAddress = Mdl;
         FreeItem(Context);
         return SetIrpIoStatus(Irp, Status, 0);

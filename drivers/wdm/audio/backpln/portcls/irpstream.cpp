@@ -133,9 +133,10 @@ CIrpQueue::AddMapping(
     ULONG Index, Length;
     PMDL Mdl;
     PKSSTREAM_DATA StreamData;
-    LONG TotalStreamData;
-    LONG StreamPageCount;
-    LONG HeaderLength;
+    ULONG TotalStreamData;
+    ULONG StreamPageCount;
+    ULONG HeaderLength;
+    ULONG HeaderPageCount;
 
     PC_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
 
@@ -153,8 +154,11 @@ CIrpQueue::AddMapping(
     // lets probe the irp
     if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_WRITE_STREAM)
     {
-        // probe IOCTL_KS_WRITE_STREAM
-        Status = KsProbeStreamIrp(Irp, KSSTREAM_WRITE | KSPROBE_ALLOCATEMDL | KSPROBE_PROBEANDLOCK | KSPROBE_SYSTEMADDRESS, 0);
+        // probe IOCTL_KS_WRITE_STREAM, a capture pin stores data in the buffers whatever the request is
+        Status = KsProbeStreamIrp(Irp,
+                                  KSSTREAM_WRITE | KSPROBE_ALLOCATEMDL | KSPROBE_PROBEANDLOCK | KSPROBE_SYSTEMADDRESS |
+                                      (m_Descriptor->DataFlow == KSPIN_DATAFLOW_OUT ? KSPROBE_MODIFY : 0),
+                                  0);
     }
     else if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_READ_STREAM)
     {
@@ -185,6 +189,18 @@ CIrpQueue::AddMapping(
 
     do
     {
+        // every stream header needs a locked buffer of its own
+        if (Length < sizeof(KSSTREAM_HEADER) ||
+            Header->Size < sizeof(KSSTREAM_HEADER) ||
+            Header->Size > Length ||
+            !Mdl ||
+            Header->FrameExtent > MmGetMdlByteCount(Mdl) ||
+            Header->DataUsed > Header->FrameExtent)
+        {
+            FreeItem(StreamData, TAG_PORTCLASS);
+            return STATUS_INVALID_PARAMETER;
+        }
+
         /* subtract size */
         Length -= Header->Size;
 
@@ -202,12 +218,24 @@ CIrpQueue::AddMapping(
             HeaderLength = Header->FrameExtent;
         }
 
+        // an empty buffer takes one mapping too
+        HeaderPageCount = ADDRESS_AND_SIZE_TO_SPAN_PAGES(MmGetMdlByteOffset(Mdl), HeaderLength);
+        if (!HeaderPageCount)
+            HeaderPageCount = 1;
+
+        if (HeaderLength > MAXLONG - TotalStreamData ||
+            HeaderPageCount > MAXLONG / sizeof(KSSTREAM_TAG) - StreamPageCount)
+        {
+            // too much data for one request
+            FreeItem(StreamData, TAG_PORTCLASS);
+            return STATUS_INVALID_PARAMETER;
+        }
+
         // increment available data
         TotalStreamData += HeaderLength;
 
         // append page count
-        StreamPageCount += ADDRESS_AND_SIZE_TO_SPAN_PAGES(
-                               MmGetMdlByteOffset(Mdl), HeaderLength);
+        StreamPageCount += HeaderPageCount;
 
         // move to next header / mdl
         Mdl = Mdl->Next;
@@ -217,6 +245,13 @@ CIrpQueue::AddMapping(
 
     // sanity check
     ASSERT(StreamData->StreamHeaderCount);
+
+    if (!TotalStreamData && m_ConnectDetails->Interface.Id == KSINTERFACE_STANDARD_LOOPED_STREAMING)
+    {
+        // a loop over no data has no end
+        FreeItem(StreamData, TAG_PORTCLASS);
+        return STATUS_INVALID_PARAMETER;
+    }
 
     // allocate array for storing the pointers of the data */
     StreamData->Data = (PVOID*)AllocateItem(NonPagedPool, sizeof(PVOID) * StreamData->StreamHeaderCount, TAG_PORTCLASS);
@@ -233,7 +268,7 @@ CIrpQueue::AddMapping(
     {
         // allocate array for storing the pointers of the data */
         StreamData->Tags = (PKSSTREAM_TAG)AllocateItem(NonPagedPool, sizeof(KSSTREAM_TAG) * StreamPageCount, TAG_PORTCLASS);
-        if (!StreamData->Data)
+        if (!StreamData->Tags)
         {
             // out of memory
             FreeItem(StreamData->Data, TAG_PORTCLASS);
@@ -359,10 +394,7 @@ CIrpQueue::GetMapping(
         *BufferSize = m_CurStreamHeader->FrameExtent - Offset;
     }
 
-    // sanity check
-    PC_ASSERT(*BufferSize);
-
-    // store buffer
+    // store buffer, an empty one is completed by UpdateMapping
     *Buffer = &((PUCHAR)StreamData->Data[m_StreamHeaderIndex])[Offset];
 
     return STATUS_SUCCESS;
@@ -402,9 +434,6 @@ CIrpQueue::UpdateMapping(
         Size = m_CurStreamHeader->FrameExtent;
     else
         Size = m_CurStreamHeader->DataUsed;
-
-    // sanity check
-    PC_ASSERT(Size);
 
     if (m_CurrentOffset >= Size)
     {
@@ -645,9 +674,6 @@ CIrpQueue::GetMappingWithTag(
         Size = m_CurStreamHeader->FrameExtent;
     else
         Size = m_CurStreamHeader->DataUsed;
-
-    // sanity check
-    PC_ASSERT(Size);
 
     // setup mapping
     Data = (LPBYTE)StreamData->Data[m_StreamHeaderIndex] + m_CurrentOffset;

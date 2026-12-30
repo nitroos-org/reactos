@@ -1357,6 +1357,100 @@ DrvTestUnknownMethod(VOID)
     ok_eq_hex(Status, STATUS_OBJECT_NAME_NOT_FOUND);
 }
 
+/* Builds _FFF(Package) with the given bytes as the data of the package */
+static
+NTSTATUS
+DrvEvaluatePackage(
+    _In_ PACPI_METHOD_ARGUMENT Elements,
+    _In_ USHORT ElementsLength,
+    _In_ ULONG InputSize)
+{
+    ULONG_PTR Buffer[64];
+    PACPI_EVAL_INPUT_BUFFER_COMPLEX InputBuffer = (PACPI_EVAL_INPUT_BUFFER_COMPLEX)Buffer;
+
+    RtlZeroMemory(Buffer, sizeof(Buffer));
+    InputBuffer->MethodNameAsUlong = 'FFF_'; // _FFF
+    InputBuffer->Signature = ACPI_EVAL_INPUT_BUFFER_COMPLEX_SIGNATURE;
+    InputBuffer->ArgumentCount = 1;
+    InputBuffer->Size = InputSize;
+    InputBuffer->Argument[0].Type = ACPI_METHOD_ARGUMENT_PACKAGE;
+    InputBuffer->Argument[0].DataLength = ElementsLength;
+    RtlCopyMemory(InputBuffer->Argument[0].Data, Elements, ElementsLength);
+
+    return DrvCallAcpiDriver(InputBuffer, InputSize, NULL, 0);
+}
+
+static
+VOID
+DrvTestArgumentBounds(VOID)
+{
+    ULONG_PTR Buffer[32];
+    PACPI_METHOD_ARGUMENT First = (PACPI_METHOD_ARGUMENT)Buffer, Second, Nested;
+    PACPI_EVAL_INPUT_BUFFER_SIMPLE_STRING String = (PACPI_EVAL_INPUT_BUFFER_SIMPLE_STRING)Buffer;
+    ULONG InputSize, Depth;
+    USHORT Length;
+    NTSTATUS Status;
+
+    /* A package of an integer and a string */
+    RtlZeroMemory(Buffer, sizeof(Buffer));
+    ACPI_METHOD_SET_ARGUMENT_INTEGER(First, 1);
+    Second = ACPI_METHOD_NEXT_ARGUMENT(First);
+    ACPI_METHOD_SET_ARGUMENT_STRING(Second, "1234567");
+    Length = ACPI_METHOD_ARGUMENT_LENGTH(sizeof(ULONG)) + ACPI_METHOD_ARGUMENT_LENGTH(8);
+    InputSize = FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_COMPLEX, Argument) + ACPI_METHOD_ARGUMENT_LENGTH(Length);
+    Status = DrvEvaluatePackage(First, Length, InputSize);
+    ok_eq_hex(Status, STATUS_OBJECT_NAME_NOT_FOUND);
+
+    /* The string ends one byte after the buffer */
+    Second->DataLength++;
+    Status = DrvEvaluatePackage(First, Length, InputSize);
+    ok_eq_hex(Status, STATUS_ACPI_INVALID_ARGTYPE);
+
+    /* A package before an element which is refused */
+    RtlZeroMemory(Buffer, sizeof(Buffer));
+    First->Type = ACPI_METHOD_ARGUMENT_PACKAGE;
+    First->DataLength = ACPI_METHOD_ARGUMENT_LENGTH(sizeof(ULONG));
+    Nested = (PACPI_METHOD_ARGUMENT)First->Data;
+    ACPI_METHOD_SET_ARGUMENT_INTEGER(Nested, 1);
+    Second = ACPI_METHOD_NEXT_ARGUMENT(First);
+    ACPI_METHOD_SET_ARGUMENT_INTEGER(Second, 1);
+    Second->Type = 0x7777;
+    Length = ACPI_METHOD_ARGUMENT_LENGTH(First->DataLength) + ACPI_METHOD_ARGUMENT_LENGTH(sizeof(ULONG));
+    InputSize = FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_COMPLEX, Argument) + ACPI_METHOD_ARGUMENT_LENGTH(Length);
+    Status = DrvEvaluatePackage(First, Length, InputSize);
+    ok_eq_hex(Status, STATUS_UNSUCCESSFUL);
+    ok(DrvpBlocksAllocated == 0, "Leaking memory %ld blocks\n", DrvpBlocksAllocated);
+
+    /* More nested packages than the driver supports */
+    RtlZeroMemory(Buffer, sizeof(Buffer));
+    Length = ACPI_METHOD_ARGUMENT_LENGTH(sizeof(ULONG)) + 6 * ACPI_METHOD_ARGUMENT_LENGTH(0);
+    InputSize = FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_COMPLEX, Argument) + ACPI_METHOD_ARGUMENT_LENGTH(Length);
+    for (Depth = 0, Nested = First; Depth < 6; Depth++)
+    {
+        Nested->Type = ACPI_METHOD_ARGUMENT_PACKAGE;
+        Nested->DataLength = Length - (USHORT)((PUCHAR)Nested->Data - (PUCHAR)First);
+        Nested = (PACPI_METHOD_ARGUMENT)Nested->Data;
+    }
+    ACPI_METHOD_SET_ARGUMENT_INTEGER(Nested, 1);
+    Status = DrvEvaluatePackage(First, Length, InputSize);
+    ok_eq_hex(Status, STATUS_UNSUCCESSFUL);
+    ok(DrvpBlocksAllocated == 0, "Leaking memory %ld blocks\n", DrvpBlocksAllocated);
+
+    /* A string */
+    RtlZeroMemory(Buffer, sizeof(Buffer));
+    String->MethodNameAsUlong = 'FFF_'; // _FFF
+    String->Signature = ACPI_EVAL_INPUT_BUFFER_SIMPLE_STRING_SIGNATURE;
+    String->StringLength = 8;
+    InputSize = FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_SIMPLE_STRING, String) + 8;
+    Status = DrvCallAcpiDriver(String, InputSize, NULL, 0);
+    ok_eq_hex(Status, STATUS_OBJECT_NAME_NOT_FOUND);
+
+    /* The string ends one byte after the buffer */
+    String->StringLength = 9;
+    Status = DrvCallAcpiDriver(String, InputSize, NULL, 0);
+    ok_eq_hex(Status, STATUS_INFO_LENGTH_MISMATCH);
+}
+
 START_TEST(Bus_PDO_EvalMethod)
 {
     DrvTestComplexBuffer();
@@ -1366,6 +1460,7 @@ START_TEST(Bus_PDO_EvalMethod)
     DrvTestNestedPackageReturnValue();
     DrvTestPackageInputValue();
     DrvTestUnknownMethod();
+    DrvTestArgumentBounds();
 
     ok(DrvpBlocksAllocated == 0, "Leaking memory %ld blocks\n", DrvpBlocksAllocated);
 }

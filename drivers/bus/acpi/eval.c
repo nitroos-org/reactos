@@ -259,32 +259,89 @@ EvalConvertEvaluationResults(
 }
 
 /**
+ * @brief Checks that a method argument, including its data, is inside the input buffer.
+ */
+static
+BOOLEAN
+EvalIsArgumentInBuffer(
+    _In_ PIRP Irp,
+    _In_ PIO_STACK_LOCATION IoStack,
+    _In_ PACPI_METHOD_ARGUMENT Argument)
+{
+    ULONG Offset = (ULONG)((PUCHAR)Argument - (PUCHAR)Irp->AssociatedIrp.SystemBuffer);
+
+    /* DataLength can only be read when the header is there */
+    return AcpiVerifyInBuffer(IoStack, Offset + ACPI_METHOD_ARGUMENT_LENGTH(0)) &&
+           AcpiVerifyInBuffer(IoStack, Offset + ACPI_METHOD_ARGUMENT_LENGTH_FROM_ARGUMENT(Argument));
+}
+
+/**
  * @brief Returns the number of sub-objects (elements) in a package.
  */
 static
-ULONG
+NTSTATUS
 EvalGetPackageCount(
+    _In_ PIRP Irp,
+    _In_ PIO_STACK_LOCATION IoStack,
     _In_ PACPI_METHOD_ARGUMENT Package,
-    _In_ PACPI_METHOD_ARGUMENT PackageArgument,
-    _In_ ULONG DataLength)
+    _Out_ PULONG Count)
 {
     ACPI_METHOD_ARGUMENT* Ptr;
     ULONG TotalLength = 0, TotalCount = 0;
 
-    /* Empty package */
-    if (DataLength < ACPI_METHOD_ARGUMENT_LENGTH(0) || Package->Argument == 0)
-        return 0;
+    *Count = 0;
 
-    Ptr = PackageArgument;
-    while (TotalLength < DataLength)
+    /* Empty package */
+    if (Package->DataLength < ACPI_METHOD_ARGUMENT_LENGTH(0) || Package->Argument == 0)
+        return STATUS_SUCCESS;
+
+    Ptr = (PACPI_METHOD_ARGUMENT)Package->Data;
+    while (TotalLength < Package->DataLength)
     {
+        if (!EvalIsArgumentInBuffer(Irp, IoStack, Ptr))
+        {
+            DPRINT1("Argument buffer outside of argument bounds\n");
+            return STATUS_ACPI_INVALID_ARGTYPE;
+        }
+
         TotalLength += ACPI_METHOD_ARGUMENT_LENGTH_FROM_ARGUMENT(Ptr);
         TotalCount++;
 
         Ptr = ACPI_METHOD_NEXT_ARGUMENT(Ptr);
     }
 
-    return TotalCount;
+    *Count = TotalCount;
+    return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Deallocates the memory for all sub-objects (elements) in a package.
+ */
+static
+VOID
+EvalFreeParameterArgument(
+    _In_ ACPI_OBJECT* Arg,
+    _In_ ULONG Depth)
+{
+    ULONG i;
+
+    if (Depth >= ACPI_MAX_PACKAGE_DEPTH)
+    {
+        ASSERT(FALSE);
+        return;
+    }
+
+    if (Arg->Type == ACPI_TYPE_PACKAGE)
+    {
+        for (i = 0; i < Arg->Package.Count; i++)
+        {
+            EvalFreeParameterArgument(&Arg->Package.Elements[i], Depth + 1);
+        }
+
+        /* Check if the package isn't empty, and free it */
+        if (Arg->Package.Elements)
+            ExFreePoolWithTag(Arg->Package.Elements, TAG_ACPI_PACKAGE_LIST);
+    }
 }
 
 /**
@@ -296,26 +353,20 @@ EvalConvertParameterObjects(
     _Out_ ACPI_OBJECT* Arg,
     _In_ ULONG Depth,
     _In_ PACPI_METHOD_ARGUMENT Argument,
-    _In_ PIO_STACK_LOCATION IoStack,
-    _In_ ULONG Offset)
+    _In_ PIRP Irp,
+    _In_ PIO_STACK_LOCATION IoStack)
 {
-
     if (Depth >= ACPI_MAX_PACKAGE_DEPTH)
     {
-        ASSERT(FALSE);
+        DPRINT1("Too many nested packages\n");
         return STATUS_UNSUCCESSFUL;
     }
 
     /* Validate that the method argument fits into the buffer */
-    if (Depth > 0)
+    if (!EvalIsArgumentInBuffer(Irp, IoStack, Argument))
     {
-        Offset += ACPI_METHOD_ARGUMENT_LENGTH_FROM_ARGUMENT(Argument);
-
-        if (!AcpiVerifyInBuffer(IoStack, Offset))
-        {
-            DPRINT1("Argument buffer outside of argument bounds\n");
-            return STATUS_ACPI_INVALID_ARGTYPE;
-        }
+        DPRINT1("Argument buffer outside of argument bounds\n");
+        return STATUS_ACPI_INVALID_ARGTYPE;
     }
 
     switch (Argument->Type)
@@ -333,7 +384,6 @@ EvalConvertParameterObjects(
              * FIXME: Add tests and remove this.
              * We should either default to an empty string, or reject the IOCTL.
              */
-            ASSERT(Argument->DataLength >= sizeof(UCHAR));
             if (Argument->DataLength < sizeof(UCHAR))
             {
                 return STATUS_NOT_IMPLEMENTED;
@@ -355,15 +405,18 @@ EvalConvertParameterObjects(
 
         case ACPI_METHOD_ARGUMENT_PACKAGE:
         {
-            ULONG i, PackageSize;
+            ULONG i, Count, PackageSize;
             NTSTATUS Status;
             PACPI_METHOD_ARGUMENT PackageArgument;
 
             Arg->Type = ACPI_TYPE_PACKAGE;
 
-            Arg->Package.Count = EvalGetPackageCount(Argument,
-                                                     (PACPI_METHOD_ARGUMENT)Argument->Data,
-                                                     Argument->DataLength);
+            Status = EvalGetPackageCount(Irp, IoStack, Argument, &Count);
+            if (!NT_SUCCESS(Status))
+                return Status;
+
+            Arg->Package.Count = Count;
+
             /* Empty package, nothing more to convert */
             if (Arg->Package.Count == 0)
             {
@@ -390,11 +443,13 @@ EvalConvertParameterObjects(
                 Status = EvalConvertParameterObjects(&Arg->Package.Elements[i],
                                                      Depth + 1,
                                                      PackageArgument,
-                                                     IoStack,
-                                                     Offset);
+                                                     Irp,
+                                                     IoStack);
                 if (!NT_SUCCESS(Status))
                 {
-                    ExFreePoolWithTag(Arg->Package.Elements, TAG_ACPI_PACKAGE_LIST);
+                    /* Free the packages in the elements before this one */
+                    Arg->Package.Count = i;
+                    EvalFreeParameterArgument(Arg, Depth);
                     return Status;
                 }
 
@@ -411,6 +466,26 @@ EvalConvertParameterObjects(
     }
 
     return STATUS_SUCCESS;
+}
+
+/**
+ * @brief Deallocates the given array of ACPI_OBJECTs.
+ */
+static
+VOID
+EvalFreeParametersList(
+    _In_ ACPI_OBJECT_LIST* ParamList)
+{
+    ACPI_OBJECT* Arg;
+    ULONG i;
+
+    Arg = ParamList->Pointer;
+    for (i = 0; i < ParamList->Count; i++)
+    {
+        EvalFreeParameterArgument(Arg++, 0);
+    }
+
+    ExFreePoolWithTag(ParamList->Pointer, TAG_ACPI_PARAMETERS_LIST);
 }
 
 /**
@@ -480,14 +555,21 @@ EvalCreateParametersList(
                 return STATUS_INFO_LENGTH_MISMATCH;
             }
 
+            SimpleStr = Irp->AssociatedIrp.SystemBuffer;
+
+            if (SimpleStr->StringLength > IoStack->Parameters.DeviceIoControl.InputBufferLength -
+                                          FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_SIMPLE_STRING, String))
+            {
+                DPRINT1("String outside of the buffer\n");
+                return STATUS_INFO_LENGTH_MISMATCH;
+            }
+
             Arg = ExAllocatePoolUninitialized(NonPagedPool, sizeof(*Arg), TAG_ACPI_PARAMETERS_LIST);
             if (!Arg)
                 return STATUS_INSUFFICIENT_RESOURCES;
 
             ParamList->Count = 1;
             ParamList->Pointer = Arg;
-
-            SimpleStr = Irp->AssociatedIrp.SystemBuffer;
 
             Arg->Type = ACPI_TYPE_STRING;
             Arg->String.Pointer = (PCHAR)SimpleStr->String;
@@ -499,7 +581,7 @@ EvalCreateParametersList(
         {
             PACPI_EVAL_INPUT_BUFFER_COMPLEX ComplexBuffer;
             PACPI_METHOD_ARGUMENT Argument;
-            ULONG i, Length, Offset, ArgumentsSize;
+            ULONG i, ArgumentsSize;
             NTSTATUS Status;
 
             if (!AcpiVerifyInBuffer(IoStack, sizeof(*ComplexBuffer)))
@@ -533,25 +615,15 @@ EvalCreateParametersList(
             ParamList->Pointer = Arg;
 
             Argument = ComplexBuffer->Argument;
-            Length = FIELD_OFFSET(ACPI_EVAL_INPUT_BUFFER_COMPLEX, Argument);
 
             for (i = 0; i < ParamList->Count; i++)
             {
-                Offset = Length;
-                Length += ACPI_METHOD_ARGUMENT_LENGTH_FROM_ARGUMENT(Argument);
-
-                if (!AcpiVerifyInBuffer(IoStack, Length))
-                {
-                    DPRINT1("Argument buffer outside of argument bounds\n");
-
-                    ExFreePoolWithTag(ParamList->Pointer, TAG_ACPI_PARAMETERS_LIST);
-                    return STATUS_ACPI_INVALID_ARGTYPE;
-                }
-
-                Status = EvalConvertParameterObjects(Arg, 0, Argument, IoStack, Offset);
+                Status = EvalConvertParameterObjects(Arg, 0, Argument, Irp, IoStack);
                 if (!NT_SUCCESS(Status))
                 {
-                    ExFreePoolWithTag(ParamList->Pointer, TAG_ACPI_PARAMETERS_LIST);
+                    /* Free the arguments before this one */
+                    ParamList->Count = i;
+                    EvalFreeParametersList(ParamList);
                     return Status;
                 }
 
@@ -570,56 +642,6 @@ EvalCreateParametersList(
     }
 
     return STATUS_SUCCESS;
-}
-
-/**
- * @brief Deallocates the memory for all sub-objects (elements) in a package.
- */
-static
-VOID
-EvalFreeParameterArgument(
-    _In_ ACPI_OBJECT* Arg,
-    _In_ ULONG Depth)
-{
-    ULONG i;
-
-    if (Depth >= ACPI_MAX_PACKAGE_DEPTH)
-    {
-        ASSERT(FALSE);
-        return;
-    }
-
-    if (Arg->Type == ACPI_TYPE_PACKAGE)
-    {
-        for (i = 0; i < Arg->Package.Count; i++)
-        {
-            EvalFreeParameterArgument(&Arg->Package.Elements[i], Depth + 1);
-        }
-
-        /* Check if the package isn't empty, and free it */
-        if (Arg->Package.Elements)
-            ExFreePoolWithTag(Arg->Package.Elements, TAG_ACPI_PACKAGE_LIST);
-    }
-}
-
-/**
- * @brief Deallocates the given array of ACPI_OBJECTs.
- */
-static
-VOID
-EvalFreeParametersList(
-    _In_ ACPI_OBJECT_LIST* ParamList)
-{
-    ACPI_OBJECT* Arg;
-    ULONG i;
-
-    Arg = ParamList->Pointer;
-    for (i = 0; i < ParamList->Count; i++)
-    {
-        EvalFreeParameterArgument(Arg++, 0);
-    }
-
-    ExFreePoolWithTag(ParamList->Pointer, TAG_ACPI_PARAMETERS_LIST);
 }
 
 /**

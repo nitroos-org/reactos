@@ -99,12 +99,12 @@ KspEnableEvent(
     KSEVENT Event;
     PKSEVENT_ITEM EventItem, FoundEventItem;
     PKSEVENTDATA EventData;
-    KSEVENTDATA CapturedEventData;
+    PKSEVENTDATA CapturedEventData = NULL;
     PKSEVENTDATA SafeEventData;
     const KSEVENT_SET *FoundEventSet;
     PKSEVENT_ENTRY EventEntry;
     ULONG Index, SubIndex, Size;
-    PVOID Object;
+    PVOID Object = NULL;
     KSEVENT_CTX Ctx;
     LPGUID Guid;
 
@@ -162,13 +162,29 @@ KspEnableEvent(
 
         // get output buffer
         Guid = (LPGUID)Irp->UserBuffer;
+        Status = STATUS_SUCCESS;
 
-       // copy property guids from property sets
-       for(Index = 0; Index < EventSetsCount; Index++)
-       {
-           RtlMoveMemory(&Guid[Index], EventSet[Index].Set, sizeof(GUID));
-       }
-       return STATUS_SUCCESS;
+        _SEH2_TRY
+        {
+            if (Irp->RequestorMode == UserMode)
+                ProbeForWrite(Guid, sizeof(GUID) * EventSetsCount, sizeof(UCHAR));
+
+            // copy event guids from event sets
+            for(Index = 0; Index < EventSetsCount; Index++)
+            {
+                RtlMoveMemory(&Guid[Index], EventSet[Index].Set, sizeof(GUID));
+            }
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+
+        if (!NT_SUCCESS(Status))
+            Irp->IoStatus.Information = 0;
+
+        return Status;
     }
 
     /* now try to find event set */
@@ -228,31 +244,26 @@ KspEnableEvent(
     /* get event data */
     EventData = Irp->UserBuffer;
 
-    /* sanity check */
-    ASSERT(EventData);
-
-    /* T54: for user mode, probe and capture the KSEVENTDATA into a kernel copy
-     * once. The old code dereferenced Irp->UserBuffer raw and re-read
-     * NotificationType several times (double-fetch): a concurrent user thread
-     * could pass the handle validation as EVENT/SEMAPHORE_HANDLE and then flip
-     * the type to e.g. KSEVENTF_DPC, which both wrote back through a read-only
-     * probed buffer (Dpc.ReferenceCount) and registered a user-controlled
-     * "DPC". All decisions below are now taken from SafeEventData. */
+    /* For user mode, the event data is probed and captured once. All decisions
+     * below and the add handler use the copy. It has the size which the event
+     * item asks for: some events have more data after KSEVENTDATA. */
     if (Irp->RequestorMode == UserMode)
     {
         ULONG CaptureLength;
 
-        /* zero so fields past the supplied length read as zero */
-        RtlZeroMemory(&CapturedEventData, sizeof(CapturedEventData));
+        Size = max(FoundEventItem->DataInput, sizeof(KSEVENTDATA));
 
-        CaptureLength = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
-        if (CaptureLength > sizeof(CapturedEventData))
-            CaptureLength = sizeof(CapturedEventData);
+        /* zeroed, so fields past the supplied length read as zero */
+        CapturedEventData = AllocateItem(NonPagedPool, Size);
+        if (!CapturedEventData)
+            return STATUS_INSUFFICIENT_RESOURCES;
+
+        CaptureLength = min(IoStack->Parameters.DeviceIoControl.OutputBufferLength, Size);
 
         _SEH2_TRY
         {
             ProbeForRead(EventData, CaptureLength, sizeof(UCHAR));
-            RtlCopyMemory(&CapturedEventData, EventData, CaptureLength);
+            RtlCopyMemory(CapturedEventData, EventData, CaptureLength);
             Status = STATUS_SUCCESS;
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
@@ -262,13 +273,19 @@ KspEnableEvent(
         _SEH2_END;
 
         if (!NT_SUCCESS(Status))
+        {
+            FreeItem(CapturedEventData);
             return Status;
+        }
 
         /* all further decisions use the captured kernel copy */
-        SafeEventData = &CapturedEventData;
+        SafeEventData = CapturedEventData;
     }
     else
     {
+        /* sanity check */
+        ASSERT(EventData);
+
         /* kernel mode caller: the buffer is trusted */
         SafeEventData = EventData;
     }
@@ -277,12 +294,20 @@ KspEnableEvent(
     {
         if (SafeEventData->NotificationType == KSEVENTF_SEMAPHORE_HANDLE)
         {
+            if (SafeEventData->SemaphoreHandle.Adjustment < 1)
+            {
+                /* a semaphore can only be released by a positive count */
+                FreeItem(CapturedEventData);
+                return STATUS_INVALID_PARAMETER;
+            }
+
             /* get semaphore object handle */
             Status = ObReferenceObjectByHandle(SafeEventData->SemaphoreHandle.Semaphore, SEMAPHORE_MODIFY_STATE, *ExSemaphoreObjectType, Irp->RequestorMode, &Object, NULL);
 
             if (!NT_SUCCESS(Status))
             {
                 /* invalid semaphore handle */
+                FreeItem(CapturedEventData);
                 return STATUS_INVALID_PARAMETER;
             }
         }
@@ -294,12 +319,14 @@ KspEnableEvent(
             if (!NT_SUCCESS(Status))
             {
                 /* invalid event handle */
+                FreeItem(CapturedEventData);
                 return STATUS_INVALID_PARAMETER;
             }
         }
         else
         {
             /* user mode client can only pass an event or semaphore handle */
+            FreeItem(CapturedEventData);
             return STATUS_INVALID_PARAMETER;
         }
     }
@@ -329,7 +356,7 @@ KspEnableEvent(
         if (!NT_SUCCESS(Status))
         {
             /* failed */
-            return Status;
+            goto Failed;
         }
 
         /* assume the caller put it there */
@@ -345,20 +372,19 @@ KspEnableEvent(
     if (!EventEntry)
     {
         /* not enough memory */
-        return STATUS_INSUFFICIENT_RESOURCES;
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Failed;
     }
 
     /* zero event entry */
     RtlZeroMemory(EventEntry, Size);
 
     /* initialize event entry.
-     * T54: do not persist a user-mode EventData pointer - it becomes a stale
-     * user VA once the IRP completes and would be dereferenced later by
-     * KsGenerateEvent (DPC refcount). User mode may only register EVENT/
-     * SEMAPHORE handle types, which use EventEntry->Object (a referenced kernel
-     * object) and never touch EventData again. Kernel callers keep their
-     * trusted pointer. */
-    EventEntry->EventData = (Irp->RequestorMode == UserMode) ? NULL : EventData;
+     * For user mode, EventData is the address in the caller: KspDisableEvent
+     * compares it with the address in the disable request. It must never be
+     * dereferenced. User mode can only register event and semaphore handles,
+     * and KsGenerateEvent signals these through the referenced Object. */
+    EventEntry->EventData = EventData;
     EventEntry->NotificationType = SafeEventData->NotificationType;
     EventEntry->EventItem = FoundEventItem;
     EventEntry->EventSet = FoundEventSet;
@@ -424,7 +450,20 @@ KspEnableEvent(
         Status = STATUS_SUCCESS;
     }
 
+    /* the event entry holds the reference now */
+    if (CapturedEventData)
+        FreeItem(CapturedEventData);
+
     /* done */
+    return Status;
+
+Failed:
+    if (CapturedEventData)
+    {
+        /* user mode: the object was referenced by handle */
+        ObDereferenceObject(Object);
+        FreeItem(CapturedEventData);
+    }
     return Status;
 }
 
@@ -599,24 +638,23 @@ KspFreeEventList(
     if (!Ctx || !Ctx->List)
         return FALSE;
 
-    if (IsListEmpty(Ctx->List))
-        return FALSE;
-
-    /* remove first entry */
-    Entry = RemoveHeadList(Ctx->List);
-    if (!Entry)
+    /* a list can hold the events of several file objects */
+    for (Entry = Ctx->List->Flink; Entry != Ctx->List; Entry = Entry->Flink)
     {
-        /* list is empty, bye-bye */
-        return FALSE;
+        /* get event entry */
+        EventEntry = (PKSEVENT_ENTRY)CONTAINING_RECORD(Entry, KSEVENT_ENTRY, ListEntry);
+
+        if (EventEntry->FileObject == Ctx->FileObject)
+        {
+            /* remove it, the caller discards it */
+            RemoveEntryList(&EventEntry->ListEntry);
+            Ctx->EventEntry = EventEntry;
+            return TRUE;
+        }
     }
 
-    /* get event entry */
-    EventEntry = (PKSEVENT_ENTRY)CONTAINING_RECORD(Entry, KSEVENT_ENTRY, ListEntry);
-
-    /* store event entry */
-    Ctx->EventEntry = EventEntry;
-    /* return success */
-    return TRUE;
+    /* no more events of this file object */
+    return FALSE;
 }
 
 
@@ -665,8 +703,20 @@ KsGenerateEvent(
     }
     else if (EntryEvent->NotificationType == KSEVENTF_SEMAPHORE_HANDLE || EntryEvent->NotificationType == KSEVENTF_SEMAPHORE_OBJECT)
     {
-        /* release semaphore */
-        KeReleaseSemaphore(EntryEvent->Object, EntryEvent->Reserved, EntryEvent->SemaphoreAdjustment, FALSE);
+        NTSTATUS Status = STATUS_SUCCESS;
+
+        /* release semaphore, this raises an exception when its limit is reached */
+        _SEH2_TRY
+        {
+            KeReleaseSemaphore(EntryEvent->Object, EntryEvent->Reserved, EntryEvent->SemaphoreAdjustment, FALSE);
+        }
+        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+        {
+            Status = _SEH2_GetExceptionCode();
+        }
+        _SEH2_END;
+
+        return Status;
     }
     else if (EntryEvent->NotificationType == KSEVENTF_DPC)
     {

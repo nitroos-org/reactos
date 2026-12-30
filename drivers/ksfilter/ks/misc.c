@@ -58,11 +58,11 @@ KspCopyCreateRequest(
     ObjectLength = (wcslen(ObjectClass) + 1) * sizeof(WCHAR);
 
     /* check for minium length requirement */
-    if (ObjectLength  + *Size > IoStack->FileObject->FileName.MaximumLength)
+    if (ObjectLength  + *Size > IoStack->FileObject->FileName.Length)
         return STATUS_UNSUCCESSFUL;
 
     /* extract parameters length */
-    ParametersLength = IoStack->FileObject->FileName.MaximumLength - ObjectLength;
+    ParametersLength = IoStack->FileObject->FileName.Length - ObjectLength;
 
     /* allocate buffer */
     Buffer = AllocateItem(NonPagedPool, ParametersLength);
