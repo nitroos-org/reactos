@@ -15,11 +15,16 @@
 LIST_ENTRY ReassemblyListHead;
 
 /* Datagrams being reassembled, and the fragments one of them holds, are bounded: the fragments
-   keep the miniport's packets, and the sender decides how many datagrams it starts. A fragment
-   that would go past a bound is dropped (the datagram is lost, as when a fragment is lost). */
-#define IP_MAX_REASSEMBLIES        256
-#define IP_MAX_FRAGMENTS_PER_DGRAM 512
-static volatile LONG ReassemblyCount;
+   keep the miniport's packets, and the sender decides how many datagrams it starts. A new datagram
+   always gets in: at a bound the oldest unfinished one goes (as when one of its fragments is lost).
+   One source address has a quarter of the places, so that a single sender takes only from itself,
+   and still can have 64 datagrams of up to 64 KB under way within MAX_TIMEOUT_COUNT seconds.
+   A datagram that is not fragmented takes no place at all (see DeliverWholeDatagram).
+   A fragment past the last bound is dropped. */
+#define IP_MAX_REASSEMBLIES            256
+#define IP_MAX_REASSEMBLIES_PER_SOURCE (IP_MAX_REASSEMBLIES / 4)
+#define IP_MAX_FRAGMENTS_PER_DGRAM     512
+static ULONG ReassemblyCount; /* Entries on ReassemblyListHead, changed with ReassemblyListLock held */
 KSPIN_LOCK ReassemblyListLock;
 NPAGED_LOOKASIDE_LIST IPDRList;
 NPAGED_LOOKASIDE_LIST IPFragmentList;
@@ -141,8 +146,72 @@ VOID RemoveIPDR(
 
   TcpipAcquireSpinLock(&ReassemblyListLock, &OldIrql);
   RemoveEntryList(&IPDR->ListEntry);
-  InterlockedDecrement(&ReassemblyCount);
+  ReassemblyCount--;
   TcpipReleaseSpinLock(&ReassemblyListLock, OldIrql);
+}
+
+
+static VOID MakeRoomForReassembly(
+  PIP_ADDRESS Source)
+/*
+ * FUNCTION: Drops the oldest unfinished datagrams until one more from a source fits the bounds
+ * ARGUMENTS:
+ *     Source = Source address of the datagram that is about to be put on the list
+ * NOTES:
+ *     Called without a lock. New structures go to the end of the list, so the first one that
+ *     matches is the oldest. A structure whose lock is busy is being worked on by another
+ *     processor and is passed over; processors that make room at the same time can each add
+ *     one, so the bounds can be exceeded by the number of processors for a moment
+ */
+{
+  KIRQL OldIrql;
+  PLIST_ENTRY CurrentEntry;
+  PIPDATAGRAM_REASSEMBLY Current, Oldest;
+  ULONG FromSource;
+  BOOLEAN SourceFull;
+
+  for (;;) {
+    TcpipAcquireSpinLock(&ReassemblyListLock, &OldIrql);
+
+    FromSource = 0;
+    for (CurrentEntry = ReassemblyListHead.Flink;
+         CurrentEntry != &ReassemblyListHead;
+         CurrentEntry = CurrentEntry->Flink) {
+      Current = CONTAINING_RECORD(CurrentEntry, IPDATAGRAM_REASSEMBLY, ListEntry);
+      if (AddrIsEqual(Source, &Current->SrcAddr))
+        FromSource++;
+    }
+
+    SourceFull = (FromSource >= IP_MAX_REASSEMBLIES_PER_SOURCE);
+    Oldest = NULL;
+
+    if (SourceFull || ReassemblyCount >= IP_MAX_REASSEMBLIES) {
+      for (CurrentEntry = ReassemblyListHead.Flink;
+           CurrentEntry != &ReassemblyListHead;
+           CurrentEntry = CurrentEntry->Flink) {
+        Current = CONTAINING_RECORD(CurrentEntry, IPDATAGRAM_REASSEMBLY, ListEntry);
+        if (SourceFull && !AddrIsEqual(Source, &Current->SrcAddr))
+          continue;
+
+        /* Nobody waits for this lock: whoever finds the structure on the list only tries it */
+        if (KeTryToAcquireSpinLockAtDpcLevel(&Current->Lock)) {
+          RemoveEntryList(&Current->ListEntry);
+          ReassemblyCount--;
+          TcpipReleaseSpinLockFromDpcLevel(&Current->Lock);
+          Oldest = Current;
+          break;
+        }
+      }
+    }
+
+    TcpipReleaseSpinLock(&ReassemblyListLock, OldIrql);
+
+    if (!Oldest)
+      return;
+
+    IP4_COUNT(ReasmFails);
+    FreeIPDR(Oldest);
+  }
 }
 
 
@@ -205,6 +274,7 @@ retry:
     /* Nobody else can see it yet: its lock is free, and it is taken before it is visible */
     TcpipAcquireSpinLockAtDpcLevel(&NewIPDR->Lock);
     InsertTailList(&ReassemblyListHead, &NewIPDR->ListEntry);
+    ReassemblyCount++;
     TcpipReleaseSpinLockFromDpcLevel(&ReassemblyListLock);
     return NewIPDR;
   }
@@ -346,6 +416,64 @@ static inline VOID Cleanup(
   RemoveIPDR(IPDR);
   TcpipReleaseSpinLock(Lock, OldIrql);
   FreeIPDR(IPDR);
+  IP4_COUNT(ReasmFails);
+}
+
+
+static VOID DeliverWholeDatagram(
+  PIP_INTERFACE IF,
+  PIP_PACKET IPPacket)
+/*
+ * FUNCTION: Passes a datagram that arrived in one piece on to the IP protocol dispatcher
+ * ARGUMENTS:
+ *     IF       = Pointer to IP interface packet was receive on
+ *     IPPacket = Pointer to IP packet, its lengths checked against what the link delivered
+ * NOTES:
+ *     The protocols and the inbound filter take header and data from one contiguous buffer
+ *     (TCPReceive hands Header with TotalSize to lwIP), the same as from ReassembleDatagram:
+ *     so the whole datagram is copied out of the NDIS packet here
+ */
+{
+  IP_PACKET Datagram;
+
+  IPInitializePacket(&Datagram, IP_ADDRESS_V4);
+
+  Datagram.Header = ExAllocatePoolWithTag(NonPagedPool, IPPacket->TotalSize, PACKET_BUFFER_TAG);
+  if (!Datagram.Header)
+  {
+    TI_DbgPrint(MIN_TRACE, ("Insufficient resources.\n"));
+    IP4_COUNT(InDiscards);
+    Datagram.Free(&Datagram);
+    return;
+  }
+
+  Datagram.MappedHeader = FALSE;
+  Datagram.HeaderSize = IPPacket->HeaderSize;
+  Datagram.TotalSize = IPPacket->TotalSize;
+  Datagram.Data = (PCHAR)Datagram.Header + IPPacket->HeaderSize;
+  Datagram.FromOwnLink = IPPacket->FromOwnLink;
+  Datagram.SrcAddr = IPPacket->SrcAddr;
+  Datagram.DstAddr = IPPacket->DstAddr;
+
+  /* The header is the copy that was checked, the data comes from the packet */
+  RtlCopyMemory(Datagram.Header, IPPacket->Header, IPPacket->HeaderSize);
+  if (CopyPacketToBuffer(Datagram.Data,
+                         IPPacket->NdisPacket,
+                         IPPacket->Position + IPPacket->HeaderSize,
+                         IPPacket->TotalSize - IPPacket->HeaderSize) !=
+      IPPacket->TotalSize - IPPacket->HeaderSize)
+  {
+    TI_DbgPrint(MIN_TRACE, ("Short datagram copy; dropping.\n"));
+    IP4_COUNT(InDiscards);
+    Datagram.Free(&Datagram);
+    return;
+  }
+
+  DISPLAY_IP_PACKET(&Datagram);
+
+  IPDispatchProtocol(IF, &Datagram);
+
+  Datagram.Free(&Datagram);
 }
 
 
@@ -399,9 +527,14 @@ VOID ProcessFragment(
     return;
   }
 
-  /* A piece of a datagram that is put together here (a whole datagram takes the same way through below) */
-  if (MoreFragments || FragFirst != 0)
-    IP4_COUNT(ReasmReqds);
+  /* A datagram in one piece needs nothing of what follows, whatever is being reassembled */
+  if (!MoreFragments && FragFirst == 0)
+  {
+    DeliverWholeDatagram(IF, IPPacket);
+    return;
+  }
+
+  IP4_COUNT(ReasmReqds);
 
   /* Check if we already have an reassembly structure for this datagram */
   IPDR = GetReassemblyInfo(IPPacket, NULL, &OldIrql);
@@ -421,18 +554,12 @@ VOID ProcessFragment(
   } else {
     TI_DbgPrint(DEBUG_IP, ("Starting new assembly.\n"));
 
-    /* We don't have a reassembly structure, create one (unless this many are being assembled) */
-    if (InterlockedIncrement(&ReassemblyCount) > IP_MAX_REASSEMBLIES)
-    {
-      InterlockedDecrement(&ReassemblyCount);
-      return;
-    }
-
+    /* We don't have a reassembly structure, create one */
     IPDR = ExAllocateFromNPagedLookasideList(&IPDRList);
     if (!IPDR)
     {
       /* We don't have the resources to process this packet, discard it */
-      InterlockedDecrement(&ReassemblyCount);
+      IP4_COUNT(ReasmFails);
       return;
     }
 
@@ -447,7 +574,7 @@ VOID ProcessFragment(
     if (!Hole) {
       /* We don't have the resources to process this packet, discard it */
       ExFreeToNPagedLookasideList(&IPDRList, IPDR);
-      InterlockedDecrement(&ReassemblyCount);
+      IP4_COUNT(ReasmFails);
       return;
     }
     AddrInitIPv4(&IPDR->SrcAddr, IPv4Header->SrcAddr);
@@ -462,6 +589,8 @@ VOID ProcessFragment(
 
     TcpipInitializeSpinLock(&IPDR->Lock);
 
+    MakeRoomForReassembly(&IPDR->SrcAddr);
+
     /* Put it on the reassembly list unless the datagram is on it by now (another processor
        handled one of its fragments since the search above): then join that one */
     NewIPDR = IPDR;
@@ -469,7 +598,6 @@ VOID ProcessFragment(
     if (IPDR != NewIPDR)
     {
       FreeIPDR(NewIPDR);
-      InterlockedDecrement(&ReassemblyCount);
 
       IPDR->AllFromOwnLink &= IPPacket->FromOwnLink;
 
@@ -645,8 +773,7 @@ VOID ProcessFragment(
       return;
     }
 
-    if (MoreFragments || FragFirst != 0)
-      IP4_COUNT(ReasmOks);
+    IP4_COUNT(ReasmOks);
 
     DISPLAY_IP_PACKET(&Datagram);
 
@@ -680,7 +807,7 @@ VOID IPFreeReassemblyList(
 
     /* Unlink it from the list */
     RemoveEntryList(CurrentEntry);
-    InterlockedDecrement(&ReassemblyCount);
+    ReassemblyCount--;
 
     /* And free the descriptor */
     FreeIPDR(Current);
@@ -725,7 +852,7 @@ VOID IPDatagramReassemblyTimeout(
        {
            TcpipReleaseSpinLockFromDpcLevel(&CurrentIPDR->Lock);
            RemoveEntryList(CurrentEntry);
-           InterlockedDecrement(&ReassemblyCount);
+           ReassemblyCount--;
            IP4_COUNT(ReasmFails);
            FreeIPDR(CurrentIPDR);
        }
