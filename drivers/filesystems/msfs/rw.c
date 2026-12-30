@@ -32,6 +32,8 @@ MsfsRead(PDEVICE_OBJECT DeviceObject,
     LARGE_INTEGER Timeout;
     PMSFS_DPC_CTX Context;
     PLIST_ENTRY Entry;
+    NTSTATUS Status;
+    BOOLEAN Pended = FALSE;
 
     DPRINT("MsfsRead(DeviceObject %p Irp %p)\n", DeviceObject, Irp);
 
@@ -59,7 +61,9 @@ MsfsRead(PDEVICE_OBJECT DeviceObject,
     else
         Buffer = Irp->UserBuffer;
 
-
+    /* Once the read was marked pending (the queue does that, also when it then refuses the
+     * read), STATUS_PENDING is what this function returns, however the read ends */
+Again:
     KeAcquireSpinLock(&Fcb->MessageListLock, &oldIrql);
     if (Fcb->MessageCount > 0)
     {
@@ -78,7 +82,7 @@ MsfsRead(PDEVICE_OBJECT DeviceObject,
         Irp->IoStatus.Information = LengthRead;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
 
-        return STATUS_SUCCESS;
+        return Pended ? STATUS_PENDING : STATUS_SUCCESS;
     }
     else
     {
@@ -92,7 +96,7 @@ MsfsRead(PDEVICE_OBJECT DeviceObject,
         Irp->IoStatus.Information = 0;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
 
-        return STATUS_IO_TIMEOUT;
+        return Pended ? STATUS_PENDING : STATUS_IO_TIMEOUT;
     }
 
     /* The time limit this read waits with is the one of the mailslot now; a later change
@@ -108,7 +112,7 @@ MsfsRead(PDEVICE_OBJECT DeviceObject,
             Irp->IoStatus.Information = 0;
             IoCompleteRequest(Irp, IO_NO_INCREMENT);
 
-            return STATUS_INSUFFICIENT_RESOURCES;
+            return Pended ? STATUS_PENDING : STATUS_INSUFFICIENT_RESOURCES;
         }
 
         KeInitializeTimer(&Context->Timer);
@@ -123,7 +127,27 @@ MsfsRead(PDEVICE_OBJECT DeviceObject,
      * the timer */
     Irp->Tail.Overlay.DriverContext[0] = Context;
     IoMarkIrpPending(Irp);
-    IoCsqInsertIrp(&Fcb->CancelSafeQueue, Irp, NULL);
+    Status = IoCsqInsertIrpEx(&Fcb->CancelSafeQueue, Irp, NULL, Ccb);
+    if (Status == STATUS_SUCCESS)
+        return STATUS_PENDING;
+
+    /* Not queued (MsfsInsertIrp): the read and its context are still ours */
+    Irp->Tail.Overlay.DriverContext[0] = NULL;
+    Irp->Tail.Overlay.DriverContext[3] = NULL;
+    if (Context != NULL)
+        ExFreePoolWithTag(Context, 'NFsM');
+    Pended = TRUE;
+
+    if (Status == STATUS_RETRY)
+    {
+        /* A message came in between: read it */
+        goto Again;
+    }
+
+    /* The handle is closed */
+    Irp->IoStatus.Status = Status;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
 
     return STATUS_PENDING;
 }
