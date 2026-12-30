@@ -2418,6 +2418,32 @@ static DWORD add_websocket_key_header( struct request *request )
     return ERROR_SUCCESS;
 }
 
+static DWORD add_session_cookies( struct request *request )
+{
+    int index = get_header_index( request, L"Cookie", 0, TRUE );
+    WCHAR *caller_cookies = NULL;
+
+    if (index >= 0 && !(caller_cookies = wcsdup( request->headers[index].value ))) return ERROR_OUTOFMEMORY;
+    free( request->caller_cookies );
+    request->caller_cookies = caller_cookies;
+    request->cookies_added = TRUE;
+
+    return add_cookie_headers( request );
+}
+
+/* The next request of a redirect may go to another host, the cookies for it are chosen anew */
+static DWORD remove_session_cookies( struct request *request )
+{
+    int index;
+
+    if (!request->cookies_added) return ERROR_SUCCESS;
+    request->cookies_added = FALSE;
+
+    if ((index = get_header_index( request, L"Cookie", 0, TRUE )) >= 0) delete_header( request, index );
+    if (!request->caller_cookies) return ERROR_SUCCESS;
+    return process_header( request, L"Cookie", request->caller_cookies, WINHTTP_ADDREQ_FLAG_ADD, TRUE );
+}
+
 static DWORD send_request( struct request *request, const WCHAR *headers, DWORD headers_len, void *optional,
                            DWORD optional_len, DWORD total_len, DWORD_PTR context, BOOL async )
 {
@@ -2488,7 +2514,7 @@ static DWORD send_request( struct request *request, const WCHAR *headers, DWORD 
         TRACE( "failed to add request headers: %lu\n", ret );
         return ret;
     }
-    if (!(request->hdr.disable_flags & WINHTTP_DISABLE_COOKIES) && (ret = add_cookie_headers( request )))
+    if (!(request->hdr.disable_flags & WINHTTP_DISABLE_COOKIES) && (ret = add_session_cookies( request )))
     {
         WARN( "failed to add cookie headers: %lu\n", ret );
         return ret;
@@ -3139,6 +3165,7 @@ static DWORD receive_response( struct request *request )
     {
     case REQUEST_RESPONSE_RECURSIVE_REQUEST:
         TRACE( "Sending request.\n" );
+        if ((ret = remove_session_cookies( request ))) goto done;
         if ((ret = send_request( request, NULL, 0, request->optional, request->optional_len, 0, 0, FALSE ))) goto done;
         send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_RECEIVING_RESPONSE, NULL, 0 );
         break;

@@ -36,6 +36,7 @@ struct cookie
     WCHAR *name;
     WCHAR *value;
     WCHAR *path;
+    BOOL secure;
 };
 
 struct domain
@@ -78,13 +79,35 @@ static struct cookie *find_cookie( struct domain *domain, const WCHAR *path, con
     return NULL;
 }
 
-static BOOL domain_match( const WCHAR *name, struct domain *domain, BOOL partial )
+static BOOL is_ip_address( const WCHAR *host )
 {
-    TRACE("comparing %s with %s\n", debugstr_w(name), debugstr_w(domain->name));
+    const WCHAR *last = wcsrchr( host, '.' );
 
-    if (partial && !wcsstr( name, domain->name )) return FALSE;
-    else if (!partial && wcscmp( name, domain->name )) return FALSE;
-    return TRUE;
+    if (wcschr( host, ':' )) return TRUE;
+    /* The last label of a host name is not a number */
+    last = last ? last + 1 : host;
+    return *last && !last[wcsspn( last, L"0123456789" )];
+}
+
+/* TRUE if host is the domain itself or a name below it */
+static BOOL domain_covers_host( const WCHAR *domain, const WCHAR *host )
+{
+    int len_domain = lstrlenW( domain ), len_host = lstrlenW( host );
+
+    TRACE("comparing %s with %s\n", debugstr_w(host), debugstr_w(domain));
+
+    if (!len_domain || len_domain > len_host) return FALSE;
+    if (wcsicmp( host + len_host - len_domain, domain )) return FALSE;
+    if (len_domain == len_host) return TRUE;
+    return host[len_host - len_domain - 1] == '.' && !is_ip_address( host );
+}
+
+/* TRUE if a server may set a cookie for the domain */
+static BOOL domain_is_allowed( const WCHAR *domain, const WCHAR *host )
+{
+    if (!domain_covers_host( domain, host )) return FALSE;
+    /* A domain without a dot is a top level domain, unless it is the host itself */
+    return wcschr( domain, '.' ) || !wcsicmp( domain, host );
 }
 
 static void free_cookie( struct cookie *cookie )
@@ -142,7 +165,7 @@ static BOOL add_cookie( struct session *session, struct cookie *cookie, WCHAR *d
     LIST_FOR_EACH( item, &session->cookie_cache )
     {
         domain = LIST_ENTRY( item, struct domain, entry );
-        if (domain_match( domain_name, domain, FALSE )) break;
+        if (!wcsicmp( domain_name, domain->name )) break;
         domain = NULL;
     }
     if (!domain) domain = add_domain( session, domain_name );
@@ -267,6 +290,7 @@ BOOL set_cookies( struct request *request, const WCHAR *cookies )
     WCHAR *cookie_domain = NULL, *cookie_path = NULL;
     struct attr *attr, *domain = NULL, *path = NULL;
     struct session *session = request->connect->session;
+    WCHAR *host = request->connect->hostname; /* servername is the proxy, if there is one */
     struct cookie *cookie;
     int len, used;
 
@@ -287,6 +311,7 @@ BOOL set_cookies( struct request *request, const WCHAR *cookies )
     {
         if (!wcsicmp( attr->name, L"domain" ))
         {
+            free_attr( domain );
             domain = attr;
             cookie_domain = attr->value;
         }
@@ -294,6 +319,11 @@ BOOL set_cookies( struct request *request, const WCHAR *cookies )
         {
             path = attr;
             cookie_path = attr->value;
+        }
+        else if (!wcsicmp( attr->name, L"secure" ))
+        {
+            cookie->secure = TRUE;
+            free_attr( attr );
         }
         else
         {
@@ -303,7 +333,17 @@ BOOL set_cookies( struct request *request, const WCHAR *cookies )
         len -= used;
         p += used;
     }
-    if (!cookie_domain && !(cookie_domain = wcsdup( request->connect->servername ))) goto end;
+    if (cookie_domain)
+    {
+        if (*cookie_domain == '.') cookie_domain++;
+        if (!*cookie_domain) cookie_domain = NULL;
+        else if (!domain_is_allowed( cookie_domain, host ))
+        {
+            WARN( "%s may not set a cookie for %s\n", debugstr_w(host), debugstr_w(cookie_domain) );
+            goto end;
+        }
+    }
+    if (!cookie_domain) cookie_domain = host;
     if (!cookie_path && !(cookie_path = wcsdup( request->path ))) goto end;
 
     if ((p = wcsrchr( cookie_path, '/' )) && p != cookie_path) *p = 0;
@@ -311,8 +351,7 @@ BOOL set_cookies( struct request *request, const WCHAR *cookies )
 
 end:
     if (!ret) free_cookie( cookie );
-    if (domain) free_attr( domain );
-    else free( cookie_domain );
+    free_attr( domain );
     if (path) free_attr( path );
     else free( cookie_path );
     free( buffer );
@@ -330,7 +369,7 @@ DWORD add_cookie_headers( struct request *request )
     LIST_FOR_EACH( domain_cursor, &session->cookie_cache )
     {
         struct domain *domain = LIST_ENTRY( domain_cursor, struct domain, entry );
-        if (domain_match( request->connect->servername, domain, TRUE ))
+        if (domain_covers_host( domain->name, request->connect->hostname ))
         {
             struct list *cookie_cursor;
             TRACE("found domain %s\n", debugstr_w(domain->name));
@@ -338,6 +377,8 @@ DWORD add_cookie_headers( struct request *request )
             LIST_FOR_EACH( cookie_cursor, &domain->cookies )
             {
                 struct cookie *cookie = LIST_ENTRY( cookie_cursor, struct cookie, entry );
+
+                if (cookie->secure && !(request->hdr.flags & WINHTTP_FLAG_SECURE)) continue;
 
                 TRACE("comparing path %s with %s\n", debugstr_w(request->path), debugstr_w(cookie->path));
 
