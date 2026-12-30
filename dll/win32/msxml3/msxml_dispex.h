@@ -172,6 +172,8 @@ HRESULT create_uri(IUri *base, const WCHAR *, IUri **);
 /* Without an origin everything can be loaded */
 HRESULT bind_url(IMoniker*, const struct load_origin *, HRESULT (*onDataAvailable)(void*,char*,DWORD), void*, bsc_t**);
 HRESULT detach_bsc(bsc_t*);
+#define MAX_REDIRECTIONS 100
+HRESULT get_redirection(const struct load_origin *, IUri *, const WCHAR *, IUri **);
 IUri *get_base_uri(IUnknown *site);
 
 #endif /* __MSXML_DISPEX__ */
