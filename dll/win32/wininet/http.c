@@ -394,6 +394,15 @@ static void remove_header( http_request_t *request, const WCHAR *str, BOOL from_
     LeaveCriticalSection( &request->headers_section );
 }
 
+/* An application can add several headers of one name */
+static void remove_all_request_headers( http_request_t *request, const WCHAR *str )
+{
+    int index;
+    EnterCriticalSection( &request->headers_section );
+    while ((index = HTTP_GetCustomHeaderIndex( request, str, 0, TRUE )) != -1 && HTTP_DeleteCustomHeader( request, index ));
+    LeaveCriticalSection( &request->headers_section );
+}
+
 typedef struct {
     data_stream_t stream;
     data_stream_t *parent_stream;
@@ -4409,7 +4418,7 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
             free(session->password);
             session->password = NULL;
 
-            remove_header(request, L"Cookie", TRUE);
+            remove_all_request_headers(request, L"Cookie");
             free(request->stored_cookies);
             free(request->app_cookies);
             request->stored_cookies = request->app_cookies = NULL;
@@ -4495,7 +4504,7 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
 
     /* The application's own header is for its request only. The credentials that the request
      * authenticated with are in authInfo. */
-    remove_header(request, L"Authorization", TRUE);
+    remove_all_request_headers(request, L"Authorization");
 
     return ERROR_SUCCESS;
 }
