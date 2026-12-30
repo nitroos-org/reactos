@@ -16,6 +16,7 @@ extern void func_UdfRemount(void);
 extern void func_DriveSecurity(void);
 extern void func_DeviceChange(void);
 extern void func_DeviceChangeStuckWindow(void);
+extern void func_DvdKeyRequests(void);
 
 const struct test winetest_testlist[] =
 {
@@ -33,5 +34,6 @@ const struct test winetest_testlist[] =
     { "DriveSecurity", func_DriveSecurity },
     { "DeviceChange", func_DeviceChange },
     { "DeviceChangeStuckWindow", func_DeviceChangeStuckWindow },
+    { "DvdKeyRequests", func_DvdKeyRequests },
     { 0, 0 }
 };
