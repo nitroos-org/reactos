@@ -174,7 +174,8 @@ static const IEnumBackgroundCopyJobsVtbl EnumBackgroundCopyJobsVtbl =
     EnumBackgroundCopyJobs_GetCount
 };
 
-HRESULT enum_copy_job_create(BackgroundCopyManagerImpl *qmgr, IEnumBackgroundCopyJobs **enumjob)
+HRESULT enum_copy_job_create(BackgroundCopyManagerImpl *qmgr, HANDLE caller, BOOL all_users,
+        IEnumBackgroundCopyJobs **enumjob)
 {
     EnumBackgroundCopyJobsImpl *This;
     BackgroundCopyJobImpl *job;
@@ -210,9 +211,12 @@ HRESULT enum_copy_job_create(BackgroundCopyManagerImpl *qmgr, IEnumBackgroundCop
     i = 0;
     LIST_FOR_EACH_ENTRY(job, &qmgr->jobs, BackgroundCopyJobImpl, entryFromQmgr)
     {
+        if (!all_users && !(token_is_job_owner(caller, job) && token_may_use_job(caller, job)))
+            continue;
         IBackgroundCopyJob4_AddRef(&job->IBackgroundCopyJob4_iface);
         This->jobs[i++] = &job->IBackgroundCopyJob4_iface;
     }
+    This->numJobs = i;
     LeaveCriticalSection(&qmgr->cs);
 
     *enumjob = &This->IEnumBackgroundCopyJobs_iface;

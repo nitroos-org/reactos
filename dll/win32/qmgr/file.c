@@ -98,9 +98,12 @@ static HRESULT WINAPI BackgroundCopyFile_GetRemoteName(
     IBackgroundCopyFile2 *iface,
     LPWSTR *pVal)
 {
+    HRESULT hr;
     BackgroundCopyFileImpl *file = impl_from_IBackgroundCopyFile2(iface);
 
     TRACE("(%p)->(%p)\n", file, pVal);
+
+    if (FAILED(hr = job_check_caller(file->owner))) return hr;
 
     return return_strval(file->info.RemoteName, pVal);
 }
@@ -109,9 +112,12 @@ static HRESULT WINAPI BackgroundCopyFile_GetLocalName(
     IBackgroundCopyFile2 *iface,
     LPWSTR *pVal)
 {
+    HRESULT hr;
     BackgroundCopyFileImpl *file = impl_from_IBackgroundCopyFile2(iface);
 
     TRACE("(%p)->(%p)\n", file, pVal);
+
+    if (FAILED(hr = job_check_caller(file->owner))) return hr;
 
     return return_strval(file->info.LocalName, pVal);
 }
@@ -120,9 +126,12 @@ static HRESULT WINAPI BackgroundCopyFile_GetProgress(
     IBackgroundCopyFile2 *iface,
     BG_FILE_PROGRESS *pVal)
 {
+    HRESULT hr;
     BackgroundCopyFileImpl *file = impl_from_IBackgroundCopyFile2(iface);
 
     TRACE("(%p)->(%p)\n", file, pVal);
+
+    if (FAILED(hr = job_check_caller(file->owner))) return hr;
 
     EnterCriticalSection(&file->owner->cs);
     *pVal = file->fileProgress;
@@ -136,10 +145,13 @@ static HRESULT WINAPI BackgroundCopyFile_GetFileRanges(
     DWORD *RangeCount,
     BG_FILE_RANGE **Ranges)
 {
+    HRESULT hr;
     BackgroundCopyFileImpl *file = impl_from_IBackgroundCopyFile2(iface);
     BG_FILE_RANGE *copy;
 
     TRACE("(%p)->(%p %p)\n", file, RangeCount, Ranges);
+
+    if (FAILED(hr = job_check_caller(file->owner))) return hr;
 
     if (!RangeCount || !Ranges) return E_INVALIDARG;
 
@@ -162,8 +174,11 @@ static HRESULT WINAPI BackgroundCopyFile_SetRemoteName(
     IBackgroundCopyFile2 *iface,
     LPCWSTR Val)
 {
+    HRESULT hr;
     BackgroundCopyFileImpl *file = impl_from_IBackgroundCopyFile2(iface);
     FIXME("(%p)->(%s)\n", file, debugstr_w(Val));
+
+    if (FAILED(hr = job_check_caller(file->owner))) return hr;
     return E_NOTIMPL;
 }
 
@@ -630,6 +645,18 @@ static DWORD CALLBACK progress_callback_local(LARGE_INTEGER totalSize, LARGE_INT
             : PROGRESS_CANCEL);
 }
 
+void job_set_file_error(BackgroundCopyJobImpl *job, BackgroundCopyFileImpl *file,
+                        BG_ERROR_CONTEXT context, DWORD error)
+{
+    EnterCriticalSection(&job->cs);
+    job->error.context = context;
+    job->error.code = HRESULT_FROM_WIN32(error);
+    if (job->error.file) IBackgroundCopyFile2_Release(job->error.file);
+    job->error.file = &file->IBackgroundCopyFile2_iface;
+    IBackgroundCopyFile2_AddRef(job->error.file);
+    LeaveCriticalSection(&job->cs);
+}
+
 static BOOL transfer_file_local(BackgroundCopyFileImpl *file, const WCHAR *tmpname)
 {
     BackgroundCopyJobImpl *job = file->owner;
@@ -645,7 +672,10 @@ static BOOL transfer_file_local(BackgroundCopyFileImpl *file, const WCHAR *tmpna
 
     if (!(ret = CopyFileExW(ptr, tmpname, progress_callback_local, file, NULL, 0)))
     {
-        WARN("Local file copy failed: error %lu\n", GetLastError());
+        DWORD error = GetLastError();
+
+        WARN("Local file copy failed: error %lu\n", error);
+        job_set_file_error(job, file, BG_ERROR_CONTEXT_REMOTE_FILE, error);
         transitionJobState(job, BG_JOB_STATE_TRANSFERRING, BG_JOB_STATE_ERROR);
     }
 
@@ -658,21 +688,33 @@ BOOL processFile(BackgroundCopyFileImpl *file, BackgroundCopyJobImpl *job)
     WCHAR tmpDir[MAX_PATH], tmpName[MAX_PATH];
     WCHAR host[MAX_PATH];
     URL_COMPONENTSW uc;
+    DWORD error, dir_len;
     BOOL ret;
 
-    if (!GetTempPathW(MAX_PATH, tmpDir))
+    /* The temporary file lies beside the destination, where the owner of the job has to be
+     * able to create files anyway */
+    for (dir_len = lstrlenW(file->info.LocalName); dir_len; --dir_len)
+        if (file->info.LocalName[dir_len - 1] == '\\' || file->info.LocalName[dir_len - 1] == '/')
+            break;
+    if (dir_len >= MAX_PATH - 14)
+        error = ERROR_FILENAME_EXCED_RANGE;
+    else
     {
-        ERR("Couldn't create temp file name: %ld\n", GetLastError());
-        /* Guessing on what state this should give us */
-        transitionJobState(job, BG_JOB_STATE_QUEUED, BG_JOB_STATE_TRANSIENT_ERROR);
-        return FALSE;
+        if (dir_len)
+        {
+            memcpy(tmpDir, file->info.LocalName, dir_len * sizeof(WCHAR));
+            tmpDir[dir_len] = 0;
+        }
+        else
+            lstrcpyW(tmpDir, L".");
+        error = GetTempFileNameW(tmpDir, L"BIT", 0, tmpName) ? ERROR_SUCCESS : GetLastError();
     }
 
-    if (!GetTempFileNameW(tmpDir, L"BIT", 0, tmpName))
+    if (error)
     {
-        ERR("Couldn't create temp file: %ld\n", GetLastError());
-        /* Guessing on what state this should give us */
-        transitionJobState(job, BG_JOB_STATE_QUEUED, BG_JOB_STATE_TRANSIENT_ERROR);
+        WARN("Couldn't create temp file: %lu\n", error);
+        job_set_file_error(job, file, BG_ERROR_CONTEXT_LOCAL_FILE, error);
+        transitionJobState(job, BG_JOB_STATE_QUEUED, BG_JOB_STATE_ERROR);
         return FALSE;
     }
 

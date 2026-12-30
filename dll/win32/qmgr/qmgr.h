@@ -67,6 +67,8 @@ typedef struct
     HANDLE wait;
     HANDLE cancel;
     HANDLE done;
+    /* The creator's token: who may use the job, and who the service is while it works on the files */
+    HANDLE token;
 } BackgroundCopyJobImpl;
 
 /* Background copy file vtbl and related data */
@@ -107,8 +109,17 @@ extern BackgroundCopyManagerImpl globalMgr;
 HRESULT BackgroundCopyManagerConstructor(LPVOID *ppObj);
 HRESULT BackgroundCopyJobConstructor(LPCWSTR displayName, BG_JOB_TYPE type,
                                      GUID *pJobId, BackgroundCopyJobImpl **job);
-HRESULT enum_copy_job_create(BackgroundCopyManagerImpl *qmgr,
+HRESULT enum_copy_job_create(BackgroundCopyManagerImpl *qmgr, HANDLE caller, BOOL all_users,
         IEnumBackgroundCopyJobs **enumjob);
+HRESULT get_caller_token(HANDLE *token);
+BOOL token_is_elevated_admin(HANDLE token);
+BOOL token_may_use_job(HANDLE caller, const BackgroundCopyJobImpl *job);
+BOOL token_is_job_owner(HANDLE caller, const BackgroundCopyJobImpl *job);
+HRESULT job_check_caller(const BackgroundCopyJobImpl *job);
+BOOL job_impersonate(const BackgroundCopyJobImpl *job);
+void job_revert(void);
+void job_set_file_error(BackgroundCopyJobImpl *job, BackgroundCopyFileImpl *file,
+                        BG_ERROR_CONTEXT context, DWORD error);
 HRESULT BackgroundCopyFileConstructor(BackgroundCopyJobImpl *owner,
                                       LPCWSTR remoteName, LPCWSTR localName,
                                       BackgroundCopyFileImpl **file);

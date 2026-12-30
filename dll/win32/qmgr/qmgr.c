@@ -57,13 +57,22 @@ static HRESULT WINAPI BackgroundCopyManager_CreateJob(IBackgroundCopyManager *if
         LPCWSTR DisplayName, BG_JOB_TYPE Type, GUID *pJobId, IBackgroundCopyJob **ppJob)
 {
     BackgroundCopyJobImpl *job;
+    HANDLE token;
     HRESULT hres;
 
     TRACE("(%s %d %p %p)\n", debugstr_w(DisplayName), Type, pJobId, ppJob);
 
+    *ppJob = NULL;
+    if (FAILED(hres = get_caller_token(&token)))
+        return hres;
+
     hres = BackgroundCopyJobConstructor(DisplayName, Type, pJobId, &job);
     if (FAILED(hres))
+    {
+        CloseHandle(token);
         return hres;
+    }
+    job->token = token;
 
     /* Add a reference to the job to job list */
     *ppJob = (IBackgroundCopyJob *)&job->IBackgroundCopyJob4_iface;
@@ -80,6 +89,7 @@ static HRESULT WINAPI BackgroundCopyManager_GetJob(IBackgroundCopyManager *iface
     BackgroundCopyManagerImpl *qmgr = &globalMgr;
     HRESULT hr = BG_E_NOT_FOUND;
     BackgroundCopyJobImpl *cur;
+    HANDLE caller;
 
     TRACE("(%s %p)\n", debugstr_guid(jobID), job);
 
@@ -87,12 +97,21 @@ static HRESULT WINAPI BackgroundCopyManager_GetJob(IBackgroundCopyManager *iface
 
     *job = NULL;
 
+    if (FAILED(hr = get_caller_token(&caller)))
+        return hr;
+    hr = BG_E_NOT_FOUND;
+
     EnterCriticalSection(&qmgr->cs);
 
     LIST_FOR_EACH_ENTRY(cur, &qmgr->jobs, BackgroundCopyJobImpl, entryFromQmgr)
     {
         if (IsEqualGUID(&cur->jobId, jobID))
         {
+            if (!token_may_use_job(caller, cur))
+            {
+                hr = E_ACCESSDENIED;
+                break;
+            }
             *job = (IBackgroundCopyJob *)&cur->IBackgroundCopyJob4_iface;
             IBackgroundCopyJob_AddRef(*job);
             hr = S_OK;
@@ -101,6 +120,7 @@ static HRESULT WINAPI BackgroundCopyManager_GetJob(IBackgroundCopyManager *iface
     }
 
     LeaveCriticalSection(&qmgr->cs);
+    CloseHandle(caller);
 
     return hr;
 }
@@ -108,8 +128,24 @@ static HRESULT WINAPI BackgroundCopyManager_GetJob(IBackgroundCopyManager *iface
 static HRESULT WINAPI BackgroundCopyManager_EnumJobs(IBackgroundCopyManager *iface,
         DWORD flags, IEnumBackgroundCopyJobs **ppEnum)
 {
+    BOOL all_users = (flags & BG_JOB_ENUM_ALL_USERS) != 0;
+    HANDLE caller;
+    HRESULT hr;
+
     TRACE("(0x%lx %p)\n", flags, ppEnum);
-    return enum_copy_job_create(&globalMgr, ppEnum);
+
+    if (!ppEnum) return E_INVALIDARG;
+    *ppEnum = NULL;
+
+    if (FAILED(hr = get_caller_token(&caller)))
+        return hr;
+    /* Every user's jobs are for administrators to see */
+    if (all_users && !token_is_elevated_admin(caller))
+        hr = E_ACCESSDENIED;
+    else
+        hr = enum_copy_job_create(&globalMgr, caller, all_users, ppEnum);
+    CloseHandle(caller);
+    return hr;
 }
 
 static HRESULT WINAPI BackgroundCopyManager_GetErrorDescription(IBackgroundCopyManager *iface,

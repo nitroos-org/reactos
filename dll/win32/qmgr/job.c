@@ -264,6 +264,7 @@ static ULONG WINAPI BackgroundCopyJob_Release(IBackgroundCopyJob4 *iface)
             IBackgroundCopyCallback3_Release(job->callback3);
         if (job->callback)
             IBackgroundCopyCallback2_Release(job->callback);
+        if (job->token) CloseHandle(job->token);
         free(job->displayName);
         free(job->description);
         free(job->http_options.headers);
@@ -334,9 +335,12 @@ static HRESULT add_file(BackgroundCopyJobImpl *job, const WCHAR *remote, const W
 
 static HRESULT WINAPI BackgroundCopyJob_AddFileSet(IBackgroundCopyJob4 *iface, ULONG cFileCount, BG_FILE_INFO *pFileSet)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
     HRESULT hr = S_OK;
     ULONG i;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %lu, %p.\n", iface, cFileCount, pFileSet);
 
@@ -366,21 +370,33 @@ static HRESULT WINAPI BackgroundCopyJob_AddFile(IBackgroundCopyJob4 *iface, LPCW
 
 static HRESULT WINAPI BackgroundCopyJob_EnumFiles(IBackgroundCopyJob4 *iface, IEnumBackgroundCopyFiles **enum_files)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     TRACE("%p, %p.\n", iface, enum_files);
     return EnumBackgroundCopyFilesConstructor(job, enum_files);
 }
 
 static HRESULT WINAPI BackgroundCopyJob_Suspend(IBackgroundCopyJob4 *iface)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("(%p): stub\n", iface);
     return E_NOTIMPL;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_Resume(IBackgroundCopyJob4 *iface)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
     HRESULT hr = S_OK;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p.\n", iface);
 
@@ -413,8 +429,11 @@ static HRESULT WINAPI BackgroundCopyJob_Resume(IBackgroundCopyJob4 *iface)
 
 static HRESULT WINAPI BackgroundCopyJob_Cancel(IBackgroundCopyJob4 *iface)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
     HRESULT hr = S_OK;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p.\n", iface);
 
@@ -438,6 +457,16 @@ static HRESULT WINAPI BackgroundCopyJob_Cancel(IBackgroundCopyJob4 *iface)
             EnterCriticalSection(&job->cs);
         }
 
+        /* Only the temporary files are the job's to delete: the local names are not created before
+         * Complete, and what is there under them is not the job's. */
+
+        /* The files are deleted with the owner's rights, or not at all */
+        if (!job_impersonate(job))
+        {
+            LeaveCriticalSection(&job->cs);
+            return E_ACCESSDENIED;
+        }
+
         LIST_FOR_EACH_ENTRY(file, &job->files, BackgroundCopyFileImpl, entryFromJob)
         {
             if (file->tempFileName[0] && !DeleteFileW(file->tempFileName))
@@ -445,12 +474,8 @@ static HRESULT WINAPI BackgroundCopyJob_Cancel(IBackgroundCopyJob4 *iface)
                 WARN("Couldn't delete %s (%lu)\n", debugstr_w(file->tempFileName), GetLastError());
                 hr = BG_S_UNABLE_TO_DELETE_FILES;
             }
-            if (file->info.LocalName && !DeleteFileW(file->info.LocalName))
-            {
-                WARN("Couldn't delete %s (%lu)\n", debugstr_w(file->info.LocalName), GetLastError());
-                hr = BG_S_UNABLE_TO_DELETE_FILES;
-            }
         }
+        job_revert();
         job->state = BG_JOB_STATE_CANCELLED;
     }
 
@@ -460,8 +485,11 @@ static HRESULT WINAPI BackgroundCopyJob_Cancel(IBackgroundCopyJob4 *iface)
 
 static HRESULT WINAPI BackgroundCopyJob_Complete(IBackgroundCopyJob4 *iface)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
     HRESULT hr = S_OK;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p.\n", iface);
 
@@ -474,6 +502,14 @@ static HRESULT WINAPI BackgroundCopyJob_Complete(IBackgroundCopyJob4 *iface)
     else
     {
         BackgroundCopyFileImpl *file;
+
+        /* The files are moved with the owner's rights, or not at all */
+        if (!job_impersonate(job))
+        {
+            LeaveCriticalSection(&job->cs);
+            return E_ACCESSDENIED;
+        }
+
         LIST_FOR_EACH_ENTRY(file, &job->files, BackgroundCopyFileImpl, entryFromJob)
         {
             if (file->fileProgress.Completed)
@@ -492,6 +528,7 @@ static HRESULT WINAPI BackgroundCopyJob_Complete(IBackgroundCopyJob4 *iface)
             else
                 hr = BG_S_PARTIAL_COMPLETE;
         }
+        job_revert();
     }
 
     job->state = BG_JOB_STATE_ACKNOWLEDGED;
@@ -502,7 +539,10 @@ static HRESULT WINAPI BackgroundCopyJob_Complete(IBackgroundCopyJob4 *iface)
 
 static HRESULT WINAPI BackgroundCopyJob_GetId(IBackgroundCopyJob4 *iface, GUID *id)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %p.\n", iface, id);
 
@@ -513,7 +553,10 @@ static HRESULT WINAPI BackgroundCopyJob_GetId(IBackgroundCopyJob4 *iface, GUID *
 
 static HRESULT WINAPI BackgroundCopyJob_GetType(IBackgroundCopyJob4 *iface, BG_JOB_TYPE *job_type)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %p.\n", iface, job_type);
 
@@ -526,7 +569,10 @@ static HRESULT WINAPI BackgroundCopyJob_GetType(IBackgroundCopyJob4 *iface, BG_J
 
 static HRESULT WINAPI BackgroundCopyJob_GetProgress(IBackgroundCopyJob4 *iface, BG_JOB_PROGRESS *progress)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %p.\n", iface, progress);
 
@@ -542,13 +588,21 @@ static HRESULT WINAPI BackgroundCopyJob_GetProgress(IBackgroundCopyJob4 *iface, 
 
 static HRESULT WINAPI BackgroundCopyJob_GetTimes(IBackgroundCopyJob4 *iface, BG_JOB_TIMES *pVal)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %p: stub\n", iface, pVal);
     return E_NOTIMPL;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_GetState(IBackgroundCopyJob4 *iface, BG_JOB_STATE *state)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %p.\n", iface, state);
 
@@ -562,7 +616,10 @@ static HRESULT WINAPI BackgroundCopyJob_GetState(IBackgroundCopyJob4 *iface, BG_
 
 static HRESULT WINAPI BackgroundCopyJob_GetError(IBackgroundCopyJob4 *iface, IBackgroundCopyError **ppError)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %p.\n", iface, ppError);
 
@@ -573,19 +630,32 @@ static HRESULT WINAPI BackgroundCopyJob_GetError(IBackgroundCopyJob4 *iface, IBa
 
 static HRESULT WINAPI BackgroundCopyJob_GetOwner(IBackgroundCopyJob4 *iface, LPWSTR *owner)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %p: stub\n", iface, owner);
     return E_NOTIMPL;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_SetDisplayName(IBackgroundCopyJob4 *iface, LPCWSTR name)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %s: stub\n", iface, debugstr_w(name));
     return E_NOTIMPL;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_GetDisplayName(IBackgroundCopyJob4 *iface, LPWSTR *name)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %p.\n", iface, name);
 
@@ -594,10 +664,13 @@ static HRESULT WINAPI BackgroundCopyJob_GetDisplayName(IBackgroundCopyJob4 *ifac
 
 static HRESULT WINAPI BackgroundCopyJob_SetDescription(IBackgroundCopyJob4 *iface, LPCWSTR desc)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
     static const int max_description_len = 1024;
     HRESULT hr = S_OK;
     int len;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %s.\n", iface, debugstr_w(desc));
 
@@ -627,7 +700,10 @@ static HRESULT WINAPI BackgroundCopyJob_SetDescription(IBackgroundCopyJob4 *ifac
 
 static HRESULT WINAPI BackgroundCopyJob_GetDescription(IBackgroundCopyJob4 *iface, LPWSTR *desc)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %p.\n", iface, desc);
 
@@ -636,18 +712,29 @@ static HRESULT WINAPI BackgroundCopyJob_GetDescription(IBackgroundCopyJob4 *ifac
 
 static HRESULT WINAPI BackgroundCopyJob_SetPriority(IBackgroundCopyJob4 *iface, BG_JOB_PRIORITY priority)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %d: stub\n", iface, priority);
     return S_OK;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_GetPriority(IBackgroundCopyJob4 *iface, BG_JOB_PRIORITY *priority)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %p: stub\n", iface, priority);
     return E_NOTIMPL;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_SetNotifyFlags(IBackgroundCopyJob4 *iface, ULONG flags)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
     static const ULONG valid_flags = BG_NOTIFY_JOB_TRANSFERRED |
                                      BG_NOTIFY_JOB_ERROR |
@@ -655,6 +742,8 @@ static HRESULT WINAPI BackgroundCopyJob_SetNotifyFlags(IBackgroundCopyJob4 *ifac
                                      BG_NOTIFY_JOB_MODIFICATION |
                                      BG_NOTIFY_FILE_TRANSFERRED |
                                      BG_NOTIFY_FILE_RANGES_TRANSFERRED;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %#lx.\n", iface, flags);
 
@@ -666,7 +755,10 @@ static HRESULT WINAPI BackgroundCopyJob_SetNotifyFlags(IBackgroundCopyJob4 *ifac
 
 static HRESULT WINAPI BackgroundCopyJob_GetNotifyFlags(IBackgroundCopyJob4 *iface, ULONG *flags)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %p.\n", iface, flags);
 
@@ -679,8 +771,11 @@ static HRESULT WINAPI BackgroundCopyJob_GetNotifyFlags(IBackgroundCopyJob4 *ifac
 
 static HRESULT WINAPI BackgroundCopyJob_SetNotifyInterface(IBackgroundCopyJob4 *iface, IUnknown *callback)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
     HRESULT hr = S_OK;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %p.\n", iface, callback);
 
@@ -714,7 +809,10 @@ static HRESULT WINAPI BackgroundCopyJob_SetNotifyInterface(IBackgroundCopyJob4 *
 
 static HRESULT WINAPI BackgroundCopyJob_GetNotifyInterface(IBackgroundCopyJob4 *iface, IUnknown **callback)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %p.\n", iface, callback);
 
@@ -729,12 +827,22 @@ static HRESULT WINAPI BackgroundCopyJob_GetNotifyInterface(IBackgroundCopyJob4 *
 
 static HRESULT WINAPI BackgroundCopyJob_SetMinimumRetryDelay(IBackgroundCopyJob4 *iface, ULONG delay)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %lu.\n", iface, delay);
     return S_OK;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_GetMinimumRetryDelay(IBackgroundCopyJob4 *iface, ULONG *delay)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %p: stub\n", iface, delay);
     *delay = 30;
     return S_OK;
@@ -742,12 +850,22 @@ static HRESULT WINAPI BackgroundCopyJob_GetMinimumRetryDelay(IBackgroundCopyJob4
 
 static HRESULT WINAPI BackgroundCopyJob_SetNoProgressTimeout(IBackgroundCopyJob4 *iface, ULONG timeout)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %lu.: stub\n", iface, timeout);
     return S_OK;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_GetNoProgressTimeout(IBackgroundCopyJob4 *iface, ULONG *timeout)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %p: stub\n", iface, timeout);
     *timeout = 900;
     return S_OK;
@@ -755,6 +873,11 @@ static HRESULT WINAPI BackgroundCopyJob_GetNoProgressTimeout(IBackgroundCopyJob4
 
 static HRESULT WINAPI BackgroundCopyJob_GetErrorCount(IBackgroundCopyJob4 *iface, ULONG *count)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %p: stub\n", iface, count);
     return E_NOTIMPL;
 }
@@ -762,6 +885,11 @@ static HRESULT WINAPI BackgroundCopyJob_GetErrorCount(IBackgroundCopyJob4 *iface
 static HRESULT WINAPI BackgroundCopyJob_SetProxySettings(IBackgroundCopyJob4 *iface, BG_JOB_PROXY_USAGE proxy_usage,
         const WCHAR *proxy_list, const WCHAR *proxy_bypass_list)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %d, %s, %s: stub\n", iface, proxy_usage, debugstr_w(proxy_list), debugstr_w(proxy_bypass_list));
     return E_NOTIMPL;
 }
@@ -769,48 +897,88 @@ static HRESULT WINAPI BackgroundCopyJob_SetProxySettings(IBackgroundCopyJob4 *if
 static HRESULT WINAPI BackgroundCopyJob_GetProxySettings(IBackgroundCopyJob4 *iface, BG_JOB_PROXY_USAGE *proxy_usage,
         LPWSTR *proxy_list, LPWSTR *proxy_bypass_list)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %p, %p, %p: stub\n", iface, proxy_usage, proxy_list, proxy_bypass_list);
     return E_NOTIMPL;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_TakeOwnership(IBackgroundCopyJob4 *iface)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p: stub\n", iface);
     return E_NOTIMPL;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_SetNotifyCmdLine(IBackgroundCopyJob4 *iface, LPCWSTR prog, LPCWSTR params)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %s, %s: stub\n", iface, debugstr_w(prog), debugstr_w(params));
     return E_NOTIMPL;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_GetNotifyCmdLine(IBackgroundCopyJob4 *iface, LPWSTR *prog, LPWSTR *params)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %p, %p: stub\n", iface, prog, params);
     return E_NOTIMPL;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_GetReplyProgress(IBackgroundCopyJob4 *iface, BG_JOB_REPLY_PROGRESS *progress)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %p: stub\n", iface, progress);
     return E_NOTIMPL;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_GetReplyData(IBackgroundCopyJob4 *iface, byte **buffer, UINT64 *length)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %p, %p: stub\n", iface, buffer, length);
     return E_NOTIMPL;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_SetReplyFileName(IBackgroundCopyJob4 *iface, LPCWSTR filename)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %s: stub\n", iface, debugstr_w(filename));
     return E_NOTIMPL;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_GetReplyFileName(IBackgroundCopyJob4 *iface, LPWSTR *filename)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %p: stub\n", iface, filename);
     return E_NOTIMPL;
 }
@@ -829,9 +997,12 @@ static int index_from_scheme(BG_AUTH_SCHEME scheme)
 
 static HRESULT WINAPI BackgroundCopyJob_SetCredentials(IBackgroundCopyJob4 *iface, BG_AUTH_CREDENTIALS *cred)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
     BG_AUTH_CREDENTIALS *new_cred;
     int idx_target, idx_scheme;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %p.\n", iface, cred);
 
@@ -864,9 +1035,12 @@ static HRESULT WINAPI BackgroundCopyJob_RemoveCredentials(
     BG_AUTH_TARGET target,
     BG_AUTH_SCHEME scheme)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
     BG_AUTH_CREDENTIALS *new_cred;
     int idx_target, idx_scheme;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %u, %u.\n", iface, target, scheme);
 
@@ -892,6 +1066,11 @@ static HRESULT WINAPI BackgroundCopyJob_ReplaceRemotePrefix(
     LPCWSTR OldPrefix,
     LPCWSTR NewPrefix)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %s, %s: stub\n", iface, debugstr_w(OldPrefix), debugstr_w(NewPrefix));
     return S_OK;
 }
@@ -903,8 +1082,11 @@ static HRESULT WINAPI BackgroundCopyJob_AddFileWithRanges(
     DWORD RangeCount,
     BG_FILE_RANGE Ranges[])
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
     HRESULT hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %s, %s, %lu, %p.\n", iface, debugstr_w(RemoteUrl), debugstr_w(LocalName), RangeCount, Ranges);
 
@@ -922,48 +1104,88 @@ static HRESULT WINAPI BackgroundCopyJob_AddFileWithRanges(
 
 static HRESULT WINAPI BackgroundCopyJob_SetFileACLFlags(IBackgroundCopyJob4 *iface, DWORD flags)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %#lx: stub\n", iface, flags);
     return S_OK;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_GetFileACLFlags(IBackgroundCopyJob4 *iface, DWORD *flags)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %p: stub\n", iface, flags);
     return S_OK;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_SetPeerCachingFlags(IBackgroundCopyJob4 *iface, DWORD flags)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %#lx.\n", iface, flags);
     return S_OK;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_GetPeerCachingFlags(IBackgroundCopyJob4 *iface, DWORD *flags)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %p.\n", iface, flags);
     return E_NOTIMPL;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_GetOwnerIntegrityLevel(IBackgroundCopyJob4 *iface, ULONG *level)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %p.\n", iface, level);
     return E_NOTIMPL;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_GetOwnerElevationState(IBackgroundCopyJob4 *iface, BOOL *elevated)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %p.\n", iface, elevated);
     return E_NOTIMPL;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_SetMaximumDownloadTime(IBackgroundCopyJob4 *iface, ULONG timeout)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %lu.\n", iface, timeout);
     return S_OK;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_GetMaximumDownloadTime(IBackgroundCopyJob4 *iface, ULONG *timeout)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("%p, %p.\n", iface, timeout);
     return E_NOTIMPL;
 }
@@ -1060,6 +1282,11 @@ static HRESULT WINAPI http_options_SetClientCertificateByID(
     LPCWSTR StoreName,
     BYTE *pCertHashBlob)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJobHttpOptions(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("\n");
     return E_NOTIMPL;
 }
@@ -1070,6 +1297,11 @@ static HRESULT WINAPI http_options_SetClientCertificateByName(
     LPCWSTR StoreName,
     LPCWSTR SubjectName)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJobHttpOptions(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("\n");
     return E_NOTIMPL;
 }
@@ -1077,6 +1309,11 @@ static HRESULT WINAPI http_options_SetClientCertificateByName(
 static HRESULT WINAPI http_options_RemoveClientCertificate(
     IBackgroundCopyJobHttpOptions *iface)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJobHttpOptions(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("\n");
     return E_NOTIMPL;
 }
@@ -1088,6 +1325,11 @@ static HRESULT WINAPI http_options_GetClientCertificate(
     BYTE **ppCertHashBlob,
     LPWSTR *pSubjectName)
 {
+    BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJobHttpOptions(iface);
+    HRESULT caller_hr;
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
+
     FIXME("\n");
     return E_NOTIMPL;
 }
@@ -1096,7 +1338,10 @@ static HRESULT WINAPI http_options_SetCustomHeaders(
     IBackgroundCopyJobHttpOptions *iface,
     LPCWSTR RequestHeaders)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJobHttpOptions(iface);
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("(%p)->(%s)\n", iface, debugstr_w(RequestHeaders));
 
@@ -1127,7 +1372,10 @@ static HRESULT WINAPI http_options_GetCustomHeaders(
     IBackgroundCopyJobHttpOptions *iface,
     LPWSTR *pRequestHeaders)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJobHttpOptions(iface);
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("(%p)->(%p)\n", iface, pRequestHeaders);
 
@@ -1155,7 +1403,10 @@ static HRESULT WINAPI http_options_SetSecurityFlags(
     IBackgroundCopyJobHttpOptions *iface,
     ULONG Flags)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJobHttpOptions(iface);
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("(%p)->(0x%08lx)\n", iface, Flags);
 
@@ -1167,7 +1418,10 @@ static HRESULT WINAPI http_options_GetSecurityFlags(
     IBackgroundCopyJobHttpOptions *iface,
     ULONG *pFlags)
 {
+    HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJobHttpOptions(iface);
+
+    if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("(%p)->(%p)\n", iface, pFlags);
 
@@ -1241,6 +1495,7 @@ HRESULT BackgroundCopyJobConstructor(LPCWSTR displayName, BG_JOB_TYPE type, GUID
     This->callback = NULL;
     This->callback2 = FALSE;
     This->callback3 = NULL;
+    This->token = NULL;
 
     This->error.context = 0;
     This->error.code = S_OK;
@@ -1259,7 +1514,7 @@ HRESULT BackgroundCopyJobConstructor(LPCWSTR displayName, BG_JOB_TYPE type, GUID
     return S_OK;
 }
 
-void processJob(BackgroundCopyJobImpl *job)
+static void transfer_job(BackgroundCopyJobImpl *job)
 {
     for (;;)
     {
@@ -1289,4 +1544,17 @@ void processJob(BackgroundCopyJobImpl *job)
         if (!processFile(file, job))
           return;
     }
+}
+
+/* The whole transfer is done as the owner of the job. This does not reach the calls on the job's
+ * callback: COM sends those from a thread of its own, as the service. */
+void processJob(BackgroundCopyJobImpl *job)
+{
+    if (!job_impersonate(job))
+    {
+        transitionJobState(job, BG_JOB_STATE_QUEUED, BG_JOB_STATE_ERROR);
+        return;
+    }
+    transfer_job(job);
+    job_revert();
 }
