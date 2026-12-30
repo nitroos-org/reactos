@@ -296,6 +296,40 @@ HRESULT create_moniker_from_url(LPCWSTR url, IMoniker **mon)
     return hr;
 }
 
+/* The stream that a moniker of the caller returned, from the place where it stands to its end */
+static HRESULT load_stream(bsc_t *bsc, IStream *stream)
+{
+    BYTE buf[4096] = {0};
+    HGLOBAL hglobal;
+    DWORD read;
+    HRESULT hr;
+
+    hr = CreateStreamOnHGlobal(NULL, TRUE, &bsc->memstream);
+    if(FAILED(hr))
+        return hr;
+
+    do
+    {
+        read = 0;
+        hr = IStream_Read(stream, buf, sizeof(buf), &read);
+        /* It cannot have read more than it was asked for */
+        if(SUCCEEDED(hr) && read > sizeof(buf))
+            hr = STG_E_READFAULT;
+        if(SUCCEEDED(hr) && read)
+            hr = IStream_Write(bsc->memstream, buf, read, NULL);
+    } while(SUCCEEDED(hr) && read);
+
+    if(SUCCEEDED(hr))
+        hr = GetHGlobalFromStream(bsc->memstream, &hglobal);
+    if(FAILED(hr))
+        return hr;
+
+    bsc->hres = bsc->onDataAvailable(bsc->obj, GlobalLock(hglobal), GlobalSize(hglobal));
+    GlobalUnlock(hglobal);
+
+    return S_OK;
+}
+
 HRESULT bind_url(IMoniker *mon, HRESULT (*onDataAvailable)(void*,char*,DWORD),
         void *obj, bsc_t **ret)
 {
@@ -322,8 +356,11 @@ HRESULT bind_url(IMoniker *mon, HRESULT (*onDataAvailable)(void*,char*,DWORD),
     hr = RegisterBindStatusCallback(pbc, &bsc->IBindStatusCallback_iface, NULL, 0);
     if(SUCCEEDED(hr))
     {
-        IStream *stream;
+        IStream *stream = NULL;
         hr = IMoniker_BindToStorage(mon, pbc, NULL, &IID_IStream, (LPVOID*)&stream);
+        /* A moniker of the caller can return its stream without any call of the callback */
+        if(hr == S_OK && stream && !bsc->memstream)
+            hr = load_stream(bsc, stream);
         if(stream)
             IStream_Release(stream);
     }
