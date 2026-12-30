@@ -4792,7 +4792,7 @@ static void saxreader_parse_reference(struct saxlocator *locator)
             {
                 if (entity->unparsed)
                     saxreader_set_error(locator, E_SAX_UNPARSEDENTITYREF);
-                else if (*entity->value)
+                else if (entity->value && *entity->value)
                     saxreader_push_entity(locator, &position, entity);
                 else
                     saxlocator_skipped_entity(locator, &position, entity->name);

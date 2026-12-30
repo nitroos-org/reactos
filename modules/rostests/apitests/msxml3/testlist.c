@@ -10,6 +10,7 @@
 
 extern void func_AttributeEntities(void);
 extern void func_DOMDocument(void);
+extern void func_ExternalEntity(void);
 extern void func_PersistMoniker(void);
 extern void func_SaxAttributes(void);
 extern void func_SchemaCache(void);
@@ -19,6 +20,7 @@ const struct test winetest_testlist[] =
 {
     { "AttributeEntities", func_AttributeEntities },
     { "DOMDocument", func_DOMDocument },
+    { "ExternalEntity", func_ExternalEntity },
     { "PersistMoniker", func_PersistMoniker },
     { "SaxAttributes", func_SaxAttributes },
     { "SchemaCache", func_SchemaCache },
