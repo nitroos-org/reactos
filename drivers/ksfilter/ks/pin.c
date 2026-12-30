@@ -2167,6 +2167,9 @@ IKsPin_Close(
     /* locate ks pin implementation fro KSPIN offset */
     This = (IKsPinImpl*)CONTAINING_RECORD(ObjectHeader->ObjectType, IKsPinImpl, Pin);
 
+    /* free the events which were not disabled */
+    KsFreeEventList(IoStack->FileObject, &This->BasicHeader.EventList, KSEVENTS_SPINLOCK, &This->BasicHeader.EventListLock);
+
     if (This->Pin.Descriptor->Dispatch->Close)
     {
         /* call pin close routine */
