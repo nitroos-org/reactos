@@ -683,6 +683,10 @@ VOID ProcessFragment(
   if (Found) {
     /* If this is the first fragment, save the IP header */
     if (FragFirst == 0) {
+        /* A longer first fragment came after another one: its header takes the place */
+        if (IPDR->IPv4Header)
+            ExFreePoolWithTag(IPDR->IPv4Header, PACKET_BUFFER_TAG);
+
         IPDR->IPv4Header = ExAllocatePoolWithTag(NonPagedPool,
                                                  IPPacket->HeaderSize,
                                                  PACKET_BUFFER_TAG);
