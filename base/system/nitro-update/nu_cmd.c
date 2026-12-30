@@ -428,6 +428,14 @@ static int make_plan(sess *s, int *exit_code)
     }
     for (size_t i = 0; i < s->ol.nremove && i < 20; i++)
         say(s->cfg, "  removes: %s", s->ol.remove[i]);
+    if (s->ol.nleft_boot)
+        say(s->cfg, "%u boot file(s) the release no longer has were changed on this system and stay, the first: %s",
+            (unsigned)s->ol.nleft_boot, s->ol.left_boot);
+    if (s->plan.nforeign)
+        say(s->cfg, "%u boot file(s) of this system are not the release's and are left as they are: this system runs a driver or system file "
+            "the release was not tested with", (unsigned)s->plan.nforeign);
+    for (size_t i = 0; i < s->plan.nforeign && i < 20; i++)
+        say(s->cfg, "  kept: %s", s->plan.foreign[i]->dest);
     return NU_OK;
 }
 
@@ -614,6 +622,7 @@ int nu_cmd_apply(const nu_cmd_cfg *cfg, const char *channel)
         blobs.get = cache_get;
         blobs.ctx = &s;
         memset(&res, 0, sizeof(res));
+        nu_sysview_refresh(s.sv);           /* the download took time: a driver may have been loaded since the plan */
         rc = nu_txn_apply(&s.env, s.ver.release, &blobs, &res);
         ec = report_result(&s, "the update", rc, &res);
         if (!rc && res.state == NU_TX_COMMITTED)
@@ -662,6 +671,10 @@ int nu_cmd_verify(const nu_cmd_cfg *cfg)
             (unsigned)rep.nfiles, (unsigned)rep.nok, (unsigned)rep.nmissing, (unsigned)rep.nchanged, (unsigned)rep.nconfig_changed);
         for (size_t i = 0; i < rep.nbad && i < 20; i++)
             say(cfg, "  differs: %s", rep.bad[i]);
+        if (rep.nkept)
+            say(cfg, "%u boot file(s) are not a release's and are left as they are (not checked)", (unsigned)rep.nkept);
+        for (size_t i = 0; i < rep.nk && i < 20; i++)
+            say(cfg, "  kept: %s", rep.kept[i]);
         ec = rep.nbad ? NU_CMD_FAILED : NU_CMD_OK;
     }
     nu_txn_report_free(&rep);
@@ -726,6 +739,12 @@ int nu_cmd_repair(const nu_cmd_cfg *cfg, const char *channel)
         ec = report_result(&s, "the repair", rc, &res);
         if (!rc && res.state == NU_TX_COMMITTED)
             say(cfg, "repaired %u file(s)", (unsigned)res.nrepaired);
+        if (res.nunrepairable)
+        {
+            say(cfg, "%u damaged boot file(s) cannot be repaired by the update program (upgrade from the install image): %s first",
+                (unsigned)res.nunrepairable, res.offender);
+            ec = NU_CMD_FAILED;
+        }
         nu_txn_result_free(&res);
     }
     nu_txn_report_free(&rep);
