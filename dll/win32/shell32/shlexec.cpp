@@ -1533,11 +1533,10 @@ static unsigned dde_connect(HKEY hkRoot, const WCHAR* key, const WCHAR* start, W
         if (!hConv)
         {
             TRACE("Couldn't connect. ret=%d\n", ret);
-            if (exec == ifexec)
-            {
-                /* The program runs. That it does not take the ifexec text is no failure */
+            /* The program was started. That it takes no text is no failure, with an ifexec text and without one */
+            if (lRet == ERROR_SUCCESS || lRet == ERROR_FILE_NOT_FOUND)
                 goto error;
-            }
+            /* An ifexec text that cannot be read, for example a longer one */
             DdeUninitialize(ddeInst);
             SetLastError(ERROR_DDE_FAIL);
             return 30; /* whatever */
