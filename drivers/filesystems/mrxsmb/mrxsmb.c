@@ -282,9 +282,29 @@ SmbAllocateHandleRequest(PRX_CONTEXT RxContext, USHORT Opcode, ULONG VariableSiz
 /* Structure checks of returned information ********************************/
 
 /*
- * A chain of variable-size entries (directory or stream information). A last entry
- * whose NextEntryOffset points exactly at the end of the data (a server that pads
- * the last entry) is accepted and its NextEntryOffset set to 0, so that a caller
+ * Whether a string from the server can be one name: a separator or a zero character would
+ * let a caller that adds the name to a path of its own end up at another place.
+ */
+static
+BOOLEAN
+SmbCheckNameCharacters(const UCHAR *Name, ULONG Length)
+{
+    ULONG i;
+
+    for (i = 0; i < Length; i += sizeof(WCHAR))
+    {
+        WCHAR Char = *(const WCHAR UNALIGNED *)(Name + i);
+
+        if (Char == UNICODE_NULL || Char == L'\\' || Char == L'/')
+            return FALSE;
+    }
+    return TRUE;
+}
+
+/*
+ * A chain of variable-size entries (directory or stream information), each with a name.
+ * A last entry whose NextEntryOffset points exactly at the end of the data (a server that
+ * pads the last entry) is accepted and its NextEntryOffset set to 0, so that a caller
  * walking the chain stops there.
  */
 static
@@ -304,13 +324,18 @@ SmbCheckEntryChain(PUCHAR Data, ULONG Length, ULONG FixedSize, ULONG NameLengthO
             return FALSE;
         Next = *(ULONG UNALIGNED *)(Data + Offset);
         NameLength = *(ULONG UNALIGNED *)(Data + Offset + NameLengthOffset);
-        if (NameLength > Length - Offset - FixedSize || (NameLength & 1))
+        if (NameLength == 0 || NameLength > Length - Offset - FixedSize || (NameLength & 1))
+            return FALSE;
+        if (!SmbCheckNameCharacters(Data + Offset + FixedSize, NameLength))
             return FALSE;
         if (ShortNameOffset != 0)
         {
             UCHAR ShortLength = Data[Offset + ShortNameOffset];
 
             if (ShortLength > 12 * sizeof(WCHAR) || (ShortLength & 1))
+                return FALSE;
+            /* ShortName is the next WCHAR after the length */
+            if (!SmbCheckNameCharacters(Data + Offset + ShortNameOffset + sizeof(WCHAR), ShortLength))
                 return FALSE;
         }
         if (Next == 0)
@@ -2114,6 +2139,37 @@ SmbLock(PRX_CONTEXT RxContext)
 /* Change notifications *****************************************************/
 
 /*
+ * Whether the name of a change stays below the watched directory: a relative path without a zero
+ * character, a slash or a ".." component.
+ */
+static
+BOOLEAN
+SmbCheckNotifyName(const UCHAR *Name, ULONG Length)
+{
+    ULONG i, Start = 0;
+
+    for (i = 0; i <= Length; i += sizeof(WCHAR))
+    {
+        WCHAR Char = (i < Length) ? *(const WCHAR UNALIGNED *)(Name + i) : L'\\';
+
+        if (Char == UNICODE_NULL || Char == L'/')
+            return FALSE;
+        if (Char != L'\\')
+            continue;
+        if (i == 0 && Length != 0)
+            return FALSE;
+        if (i - Start == 2 * sizeof(WCHAR) &&
+            *(const WCHAR UNALIGNED *)(Name + Start) == L'.' &&
+            *(const WCHAR UNALIGNED *)(Name + Start + sizeof(WCHAR)) == L'.')
+        {
+            return FALSE;
+        }
+        Start = i + sizeof(WCHAR);
+    }
+    return TRUE;
+}
+
+/*
  * The FILE_NOTIFY_INFORMATION chain of a NOTIFY reply, as the server sent it ([MS-FSCC] 2.7.1): every
  * entry and its name inside the data, NextEntryOffset a multiple of 4 past the entry's name. A last
  * entry whose NextEntryOffset points exactly at the end of the data gets 0 (as SmbCheckEntryChain).
@@ -2136,6 +2192,8 @@ SmbCheckNotifyChain(PUCHAR Data, ULONG Length)
         Next = *(ULONG UNALIGNED *)(Data + Offset);
         NameLength = *(ULONG UNALIGNED *)(Data + Offset + FIELD_OFFSET(FILE_NOTIFY_INFORMATION, FileNameLength));
         if (NameLength > Length - Offset - Fixed || (NameLength & 1))
+            return FALSE;
+        if (!SmbCheckNotifyName(Data + Offset + Fixed, NameLength))
             return FALSE;
         if (Next == 0)
             return TRUE;

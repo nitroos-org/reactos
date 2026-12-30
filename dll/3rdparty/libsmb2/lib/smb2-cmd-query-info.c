@@ -97,6 +97,7 @@ smb2_encode_query_info_request(struct smb2_context *smb2,
         /* Remember what we asked for so that we can unmarshall the reply */
         pdu->info_type       = req->info_type;
         pdu->file_info_class = req->file_info_class;
+        pdu->query_info_max_length = req->output_buffer_length; /* NitroOS */
 
         return 0;
 }
@@ -452,6 +453,15 @@ int smb2_process_query_info_variable(struct smb2_context *smb2,
                                  NULL};
         void *ptr = NULL;
 
+        /* NitroOS: a reply holds at most what was asked for */
+        if (rep->output_buffer_length > pdu->query_info_max_length) {
+                smb2_set_error(smb2, "Query info reply of %u bytes is longer "
+                               "than the %u bytes asked for",
+                               rep->output_buffer_length,
+                               pdu->query_info_max_length);
+                goto failed;
+        }
+
         switch (pdu->info_type) {
         case SMB2_0_INFO_FILE:
                 switch (pdu->file_info_class) {
@@ -755,10 +765,13 @@ int smb2_process_query_info_variable(struct smb2_context *smb2,
         rep->output_buffer = ptr;
         return 0;
 
-        /* NitroOS: a reply that does not decode used to leak the buffer */
+        /* NitroOS: a reply that does not decode is passed on without a buffer,
+         * so that query fails and the connection stays.
+         */
 failed:
         smb2_free_data(smb2, ptr);
-        return -1;
+        rep->output_buffer = NULL;
+        return 0;
 }
 
 #define IOVREQ_OFFSET_QUERY (req->input_buffer_offset - SMB2_HEADER_SIZE - \

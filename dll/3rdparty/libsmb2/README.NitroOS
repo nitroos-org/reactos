@@ -81,6 +81,13 @@ Local changes to upstream files (marked "NitroOS"; 1-3 inside #ifdef HAVE_SSPI)
                            written yet); the CANCEL goes out behind it. Upstream found only requests on
                            the waitqueue (already written), so the cancel of a request queued a moment
                            earlier was dropped.
+7. Query info replies are checked (commit "[MRXSMB][LIBSMB2] Check the names and the sizes in a server's
+   replies"):
+     lib/smb2-data-file-info.c  basic, standard and position information need their whole structure; a
+                           stream name ends before the next entry
+     lib/smb2-cmd-query-info.c, include/libsmb2-private.h  a reply longer than the request's
+                           OutputBufferLength is refused; a refused reply reaches the callback without
+                           an output buffer and the connection stays
 The same changes as patches against the pristine files: git log of this directory; a sync is
 "copy the new upstream files over include/ and lib/, then re-apply the local commits".
 
