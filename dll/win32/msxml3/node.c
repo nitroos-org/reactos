@@ -3463,7 +3463,10 @@ static HRESULT xslt_invoke(xmlXPathParserContextPtr ctxt, int nargs, IDispatch *
                     V_BOOL(&args[i]) = xmlXPathPopBoolean(ctxt) ? VARIANT_TRUE : VARIANT_FALSE;
                     break;
                 default:
-                    FIXME("Unexpected XPath (%s) value type %d.\n", xpath->function, obj->type);
+                    FIXME("Unexpected XPath (%s) value type %d.\n", xpath->function, obj_type);
+                    while (i--)
+                        VariantClear(&args[i]);
+                    free(args);
                     return E_NOTIMPL;
             }
         }
@@ -4065,6 +4068,8 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
     node_doc = create_xmldoc_from_domdoc(node, &xmlnode);
 
     xslt_policy_init(&policy, sheet_domdoc->properties, permissions);
+    if (policy.origin.uri)
+        IUri_AddRef(policy.origin.uri);
 
     xsltSS = xslt_parse_stylesheet(sheet_doc, &policy);
     if (xsltSS)
@@ -4120,7 +4125,7 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
 
         if (xslparams)
         {
-            for (i = 0; i < params->count*2; i++)
+            for (i = 0; xslparams[i]; i++)
                 free((char*)xslparams[i]);
             free(xslparams);
         }
@@ -4135,8 +4140,9 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
         if (!policy.function_gap && ctxt->xpathCtxt->lastError.code == XML_XPATH_UNKNOWN_FUNC_ERROR)
             xslt_policy_fail(&policy, E_FAIL);
 
-        /* A call of a function that the object does not have ends the transform */
-        if (scripts.missing_function && ctxt->state != XSLT_STATE_OK)
+        /* A call of a function that the object does not have ends the transform, a question for it does not */
+        if (scripts.missing_function && ctxt->state != XSLT_STATE_OK
+                && ctxt->xpathCtxt->lastError.code == XML_XPATH_UNKNOWN_FUNC_ERROR)
             xslt_policy_fail(&policy, E_FAIL);
 
         ctxt->userData = NULL;
@@ -4175,6 +4181,8 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
 
     if (SUCCEEDED(hr) && p && !*p) *p = SysAllocStringLen(NULL, 0);
 
+    if (policy.origin.uri)
+        IUri_Release(policy.origin.uri);
     IXMLDOMDocument_Release(owner_doc);
 
     return hr;

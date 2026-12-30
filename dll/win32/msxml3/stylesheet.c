@@ -55,6 +55,14 @@ enum output_type
     PROCESSOR_OUTPUT_RESPONSE,      /* IResponse */
 };
 
+union typed_output
+{
+    IUnknown *obj;
+    ISequentialStream *stream;
+    IPersistStream *persiststream;
+    IResponse *response;
+};
+
 typedef struct
 {
     DispatchEx dispex;
@@ -67,13 +75,7 @@ typedef struct
     struct
     {
         /* Resolved output object type */
-        union
-        {
-            IUnknown *obj;
-            ISequentialStream *stream;
-            IPersistStream *persiststream;
-            IResponse *response;
-        } object;
+        union typed_output object;
         enum output_type type;
 
         /* Originally set output object */
@@ -644,6 +646,10 @@ static HRESULT WINAPI xslprocessor_transform(
 {
     xslprocessor *This = impl_from_IXSLProcessor( iface );
     ISequentialStream *stream = NULL;
+    union typed_output output;
+    enum output_type type;
+    IXMLDOMNode *input;
+    BSTR str = NULL;
     BOOL failed;
     HRESULT hr;
 
@@ -672,18 +678,30 @@ static HRESULT WINAPI xslprocessor_transform(
             return hr;
     }
 
+    /* An object of the application can change the input, the output and the parameters while the
+       transform runs, so the transform keeps what it started with */
+    type = This->output.type;
+    output = This->output.object;
+    This->output.type = PROCESSOR_OUTPUT_NOT_SET;
+    This->output.object.obj = NULL;
+    if ((input = This->input))
+        IXMLDOMNode_AddRef(input);
+    IXSLProcessor_AddRef(iface);
+
     SysFreeString(This->outstr);
     This->outstr = NULL;
 
-    hr = node_transform_node_params(get_node_obj(This->input), This->template->node,
-            &This->outstr, stream, &This->params, &This->template->permissions);
+    hr = node_transform_node_params(get_node_obj(input), This->template->node,
+            &str, stream, &This->params, &This->template->permissions);
+    SysFreeString(This->outstr);
+    This->outstr = str;
     This->ready_state = READYSTATE_COMPLETE;
     failed = FAILED(hr);
     if (!failed)
     {
         IStream *src = (IStream *)stream;
 
-        switch (This->output.type)
+        switch (type)
         {
         case PROCESSOR_OUTPUT_PERSISTSTREAM:
         {
@@ -692,7 +710,7 @@ static HRESULT WINAPI xslprocessor_transform(
             /* for IPersistStream* output seekable stream is used */
             zero.QuadPart = 0;
             IStream_Seek(src, zero, STREAM_SEEK_SET, NULL);
-            hr = IPersistStream_Load(This->output.object.persiststream, src);
+            hr = IPersistStream_Load(output.persiststream, src);
             break;
         }
         case PROCESSOR_OUTPUT_RESPONSE:
@@ -724,7 +742,7 @@ static HRESULT WINAPI xslprocessor_transform(
                 GlobalUnlock(hglobal);
                 SafeArrayUnaccessData(array);
 
-                IResponse_BinaryWrite(This->output.object.response, bin);
+                IResponse_BinaryWrite(output.response, bin);
             }
 
             VariantClear(&bin);
@@ -738,19 +756,20 @@ static HRESULT WINAPI xslprocessor_transform(
     if (stream)
         ISequentialStream_Release(stream);
 
-    /* Reset resolved typed output object. */
-    if (This->output.object.obj)
-        IUnknown_Release(This->output.object.obj);
-    This->output.object.obj = NULL;
-    This->output.type = PROCESSOR_OUTPUT_NOT_SET;
+    if (output.obj)
+        IUnknown_Release(output.obj);
+    if (input)
+        IXMLDOMNode_Release(input);
 
     *ret = hr == S_OK ? VARIANT_TRUE : VARIANT_FALSE;
     if (failed && !stream)
     {
         /* A transform that fails is done too, with an empty output */
+        SysFreeString(This->outstr);
         This->outstr = SysAllocStringLen(NULL, 0);
         *ret = VARIANT_TRUE;
     }
+    IXSLProcessor_Release(iface);
     return hr;
 }
 
