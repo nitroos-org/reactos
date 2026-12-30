@@ -15,6 +15,8 @@
 
 #include <kmt_test.h>
 #include <ks.h>
+#include <ndk/obfuncs.h>
+#include <ndk/obtypes.h>
 
 /* An address inside the NULL-dereference guard region of the caller process:
  * always within user range (so ProbeForRead's range check passes) but never
@@ -61,6 +63,41 @@ static KSEVENT_SET TestEventSet[] =
     { &TestSetGuid, 1, TestEventItems }
 };
 
+/* An event whose data has one more member after KSEVENTDATA */
+typedef struct
+{
+    KSEVENTDATA EventData;
+    ULONGLONG Position;
+} TEST_EVENT_DATA;
+
+static LIST_ENTRY TestEventList;
+static KSPIN_LOCK TestEventLock;
+static ULONGLONG TestEventPosition;
+
+static
+NTSTATUS
+NTAPI
+TestAddEventHandler(
+    _In_ PIRP Irp,
+    _In_ PKSEVENTDATA EventData,
+    _In_ PKSEVENT_ENTRY EventEntry)
+{
+    UNREFERENCED_PARAMETER(Irp);
+    TestEventPosition = ((TEST_EVENT_DATA*)EventData)->Position;
+    ExInterlockedInsertTailList(&TestEventList, &EventEntry->ListEntry, &TestEventLock);
+    return STATUS_SUCCESS;
+}
+
+static const KSEVENT_ITEM TestPositionItems[] =
+{
+    { 0, sizeof(TEST_EVENT_DATA), 0, TestAddEventHandler, NULL, NULL }
+};
+
+static KSEVENT_SET TestPositionSet[] =
+{
+    { &TestSetGuid, 1, TestPositionItems }
+};
+
 static
 PIRP
 BuildKsIrp(
@@ -95,6 +132,180 @@ BuildKsIrp(
     Irp->IoStatus.Status = STATUS_UNSUCCESSFUL;
     Irp->IoStatus.Information = 0;
     return Irp;
+}
+
+/* Sends one enable request of a program for the position event */
+static
+NTSTATUS
+EnablePositionEvent(
+    _In_ PFILE_OBJECT FileObject,
+    _In_ KSEVENT *UserEvent,
+    _In_ TEST_EVENT_DATA *UserData)
+{
+    NTSTATUS Status;
+    PIRP Irp;
+
+    Irp = BuildKsIrp(IOCTL_KS_ENABLE_EVENT, UserMode, UserEvent, sizeof(KSEVENT), UserData, sizeof(*UserData));
+    if (!Irp)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    IoGetCurrentIrpStackLocation(Irp)->FileObject = FileObject;
+    Status = KsEnableEvent(Irp, 1, TestPositionSet, NULL, KSEVENTS_NONE, NULL);
+    IoFreeIrp(Irp);
+    return Status;
+}
+
+static
+NTSTATUS
+DisablePositionEvent(
+    _In_ PFILE_OBJECT FileObject,
+    _In_ PVOID UserData)
+{
+    NTSTATUS Status;
+    PIRP Irp;
+
+    Irp = BuildKsIrp(IOCTL_KS_DISABLE_EVENT, UserMode, UserData, sizeof(KSEVENTDATA), NULL, 0);
+    if (!Irp)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    IoGetCurrentIrpStackLocation(Irp)->FileObject = FileObject;
+    Status = KsDisableEvent(Irp, &TestEventList, KSEVENTS_SPINLOCK, &TestEventLock);
+    IoFreeIrp(Irp);
+    return Status;
+}
+
+/* The life of an event which a program has enabled. The file objects are only compared */
+static
+VOID
+TestUserEvents(VOID)
+{
+    struct
+    {
+        KSEVENT Event;
+        TEST_EVENT_DATA Data[2];
+        GUID Sets[1];
+    } *User = NULL;
+    PFILE_OBJECT First = (PFILE_OBJECT)&TestEventLock, Second = (PFILE_OBJECT)&TestEventList;
+    HANDLE EventHandle = NULL, SemaphoreHandle = NULL;
+    PKSEVENT_ENTRY Entry;
+    PKEVENT Event = NULL;
+    PKSEMAPHORE Semaphore;
+    SIZE_T Size = PAGE_SIZE;
+    LONG References;
+    NTSTATUS Status;
+    PIRP Irp;
+
+    InitializeListHead(&TestEventList);
+    KeInitializeSpinLock(&TestEventLock);
+
+    Status = ZwAllocateVirtualMemory(ZwCurrentProcess(), (PVOID*)&User, 0, &Size, MEM_COMMIT, PAGE_READWRITE);
+    if (skip(NT_SUCCESS(Status), "No user memory: 0x%08lx\n", Status))
+        return;
+    Status = ZwCreateEvent(&EventHandle, EVENT_ALL_ACCESS, NULL, NotificationEvent, FALSE);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    Status = ObReferenceObjectByHandle(EventHandle, EVENT_ALL_ACCESS, *ExEventObjectType, UserMode, (PVOID*)&Event, NULL);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (skip(NT_SUCCESS(Status), "No event\n"))
+        goto Cleanup;
+    References = OBJECT_TO_OBJECT_HEADER(Event)->PointerCount;
+
+    User->Event.Set = TestSetGuid;
+    User->Event.Id = 0;
+    User->Event.Flags = KSEVENT_TYPE_ENABLE;
+    User->Data[0].EventData.NotificationType = KSEVENTF_EVENT_HANDLE;
+    User->Data[0].EventData.EventHandle.Event = EventHandle;
+    User->Data[0].Position = 0x123456789ULL;
+    User->Data[1] = User->Data[0];
+    User->Data[1].Position = 0x987654321ULL;
+
+    /* the handler gets the data after KSEVENTDATA */
+    Status = EnablePositionEvent(First, &User->Event, &User->Data[0]);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok(TestEventPosition == 0x123456789ULL, "Position 0x%I64x\n", TestEventPosition);
+    Status = EnablePositionEvent(First, &User->Event, &User->Data[1]);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok(TestEventPosition == 0x987654321ULL, "Position 0x%I64x\n", TestEventPosition);
+    Status = EnablePositionEvent(Second, &User->Event, &User->Data[0]);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_long(OBJECT_TO_OBJECT_HEADER(Event)->PointerCount, References + 3);
+
+    if (!skip(!IsListEmpty(&TestEventList), "No event in the list\n"))
+    {
+        /* the event is signaled */
+        Entry = CONTAINING_RECORD(TestEventList.Flink, KSEVENT_ENTRY, ListEntry);
+        ok_eq_long(KeReadStateEvent(Event), 0);
+        Status = KsGenerateEvent(Entry);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        ok_eq_long(KeReadStateEvent(Event), 1);
+    }
+
+    /* disable finds the event by the address of its data, once */
+    Status = DisablePositionEvent(First, &User->Data[1]);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    ok_eq_long(OBJECT_TO_OBJECT_HEADER(Event)->PointerCount, References + 2);
+    Status = DisablePositionEvent(First, &User->Data[1]);
+    ok_eq_hex(Status, STATUS_UNSUCCESSFUL);
+
+    /* the events of one file object are freed, the other one keeps its event */
+    KsFreeEventList(First, &TestEventList, KSEVENTS_SPINLOCK, &TestEventLock);
+    ok_eq_long(OBJECT_TO_OBJECT_HEADER(Event)->PointerCount, References + 1);
+    ok(!IsListEmpty(&TestEventList), "The event of the second file object is gone\n");
+    KsFreeEventList(Second, &TestEventList, KSEVENTS_SPINLOCK, &TestEventLock);
+    ok_eq_long(OBJECT_TO_OBJECT_HEADER(Event)->PointerCount, References);
+    ok(IsListEmpty(&TestEventList), "The list is not empty\n");
+
+    /* a semaphore is released by a positive count, and not above its limit */
+    Status = ObCreateObject(KernelMode, *ExSemaphoreObjectType, NULL, KernelMode, NULL, sizeof(KSEMAPHORE), 0, 0, (PVOID*)&Semaphore);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (skip(NT_SUCCESS(Status), "No semaphore\n"))
+        goto Cleanup;
+    KeInitializeSemaphore(Semaphore, 1, 1);
+    Status = ObInsertObject(Semaphore, NULL, SEMAPHORE_ALL_ACCESS, 0, NULL, &SemaphoreHandle);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    User->Data[0].EventData.NotificationType = KSEVENTF_SEMAPHORE_HANDLE;
+    User->Data[0].EventData.SemaphoreHandle.Semaphore = SemaphoreHandle;
+    User->Data[0].EventData.SemaphoreHandle.Adjustment = 0;
+    Status = EnablePositionEvent(First, &User->Event, &User->Data[0]);
+    ok_eq_hex(Status, STATUS_INVALID_PARAMETER);
+    User->Data[0].EventData.SemaphoreHandle.Adjustment = -1;
+    Status = EnablePositionEvent(First, &User->Event, &User->Data[0]);
+    ok_eq_hex(Status, STATUS_INVALID_PARAMETER);
+    ok(IsListEmpty(&TestEventList), "The list is not empty\n");
+    User->Data[0].EventData.SemaphoreHandle.Adjustment = 1;
+    Status = EnablePositionEvent(First, &User->Event, &User->Data[0]);
+    ok_eq_hex(Status, STATUS_SUCCESS);
+    if (!skip(!IsListEmpty(&TestEventList), "No event in the list\n"))
+    {
+        Entry = CONTAINING_RECORD(TestEventList.Flink, KSEVENT_ENTRY, ListEntry);
+        Status = KsGenerateEvent(Entry);
+        ok_eq_hex(Status, STATUS_SEMAPHORE_LIMIT_EXCEEDED);
+        KsFreeEventList(First, &TestEventList, KSEVENTS_SPINLOCK, &TestEventLock);
+    }
+
+    /* the list of the event sets */
+    RtlZeroMemory(&User->Event, sizeof(User->Event));
+    User->Event.Flags = KSEVENT_TYPE_SETSUPPORT;
+    Irp = BuildKsIrp(IOCTL_KS_ENABLE_EVENT, UserMode, &User->Event, sizeof(KSEVENT), User->Sets, sizeof(User->Sets));
+    if (!skip(Irp != NULL, "IoAllocateIrp failed\n"))
+    {
+        Status = KsEnableEvent(Irp, 1, TestPositionSet, NULL, KSEVENTS_NONE, NULL);
+        ok_eq_hex(Status, STATUS_SUCCESS);
+        ok_eq_ulongptr(Irp->IoStatus.Information, sizeof(GUID));
+        ok(RtlCompareMemory(&User->Sets[0], &TestSetGuid, sizeof(GUID)) == sizeof(GUID), "Wrong event set\n");
+
+        Irp->UserBuffer = BAD_USER_PTR;
+        Status = KsEnableEvent(Irp, 1, TestPositionSet, NULL, KSEVENTS_NONE, NULL);
+        ok_eq_hex(Status, STATUS_ACCESS_VIOLATION);
+        IoFreeIrp(Irp);
+    }
+
+Cleanup:
+    if (Event)
+        ObDereferenceObject(Event);
+    if (SemaphoreHandle)
+        ZwClose(SemaphoreHandle);
+    if (EventHandle)
+        ZwClose(EventHandle);
+    Size = 0;
+    ZwFreeVirtualMemory(ZwCurrentProcess(), (PVOID*)&User, &Size, MEM_RELEASE);
 }
 
 START_TEST(KsCapture)
@@ -212,4 +423,6 @@ START_TEST(KsCapture)
         ok(IsListEmpty(&EventList), "T6: event list must remain empty after rejection\n");
         IoFreeIrp(Irp);
     }
+
+    TestUserEvents();
 }

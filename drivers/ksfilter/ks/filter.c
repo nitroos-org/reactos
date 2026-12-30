@@ -715,6 +715,9 @@ IKsFilter_DispatchClose(
     /* get our real implementation */
     This = (IKsFilterImpl*)CONTAINING_RECORD(Filter, IKsFilterImpl, Header.OuterUnknown);
 
+    /* free the events which were not disabled */
+    KsFreeEventList(IoGetCurrentIrpStackLocation(Irp)->FileObject, &This->Header.EventList, KSEVENTS_SPINLOCK, &This->Header.EventListLock);
+
     /* does the driver support notifications */
     if (This->Filter.Descriptor && This->Filter.Descriptor->Dispatch && This->Filter.Descriptor->Dispatch->Close)
     {

@@ -1061,6 +1061,9 @@ CPortPinWaveCyclic::Close(
         m_Stream = NULL;
     }
 
+    // free the events which were not disabled, nothing signals them anymore
+    KsFreeEventList(IoGetCurrentIrpStackLocation(Irp)->FileObject, &m_EventList, KSEVENTS_SPINLOCK, &m_EventListLock);
+
     if (m_Filter)
     {
         // disconnect pin from filter
