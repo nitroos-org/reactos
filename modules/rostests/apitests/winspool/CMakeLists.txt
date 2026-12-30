@@ -16,6 +16,7 @@ list(APPEND SOURCE
     OpenPrinter.c
     PrinterDriverPackage.c
     PrinterDrivers.c
+    PrinterPage.c
     PrintToFile.c
     ScheduleJob.c
     StartDocPrinter.c

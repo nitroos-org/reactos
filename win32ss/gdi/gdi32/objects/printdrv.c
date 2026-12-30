@@ -1032,6 +1032,73 @@ PrnDcFromHdc(HDC hdc)
     return pldc;
 }
 
+/*
+ * The escapes that PHYSICALWIDTH/PHYSICALHEIGHT (GETPHYSPAGESIZE) and
+ * PHYSICALOFFSETX/PHYSICALOFFSETY (GETPRINTINGOFFSET) stand for
+ */
+INT
+FASTCALL
+PrnDcPageEscape(HDC hdc, INT nEscape, PPOINT ppt)
+{
+    PLDC pldc = PrnDcFromHdc(hdc);
+
+    if (!pldc || !ppt)
+    {
+        SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+        return SP_ERROR;
+    }
+
+    if (nEscape == GETPHYSPAGESIZE)
+    {
+        ppt->x = pldc->DevCaps.ulPhysicalWidth;
+        ppt->y = pldc->DevCaps.ulPhysicalHeight;
+    }
+    else
+    {
+        ppt->x = pldc->DevCaps.ulPhysicalOffsetX;
+        ppt->y = pldc->DevCaps.ulPhysicalOffsetY;
+    }
+    return TRUE;
+}
+
+/*
+ * A metafile DC has the size and the resolution of its reference DC. Give it
+ * those of the page of a printer DC; its other capabilities stay the ones of
+ * the display, whose device it draws with.
+ */
+VOID
+PrnDcDescribePage(HDC hdcRef, HDC hdcMeta)
+{
+    PLDC pldcRef = PrnDcFromHdc(hdcRef);
+    PLDC pldc = GdiGetLDC(hdcMeta);
+    const DEVCAPS *pRef;
+
+    if (!pldcRef || !pldc || !NtGdiGetDeviceCapsAll(hdcMeta, &pldc->DevCaps))
+        return;
+
+    pRef = &pldcRef->DevCaps;
+    pldc->DevCaps.ulHorzSizeM = pRef->ulHorzSizeM;
+    pldc->DevCaps.ulVertSizeM = pRef->ulVertSizeM;
+    pldc->DevCaps.ulHorzSize = pRef->ulHorzSize;
+    pldc->DevCaps.ulVertSize = pRef->ulVertSize;
+    pldc->DevCaps.ulHorzRes = pRef->ulHorzRes;
+    pldc->DevCaps.ulVertRes = pRef->ulVertRes;
+    pldc->DevCaps.ulLogPixelsX = pRef->ulLogPixelsX;
+    pldc->DevCaps.ulLogPixelsY = pRef->ulLogPixelsY;
+    pldc->DevCaps.ulPhysicalWidth = pRef->ulPhysicalWidth;
+    pldc->DevCaps.ulPhysicalHeight = pRef->ulPhysicalHeight;
+    pldc->DevCaps.ulPhysicalOffsetX = pRef->ulPhysicalOffsetX;
+    pldc->DevCaps.ulPhysicalOffsetY = pRef->ulPhysicalOffsetY;
+    pldc->Flags |= LDC_DEVCAPS;
+
+    /* The metric mapping modes count in units of the page too */
+    NtGdiSetVirtualResolution(hdcMeta,
+                              pRef->ulHorzRes,
+                              pRef->ulVertRes,
+                              pRef->ulHorzSize,
+                              pRef->ulVertSize);
+}
+
 /* Page size in tenths of a millimetre of a DEVMODE.dmPaperSize value */
 static
 BOOL

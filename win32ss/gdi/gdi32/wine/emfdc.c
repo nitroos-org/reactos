@@ -2519,6 +2519,7 @@ HDC WINAPI CreateEnhMetaFileW( HDC hdc, const WCHAR *filename, const RECT *rect,
     }
 
     ret = dc_attr->hdc;
+    if (hdc) PrnDcDescribePage( hdc, ret );
 
     if (/*!(dc_attr = get_dc_ptr( ret )) ||*/ !(emf = HeapAlloc( GetProcessHeap(), 0, sizeof(*emf) )))
     {
