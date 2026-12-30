@@ -3340,7 +3340,7 @@ NtSetInformationProcess(
             /* Enter SEH for direct buffer read */
             _SEH2_TRY
             {
-                EnableFixup = *(PULONG)ProcessInformation;
+                EnableFixup = *(PBOOLEAN)ProcessInformation;
             }
             _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
             {
