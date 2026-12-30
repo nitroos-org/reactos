@@ -831,35 +831,44 @@ static bool is_mb_codepage(UINT codepage)
     return codepage == 932 || codepage == 936;
 }
 
+/* Size of the whole characters in the data that is not converted yet. A character can end in the next block. */
 static size_t convert_get_raw_length(struct input_buffer *buffer)
 {
-    const struct encoded_buffer *raw = &buffer->raw;
-    size_t size = raw->written;
+    const BYTE *data = (const BYTE *)buffer->raw.data + buffer->raw.cur;
+    size_t size = buffer->raw.written - buffer->raw.cur, i, length;
 
-    if (buffer->encoding == XML_ENCODING_UTF8)
+    switch (buffer->encoding)
     {
-        if (buffer->code_page == CP_UTF8)
-        {
-            /* Incomplete single byte char, look for a start byte of multibyte char. */
-            if (raw->data[size-1] & 0x80)
+        case XML_ENCODING_UTF8:
+            if (buffer->code_page == CP_UTF8)
             {
-                while (--size && !(raw->data[size] & 0xc0))
-                    ;
-            }
-        }
-        else if (is_mb_codepage(buffer->code_page))
-        {
-            /* Attempt to skip incomplete character */
-            if (size > 2
-                   && IsDBCSLeadByteEx(buffer->code_page, raw->data[size-1])
-                   && !IsDBCSLeadByteEx(buffer->code_page, raw->data[size-2]))
-            {
-                --size;
-            }
-        }
-    }
+                for (i = 1; i <= 3 && i <= size; ++i)
+                {
+                    BYTE b = data[size - i];
 
-    return size - raw->cur;
+                    if ((b & 0xc0) == 0x80) continue;
+                    length = b < 0xc0 ? 1 : b < 0xe0 ? 2 : b < 0xf0 ? 3 : 4;
+                    if (length > i) size -= i;
+                    break;
+                }
+            }
+            else if (is_mb_codepage(buffer->code_page))
+            {
+                for (i = 0; i < size; i += length)
+                {
+                    length = IsDBCSLeadByteEx(buffer->code_page, data[i]) ? 2 : 1;
+                    if (i + length > size) return i;
+                }
+            }
+            return size;
+        case XML_ENCODING_UTF16BE:
+            return size & ~(size_t)1;
+        case XML_ENCODING_UCS4BE:
+        case XML_ENCODING_UCS4LE:
+            return size & ~(size_t)3;
+        default:
+            return size;
+    }
 }
 
 enum saxreader_state
@@ -2407,14 +2416,8 @@ static void saxreader_convert_input(struct saxlocator *locator, bool switch_enco
     /* First conversion attempt with a new codepage. */
 
     if (switch_encoding)
-    {
-        size = raw->cur;
         raw->cur = 0;
-    }
-    else
-    {
-        size = convert_get_raw_length(&locator->buffer);
-    }
+    size = convert_get_raw_length(&locator->buffer);
 
     read = locator->buffer.converter(locator->buffer.code_page, raw->data + raw->cur, size, NULL, 0);
 
@@ -2445,32 +2448,42 @@ static void saxreader_more(struct saxlocator *locator)
     struct encoded_buffer *utf16 = &locator->buffer.utf16;
     struct encoded_buffer *raw = &locator->buffer.raw;
     ULONG read = 0, size;
+    size_t written;
 
     if (locator->buffer.encoding == XML_ENCODING_UTF16LE)
     {
         ULONG needed = locator->buffer.chunk_size * sizeof(WCHAR);
 
-        if (!saxreader_reserve_buffer(locator, utf16, needed + sizeof(WCHAR)))
-            return;
+        /* A stream can end a block inside of a character */
+        do
+        {
+            if (!saxreader_reserve_buffer(locator, utf16, needed + sizeof(WCHAR)))
+                return;
 
-        if (!saxreader_stream_read(locator, utf16->data + utf16->written, needed, &read))
-            return;
-        utf16->written += read;
-        *(WCHAR *)&utf16->data[utf16->written] = 0;
+            if (!saxreader_stream_read(locator, utf16->data + utf16->written, needed, &read))
+                return;
+            utf16->written += read;
+            *(WCHAR *)&utf16->data[utf16->written] = 0;
+        } while (utf16->written % sizeof(WCHAR));
 
         return;
     }
 
     size = convert_estimate_raw_size(locator->buffer.encoding, locator->buffer.chunk_size);
-    if (!saxreader_reserve_buffer(locator, raw, size))
-        return;
+    written = utf16->written;
 
-    if (!saxreader_stream_read(locator, raw->data + raw->written, size, &read))
-        return;
-    raw->written += read;
+    /* Convert complete part of the input, a small block can have none */
+    do
+    {
+        if (!saxreader_reserve_buffer(locator, raw, size))
+            return;
 
-    /* Convert complete part of the input */
-    saxreader_convert_input(locator, false);
+        if (!saxreader_stream_read(locator, raw->data + raw->written, size, &read))
+            return;
+        raw->written += read;
+
+        saxreader_convert_input(locator, false);
+    } while (locator->status == S_OK && !locator->eos && utf16->written == written);
 }
 
 static void saxreader_shrink(struct saxlocator *locator)
@@ -6164,6 +6177,9 @@ static void saxreader_detect_encoding(struct saxlocator *locator, bool force_utf
         *(WCHAR *)&utf16->data[utf16->written] = 0;
 
         encoded_buffer_cleanup(raw);
+
+        if (size % sizeof(WCHAR))
+            saxreader_more(locator);
     }
     else if (bom)
     {
