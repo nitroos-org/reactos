@@ -3,6 +3,7 @@ list(APPEND SOURCE
     AttributeEntities.c
     DOMDocument.c
     PersistMoniker.c
+    SaxAttributes.c
     SchemaCache.c
     XPathFunc.c
     testlist.c)
