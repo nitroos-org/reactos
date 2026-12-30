@@ -774,11 +774,12 @@ Quickie:
             /* Move to the next entry */
             DirectoryInfo++;
         }
-
-        /* Set the key */
-        *Context = CurrentEntry;
     }
 
+    /* Everything that is written to the caller's addresses is written below, inside the
+     * handler: the addresses were probed at entry, and the caller can have made them
+     * invalid since. The directory is still locked here; a fault ends as the status of
+     * the call and the lock is released on the way out */
     _SEH2_TRY
     {
         /* Copy the buffer */
@@ -789,6 +790,10 @@ Quickie:
 
         /* Check if the caller requested the return length and return it*/
         if (ReturnLength) *ReturnLength = TotalLength;
+
+        /* Set the key of the next entry last: a caller whose entries could not be
+         * written does not get a context that has moved past them */
+        if (NT_SUCCESS(Status)) *Context = CurrentEntry;
     }
     _SEH2_EXCEPT(ExSystemExceptionFilter())
     {
