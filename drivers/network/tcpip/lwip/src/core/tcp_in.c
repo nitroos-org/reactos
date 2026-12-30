@@ -2486,7 +2486,7 @@ tcp_parseopt(struct tcp_pcb *pcb)
           data = tcp_get_next_optbyte();
           /* If syn was received with wnd scale option,
              activate wnd scale opt, but only if this is not a retransmission */
-          if ((flags & TCP_SYN) && !(pcb->flags & TF_WND_SCALE)) {
+          if (tcp_is_handshake_syn(pcb) && !(pcb->flags & TF_WND_SCALE)) {
             pcb->snd_scale = data;
             if (pcb->snd_scale > 14U) {
               pcb->snd_scale = 14U;
@@ -2513,12 +2513,12 @@ tcp_parseopt(struct tcp_pcb *pcb)
           tsval |= (tcp_get_next_optbyte() << 8);
           tsval |= (tcp_get_next_optbyte() << 16);
           tsval |= (tcp_get_next_optbyte() << 24);
-          if (flags & TCP_SYN) {
+          if (tcp_is_handshake_syn(pcb)) {
             pcb->ts_recent = lwip_ntohl(tsval);
             /* Enable sending timestamps in every segment now that we know
                the remote host supports it. */
             tcp_set_flags(pcb, TF_TIMESTAMP);
-          } else if (TCP_SEQ_BETWEEN(pcb->ts_lastacksent, seqno, seqno + tcplen)) {
+          } else if (!(flags & TCP_SYN) && TCP_SEQ_BETWEEN(pcb->ts_lastacksent, seqno, seqno + tcplen)) {
             pcb->ts_recent = lwip_ntohl(tsval);
           }
           /* Advance to next option (6 bytes already read) */
@@ -2534,7 +2534,7 @@ tcp_parseopt(struct tcp_pcb *pcb)
             return;
           }
           /* TCP SACK_PERM option with valid length */
-          if (flags & TCP_SYN) {
+          if (tcp_is_handshake_syn(pcb)) {
             /* We only set it if we receive it in a SYN (or SYN+ACK) packet */
             tcp_set_flags(pcb, TF_SACK);
           }
