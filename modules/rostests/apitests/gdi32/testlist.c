@@ -154,6 +154,7 @@ extern void func_OffsetRgn(void);
 extern void func_PaletteIndexBrush(void);
 extern void func_PaletteIndexDcColors(void);
 extern void func_PaintRgn(void);
+extern void func_PathPointCounts(void);
 extern void func_PatBlt(void);
 extern void func_PenBrushes(void);
 extern void func_DbgEscapePrivilege(void);
@@ -371,6 +372,7 @@ const struct test winetest_testlist[] =
     { "PaletteIndexBrush", func_PaletteIndexBrush },
     { "PaletteIndexDcColors", func_PaletteIndexDcColors },
     { "PaintRgn", func_PaintRgn },
+    { "PathPointCounts", func_PathPointCounts },
     { "PatBlt", func_PatBlt },
     { "PenBrushes", func_PenBrushes },
     { "DbgEscapePrivilege", func_DbgEscapePrivilege },
