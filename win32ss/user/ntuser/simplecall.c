@@ -14,25 +14,72 @@ DBG_DEFAULT_CHANNEL(UserMisc);
 /* Registered logon process ID */
 HANDLE gpidLogon = 0;
 
+/* The caller runs as LocalSystem and has the TCB privilege enabled */
+static BOOLEAN
+IntCallerIsTrustedSystem(VOID)
+{
+    PTOKEN_USER TokenUser = NULL;
+    BOOLEAN System;
+
+    if (!SeSinglePrivilegeCheck(SeExports->SeTcbPrivilege, UserMode))
+        return FALSE;
+
+    IntQueryUserSecurityIdentification(&TokenUser);
+    if (!TokenUser)
+        return FALSE;
+
+    System = RtlEqualSid(TokenUser->User.Sid, SeExports->SeLocalSystemSid);
+    IntFreeSecurityBuffer(TokenUser);
+    return System;
+}
+
+/*
+ * Registers or unregisters the logon process of the session. The registered process is the one the window
+ * station and desktop code lets lock and unlock the window station, leave a locked one and read a desktop
+ * that has no input, so who may set it is decided here and not by the caller:
+ *
+ * - register: the subsystem process of the session for any process of the session, or a process that runs as
+ *   LocalSystem with the TCB privilege enabled for itself only. The registered process is a process that has
+ *   its window manager state: when it ends, that state is destroyed and the registration is cleared with it
+ *   (UserProcessDestroy), so the stored id never names a later process.
+ * - unregister: the registered process itself, or the subsystem process.
+ *
+ * Anyone else gets ERROR_ACCESS_DENIED and nothing changes.
+ */
 BOOL FASTCALL
 co_IntRegisterLogonProcess(HANDLE ProcessId, BOOL Register)
 {
     NTSTATUS Status;
     PEPROCESS Process;
-
-    Status = PsLookupProcessByProcessId(ProcessId, &Process);
-    if (!NT_SUCCESS(Status))
-    {
-        EngSetLastError(RtlNtStatusToDosError(Status));
-        return FALSE;
-    }
-
-    ProcessId = Process->UniqueProcessId;
-
-    ObDereferenceObject(Process);
+    BOOLEAN Subsystem = (gpepCSRSS != NULL && PsGetCurrentProcess() == gpepCSRSS);
+    BOOLEAN HasUserState;
 
     if (Register)
     {
+        if (!Subsystem &&
+            (ProcessId != PsGetCurrentProcessId() || !IntCallerIsTrustedSystem()))
+        {
+            EngSetLastError(ERROR_ACCESS_DENIED);
+            return FALSE;
+        }
+
+        Status = PsLookupProcessByProcessId(ProcessId, &Process);
+        if (!NT_SUCCESS(Status))
+        {
+            EngSetLastError(RtlNtStatusToDosError(Status));
+            return FALSE;
+        }
+        ProcessId = Process->UniqueProcessId;
+        HasUserState = (PsGetProcessWin32Process(Process) != NULL) &&
+                       (PsGetProcessSessionId(Process) == PsGetCurrentProcessSessionId());
+        ObDereferenceObject(Process);
+        if (!HasUserState)
+        {
+            /* Its end would not clear the registration */
+            EngSetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+
         /* Register the logon process */
         if (gpidLogon != 0)
             return FALSE;
@@ -41,8 +88,14 @@ co_IntRegisterLogonProcess(HANDLE ProcessId, BOOL Register)
     }
     else
     {
+        if (!Subsystem && (gpidLogon == 0 || PsGetCurrentProcessId() != gpidLogon))
+        {
+            EngSetLastError(ERROR_ACCESS_DENIED);
+            return FALSE;
+        }
+
         /* Deregister the logon process */
-        if (gpidLogon != ProcessId)
+        if (gpidLogon == 0 || gpidLogon != ProcessId)
             return FALSE;
 
         gpidLogon = 0;
@@ -212,6 +265,7 @@ NtUserCallOneParam(
             PSMWP psmwp;
             HDWP hDwp = NULL;
             INT count = (INT)Param;
+            SIZE_T cbList;
 
             if (count < 0)
             {
@@ -222,6 +276,14 @@ NtUserCallOneParam(
 
             /* Windows allows zero count, in which case it allocates context for 8 moves */
             if (count == 0) count = 8;
+
+            /* The size of the list in bytes has to be a size: a count for which it is not gets no list */
+            if (!NT_SUCCESS(RtlSIZETMult((SIZE_T)count, sizeof(CVR), &cbList)))
+            {
+                EngSetLastError(ERROR_INVALID_PARAMETER);
+                Result = 0;
+                break;
+            }
 
             psmwp = (PSMWP)UserCreateObject(gHandleTable,
                                             NULL,
@@ -235,7 +297,7 @@ NtUserCallOneParam(
                 break;
             }
 
-            psmwp->acvr = ExAllocatePoolWithTag(PagedPool, count * sizeof(CVR), USERTAG_SWP);
+            psmwp->acvr = ExAllocatePoolWithTag(PagedPool, cbList, USERTAG_SWP);
             if (!psmwp->acvr)
             {
                 UserDeleteObject(hDwp, TYPE_SETWINDOWPOS);
@@ -243,7 +305,7 @@ NtUserCallOneParam(
                 break;
             }
 
-            RtlZeroMemory(psmwp->acvr, count * sizeof(CVR));
+            RtlZeroMemory(psmwp->acvr, cbList);
             psmwp->bHandle = TRUE;
             psmwp->ccvr = 0;          // actualCount
             psmwp->ccvrAlloc = count; // suggestedCount
@@ -450,6 +512,15 @@ NtUserCallOneParam(
            break;
 
         case ONEPARAM_ROUTINE_CREATESYSTEMTHREADS:
+            /* A thread becomes the raw input thread, the desktop thread or the ghost thread of the session
+               here: only a thread of the subsystem process, which is the one asked to make it
+               (UserCreateSystemThread). Anyone else is refused before the pending threads are looked at. */
+            if (gpepCSRSS == NULL || PsGetCurrentProcess() != gpepCSRSS)
+            {
+                EngSetLastError(ERROR_ACCESS_DENIED);
+                Result = 0;
+                break;
+            }
             Result = UserSystemThreadProc(Param);
             break;
 
@@ -527,12 +598,13 @@ NtUserCallTwoParam(
         }
 
         case TWOPARAM_ROUTINE_SETGUITHRDHANDLE:
-        {
-            PTHREADINFO pti = (PTHREADINFO)PsGetCurrentThreadWin32Thread();
-            ASSERT(pti->MessageQueue);
-            Ret = (DWORD_PTR)MsqSetStateWindow(pti, (ULONG)Param1, (HWND)Param2);
+            /* The capture, active, focus, menu owner, move/size and caret windows of a queue are set by the
+               window manager alone (SetCapture, SetFocus, SetActiveWindow, the menu and move/size loops, the
+               caret calls), each with its own checks. Nothing in the system uses this request: it is
+               refused and changes nothing. */
+            EngSetLastError(ERROR_ACCESS_DENIED);
+            Ret = 0;
             break;
-        }
 
         case TWOPARAM_ROUTINE_ENABLEWINDOW:
             Ret = IntEnableWindow((HWND)Param1, (BOOL)Param2);

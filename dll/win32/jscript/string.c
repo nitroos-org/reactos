@@ -721,6 +721,7 @@ static HRESULT String_replace(script_ctx_t *ctx, jsval_t vthis, WORD flags, unsi
     jsstr_t *rep_jsstr, *match_jsstr, *jsstr;
     jsdisp_t *rep_func = NULL, *regexp = NULL;
     match_state_t *match = NULL, last_match = {0};
+    match_result_t last_parens[ARRAY_SIZE(ctx->match_parens)];
     strbuf_t ret = {NULL,0,0};
     DWORD re_flags = REM_NO_CTX_UPDATE|REM_ALLOC_RESULT;
     DWORD rep_len=0;
@@ -789,6 +790,7 @@ static HRESULT String_replace(script_ctx_t *ctx, jsval_t vthis, WORD flags, unsi
 
                 last_match.cp = match->cp;
                 last_match.match_len = match->match_len;
+                get_match_parens(match, last_parens);
             }else {
                 if(re_flags & REM_ALLOC_RESULT) {
                     re_flags &= ~REM_ALLOC_RESULT;
@@ -913,6 +915,7 @@ static HRESULT String_replace(script_ctx_t *ctx, jsval_t vthis, WORD flags, unsi
         ctx->last_match = jsstr_addref(jsstr);
         ctx->last_match_index = last_match.cp-str-last_match.match_len;
         ctx->last_match_length = last_match.match_len;
+        memcpy(ctx->match_parens, last_parens, sizeof(last_parens));
     }
 
     if(regexp)

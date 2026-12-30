@@ -706,6 +706,66 @@ ok(RegExp.$2 === "", "RegExp.$2 = " + RegExp.$2);
 ok(RegExp.$9 === "", "RegExp.$9 = " + RegExp.$9);
 ok(!("$10" in RegExp), "RegExp.$10 exists");
 
+/* String.replace sets the numbered properties, the function it calls finds the earlier match. */
+function test_parens(name, d1, d2, d3) {
+    ok(RegExp.$1 === d1, name + ": RegExp.$1 = " + RegExp.$1);
+    ok(RegExp.$2 === d2, name + ": RegExp.$2 = " + RegExp.$2);
+    ok(RegExp.$3 === d3, name + ": RegExp.$3 = " + RegExp.$3);
+    ok(RegExp.$9 === "", name + ": RegExp.$9 = " + RegExp.$9);
+}
+function start_match() { /x+(b+)(c+)/.exec("xxxxxxxxxxxxxxxxxxxxbbbbbbbbbbcccccccccc"); }
+
+start_match();
+r = "ab".replace(/b/, "c");
+ok(r === "ac", "r = " + r);
+ok(RegExp.leftContext === "a", "RegExp.leftContext = " + RegExp.leftContext);
+test_parens("shorter string", "", "", "");
+
+start_match();
+"0123456789".replace(/4/, "z");
+test_parens("no captures", "", "", "");
+
+start_match();
+"0123456789".replace(/(4)(5)(6)/, "$3$1");
+test_parens("three captures", "4", "5", "6");
+
+start_match();
+"0123456789".replace(/(\d)/g, "z");
+test_parens("global", "9", "", "");
+
+start_match();
+"0123456789".replace(/4|(q)/, "z");
+test_parens("unused capture", "", "", "");
+
+start_match();
+"ab".replace(/q/, "z");
+test_parens("no match", "bbbbbbbbbb", "cccccccccc", "");
+
+start_match();
+"ab".replace("b", "z");
+test_parens("replace of a string", "bbbbbbbbbb", "cccccccccc", "");
+
+start_match();
+r = "0123456789".replace(/(4)(5)/, function() {
+    test_parens("inside the function", "bbbbbbbbbb", "cccccccccc", "");
+    /(p)(q)(r)/.exec("--pqr--");
+    return "d";
+});
+ok(r === "0123d6789", "r = " + r);
+ok(RegExp.rightContext === "6789", "RegExp.rightContext = " + RegExp.rightContext);
+test_parens("after the function", "4", "5", "");
+
+r = "ab".replace(/b/, function() { start_match(); return "d"; });
+ok(r === "ad", "r = " + r);
+ok(RegExp.rightContext === "", "RegExp.rightContext = " + RegExp.rightContext);
+test_parens("longer match in the function", "", "", "");
+
+r = "".replace(/x*/, "d");
+ok(r === "d", "r = " + r);
+test_parens("empty string", "", "", "");
+
+/(b)/.exec("abc");
+
 RegExp.$1 = "a";
 ok(RegExp.$1 === "b", "RegExp.$1 = " + RegExp.$1);
 

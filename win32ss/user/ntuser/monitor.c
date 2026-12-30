@@ -616,6 +616,16 @@ NtUserEnumDisplayMonitors(
     RECTL rc, *pRect;
     RECTL DcRect = {0};
     NTSTATUS Status;
+    SIZE_T cbHandles, cbRects;
+
+    /* The sizes of the two lists in bytes have to be sizes: a list size for which they are not is refused
+       before anything is allocated with it */
+    if (!NT_SUCCESS(RtlSIZETMult(dwListSize, sizeof(HMONITOR), &cbHandles)) ||
+        !NT_SUCCESS(RtlSIZETMult(dwListSize, sizeof(RECT), &cbRects)))
+    {
+        EngSetLastError(ERROR_INVALID_PARAMETER);
+        return -1;
+    }
 
     /* Get rectangle */
     if (pUnsafeRect != NULL)
@@ -695,7 +705,7 @@ NtUserEnumDisplayMonitors(
     /* Allocate safe buffers */
     if (phUnsafeMonitorList != NULL && dwListSize != 0)
     {
-        phMonitorList = ExAllocatePoolZero(PagedPool, sizeof (HMONITOR) * dwListSize, USERTAG_MONITORRECTS);
+        phMonitorList = ExAllocatePoolZero(PagedPool, cbHandles, USERTAG_MONITORRECTS);
         if (phMonitorList == NULL)
         {
             EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
@@ -704,7 +714,7 @@ NtUserEnumDisplayMonitors(
     }
     if (prcUnsafeMonitorList != NULL && dwListSize != 0)
     {
-        prcMonitorList = ExAllocatePoolZero(PagedPool, sizeof(RECT) * dwListSize,USERTAG_MONITORRECTS);
+        prcMonitorList = ExAllocatePoolZero(PagedPool, cbRects, USERTAG_MONITORRECTS);
         if (prcMonitorList == NULL)
         {
             EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
@@ -731,7 +741,7 @@ NtUserEnumDisplayMonitors(
     /* Output result */
     if (phUnsafeMonitorList != NULL && dwListSize != 0)
     {
-        Status = MmCopyToCaller(phUnsafeMonitorList, phMonitorList, sizeof(HMONITOR) * dwListSize);
+        Status = MmCopyToCaller(phUnsafeMonitorList, phMonitorList, cbHandles);
         if (!NT_SUCCESS(Status))
         {
             SetLastNtError(Status);
@@ -740,7 +750,7 @@ NtUserEnumDisplayMonitors(
     }
     if (prcUnsafeMonitorList != NULL && dwListSize != 0)
     {
-        Status = MmCopyToCaller(prcUnsafeMonitorList, prcMonitorList, sizeof(RECT) * dwListSize);
+        Status = MmCopyToCaller(prcUnsafeMonitorList, prcMonitorList, cbRects);
         if (!NT_SUCCESS(Status))
         {
             SetLastNtError(Status);
