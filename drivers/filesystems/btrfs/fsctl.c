@@ -5667,11 +5667,14 @@ static NTSTATUS get_csum_info(device_extension* Vcb, PFILE_OBJECT FileObject, bt
 NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
     PIRP Irp = *Pirp;
     PIO_STACK_LOCATION IrpSp = IoGetCurrentIrpStackLocation(Irp);
+    device_extension* Vcb = DeviceObject->DeviceExtension;
     NTSTATUS Status;
 
-    if (IrpSp->FileObject && IrpSp->FileObject->FsContext) {
-        device_extension* Vcb = DeviceObject->DeviceExtension;
+    // The control device has no volume: only the request which names one by a handle makes sense there
+    if (Vcb->type != VCB_TYPE_FS && type != FSCTL_INVALIDATE_VOLUMES)
+        return STATUS_INVALID_DEVICE_REQUEST;
 
+    if (IrpSp->FileObject && IrpSp->FileObject->FsContext) {
         if (Vcb->type == VCB_TYPE_FS)
             FsRtlCheckOplock(fcb_oplock(IrpSp->FileObject->FsContext), Irp, NULL, NULL, NULL);
     }
