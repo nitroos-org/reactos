@@ -110,6 +110,7 @@ struct connect
     struct session *session;
     WCHAR *hostname;    /* final destination of the request */
     WCHAR *servername;  /* name of the server we directly connect to */
+    struct connect *previous; /* where the request of this object was before a redirect */
     INTERNET_PORT hostport;
     INTERNET_PORT serverport;
     struct sockaddr_storage sockaddr; /* the address of the connection in use */
@@ -452,7 +453,7 @@ BOOL set_cookies( struct request *, const WCHAR * );
 DWORD add_cookie_headers( struct request * );
 DWORD add_request_headers( struct request *, const WCHAR *, DWORD, DWORD );
 void destroy_cookies( struct session * );
-BOOL set_server_for_hostname( struct connect *, const WCHAR *, INTERNET_PORT );
+struct connect *create_redirect_connect( struct connect *, const WCHAR *, DWORD, INTERNET_PORT );
 void destroy_authinfo( struct authinfo * );
 
 void release_host( struct hostdata * );

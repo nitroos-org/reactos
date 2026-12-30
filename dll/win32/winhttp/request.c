@@ -3124,7 +3124,7 @@ static DWORD handle_redirect( struct request *request, DWORD status )
     const WCHAR *fragment;
     struct connect *connect = request->connect;
     INTERNET_PORT port;
-    WCHAR *hostname = NULL, *location = NULL;
+    WCHAR *location = NULL;
 
     if ((ret = get_redirect_url( request, &location, &len_loc ))) return ret;
     if (!len_loc)
@@ -3209,32 +3209,23 @@ static DWORD handle_redirect( struct request *request, DWORD status )
 
         send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_REDIRECT, location, len_loc + 1 );
 
-        len = uc.dwHostNameLength;
-        if (!(hostname = malloc( (len + 1) * sizeof(WCHAR) )))
+        if (!same_server)
         {
-            ret = ERROR_OUTOFMEMORY;
-            goto end;
-        }
-        memcpy( hostname, uc.lpszHostName, len * sizeof(WCHAR) );
-        hostname[len] = 0;
+            struct connect *target = create_redirect_connect( connect, uc.lpszHostName, uc.dwHostNameLength, port );
 
-        if (wcsicmp( connect->hostname, hostname ) || connect->serverport != port)
-        {
-            free( connect->hostname );
-            connect->hostname = hostname;
-            connect->hostport = port;
-            if (!set_server_for_hostname( connect, hostname, port ))
+            if (!target)
             {
                 ret = ERROR_OUTOFMEMORY;
                 goto end;
             }
+            request->connect = target;
+            release_object( &connect->hdr ); /* the target still holds it */
 
             close_connection( request );
             request->content_length = request->content_read = 0;
             request->read_pos = request->read_size = 0;
             request->read_chunked = request->read_chunked_eof = FALSE;
         }
-        else free( hostname );
 
         if ((ret = add_host_header( request, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE ))) goto end;
 
