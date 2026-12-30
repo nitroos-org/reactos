@@ -112,8 +112,10 @@ static inline HRESULT internet_error_to_hres(DWORD error)
         return INET_E_INVALID_CERTIFICATE;
     case ERROR_INTERNET_HTTP_TO_HTTPS_ON_REDIR:
     case ERROR_INTERNET_HTTPS_TO_HTTP_ON_REDIR:
-    case ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION:
         return INET_E_REDIRECT_FAILED;
+    case ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION:
+    case ERROR_INTERNET_HTTPS_HTTP_SUBMIT_REDIR:
+        return INET_E_SECURITY_PROBLEM;
     default:
         return INET_E_DOWNLOAD_FAILURE;
     }
@@ -148,6 +150,19 @@ static HRESULT handle_http_error(HttpProtocol *This, DWORD error)
 
     TRACE("(%p %lu)\n", This, error);
 
+    if(error == ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION || error == ERROR_INTERNET_HTTPS_HTTP_SUBMIT_REDIR) {
+        /* wininet knows which headers of the request are for the next server, do not add all of them again */
+        free(This->full_header);
+        This->full_header = NULL;
+
+        /* A POST with its data in a stream follows the redirection without a question, unless it began with https
+           or goes from https to http. */
+        if(error == ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION && !This->https
+           && This->base.bind_info.dwBindVerb == BINDVERB_POST
+           && This->base.bind_info.stgmedData.tymed == TYMED_ISTREAM)
+            return RPC_E_RETRY;
+    }
+
     switch(error) {
     case ERROR_INTERNET_SEC_CERT_DATE_INVALID:
     case ERROR_INTERNET_SEC_CERT_CN_INVALID:
@@ -161,6 +176,7 @@ static HRESULT handle_http_error(HttpProtocol *This, DWORD error)
     case ERROR_INTERNET_SEC_CERT_NO_REV:
     case ERROR_INTERNET_SEC_CERT_REVOKED:
     case ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION:
+    case ERROR_INTERNET_HTTPS_HTTP_SUBMIT_REDIR:
         security_problem = TRUE;
         break;
     default:
@@ -190,6 +206,10 @@ static HRESULT handle_http_error(HttpProtocol *This, DWORD error)
                 IServiceProvider_Release(serv_prov);
 
                 if(hres == S_OK) {
+                    /* the request sent again goes to the next server */
+                    if(error == ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION || error == ERROR_INTERNET_HTTPS_HTTP_SUBMIT_REDIR)
+                        return RPC_E_RETRY;
+
                     if(error == ERROR_INTERNET_SEC_CERT_DATE_INVALID)
                         res = set_security_flag(This, SECURITY_FLAG_IGNORE_CERT_DATE_INVALID);
                     else if(error == ERROR_INTERNET_SEC_CERT_CN_INVALID)
@@ -258,8 +278,10 @@ static ULONG send_http_request(HttpProtocol *This)
     INTERNET_BUFFERSW send_buffer = {sizeof(INTERNET_BUFFERSW)};
     BOOL res;
 
-    send_buffer.lpcszHeader = This->full_header;
-    send_buffer.dwHeadersLength = send_buffer.dwHeadersTotal = lstrlenW(This->full_header);
+    if(This->full_header) {
+        send_buffer.lpcszHeader = This->full_header;
+        send_buffer.dwHeadersLength = send_buffer.dwHeadersTotal = lstrlenW(This->full_header);
+    }
 
     if(This->base.bind_info.dwBindVerb != BINDVERB_GET) {
         switch(This->base.bind_info.stgmedData.tymed) {

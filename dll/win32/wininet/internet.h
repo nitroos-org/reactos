@@ -351,6 +351,7 @@ typedef struct
     DWORD bytesToWrite;
     DWORD bytesWritten;
     BOOL clear_auth; /* Flag to clear the password field on the authorization dialog */
+    BOOL redirect_confirm; /* a redirection waits for the client, netconn still is the connection before it */
 
     CRITICAL_SECTION headers_section;  /* section to protect the headers array */
     HTTPHEADERW *custHeaders;

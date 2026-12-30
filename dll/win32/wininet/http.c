@@ -4405,6 +4405,26 @@ BOOL WINAPI HttpQueryInfoA(HINTERNET hHttpRequest, DWORD dwInfoLevel,
     return result;
 }
 
+/* These requests go on with their method, and only when the client agrees. They end with
+   ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION or, from https to http, ERROR_INTERNET_HTTPS_HTTP_SUBMIT_REDIR.
+   The client agrees when it sends the request again. */
+static BOOL redirect_needs_confirmation(const http_request_t *request)
+{
+    BOOL keeps_verb = !wcscmp(request->verb, L"PUT") || !wcscmp(request->verb, L"PATCH") || !wcscmp(request->verb, L"DELETE");
+
+    switch(request->status_code) {
+    case HTTP_STATUS_MOVED:
+        return keeps_verb;
+    case HTTP_STATUS_REDIRECT:
+        return keeps_verb || !wcscmp(request->verb, L"OPTIONS") || !wcscmp(request->verb, L"PROPFIND");
+    case HTTP_STATUS_REDIRECT_KEEP_VERB:
+    case HTTP_STATUS_PERMANENT_REDIRECT:
+        return keeps_verb || !wcscmp(request->verb, L"POST");
+    default:
+        return FALSE;
+    }
+}
+
 static WCHAR *get_redirect_url(http_request_t *request)
 {
     static WCHAR szHttp[] = L"http";
@@ -4487,12 +4507,16 @@ static BOOL is_redirect_to_same_server(http_request_t *request, const URL_COMPON
 
 /***********************************************************************
  *           HTTP_HandleRedirect (internal)
+ *
+ * With confirm the request is ready for the next server, but the answer of this one stays readable, and the
+ * error that asks the client is returned.
  */
-static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
+static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url, BOOL confirm)
 {
     URL_COMPONENTSW urlComponents = { sizeof(urlComponents) };
     http_session_t *session = request->session;
     size_t url_len = lstrlenW(url);
+    BOOL to_clear = FALSE;  /* from https to http, without the flag that allows it */
 
     if(url[0] == '/')
     {
@@ -4551,6 +4575,7 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
             if(request->hdr.dwFlags & INTERNET_FLAG_SECURE) {
                 TRACE("redirect from secure page to non-secure page\n");
                 /* FIXME: warn about from secure redirect to non-secure page */
+                to_clear = !(request->hdr.dwFlags & INTERNET_FLAG_IGNORE_REDIRECT_TO_HTTP);
                 request->hdr.dwFlags &= ~INTERNET_FLAG_SECURE;
             }
 
@@ -4576,7 +4601,8 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
         if (same_server && urlComponents.dwUserNameLength)
             session->userName = strndupW(urlComponents.lpszUserName, urlComponents.dwUserNameLength);
 
-        reset_data_stream(request);
+        if (!confirm)
+            reset_data_stream(request);
 
         host = substr(urlComponents.lpszHostName, urlComponents.dwHostNameLength);
 
@@ -4625,14 +4651,35 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
         free(path);
     }
 
-    /* Remove custom content-type/length headers on redirects.  */
-    remove_header(request, L"Content-Type", TRUE);
+    request->redirect_confirm = confirm;
+    if (confirm)
+    {
+        /* what is read now does not belong into the cache file of an earlier answer */
+        if (request->req_file)
+        {
+            req_file_release(request->req_file);
+            request->req_file = NULL;
+        }
+        if (request->hCacheFile)
+        {
+            CloseHandle(request->hCacheFile);
+            request->hCacheFile = NULL;
+        }
+        request->content_pos = 0;
+        request->cache_size = 0;
+    }
+
+    /* Remove custom content-type/length headers on redirects. A client that agrees gives the data again, its type stays.  */
+    if (!confirm)
+        remove_header(request, L"Content-Type", TRUE);
     remove_header(request, L"Content-Length", TRUE);
 
     /* The application's own header is for its request only. The credentials that the request
      * authenticated with are in authInfo. */
     remove_all_request_headers(request, L"Authorization");
 
+    if (confirm)
+        return to_clear ? ERROR_INTERNET_HTTPS_HTTP_SUBMIT_REDIR : ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION;
     return ERROR_SUCCESS;
 }
 
@@ -5407,6 +5454,13 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
     if (!request->verb)
         request->verb = wcsdup(L"GET");
 
+    /* the client agrees to the redirection, the connection still is the one to the server before it */
+    if (request->redirect_confirm)
+    {
+        request->redirect_confirm = FALSE;
+        http_release_netconn(request, drain_content(request, FALSE) == ERROR_SUCCESS);
+    }
+
     HTTP_ProcessHeader(request, L"Host", request->server->canon_host_port,
                        HTTP_ADDREQ_FLAG_ADD_IF_NEW | HTTP_ADDHDR_FLAG_REQ);
 
@@ -5613,9 +5667,15 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
 
             if (!(request->hdr.dwFlags & INTERNET_FLAG_NO_AUTO_REDIRECT) && responseLen)
             {
+                /* an answer to CONNECT is the proxy's, the request itself was not sent yet */
+                BOOL confirm = !secure_proxy_connect && redirect_needs_confirmation(request);
                 WCHAR *new_url;
 
                 switch(request->status_code) {
+                case HTTP_STATUS_PERMANENT_REDIRECT:
+                    if(!confirm && (secure_proxy_connect || wcscmp(request->verb, L"GET")))
+                        break;
+                    /* fall through */
                 case HTTP_STATUS_REDIRECT:
                 case HTTP_STATUS_MOVED:
                 case HTTP_STATUS_REDIRECT_KEEP_VERB:
@@ -5631,14 +5691,17 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
                     if(!new_url)
                         break;
 
-                    if (wcscmp(request->verb, L"GET") && wcscmp(request->verb, L"HEAD") &&
-                        request->status_code != HTTP_STATUS_REDIRECT_KEEP_VERB)
+                    if (!confirm)
                     {
-                        free(request->verb);
-                        request->verb = wcsdup(L"GET");
+                        if (wcscmp(request->verb, L"GET") && wcscmp(request->verb, L"HEAD") &&
+                            request->status_code != HTTP_STATUS_REDIRECT_KEEP_VERB)
+                        {
+                            free(request->verb);
+                            request->verb = wcsdup(L"GET");
+                        }
+                        http_release_netconn(request, drain_content(request, FALSE) == ERROR_SUCCESS);
                     }
-                    http_release_netconn(request, drain_content(request, FALSE) == ERROR_SUCCESS);
-                    res = HTTP_HandleRedirect(request, new_url);
+                    res = HTTP_HandleRedirect(request, new_url, confirm);
                     free(new_url);
                     if (res == ERROR_SUCCESS)
                         loop_next = TRUE;
@@ -5852,7 +5915,13 @@ static DWORD HTTP_HttpEndRequestW(http_request_t *request, DWORD dwFlags, DWORD_
 
     if (res == ERROR_SUCCESS && !(request->hdr.dwFlags & INTERNET_FLAG_NO_AUTO_REDIRECT))
     {
+        BOOL confirm = redirect_needs_confirmation(request);
+
         switch(request->status_code) {
+        case HTTP_STATUS_PERMANENT_REDIRECT:
+            if(!confirm && wcscmp(request->verb, L"GET"))
+                break;
+            /* fall through */
         case HTTP_STATUS_REDIRECT:
         case HTTP_STATUS_MOVED:
         case HTTP_STATUS_REDIRECT_METHOD:
@@ -5863,14 +5932,17 @@ static DWORD HTTP_HttpEndRequestW(http_request_t *request, DWORD dwFlags, DWORD_
             if(!new_url)
                 break;
 
-            if (wcscmp(request->verb, L"GET") && wcscmp(request->verb, L"HEAD") &&
-                request->status_code != HTTP_STATUS_REDIRECT_KEEP_VERB)
+            if (!confirm)
             {
-                free(request->verb);
-                request->verb = wcsdup(L"GET");
+                if (wcscmp(request->verb, L"GET") && wcscmp(request->verb, L"HEAD") &&
+                    request->status_code != HTTP_STATUS_REDIRECT_KEEP_VERB)
+                {
+                    free(request->verb);
+                    request->verb = wcsdup(L"GET");
+                }
+                http_release_netconn(request, drain_content(request, FALSE) == ERROR_SUCCESS);
             }
-            http_release_netconn(request, drain_content(request, FALSE) == ERROR_SUCCESS);
-            res = HTTP_HandleRedirect(request, new_url);
+            res = HTTP_HandleRedirect(request, new_url, confirm);
             free(new_url);
             if (res == ERROR_SUCCESS)
                 res = HTTP_HttpSendRequestW(request, NULL, 0, NULL, 0, 0, TRUE);
