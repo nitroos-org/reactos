@@ -490,8 +490,13 @@ tcp_write(struct tcp_pcb *pcb, const void *arg, u16_t len, u8_t apiflags)
 
     /* Usable space at the end of the last unsent segment */
     unsent_optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(last_unsent->flags, pcb);
-    LWIP_ASSERT("mss_local is too small", mss_local >= last_unsent->len + unsent_optlen);
-    space = mss_local - (last_unsent->len + unsent_optlen);
+    /* NitroOS: a segment that was queued before the segment size went down can be as long as a segment may be now, or
+       longer: it has no space then */
+    if (mss_local > last_unsent->len + unsent_optlen) {
+      space = (u16_t)(mss_local - (last_unsent->len + unsent_optlen));
+    } else {
+      space = 0;
+    }
     /* NitroOS: the last unsent segment can be one queued again for retransmission (tcp_rexmit, tcp_rexmit_hole)
        that the window holds back; it does not end where the new data begins (snd_lbb), and data appended to it
        would go out under the wrong sequence numbers. New data then gets segments of its own */
@@ -512,9 +517,9 @@ tcp_write(struct tcp_pcb *pcb, const void *arg, u16_t len, u8_t apiflags)
     LWIP_ASSERT("unsent_oversize mismatch (pcb vs. last_unsent)",
                 pcb->unsent_oversize == last_unsent->oversize_left);
 #endif /* TCP_OVERSIZE_DBGCHECK */
-    oversize = pcb->unsent_oversize;
+    /* NitroOS: the buffer can have more room than the segment has space */
+    oversize = LWIP_MIN(pcb->unsent_oversize, space);
     if (oversize > 0) {
-      LWIP_ASSERT("inconsistent oversize vs. space", oversize <= space);
       seg = last_unsent;
       oversize_used = LWIP_MIN(space, LWIP_MIN(oversize, len));
       pos += oversize_used;
@@ -885,6 +890,10 @@ tcp_split_unsent_seg(struct tcp_pcb *pcb, u16_t split)
 #endif /* TCP_CHECKSUM_ON_COPY */
   optlen = LWIP_TCP_OPT_LENGTH(optflags);
   remainder = useg->len - split;
+  /* NitroOS: the length of the new pbuf is 16 bits */
+  if (remainder > 0xFFFF - optlen) {
+    goto memerr;
+  }
 
   /* Create new pbuf for the remainder of the split */
   p = pbuf_alloc(PBUF_TRANSPORT, remainder + optlen, PBUF_RAM);

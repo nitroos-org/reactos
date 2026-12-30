@@ -91,7 +91,14 @@ TCPSendDataCallback(struct netif *netif, struct pbuf *p, const ip4_addr_t *dest)
     Length = 0;
     while (Length < TotalLength)
     {
-        ASSERT(p->len <= TotalLength - Length);
+        /* The packet has room for TotalLength bytes: a chain that holds another number of bytes is not sent */
+        if (!p || p->len > TotalLength - Length)
+        {
+            ASSERT(FALSE);
+            FreeNdisPacket(Packet.NdisPacket);
+            NBDereferenceNeighbor(NCE);
+            return ERR_BUF;
+        }
         ASSERT(p->tot_len == TotalLength - Length);
         RtlCopyMemory((PCHAR)Packet.Header + Length, p->payload, p->len);
         Length += p->len;
