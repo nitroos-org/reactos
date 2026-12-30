@@ -262,7 +262,32 @@ WdmAudClose(
     IN  PDEVICE_OBJECT DeviceObject,
     IN  PIRP Irp)
 {
-    /* nothing to do complete request */
+    PIO_STACK_LOCATION IoStack;
+    PWDMAUD_CLIENT pClient;
+    PLIST_ENTRY Entry;
+
+    /* the last reference to the file object is gone, no request uses the client context anymore */
+    IoStack = IoGetCurrentIrpStackLocation(Irp);
+    pClient = (PWDMAUD_CLIENT)IoStack->FileObject->FsContext;
+    if (pClient)
+    {
+        IoStack->FileObject->FsContext = NULL;
+
+        /* free events which were not picked up */
+        while (!IsListEmpty(&pClient->MixerEventList))
+        {
+            Entry = RemoveHeadList(&pClient->MixerEventList);
+            FreeItem(CONTAINING_RECORD(Entry, EVENT_ENTRY, Entry));
+        }
+
+        /* free pin array */
+        if (pClient->hPins)
+            FreeItem(pClient->hPins);
+
+        /* free client context struct */
+        FreeItem(pClient);
+    }
+
 #if KS_IMPLEMENTED
     Status = KsDereferenceSoftwareBusObject(DeviceExtension->DeviceHeader);
 
@@ -317,27 +342,33 @@ WdmAudCleanup(
     /* release lock */
     KeReleaseSpinLock(&DeviceExtension->Lock, OldIrql);
 
+    /* no pin or mixer is added from now on, so the array does not change its address */
+    WdmAudAcquireLock(&pClient->Lock);
+    pClient->Closing = TRUE;
+    WdmAudReleaseLock(&pClient->Lock);
+
     /* check if all audio pins have been closed */
     for (Index = 0; Index < pClient->NumPins; Index++)
     {
-       DPRINT("Index %u Pin %p Type %x\n", Index, pClient->hPins[Index].Handle, pClient->hPins[Index].Type);
-       if (pClient->hPins[Index].Handle && pClient->hPins[Index].Type != MIXER_DEVICE_TYPE)
-       {
-           /* found an still open audio pin */
-           ZwClose(pClient->hPins[Index].Handle);
-       }
-       WdmAudCloseAllMixers(DeviceObject, pClient, Index);
+        HANDLE PinHandle = NULL;
+
+        WdmAudAcquireLock(&pClient->Lock);
+        DPRINT("Index %u Pin %p Type %x\n", Index, pClient->hPins[Index].Handle, pClient->hPins[Index].Type);
+        if (pClient->hPins[Index].Type != MIXER_DEVICE_TYPE)
+        {
+            PinHandle = pClient->hPins[Index].Handle;
+            pClient->hPins[Index].Handle = NULL;
+        }
+        WdmAudReleaseLock(&pClient->Lock);
+
+        /* found an still open audio pin */
+        if (PinHandle)
+            ZwClose(PinHandle);
     }
 
-    /* free pin array */
-    if (pClient->hPins)
-        FreeItem(pClient->hPins);
+    WdmAudCloseAllMixers(pClient);
 
-    /* free client context struct */
-    FreeItem(pClient);
-
-    /* clear old client pointer */
-    IoStack->FileObject->FsContext = NULL;
+    /* the client context is freed when the file object is closed, other requests may still use it */
 
     /* complete request */
     Irp->IoStatus.Status = STATUS_SUCCESS;
@@ -356,6 +387,8 @@ DriverEntry(
 )
 {
     DPRINT("Wdmaud.sys loaded\n");
+
+    ExInitializeFastMutex(&MixerLibraryLock);
 
     Driver->DriverUnload = WdmAudUnload;
 

@@ -169,6 +169,21 @@ MMixerGetLineControls(
     IN ULONG Flags,
     OUT LPMIXERLINECONTROLSW MixerLineControls);
 
+/* highest channel count accepted by MMixerGetControlDetailsSize */
+#define MMIXER_MAX_DETAILS_CHANNELS 256
+
+/* returns the number of bytes at MixerControlDetails->paDetails which
+ * MMixerGetControlDetails (bSet = FALSE) or MMixerSetControlDetails
+ * (bSet = TRUE) access for the same arguments */
+MIXER_STATUS
+MMixerGetControlDetailsSize(
+    IN PMIXER_CONTEXT MixerContext,
+    IN ULONG MixerId,
+    IN ULONG Flags,
+    IN ULONG bSet,
+    IN const MIXERCONTROLDETAILS *MixerControlDetails,
+    OUT PULONG DetailsSize);
+
 MIXER_STATUS
 MMixerSetControlDetails(
     IN PMIXER_CONTEXT MixerContext,
