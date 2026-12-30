@@ -103,7 +103,7 @@ static BOOL resolve_filename(const WCHAR *env_filename, WCHAR *fullname, DWORD b
     static const WCHAR delimW[] = {':',':',0};
     static const WCHAR delim2W[] = {'>',0};
 
-    DWORD env_len;
+    DWORD env_len, len;
     WCHAR *filename, *extra;
 
     env_filename = skip_schema(env_filename);
@@ -138,12 +138,17 @@ static BOOL resolve_filename(const WCHAR *env_filename, WCHAR *fullname, DWORD b
             *index = wcsdup(extra + 2);
     }
 
-    GetFullPathNameW(filename, buflen, fullname, NULL);
-    if (GetFileAttributesW(fullname) == INVALID_FILE_ATTRIBUTES)
+    len = GetFullPathNameW(filename, buflen, fullname, NULL);
+    if (!len || len >= buflen || GetFileAttributesW(fullname) == INVALID_FILE_ATTRIBUTES)
     {
-        GetWindowsDirectoryW(fullname, buflen);
-        lstrcatW(fullname, helpW);
-        lstrcatW(fullname, filename);
+        len = GetWindowsDirectoryW(fullname, buflen);
+        if (len + lstrlenW(helpW) + lstrlenW(filename) < buflen)
+        {
+            lstrcatW(fullname, helpW);
+            lstrcatW(fullname, filename);
+        }
+        else
+            fullname[0] = 0;
     }
 
     free(filename);
@@ -527,16 +532,12 @@ int WINAPI doWinMain(HINSTANCE hInstance, LPSTR szCmdLine)
         space = strchr(ptr, ' ');
         if(!strncmp(ptr, "mapid", space-ptr))
         {
-            char idtxt[10];
-
             ptr += strlen("mapid")+1;
             space = strchr(ptr, ' ');
             /* command line ends without number */
             if (!space)
                 return 0;
-            memcpy(idtxt, ptr, space-ptr);
-            idtxt[space-ptr] = '\0';
-            mapid = atoi(idtxt);
+            mapid = atoi(ptr); /* ends at the space */
             szCmdLine = space+1;
         }
         else
