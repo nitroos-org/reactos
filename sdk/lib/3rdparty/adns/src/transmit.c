@@ -43,16 +43,26 @@
 #define MKQUERY_ADDW(w) (MKQUERY_ADDB(((w)>>8)&0x0ff), MKQUERY_ADDB((w)&0x0ff))
 #define MKQUERY_STOP(vb) ((vb)->used= rqp-(vb)->buf)
 
+/* ReactOS: RtlGenRandom */
+BOOLEAN WINAPI SystemFunction036(void *buf, ULONG len);
+
+int adns__random(void *buf, unsigned long len) {
+  return SystemFunction036(buf, len) != 0;
+}
+
 static adns_status mkquery_header(adns_state ads, vbuf *vb, int *id_r, int qdlen) {
   int id;
+  unsigned short rid;
   byte *rqp;
 
   if (!adns__vbuf_ensure(vb,DNS_HDRSIZE+qdlen+4)) return adns_s_nomemory;
+  /* ReactOS: every query has its own random transaction id (was a counter from a constant) */
+  if (!adns__random(&rid,sizeof(rid))) return adns_s_systemfail;
 
   vb->used= 0;
   MKQUERY_START(vb);
 
-  *id_r= id= (ads->nextid++) & 0x0ffff;
+  *id_r= id= rid;
   MKQUERY_ADDW(id);
   MKQUERY_ADDB(0x01); /* QR=Q(0), OPCODE=QUERY(0000), !AA, !TC, RD */
   MKQUERY_ADDB(0x00); /* !RA, Z=000, RCODE=NOERROR(0000) */
@@ -143,15 +153,18 @@ adns_status adns__mkquery_frdgram(adns_state ads, vbuf *vb, int *id_r,
   int lablen, labstart;
   adns_status st;
 
-  st= mkquery_header(ads,vb,id_r,qd_dglen); if (st) return st;
+  /* ReactOS: the name written out in full can be longer than a small datagram that holds it in
+   * compressed form */
+  st= mkquery_header(ads,vb,id_r,qd_dglen+DNS_MAXDOMAIN+1); if (st) return st;
 
   MKQUERY_START(vb);
 
   adns__findlabel_start(&fls,ads,-1,0,qd_dgram,qd_dglen,qd_dglen,qd_begin,0);
   for (;;) {
-    st= adns__findlabel_next(&fls,&lablen,&labstart); assert(!st);
+    st= adns__findlabel_next(&fls,&lablen,&labstart);
+    if (st) return st;
+    if (lablen<0 || lablen>DNS_MAXLABEL) return adns_s_invalidresponse;
     if (!lablen) break;
-    assert(lablen<255);
     MKQUERY_ADDB(lablen);
     memcpy(rqp,qd_dgram+labstart, (size_t) lablen);
     rqp+= lablen;

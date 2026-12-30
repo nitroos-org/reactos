@@ -765,7 +765,8 @@ static adns_status pa_ptr(const parseinfo *pai, int dmstart, int max, void *data
 			  pai->qu->query_dgram, pai->qu->query_dglen,
 			  pai->qu->query_dglen, DNS_HDRSIZE, 0);
     for (i=0; i<4; i++) {
-      st= adns__findlabel_next(&fls,&lablen,&labstart); assert(!st);
+      st= adns__findlabel_next(&fls,&lablen,&labstart);
+      if (st) return st;
       if (lablen<=0 || lablen>3) return adns_s_querydomainwrong;
       memcpy(labbuf, pai->qu->query_dgram + labstart, (size_t) lablen);  labbuf[lablen]= 0;
       ipv[3-i]= (unsigned char)strtoul(labbuf,&ep,10);  if (*ep) return adns_s_querydomainwrong;
@@ -773,12 +774,14 @@ static adns_status pa_ptr(const parseinfo *pai, int dmstart, int max, void *data
 	return adns_s_querydomainwrong;
     }
     for (i=0; i<(int)sizeof(expectdomain)/(int)sizeof(*expectdomain); i++) {
-      st= adns__findlabel_next(&fls,&lablen,&labstart); assert(!st);
+      st= adns__findlabel_next(&fls,&lablen,&labstart);
+      if (st) return st;
       l= strlen(expectdomain[i]);
       if (lablen != l || memcmp(pai->qu->query_dgram + labstart, expectdomain[i], (size_t)l))
 	return adns_s_querydomainwrong;
     }
-    st= adns__findlabel_next(&fls,&lablen,0); assert(!st);
+    st= adns__findlabel_next(&fls,&lablen,0);
+    if (st) return st;
     if (lablen) return adns_s_querydomainwrong;
 
     ap->len= sizeof(struct sockaddr_in);
@@ -867,6 +870,9 @@ static adns_status pap_mailbox822(const parseinfo *pai, int *cbyte_io, int max,
 			pai->dgram, pai->dglen, max,
 			*cbyte_io, cbyte_io);
   st= adns__findlabel_next(&fls,&lablen,&labstart);
+  /* ReactOS: on failure the length and the start are not set */
+  if (st) return st;
+  if (lablen<0) return adns_s_invaliddata;
   if (!lablen) {
     adns__vbuf_appendstr(vb,".");
     goto x_ok;

@@ -196,7 +196,8 @@ adns_status adns__findrr_anychk(adns_query qu, int serv,
 
     if (!mismatch) {
       st= adns__findlabel_next(&eo_fls,&eo_lablen,&eo_labstart);
-      assert(!st); assert(eo_lablen>=0);
+      if (st) return st;
+      if (eo_lablen<0) return adns_s_invalidresponse;
       if (lablen != eo_lablen) mismatch= 1;
       while (!mismatch && eo_lablen-- > 0) {
 	ch= dgram[labstart++]; if (ctype_alpha(ch)) ch &= ~32;
