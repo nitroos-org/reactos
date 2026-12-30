@@ -459,7 +459,20 @@ extern PKPRCB KiFreezeOwner;
 BOOLEAN
 KiProcessorFreezeHandler(
     _In_ PKTRAP_FRAME TrapFrame,
-    _In_ PKEXCEPTION_FRAME ExceptionFrame);
+    _In_opt_ PKEXCEPTION_FRAME ExceptionFrame);
+
+BOOLEAN
+KiPollFreezeRequest(
+    _In_opt_ PKTRAP_FRAME TrapFrame,
+    _In_opt_ PKEXCEPTION_FRAME ExceptionFrame);
+
+BOOLEAN
+KiEnterNmi(
+    VOID);
+
+VOID
+KiLeaveNmi(
+    _In_ BOOLEAN Nested);
 
 BOOLEAN
 KiHandleNmiDuringFreeze(

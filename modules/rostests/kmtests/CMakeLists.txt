@@ -150,6 +150,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_ke/KeGenericCallDpc.c
     ntos_ke/KeGuardedMutex.c
     ntos_ke/KeFreezeDpc.c
+    ntos_ke/KeFreezeNmiBlocked.c
     ntos_ke/KeIpiProcessorChange.c
     ntos_ke/KeIrql.c
     ntos_ke/KeIrqlPerf.c
