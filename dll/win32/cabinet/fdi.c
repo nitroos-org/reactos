@@ -952,6 +952,7 @@ struct Ziphuft **t, cab_LONG *m, fdi_decomp_state *decomp_state)
     if ((j = *p++) != 0)
       ZIP(v)[ZIP(x)[j]++] = i;
   } while (++i < n);
+  n = ZIP(x)[g];                /* codes that have a value */
 
 
   /* Generate the Huffman codes and for each, make the table entries */
