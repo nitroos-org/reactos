@@ -102,6 +102,7 @@ list(APPEND SOURCE
     WSARecvMsg.c
     WSASendMsg.c
     send.c
+    sendtoconnected.c
     selecttimeval.c
     selectclose.c
     eventhandle.c
