@@ -9,6 +9,7 @@
 #include <advapi32.h>
 
 #include <ndk/cmfuncs.h>
+#include <ndk/ldrfuncs.h>
 #include <pseh/pseh2.h>
 
 #include "reg.h"
@@ -16,6 +17,40 @@
 WINE_DEFAULT_DEBUG_CHANNEL(reg);
 
 static const UNICODE_STRING HKLM_ClassesPath = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\Software\\Classes");
+
+/*
+ * An index into the merged subkeys counts the subkeys of the preferred key
+ * first, then those of the fallback key that the preferred key does not have.
+ * Only a walk over the fallback key tells which of its subkeys that is. These
+ * positions let the next call go on where an earlier one stopped, for as long
+ * as both keys keep their number of subkeys and their last write time.
+ */
+typedef struct _ENUM_STAMP
+{
+    DWORD SubKeys;
+    FILETIME LastWriteTime;
+} ENUM_STAMP, *PENUM_STAMP;
+
+typedef struct _ENUM_POSITION
+{
+    UNICODE_STRING PreferredName;
+    UNICODE_STRING FallbackName;
+    ENUM_STAMP PreferredStamp;
+    ENUM_STAMP FallbackStamp;
+    DWORD Index;         /* Among the fallback subkeys that the preferred key does not have */
+    DWORD FallbackIndex; /* The same subkey among all the fallback subkeys */
+} ENUM_POSITION, *PENUM_POSITION;
+
+static RTL_CRITICAL_SECTION EnumPositionsCS;
+static RTL_CRITICAL_SECTION_DEBUG EnumPositionsCSDebug =
+{
+    0, 0, &EnumPositionsCS,
+    { &EnumPositionsCSDebug.ProcessLocksList, &EnumPositionsCSDebug.ProcessLocksList },
+    0, 0
+};
+static RTL_CRITICAL_SECTION EnumPositionsCS = { &EnumPositionsCSDebug, -1, 0, 0, 0, 0 };
+static ENUM_POSITION EnumPositions[4];
+static ULONG NextEnumPosition;
 
 static
 BOOL
@@ -240,11 +275,11 @@ static
 LONG
 GetSubkeyInfoHelper(
     _In_ HKEY hKey,
-    _Out_opt_ LPDWORD lpSubKeys,
+    _Out_ PENUM_STAMP Stamp,
     _Out_opt_ LPDWORD lpMaxSubKeyLen)
 {
-    LONG err = RegQueryInfoKeyW(hKey, NULL, NULL, NULL, lpSubKeys, lpMaxSubKeyLen,
-                                NULL, NULL, NULL, NULL, NULL, NULL);
+    LONG err = RegQueryInfoKeyW(hKey, NULL, NULL, NULL, &Stamp->SubKeys, lpMaxSubKeyLen,
+                                NULL, NULL, NULL, NULL, NULL, &Stamp->LastWriteTime);
     if (err != ERROR_ACCESS_DENIED)
         return err;
 
@@ -253,11 +288,133 @@ GetSubkeyInfoHelper(
      */
     if (RegOpenKeyExW(hKey, NULL, 0, KEY_QUERY_VALUE, &hKey) == ERROR_SUCCESS)
     {
-        err = RegQueryInfoKeyW(hKey, NULL, NULL, NULL, lpSubKeys, lpMaxSubKeyLen,
-                               NULL, NULL, NULL, NULL, NULL, NULL);
+        err = RegQueryInfoKeyW(hKey, NULL, NULL, NULL, &Stamp->SubKeys, lpMaxSubKeyLen,
+                               NULL, NULL, NULL, NULL, NULL, &Stamp->LastWriteTime);
         RegCloseKey(hKey);
     }
     return err;
+}
+
+/* Called when advapi32 is unloaded */
+VOID
+FreeEnumPositions(VOID)
+{
+    ULONG i;
+
+    /* A thread that the process exit stopped may still own the heap lock */
+    if (RtlDllShutdownInProgress())
+        return;
+
+    for (i = 0; i < RTL_NUMBER_OF(EnumPositions); i++)
+    {
+        RtlFreeUnicodeString(&EnumPositions[i].PreferredName);
+        RtlFreeUnicodeString(&EnumPositions[i].FallbackName);
+    }
+}
+
+static
+BOOL
+SameStamp(
+    _In_ const ENUM_STAMP* Stamp1,
+    _In_ const ENUM_STAMP* Stamp2)
+{
+    return Stamp1->SubKeys == Stamp2->SubKeys &&
+           CompareFileTime(&Stamp1->LastWriteTime, &Stamp2->LastWriteTime) == 0;
+}
+
+/*
+ * Whether the registry view that a handle was opened in decides where the names
+ * of the subkeys lead. That is so at the root of a Classes tree and in its
+ * Wow6432Node. Other keys with such a name are taken for one of them: for these
+ * nothing is remembered either.
+ */
+static
+BOOL
+DoSubkeysDependOnView(
+    _In_ PCUNICODE_STRING KeyName)
+{
+    static const UNICODE_STRING Suffixes[] =
+    {
+        RTL_CONSTANT_STRING(L"\\Classes"),
+        RTL_CONSTANT_STRING(L"_Classes"),
+        RTL_CONSTANT_STRING(L"\\Wow6432Node")
+    };
+    UNICODE_STRING End;
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Suffixes); i++)
+    {
+        if (KeyName->Length < Suffixes[i].Length)
+            continue;
+
+        End.Length = End.MaximumLength = Suffixes[i].Length;
+        End.Buffer = KeyName->Buffer + (KeyName->Length - End.Length) / sizeof(WCHAR);
+        if (RtlEqualUnicodeString(&End, &Suffixes[i], TRUE))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* Moves Position to the last remembered place at or before Position->Index and
+ * returns its slot, or returns the slot to use for a new one. */
+static
+ULONG
+LoadEnumPosition(
+    _Inout_ PENUM_POSITION Position)
+{
+    ULONG i, Slot = RTL_NUMBER_OF(EnumPositions);
+
+    RtlEnterCriticalSection(&EnumPositionsCS);
+
+    for (i = 0; i < RTL_NUMBER_OF(EnumPositions); i++)
+    {
+        PENUM_POSITION Known = &EnumPositions[i];
+
+        if (Known->PreferredName.Buffer != NULL &&
+            Known->Index <= Position->Index &&
+            (Slot == RTL_NUMBER_OF(EnumPositions) || Known->Index > EnumPositions[Slot].Index) &&
+            SameStamp(&Known->PreferredStamp, &Position->PreferredStamp) &&
+            SameStamp(&Known->FallbackStamp, &Position->FallbackStamp) &&
+            RtlEqualUnicodeString(&Known->PreferredName, &Position->PreferredName, TRUE) &&
+            RtlEqualUnicodeString(&Known->FallbackName, &Position->FallbackName, TRUE))
+        {
+            Slot = i;
+        }
+    }
+
+    if (Slot != RTL_NUMBER_OF(EnumPositions))
+    {
+        Position->Index = EnumPositions[Slot].Index;
+        Position->FallbackIndex = EnumPositions[Slot].FallbackIndex;
+    }
+    else
+    {
+        Position->Index = 0;
+        Position->FallbackIndex = 0;
+        Slot = NextEnumPosition;
+        NextEnumPosition = (NextEnumPosition + 1) % RTL_NUMBER_OF(EnumPositions);
+    }
+
+    RtlLeaveCriticalSection(&EnumPositionsCS);
+
+    return Slot;
+}
+
+/* Position gets the old contents of the slot, for the caller to free */
+static
+VOID
+SaveEnumPosition(
+    _In_ ULONG Slot,
+    _Inout_ PENUM_POSITION Position)
+{
+    ENUM_POSITION Old;
+
+    RtlEnterCriticalSection(&EnumPositionsCS);
+    Old = EnumPositions[Slot];
+    EnumPositions[Slot] = *Position;
+    RtlLeaveCriticalSection(&EnumPositionsCS);
+
+    *Position = Old;
 }
 
 /* HKCR version of RegCreateKeyExW. */
@@ -695,9 +852,13 @@ EnumHKCRKey(
     _Out_opt_ PFILETIME lpftLastWriteTime)
 {
     HKEY PreferredKey, FallbackKey;
-    DWORD NumPreferredSubKeys;
+    ENUM_POSITION Position = { { 0 } };
+    FILETIME Now;
     DWORD MaxFallbackSubKeyLen;
     DWORD FallbackIndex;
+    DWORD Index;
+    ULONG Slot;
+    BOOL CanRemember;
     WCHAR* FallbackSubKeyName = NULL;
     LONG ErrorCode;
 
@@ -748,12 +909,15 @@ EnumHKCRKey(
         return ErrorCode;
     }
 
+    /* A later change can carry the same last write time only until the clock ticks */
+    GetSystemTimeAsFileTime(&Now);
+
     /* Get some info on the HKCU side */
-    ErrorCode = GetSubkeyInfoHelper(PreferredKey, &NumPreferredSubKeys, NULL);
+    ErrorCode = GetSubkeyInfoHelper(PreferredKey, &Position.PreferredStamp, NULL);
     if (ErrorCode != ERROR_SUCCESS)
         goto Exit;
 
-    if (dwIndex < NumPreferredSubKeys)
+    if (dwIndex < Position.PreferredStamp.SubKeys)
     {
         /* HKCU side takes precedence */
         ErrorCode = RegEnumKeyExW(
@@ -772,10 +936,10 @@ EnumHKCRKey(
      * without reporting those which are present on the HKCU side */
 
     /* Squash out the indices from HKCU */
-    dwIndex -= NumPreferredSubKeys;
+    dwIndex -= Position.PreferredStamp.SubKeys;
 
     /* Get some info */
-    ErrorCode = GetSubkeyInfoHelper(FallbackKey, NULL, &MaxFallbackSubKeyLen);
+    ErrorCode = GetSubkeyInfoHelper(FallbackKey, &Position.FallbackStamp, &MaxFallbackSubKeyLen);
     if (ErrorCode != ERROR_SUCCESS)
     {
         ERR("Could not query info of key %p (Err: %d)\n", FallbackKey, ErrorCode);
@@ -797,9 +961,26 @@ EnumHKCRKey(
     /* We must begin at the very first subkey of the fallback key,
      * and then see if we meet keys that already are in the preferred key.
      * In that case, we must bump dwIndex, as otherwise we would enumerate a key we already
-     * saw in a previous call.
+     * saw in a previous call. An earlier call may already have done the first part of
+     * that walk. It may have found other subkeys if it had the rights of another user,
+     * or a handle that the caller opened in another registry view.
      */
+    Index = dwIndex;
+    Slot = 0;
     FallbackIndex = 0;
+    CanRemember = !NtCurrentTeb()->IsImpersonating &&
+                  GetKeyName(PreferredKey, &Position.PreferredName) == ERROR_SUCCESS &&
+                  GetKeyName(FallbackKey, &Position.FallbackName) == ERROR_SUCCESS &&
+                  !(PreferredKey == hKey && DoSubkeysDependOnView(&Position.PreferredName)) &&
+                  CompareFileTime(&Position.PreferredStamp.LastWriteTime, &Now) < 0 &&
+                  CompareFileTime(&Position.FallbackStamp.LastWriteTime, &Now) < 0;
+    if (CanRemember)
+    {
+        Position.Index = Index;
+        Slot = LoadEnumPosition(&Position);
+        FallbackIndex = Position.FallbackIndex;
+        dwIndex = FallbackIndex + (Index - Position.Index);
+    }
     while (TRUE)
     {
         HKEY PreferredSubKey;
@@ -850,6 +1031,13 @@ EnumHKCRKey(
         FallbackIndex++;
     }
 
+    if (CanRemember)
+    {
+        Position.Index = Index;
+        Position.FallbackIndex = FallbackIndex;
+        SaveEnumPosition(Slot, &Position);
+    }
+
     /* We can finally enumerate on the fallback side */
     ErrorCode = RegEnumKeyExW(
         FallbackKey,
@@ -868,6 +1056,8 @@ Exit:
         RegCloseKey(FallbackKey);
     if (FallbackSubKeyName)
         RtlFreeHeap(RtlGetProcessHeap(), 0, FallbackSubKeyName);
+    RtlFreeUnicodeString(&Position.PreferredName);
+    RtlFreeUnicodeString(&Position.FallbackName);
 
     return ErrorCode;
 }
