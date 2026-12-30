@@ -2174,6 +2174,7 @@ static BOOL run_script( char *script, DWORD size, const WCHAR *url, WINHTTP_PROX
     if (!WinHttpCrackUrl( url, 0, 0, &uc ))
         return FALSE;
 
+    if (uc.dwSchemeLength > MAX_SCHEME_LENGTH) return FALSE;
     memcpy( scheme, uc.lpszScheme, uc.dwSchemeLength * sizeof(WCHAR) );
     scheme[uc.dwSchemeLength] = 0;
     wcslwr( scheme );
@@ -2181,6 +2182,7 @@ static BOOL run_script( char *script, DWORD size, const WCHAR *url, WINHTTP_PROX
 
     if (flags & WINHTTP_AUTOPROXY_HOST_LOWERCASE && !(flags & WINHTTP_AUTOPROXY_HOST_KEEPCASE))
     {
+        if (uc.dwHostNameLength > MAX_HOST_NAME_LENGTH) return FALSE;
         memcpy( buf, uc.lpszHostName, uc.dwHostNameLength * sizeof(WCHAR) );
         buf[uc.dwHostNameLength] = 0;
         wcslwr( buf );
