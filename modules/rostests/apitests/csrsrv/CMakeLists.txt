@@ -3,6 +3,7 @@ list(APPEND SOURCE
     ConsoleWaits.c
     FailedRegistration.c
     ForeignDatagram.c
+    HardErrorAnswers.c
     HardErrorBox.c
     Requests.c
     ShortRequest.c
