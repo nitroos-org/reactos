@@ -116,8 +116,8 @@ INT __cdecl _main(INT argc, PCHAR argv[], PCHAR envp[], ULONG debug)
     {
         NtQuerySystemTime(&t1);
         ms = (unsigned)((t1.QuadPart - t0.QuadPart) / 10000);
-        DbgPrint("NITRO-BOOTREC: the journal is damaged (%s): left alone\n", nu_code_name(rc));
-        write_result(fs, "journal damaged, left alone", rc, ms);
+        DbgPrint("NITRO-BOOTREC: the journal is %s (%s): left alone\n", rc == NU_E_FORMAT ? "of another format" : "damaged", nu_code_name(rc));
+        write_result(fs, rc == NU_E_FORMAT ? "journal of another format, left alone" : "journal damaged, left alone", rc, ms);
         goto out;
     }
     if (!needed)
@@ -142,7 +142,7 @@ INT __cdecl _main(INT argc, PCHAR argv[], PCHAR envp[], ULONG debug)
         DbgPrint("NITRO-BOOTREC: %u file(s) still in use, left for the service\n", (unsigned)res.npending);
     else
         DbgPrint("NITRO-BOOTREC: recovery stopped: %s '%s'\n", nu_code_name(rc), res.offender);
-    write_result(fs, rc == NU_OK && res.set_aside ? "set aside, earlier installation" : rc == NU_OK ? "finished" : rc == NU_E_PENDING ? "files in use" : "stopped", rc, ms);
+    write_result(fs, rc == NU_E_FORMAT ? "records of another format, left alone" : rc == NU_OK && res.set_aside ? "set aside, earlier installation" : rc == NU_OK ? "finished" : rc == NU_E_PENDING ? "files in use" : "stopped", rc, ms);
     nu_txn_result_free(&res);
 out:
     nu_fs_win32_close(w);

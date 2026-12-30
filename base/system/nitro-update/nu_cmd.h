@@ -12,7 +12,7 @@
 #include "nu_core.h"
 
 /* exit codes of a command */
-enum { NU_CMD_OK = 0, NU_CMD_PENDING = 10, NU_CMD_FAILED = 11, NU_CMD_BUSY = 12 };
+enum { NU_CMD_OK = 0, NU_CMD_PENDING = 10, NU_CMD_FAILED = 11, NU_CMD_BUSY = 12, NU_CMD_FORMAT = 14 };
 
 typedef struct nu_cmd_cfg
 {

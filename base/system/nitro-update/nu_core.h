@@ -60,6 +60,7 @@ enum nu_code
     NU_E_NOMEM,
     NU_E_UNREACHABLE,           /* a mirror did not answer (transport failure or an unexpected status): not the same as NU_E_MISSING */
     NU_E_STALE_RECORD,          /* the installed record belongs to an earlier installation */
+    NU_E_FORMAT,                /* the journal or a record is of another format than this program reads: left as it is */
     NU_E_COUNT
 };
 
@@ -204,6 +205,7 @@ typedef struct nu_verified
     size_t       nroots;            /* roots after the pinned one that the chain walk accepted */
     uint8_t    **root_bytes;        /* ... and their exact bytes, in order, for the caller to persist */
     size_t      *root_len;
+    int64_t      need_base;         /* with NU_E_BASE_TOO_OLD: the release whose image has to be installed first */
 } nu_verified;
 
 /* ---- the persisted root chain ---- */

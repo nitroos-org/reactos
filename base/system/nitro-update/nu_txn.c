@@ -182,6 +182,7 @@ static void mani_body(sb *b, const mani *m, const char *kind)
 {
     sb_puts(b, "{");
     if (kind) { sb_puts(b, "\"k\":\""); sb_puts(b, kind); sb_puts(b, "\","); }
+    sb_puts(b, "\"v\":"); sb_num(b, NU_TXN_FORMAT); sb_puts(b, ",");
     sb_puts(b, "\"t\":\""); sb_puts(b, m->type); sb_puts(b, "\",\"from\":"); sb_num(b, m->from);
     sb_puts(b, ",\"to\":"); sb_num(b, m->to);
     if (m->has_img) { sb_puts(b, ",\"img\":\""); if (!m->no_img) sb_hex(b, m->img); sb_puts(b, "\""); }
@@ -438,6 +439,63 @@ static void kind_of(const char *body, char *out, size_t cap)
     out[i] = 0;
 }
 
+/* a journal that says it is of another format. Judged on its first bytes, before the chain of records and before a torn tail is rewritten: how
+ * another format frames its records is not known here */
+static int jnl_other_format(const uint8_t *buf, size_t len)
+{
+    static const char head[] = "{\"k\":\"PLAN\",\"v\":";
+    size_t i = sizeof(head) - 1, first;
+    unsigned v = 0;
+
+    if (len <= i || memcmp(buf, head, i))
+        return 0;
+    for (first = i; i < len && buf[i] >= '0' && buf[i] <= '9'; i++)
+        v = v < 100000 ? v * 10 + (buf[i] - '0') : v;
+    return i > first && i < len && (buf[i] == ',' || buf[i] == '}') && v != NU_TXN_FORMAT;
+}
+
+/* a record (JSON) that says it is of another format */
+static int record_format(const nu_fs *fs, const char *path)
+{
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    nu_json_doc *doc;
+    const nu_jv *v;
+    int rc = NU_OK;
+
+    if (fs->read(fs->ctx, path, &buf, &len, NU_TXN_MAX_META))
+        return NU_OK;
+    if (!nu_json_parse(buf, len, &doc))
+    {
+        v = nu_jget(nu_json_root(doc), "v");
+        if (v && (v->type != NU_J_INT || v->num != NU_TXN_FORMAT))
+            rc = NU_E_FORMAT;
+        nu_json_free(doc);
+    }
+    free(buf);
+    return rc;
+}
+
+int nu_txn_format_check(const nu_fs *fs)
+{
+    static const char *const records[] = { NU_P_INSTALLED, NU_P_LAST, NU_P_PREV, NU_P_REPAIRED };
+    uint8_t *buf = NULL;
+    size_t len = 0;
+    int other = 0;
+
+    if (!fs->read(fs->ctx, NU_P_JOURNAL, &buf, &len, NU_TXN_MAX_META))
+    {
+        other = jnl_other_format(buf, len);
+        free(buf);
+    }
+    if (other)
+        return NU_E_FORMAT;
+    for (size_t i = 0; i < sizeof(records) / sizeof(records[0]); i++)
+        if (record_format(fs, records[i]))
+            return NU_E_FORMAT;
+    return NU_OK;
+}
+
 /* Loads the journal. An invalid or incomplete LAST line is a torn write: it is dropped and the file rewritten (atomically) to the valid
  * prefix. An invalid line followed by more data is damage: NU_E_JOURNAL. */
 static int jnl_load_ex(const nu_txn_env *env, jnl *j, int repair)
@@ -453,6 +511,11 @@ static int jnl_load_ex(const nu_txn_env *env, jnl *j, int repair)
         return NU_OK;
     if (r)
         return fs2nu(r);
+    if (jnl_other_format(buf, len))
+    {
+        free(buf);
+        return NU_E_FORMAT;
+    }
     while (pos < len)
     {
         uint8_t *nl = memchr(buf + pos, '\n', len - pos);
@@ -703,7 +766,7 @@ static int store_get(const nu_txn_env *env, const uint8_t h[32], uint8_t **data,
 /* ---------------------------------------------------------------- installed record */
 /* cls: 'u' a file of the release, 'c' a config file, 'k' a boot-critical file the engine left as it is because it is not the release's (h is
  * the release's digest of it) */
-typedef struct irec { char *lc; uint8_t h[32]; char cls; } irec;
+typedef struct irec { char *lc; uint8_t h[32]; char cls; char gone; /* kept, and in no release since */ } irec;
 typedef struct inst
 {
     int     present;
@@ -781,6 +844,11 @@ static int inst_load(const nu_txn_env *env, inst *in)
     j = nu_json_root(doc);
     files = nu_jget(j, "files");
     seq = nu_jget(j, "seq");
+    {
+        const nu_jv *v = nu_jget(j, "v");
+
+        if (v && (v->type != NU_J_INT || v->num != NU_TXN_FORMAT)) { rc = NU_E_FORMAT; goto out; }
+    }
     if (!files || files->type != NU_J_OBJ || !seq || seq->type != NU_J_INT)
         goto out;
     in->f = calloc(files->count ? files->count : 1, sizeof(irec));
@@ -792,6 +860,7 @@ static int inst_load(const nu_txn_env *env, inst *in)
         irec *f = &in->f[i];
         if (!h || !c || !nu_unhex(h, f->h, 32) || (c[0] != 'u' && c[0] != 'c' && c[0] != 'k') || c[1] || nu_dest_check(files->keys[i])) goto bad;
         f->cls = c[0];
+        f->gone = c[0] == 'k' && nu_jget(e, "g") != NULL;
         f->lc = dup_lower(files->keys[i]);
         if (!f->lc) { rc = NU_E_NOMEM; goto bad; }
         in->nf = i + 1;
@@ -841,12 +910,50 @@ int nu_txn_installed_seq(const nu_txn_env *env, int64_t *seq)
     return rc;
 }
 
+/* A file of the installed record that the release no longer has and that is not what a release put there: a kept driver, or a boot file somebody
+ * changed. Its mark stays in the record, so that a later release which has the name again does not write over it. */
+static int carry_marks(const nu_txn_env *env, const nu_release *rel, const inst *in, sb *b, int *first)
+{
+    for (size_t i = 0; in->present && i < in->nf; i++)
+    {
+        const irec *r = &in->f[i];
+        uint8_t disk[32];
+        uint64_t sz;
+        size_t n;
+        int ex = 0, rc;
+
+        if (r->cls == 'c')
+            continue;
+        for (n = 0; n < rel->nfiles; n++)
+        {
+            const char *d = rel->files[n].dest;
+
+            if (!cmp_name_ci(&d, &r->lc))
+                break;
+        }
+        if (n < rel->nfiles)
+            continue;
+        rc = env->fs->hash(env->fs->ctx, r->lc, disk, &ex, &sz);
+        if (rc)
+            return fs2nu(rc);
+        if (!ex)
+            continue;
+        if (r->cls != 'k' && (!memcmp(disk, r->h, 32) ||
+            !(nu_dest_is_boot_critical_builtin(r->lc) || (env->is_boot_critical && env->is_boot_critical(env->boot_ctx, r->lc) == 1))))
+            continue;
+        if (!*first) sb_puts(b, ",");
+        *first = 0;
+        sb_puts(b, "\""); sb_puts(b, r->lc); sb_puts(b, "\":{\"h\":\""); sb_hex(b, r->h); sb_puts(b, "\",\"c\":\"k\",\"g\":1}");
+    }
+    return NU_OK;
+}
+
 /* json for the installed record of a release; kept = config files that stay as the user has them (listed by name) */
 static int installed_json(const nu_txn_env *env, const nu_release *rel, const nu_plan *plan, const inst *in, sb *b)
 {
     int first = 1;
 
-    sb_puts(b, "{\"v\":1,\"seq\":"); sb_num(b, rel->seq);
+    sb_puts(b, "{\"v\":"); sb_num(b, NU_TXN_FORMAT); sb_puts(b, ",\"seq\":"); sb_num(b, rel->seq);
     sb_puts(b, ",\"os\":\""); sb_puts(b, rel->os_version ? rel->os_version : ""); sb_puts(b, "\"");
     {
         /* the update program this record goes with: the release's, or the one on the disk when the release has none */
@@ -907,6 +1014,12 @@ static int installed_json(const nu_txn_env *env, const nu_release *rel, const nu
         first = 0;
         sb_puts(b, "\""); sb_puts(b, f->dest); sb_puts(b, "\":{\"h\":\""); sb_hex(b, h);
         sb_puts(b, "\",\"c\":\""); sb_puts(b, cls); sb_puts(b, "\"}");
+    }
+    {
+        int rc = carry_marks(env, rel, in, b, &first);
+
+        if (rc)
+            return rc;
     }
     sb_puts(b, "}}");
     return b->oom ? NU_E_NOMEM : NU_OK;
@@ -980,9 +1093,6 @@ static void rem_free(rem *r, size_t n)
     free(r);
 }
 
-/* The files the installed record has and the release no longer has, that an apply removes: of class 'u', still what the record says (one that
- * was changed locally, or is gone already, is not ours to remove), and not something a release may remove. The removal of a boot-critical file refuses the
- * whole release (NU_E_BOOT_CRITICAL, NU_E_BOOT_LIST when the boot list cannot be read) and offender names it. Used by the apply and by nu_txn_plan. */
 /* a boot file the release no longer has and that stays because it is not what a release put there: counted, so that the user hears of it */
 static void left_behind(const nu_txn_env *env, nu_txn_outlook *ol, const char *dest)
 {
@@ -994,6 +1104,9 @@ static void left_behind(const nu_txn_env *env, nu_txn_outlook *ol, const char *d
         strncpy(ol->left_boot, dest, sizeof(ol->left_boot) - 1);
 }
 
+/* The files the installed record has and the release no longer has, that an apply removes: of class 'u', still what the record says (one that
+ * was changed locally, or is gone already, is not ours to remove), and not something a release may remove. The removal of a boot-critical file refuses the
+ * whole release (NU_E_BOOT_CRITICAL, NU_E_BOOT_LIST when the boot list cannot be read) and offender names it. Used by the apply and by nu_txn_plan. */
 static int removals(const nu_txn_env *env, const inst *in, const nu_release *rel, rem **out, size_t *nout, char *offender, size_t offcap,
                     nu_txn_outlook *ol)
 {
@@ -1026,7 +1139,8 @@ static int removals(const nu_txn_env *env, const inst *in, const nu_release *rel
             continue;
         if (ir->cls == 'k')
         {
-            left_behind(env, ol, ir->lc);
+            if (!ir->gone)                              /* told when the release dropped it */
+                left_behind(env, ol, ir->lc);
             continue;
         }
         dest = dupstr(ir->lc);
@@ -1674,6 +1788,8 @@ int nu_txn_recover(const nu_txn_env *env, nu_txn_result *res)
         note(res, NU_P_ENGINE);
         return NU_E_DIR_REFUSED;
     }
+    rc = nu_txn_format_check(env->fs);                  /* before anything is written */
+    if (rc) return rc;
     rc = jnl_load(env, &j);
     if (rc) return rc;
     rc = recover_inner(env, &j, res);
@@ -2274,6 +2390,8 @@ int nu_txn_verify(const nu_txn_env *env, nu_txn_report *rep)
         uint8_t h[32];
         int ex = 0;
 
+        if (r->gone)                /* in no release: nothing to compare it with */
+            continue;
         rc = fs_hash(env, r->lc, h, &ex, NULL);
         if (rc) break;
         if (!ex && stays_out(env, r->lc))
@@ -2358,8 +2476,8 @@ int nu_txn_repair(const nu_txn_env *env, const nu_release *rel, const nu_txn_blo
         {
             int boot = nu_dest_is_boot_critical_builtin(f->dest) || f->boot_critical;
             if (!boot && env->is_boot_critical) boot = env->is_boot_critical(env->boot_ctx, f->dest);
-            if (boot == 1 && (!r || (ex && r->cls != 'k' && !memcmp(h, r->h, 32))))
-                continue;                               /* left out of the installation, or the variant setup installed */
+            if (boot == 1 && (!r || (ex && !memcmp(h, r->h, 32))))
+                continue;                               /* left out of the installation, or what the record says: the variant setup installed */
             if (boot == 1)                              /* a damaged boot file is not repaired here; the others are */
             {
                 if (!res->nunrepairable++) note(res, f->dest);

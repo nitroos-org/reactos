@@ -143,6 +143,12 @@ static int open_session(const nu_cmd_cfg *cfg, int create, sess *s)
         close_session(s);
         return NU_CMD_FAILED;
     }
+    if (nu_txn_format_check(s->fs))         /* every command: nothing is written beside records that another program's format owns */
+    {
+        say(cfg, "refused: " NU_FORMAT_TEXT);
+        close_session(s);
+        return NU_CMD_FORMAT;
+    }
     memset(&s->env, 0, sizeof(s->env));
     s->env.fs = s->fs;
     s->env.reserve = SPACE_RESERVE;
@@ -166,6 +172,11 @@ static int failed(const nu_cmd_cfg *cfg, const char *what, int rc, const char *o
 {
     unsigned long status = (unsigned long)nu_fs_win32_last_status();
 
+    if (rc == NU_E_FORMAT)
+    {
+        say(cfg, "%s: " NU_FORMAT_TEXT, what);
+        return NU_CMD_FORMAT;
+    }
     if (status)
         say(cfg, "%s: %s%s%s (status 0x%08lx)", what, nu_code_name(rc), offender && offender[0] ? " " : "", offender ? offender : "", status);
     else
@@ -263,7 +274,7 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
     rc = nu_txn_installed_seq(&s->env, &seq);
     if (rc)
     {
-        *exit_code = failed(cfg, "the installed release cannot be read", rc, "");
+        *exit_code = failed(cfg, "the installed release cannot be read", rc, rc == NU_E_STORE ? NU_P_INSTALLED : "");
         return rc;
     }
     s->record_seq = seq;
@@ -295,7 +306,10 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
                       sizeof(s->log));
     if (rc)
     {
-        say(cfg, "the mirrors' metadata did not verify: %s", nu_code_name(rc));
+        if (rc == NU_E_BASE_TOO_OLD)
+            say(cfg, "this system is older than the newest release needs: install the image of release %lld first", (long long)s->ver.need_base);
+        else
+            say(cfg, "the mirrors' metadata did not verify: %s", nu_code_name(rc));
         if (s->log[0])
             say_log(cfg, s->log);
         *exit_code = NU_CMD_FAILED;
@@ -333,7 +347,7 @@ static int refuse_unfinished(sess *s, int *exit_code)
 
     if (rc)
     {
-        *exit_code = failed(s->cfg, "the journal of the last update cannot be read", rc, "");
+        *exit_code = failed(s->cfg, "the journal of the last update cannot be read", rc, rc == NU_E_JOURNAL ? NU_P_JOURNAL : "");
         return rc;
     }
     if (unfinished)
@@ -369,7 +383,7 @@ static int refuse_stale_record(sess *s, int *exit_code)
 
     if (rc)
     {
-        *exit_code = failed(s->cfg, "the installed release cannot be read", rc, "");
+        *exit_code = failed(s->cfg, "the installed release cannot be read", rc, rc == NU_E_STORE ? NU_P_INSTALLED : "");
         return rc;
     }
     if (seq && seq < s->cfg->image_seq)
@@ -559,7 +573,7 @@ static int settle(sess *s, int *exit_code)
 
     if (rc)
     {
-        *exit_code = failed(s->cfg, "the journal of the last update cannot be read", rc, "");
+        *exit_code = failed(s->cfg, "the journal of the last update cannot be read", rc, rc == NU_E_JOURNAL ? NU_P_JOURNAL : "");
         return rc;
     }
     if (!unfinished)
