@@ -290,6 +290,14 @@ HRESULT WINAPI CStdStubBuffer_Invoke(LPRPCSTUBBUFFER iface,
 
   TRACE("(%p)->Invoke(%p,%p)\n",This,pMsg,pChannel);
 
+  /* The method number comes from the caller. The tables of a stub are indexed with it and hold
+   * entries for the methods after those of IUnknown only, which never arrive here */
+  if (pMsg->iMethod < 3 || pMsg->iMethod >= header->DispatchTableCount)
+  {
+    WARN("method number %lu out of range (%lu methods)\n", pMsg->iMethod, header->DispatchTableCount);
+    return HRESULT_FROM_WIN32(RPC_S_PROCNUM_OUT_OF_RANGE);
+  }
+
   __TRY
   {
     if (header->pDispatchTable)
