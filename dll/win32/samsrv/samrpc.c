@@ -3739,7 +3739,8 @@ TRACE("Open %S\n", MemberSidString);
 
                 for (j = 0; j < ValueCount && RidIndex < MaxSidCount; j++)
                 {
-                    DataLength = 9 * sizeof(WCHAR);
+                    /* The size of the buffer is given in characters */
+                    DataLength = ARRAYSIZE(NameBuffer);
                     Status = SampRegEnumerateValue(MemberKeyHandle,
                                                    j,
                                                    NameBuffer,
