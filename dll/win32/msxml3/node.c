@@ -2630,7 +2630,7 @@ static HRESULT node_transform_write_to_stream(xsltStylesheetPtr style, xmlDocPtr
 {
     static const xmlChar *utf16 = (const xmlChar*)"UTF-16";
     xmlOutputBufferPtr output;
-    const xmlChar *encoding;
+    const xmlChar *encoding, *method;
     HRESULT hr;
 
     if (transform_is_empty_resultdoc(result))
@@ -2650,7 +2650,9 @@ static HRESULT node_transform_write_to_stream(xsltStylesheetPtr style, xmlDocPtr
     if (!encoding)
         encoding = utf16;
 
-    output = xmlOutputBufferCreateIO(transform_to_stream_write, NULL, stream, get_output_encoder((const char*)encoding));
+    XSLT_GET_IMPORT_PTR(method, style, method)
+    output = xmlOutputBufferCreateIO(transform_to_stream_write, NULL, stream,
+            get_output_encoder((const char*)encoding, method && xmlStrEqual(method, (const xmlChar *)"text")));
     if (!output)
         return E_OUTOFMEMORY;
 

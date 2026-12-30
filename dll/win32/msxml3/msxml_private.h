@@ -478,7 +478,7 @@ extern HRESULT dt_validate(XDR_DT dt, const WCHAR *content);
 extern HRESULT variant_get_int_property(const VARIANT *v, int *ret);
 
 #include <libxslt/documents.h>
-extern xmlCharEncodingHandlerPtr get_output_encoder(const char *encoding);
+extern xmlCharEncodingHandlerPtr get_output_encoder(const char *encoding, BOOL text);
 
 extern xmlDocPtr xslt_doc_default_loader(const xmlChar *uri, xmlDictPtr dict, int options,
     void *_ctxt, xsltLoadType type);
