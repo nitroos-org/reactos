@@ -790,7 +790,7 @@ static HRESULT WINAPI xslprocessor_addParameter(
     else
     {
         /* new parameter */
-        par = malloc(sizeof(struct xslprocessor_par));
+        par = calloc(1, sizeof(struct xslprocessor_par));
         if (!par) return E_OUTOFMEMORY;
 
         par->name = SysAllocString(p);
