@@ -14,6 +14,7 @@ extern void func_DriveRemoval(void);
 extern void func_UdfRemoval(void);
 extern void func_UdfRemount(void);
 extern void func_DriveSecurity(void);
+extern void func_UdfRequests(void);
 extern void func_DeviceChange(void);
 extern void func_DeviceChangeStuckWindow(void);
 
@@ -31,6 +32,7 @@ const struct test winetest_testlist[] =
     { "UdfRemoval", func_UdfRemoval },
     { "UdfRemount", func_UdfRemount },
     { "DriveSecurity", func_DriveSecurity },
+    { "UdfRequests", func_UdfRequests },
     { "DeviceChange", func_DeviceChange },
     { "DeviceChangeStuckWindow", func_DeviceChangeStuckWindow },
     { 0, 0 }
