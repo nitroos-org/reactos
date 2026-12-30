@@ -552,8 +552,10 @@
      *
      */
 
-#ifdef __REACTOS__ /* also for a large bitmap */
-    if ( High )
+#ifdef __REACTOS__
+    /* Also for a large bitmap, up to the size where the coordinates */
+    /* (1/4096 pixel) are far from the limits of 32 bits             */
+    if ( High && ras.bTop + ras.bRight < 16384 )
 #else
     if ( High && ras.bTop + ras.bRight < 256 )
 #endif
@@ -1013,16 +1015,18 @@
       size--;
     }
 
+    /* The products need more than 32 bits for a long line; Rx is the remainder */
     if ( Dx > 0 )
     {
       Ix = SMulDiv( ras.precision, Dx, Dy );
-      Rx = ( ras.precision * Dx ) % Dy;
+      Rx = (Long)( (FT_Int64)ras.precision * Dx - (FT_Int64)Ix * Dy );
       Dx = 1;
     }
     else
     {
-      Ix = -SMulDiv( ras.precision, -Dx, Dy );
-      Rx = ( ras.precision * -Dx ) % Dy;
+      Ix = SMulDiv( ras.precision, -Dx, Dy );
+      Rx = (Long)( (FT_Int64)ras.precision * -Dx - (FT_Int64)Ix * Dy );
+      Ix = -Ix;
       Dx = -1;
     }
 
@@ -1219,7 +1223,7 @@
         else
         {
 #ifdef __REACTOS__
-          *top++ = arc[degree].x + FMulDiv( dx, e - arc[degree].y, dy );
+          *top++ = arc[degree].x + SMulDiv( dx, e - arc[degree].y, dy );
 #else
           *top++ = x2 - FMulDiv( y2 - e, dx, dy );
 #endif

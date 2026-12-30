@@ -805,7 +805,7 @@
   /* documentation is in ftbitmap.h */
 
   FT_EXPORT_DEF( FT_Error )
-  FT_Bitmap_Blend(FT_Library        library,
+  FT_Bitmap_Blend( FT_Library        library,
                    const FT_Bitmap*  source_,
                    const FT_Vector   source_offset_,
                    FT_Bitmap*        target,
