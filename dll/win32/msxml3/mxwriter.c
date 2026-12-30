@@ -2996,7 +2996,7 @@ static HRESULT WINAPI SAXAttributes_getQName(ISAXAttributes *iface, int index, c
 
     TRACE("(%p)->(%d %p %p)\n", This, index, qname, length);
 
-    if (index >= This->length) return E_INVALIDARG;
+    if (index < 0 || index >= This->length) return E_INVALIDARG;
     if (!qname || !length) return E_POINTER;
 
     *qname = This->attr[index].qname;
@@ -3093,7 +3093,7 @@ static HRESULT WINAPI SAXAttributes_getType(ISAXAttributes *iface, int index, co
 
     TRACE("(%p)->(%d %p %p)\n", This, index, type, len);
 
-    if (index >= This->length) return E_INVALIDARG;
+    if (index < 0 || index >= This->length) return E_INVALIDARG;
 
     if ((!type || !len) && (This->class_version == MSXML_DEFAULT || This->class_version == MSXML3))
        return E_POINTER;
@@ -3128,7 +3128,7 @@ static HRESULT WINAPI SAXAttributes_getValue(ISAXAttributes *iface, int index, c
 
     TRACE("(%p)->(%d %p %p)\n", This, index, value, len);
 
-    if (index >= This->length) return E_INVALIDARG;
+    if (index < 0 || index >= This->length) return E_INVALIDARG;
 
     if ((!value || !len) && (This->class_version == MSXML_DEFAULT || This->class_version == MSXML3))
        return E_POINTER;

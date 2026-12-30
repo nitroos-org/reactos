@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     AttributeEntities.c
+    BoundsCheck.c
     DOMDocument.c
     PersistMoniker.c
     SchemaCache.c

@@ -9,6 +9,7 @@
 #include <apitest.h>
 
 extern void func_AttributeEntities(void);
+extern void func_BoundsCheck(void);
 extern void func_DOMDocument(void);
 extern void func_PersistMoniker(void);
 extern void func_SchemaCache(void);
@@ -17,6 +18,7 @@ extern void func_XPathFunc(void);
 const struct test winetest_testlist[] =
 {
     { "AttributeEntities", func_AttributeEntities },
+    { "BoundsCheck", func_BoundsCheck },
     { "DOMDocument", func_DOMDocument },
     { "PersistMoniker", func_PersistMoniker },
     { "SchemaCache", func_SchemaCache },
