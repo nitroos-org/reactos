@@ -801,7 +801,9 @@ get_best_icon_file_entry(
         entry = &dir->idEntries[i];
         /* Take this as an occasion to perform a size check */
         if ((entry->dwDIBOffset > dwFileSize)
-                || ((entry->dwDIBOffset + entry->dwDIBSize) > dwFileSize))
+                || (entry->dwDIBSize > dwFileSize - entry->dwDIBOffset)
+                /* the header is read below, up to its bit count */
+                || (dwFileSize - entry->dwDIBOffset < FIELD_OFFSET(BITMAPINFOHEADER, biCompression)))
         {
             ERR("Corrupted icon file?.\n");
             HeapFree(GetProcessHeap(), 0, fakeDir);
@@ -860,7 +862,7 @@ get_best_icon_file_offset(
 
     entry = get_best_icon_file_entry((CURSORICONFILEDIR *) dir, dwFileSize, cxDesired, cyDesired, bIcon, fuLoad);
 
-    if(ptHotSpot)
+    if(ptHotSpot && entry)
     {
         ptHotSpot->x = entry->xHotspot;
         ptHotSpot->y = entry->yHotspot;
