@@ -2359,40 +2359,49 @@ VOID
 ForceNCPaintErase(PWND Wnd, HRGN hRgn, PREGION pRgn)
 {
    HDC hDC;
-   PREGION RgnUpdate;
+   HRGN hRgnErase = NULL, hRgnClip;
+   PREGION RgnErase;
    UINT RgnType;
-   BOOL Create = FALSE;
 
    if (Wnd->hrgnUpdate == NULL)
    {
-       Wnd->hrgnUpdate = NtGdiCreateRectRgn(0, 0, 0, 0);
-       IntGdiSetRegionOwner(Wnd->hrgnUpdate, GDI_OBJ_HMGR_PUBLIC);
-       Create = TRUE;
-   }
-
-   if (Wnd->hrgnUpdate != HRGN_WINDOW)
-   {
-       RgnUpdate = REGION_LockRgn(Wnd->hrgnUpdate);
-       if (RgnUpdate)
+       /* The window has nothing to paint, and has no update region in the two messages either (Windows 10): what the
+          application invalidates in them is its own and stays. The erase has a copy of the region. */
+       hRgnErase = NtGdiCreateRectRgn(0, 0, 0, 0);
+       RgnErase = hRgnErase ? REGION_LockRgn(hRgnErase) : NULL;
+       if (RgnErase)
        {
-           RgnType = IntGdiCombineRgn(RgnUpdate, RgnUpdate, pRgn, RGN_OR);
-           REGION_UnlockRgn(RgnUpdate);
-           if (RgnType == NULLREGION)
+           RgnType = IntGdiCombineRgn(RgnErase, pRgn, NULL, RGN_COPY);
+           REGION_UnlockRgn(RgnErase);
+           if (RgnType == NULLREGION || RgnType == ERROR)
            {
-               IntGdiSetRegionOwner(Wnd->hrgnUpdate, GDI_OBJ_HMGR_POWNED);
-               GreDeleteObject(Wnd->hrgnUpdate);
-               Wnd->hrgnUpdate = NULL;
-               Create = FALSE;
+               GreDeleteObject(hRgnErase);
+               hRgnErase = NULL;
            }
+       }
+   }
+   else if (Wnd->hrgnUpdate != HRGN_WINDOW)
+   {
+       RgnErase = REGION_LockRgn(Wnd->hrgnUpdate);
+       if (RgnErase)
+       {
+           IntGdiCombineRgn(RgnErase, RgnErase, pRgn, RGN_OR);
+           REGION_UnlockRgn(RgnErase);
        }
    }
 
    IntSendNCPaint( Wnd, hRgn ); // Region can be deleted by the application.
 
-   if (Wnd->hrgnUpdate)
+   /* The application can have hidden, painted or destroyed the window */
+   if (hRgnErase)
+      hRgnClip = (Wnd->style & WS_VISIBLE) ? hRgnErase : NULL;
+   else
+      hRgnClip = Wnd->hrgnUpdate;
+
+   if (hRgnClip)
    {
        hDC = UserGetDCEx( Wnd,
-                          Wnd->hrgnUpdate,
+                          hRgnClip,
                           DCX_CACHE|DCX_USESTYLE|DCX_INTERSECTRGN|DCX_KEEPCLIPRGN);
 
       Wnd->state &= ~(WNDS_SENDERASEBACKGROUND|WNDS_ERASEBACKGROUND);
@@ -2404,12 +2413,8 @@ ForceNCPaintErase(PWND Wnd, HRGN hRgn, PREGION pRgn)
       UserReleaseDC(Wnd, hDC, FALSE);
    }
 
-   if (Create)
-   {
-      IntGdiSetRegionOwner(Wnd->hrgnUpdate, GDI_OBJ_HMGR_POWNED);
-      GreDeleteObject(Wnd->hrgnUpdate);
-      Wnd->hrgnUpdate = NULL;
-   }
+   if (hRgnErase)
+      GreDeleteObject(hRgnErase);
 }
 
 static VOID FASTCALL IntImeWindowPosChanged(VOID)

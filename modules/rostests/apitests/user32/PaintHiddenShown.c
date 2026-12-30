@@ -17,9 +17,22 @@ typedef enum { HIDE_REDRAW, HIDE_SHOWWINDOW, HIDE_STYLE, HIDE_WINDOWPOS, HIDE_MA
 typedef enum { DIRTY_REGION, DIRTY_INTERNAL, DIRTY_REGION_THREAD, DIRTY_INTERNAL_THREAD, DIRTY_MAX } HOWDIRTY;
 typedef enum { DO_PEEK, DO_NOTHING, DO_PAINT, DO_VALIDATE, DO_INVALIDATE, DO_MOVE, DO_MAX } WHILEHIDDEN;
 
+/* What the window does in a message of its frame change: hide itself (HOWHIDDEN) or one of these */
+enum { FRAME_NOTHING = HIDE_MAX, FRAME_VALIDATE, FRAME_PAINT, FRAME_INTERNAL, FRAME_INVALIDATE, FRAME_PUMP, FRAME_MAX };
+static UINT g_uFrameMsg, g_uFrameDo;
+static BOOL g_bOtherDirty;
+
+static VOID InFrameMessage(HWND hWnd);
+
 static LRESULT CALLBACK WndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
     PAINTSTRUCT ps;
+
+    if (hWnd == g_hWnd && g_uFrameMsg != 0 && uMsg == g_uFrameMsg)
+    {
+        g_uFrameMsg = 0;
+        InFrameMessage(hWnd);
+    }
 
     if (uMsg != WM_PAINT)
         return DefWindowProcW(hWnd, uMsg, wParam, lParam);
@@ -165,6 +178,79 @@ static VOID TestOne(BOOL Child, HOWHIDDEN Hide, HOWDIRTY Dirty, WHILEHIDDEN Do)
     Pump(0);
 }
 
+static VOID InFrameMessage(HWND hWnd)
+{
+    PAINTSTRUCT ps;
+
+    /* The window has nothing to paint, only the other one can have */
+    ok(!GetUpdateRect(hWnd, NULL, FALSE), "%u %d: the window has an update region\n", g_uFrameDo, g_bOtherDirty);
+    ok(!!(HIWORD(GetQueueStatus(QS_PAINT)) & QS_PAINT) == g_bOtherDirty, "%u %d: QS_PAINT is wrong in the message\n",
+       g_uFrameDo, g_bOtherDirty);
+
+    switch (g_uFrameDo)
+    {
+        case FRAME_NOTHING:
+            break;
+        case FRAME_VALIDATE:
+            ValidateRect(hWnd, NULL);
+            break;
+        case FRAME_PAINT:
+            BeginPaint(hWnd, &ps);
+            EndPaint(hWnd, &ps);
+            break;
+        case FRAME_INTERNAL:
+            RedrawWindow(hWnd, NULL, NULL, RDW_INTERNALPAINT);
+            break;
+        case FRAME_INVALIDATE:
+            InvalidateRect(hWnd, NULL, TRUE);
+            break;
+        case FRAME_PUMP:
+            Pump(0);
+            break;
+        default:
+            SetVisible(g_uFrameDo, FALSE);
+            break;
+    }
+}
+
+/* A window does something in a message of its frame change, while another window of the thread has something to paint */
+static VOID TestFrame(UINT uMsg, UINT Do, BOOL OtherDirty)
+{
+    BOOL Paint = (Do == FRAME_INTERNAL || Do == FRAME_INVALIDATE);
+
+    g_hWnd = CreateWindowExW(WS_EX_TOPMOST, L"PaintHiddenShown", L"", WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_VISIBLE,
+                             320, 10, 150, 150, NULL, NULL, NULL, NULL);
+    g_hOther = CreateWindowExW(WS_EX_TOPMOST, L"PaintHiddenShown", L"", WS_POPUP | WS_VISIBLE, 10, 10, 100, 100,
+                               NULL, NULL, NULL, NULL);
+    ok(g_hWnd && g_hOther, "no windows\n");
+    UpdateWindow(g_hWnd);
+    UpdateWindow(g_hOther);
+    Pump(0);
+
+    g_cPaint = g_cPaintOther = 0;
+    if (OtherDirty)
+        InvalidateRect(g_hOther, NULL, TRUE);
+    g_uFrameMsg = uMsg;
+    g_uFrameDo = Do;
+    g_bOtherDirty = OtherDirty;
+    SetWindowPos(g_hWnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    ok(g_uFrameMsg == 0, "%x %u %d: no such message\n", uMsg, Do, OtherDirty);
+    g_uFrameMsg = 0;
+
+    /* Nothing is left but what was made dirty here */
+    if (Do != FRAME_PUMP)
+        ok(!!(HIWORD(GetQueueStatus(QS_PAINT)) & QS_PAINT) == (OtherDirty || Paint),
+           "%x %u %d: QS_PAINT is wrong\n", uMsg, Do, OtherDirty);
+    Pump(WM_PAINT);
+    ok(g_cPaintOther == (UINT)OtherDirty, "%x %u %d: %u WM_PAINT for the other window\n", uMsg, Do, OtherDirty, g_cPaintOther);
+    ok(g_cPaint == (UINT)Paint, "%x %u %d: %u WM_PAINT\n", uMsg, Do, OtherDirty, g_cPaint);
+    ok(!(HIWORD(GetQueueStatus(QS_PAINT)) & QS_PAINT), "%x %u %d: QS_PAINT is still set\n", uMsg, Do, OtherDirty);
+
+    DestroyWindow(g_hWnd);
+    DestroyWindow(g_hOther);
+    Pump(0);
+}
+
 START_TEST(PaintHiddenShown)
 {
     WNDCLASSW wc = { 0 };
@@ -181,6 +267,14 @@ START_TEST(PaintHiddenShown)
             for (Dirty = 0; Dirty < DIRTY_MAX; Dirty++)
                 for (Do = 0; Do < DO_MAX; Do++)
                     TestOne(Child, Hide, Dirty, Do);
+
+    for (Do = 0; Do < FRAME_MAX; Do++)
+    {
+        TestFrame(WM_NCPAINT, Do, FALSE);
+        TestFrame(WM_NCPAINT, Do, TRUE);
+        TestFrame(WM_ERASEBKGND, Do, FALSE);
+        TestFrame(WM_ERASEBKGND, Do, TRUE);
+    }
 
     UnregisterClassW(wc.lpszClassName, wc.hInstance);
 }
