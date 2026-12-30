@@ -22,6 +22,8 @@ extern void func_CShellDesktop(void);
 extern void func_CShellDispatch(void);
 extern void func_CShellItem(void);
 extern void func_CShellLink(void);
+extern void func_CShellLinkLinkInfo(void);
+extern void func_CShellLinkLinkInfoSizes(void);
 extern void func_CShellLinkPropertyStore(void);
 extern void func_CUserNotification(void);
 extern void func_DragDrop(void);
@@ -143,6 +145,8 @@ const struct test winetest_testlist[] =
     { "CShellDispatch", func_CShellDispatch },
     { "CShellItem", func_CShellItem },
     { "CShellLink", func_CShellLink },
+    { "CShellLinkLinkInfo", func_CShellLinkLinkInfo },
+    { "CShellLinkLinkInfoSizes", func_CShellLinkLinkInfoSizes },
     { "CShellLinkPropertyStore", func_CShellLinkPropertyStore },
     //{ "CUserNotification", func_CUserNotification }, // Test is broken on Win 2003
     { "DragDrop", func_DragDrop },
