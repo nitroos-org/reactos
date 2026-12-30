@@ -1348,33 +1348,46 @@ cleanup:
     return pRet;
 }
 
-/* Loads keyboard layout and creates KL object */
-static PKL
-co_UserLoadKbdLayout(
-    _In_ HANDLE hKernelFile,
-    _In_ ULONG offTable,
+/*
+ * Gets the character set of a keyboard layout with a callback to user mode. This is done before the
+ * layout is created, so that no object waits for the callback.
+ */
+static BOOL
+co_UserGetKbdCharset(
     _In_ const UNICODE_STRING* pustrKLID,
-    _In_ HKL hKL)
+    _Out_ PCHARSETINFO pcs)
 {
     LCID lCid;
-    CHARSETINFO cs;
-    PKL pKl;
-
-    if (!hKernelFile || !offTable)
-    {
-        ERR("hKernelFile %p, offTable 0x%08X\n", hKernelFile, offTable);
-        return NULL;
-    }
 
     // Retrieve the language identifier.
-    // NOTE: Do this before creating any object, so that a failure here leaks nothing.
     if (!NT_SUCCESS(RtlUnicodeStringToInteger(pustrKLID, 16, (PULONG)&lCid)))
     {
         ERR("RtlUnicodeStringToInteger failed for '%wZ'\n", pustrKLID);
-        return NULL;
+        return FALSE;
     }
 
     TRACE("Language Identifiers %wZ LCID 0x%x\n", pustrKLID, lCid);
+
+    if (!co_IntGetCharsetInfo(lCid, pcs))
+    {
+        RtlZeroMemory(pcs, sizeof(*pcs));
+        pcs->ciCharset = ANSI_CHARSET;
+        pcs->fs.fsCsb[0] = FS_LATIN1;
+        pcs->ciACP = CP_ACP;
+    }
+    return TRUE;
+}
+
+/* Loads keyboard layout and creates KL object */
+static PKL
+UserLoadKbdLayout(
+    _In_ HANDLE hKernelFile,
+    _In_ ULONG offTable,
+    _In_ const UNICODE_STRING* pustrKLID,
+    _In_ HKL hKL,
+    _In_ const CHARSETINFO* pcs)
+{
+    PKL pKl;
 
     /* Create keyboard layout object */
     pKl = UserCreateObject(gHandleTable, NULL, NULL, NULL, TYPE_KBDLAYOUT, sizeof(KL));
@@ -1398,20 +1411,11 @@ co_UserLoadKbdLayout(
         return NULL;
     }
 
-    if (co_IntGetCharsetInfo(lCid, &cs))
-    {
-       pKl->iBaseCharset = cs.ciCharset;
-       pKl->dwFontSigs = cs.fs.fsCsb[0];
-       pKl->CodePage = (USHORT)cs.ciACP;
-       TRACE("Charset %u Font Sig %lu CodePage %u\n",
-             pKl->iBaseCharset, pKl->dwFontSigs, pKl->CodePage);
-    }
-    else
-    {
-       pKl->iBaseCharset = ANSI_CHARSET;
-       pKl->dwFontSigs = FS_LATIN1;
-       pKl->CodePage = CP_ACP;
-    }
+    pKl->iBaseCharset = pcs->ciCharset;
+    pKl->dwFontSigs = pcs->fs.fsCsb[0];
+    pKl->CodePage = (USHORT)pcs->ciACP;
+    TRACE("Charset %u Font Sig %lu CodePage %u\n",
+          pKl->iBaseCharset, pKl->dwFontSigs, pKl->CodePage);
 
     // Set initial system character set and font signature.
     if (gSystemFS == 0)
@@ -1702,7 +1706,7 @@ co_UserActivateKeyboardLayout(
     PTHREADINFO pti = GetW32ThreadInfo();
     PWND pTargetWnd, pImeWnd;
     HWND hTargetWnd, hImeWnd;
-    USER_REFERENCE_ENTRY Ref1, Ref2;
+    USER_REFERENCE_ENTRY Ref1, Ref2, RefKL;
     PCLIENTINFO ClientInfo;
     BOOL bSetForProcess = !!(uFlags & KLF_SETFORPROCESS);
 
@@ -1719,12 +1723,17 @@ co_UserActivateKeyboardLayout(
         FIXME("KLF_RESET\n");
     }
 
+    /* The messages below run code in user mode, which can unload the layout: UserUnloadKbl leaves a
+       layout that is held in the list and only marks it, as one that a thread uses */
+    UserRefObjectCo(pKL, &RefKL);
+
     /* The layout is the thread's already: nothing changes and nobody is told. For the whole process the
        other threads still take it. */
     if (pKL == pti->KeyboardLayout)
     {
         if (bSetForProcess && !(pti->TIF_flags & TIF_CSRSSTHREAD))
             co_IntSetKeyboardLayoutForProcess(pti->ppi, pKL);
+        UserDerefObjectCo(pKL);
         return hOldKL;
     }
 
@@ -1805,6 +1814,7 @@ co_UserActivateKeyboardLayout(
 
     if (pOldKL)
         UserDerefObjectCo(pOldKL);
+    UserDerefObjectCo(pKL);
 
     return hOldKL;
 }
@@ -1904,19 +1914,18 @@ IntUnloadKeyboardLayout(_Inout_ PWINSTATION_OBJECT pWinSta, _In_ HKL hKL)
 PIMEINFOEX FASTCALL co_UserImmLoadLayout(_In_ HKL hKL)
 {
     PIMEINFOEX piiex;
+    IMEINFOEX iiex;
 
     if (!IS_IME_HKL(hKL) && !IS_CICERO_MODE())
         return NULL;
 
-    piiex = ExAllocatePoolWithTag(PagedPool, sizeof(IMEINFOEX), USERTAG_IME);
-    if (!piiex)
+    /* The thread can end in the callback: the pool block is allocated after it */
+    if (!co_ClientImmLoadLayout(hKL, &iiex))
         return NULL;
 
-    if (!co_ClientImmLoadLayout(hKL, piiex))
-    {
-        ExFreePoolWithTag(piiex, USERTAG_IME);
-        return NULL;
-    }
+    piiex = ExAllocatePoolWithTag(PagedPool, sizeof(IMEINFOEX), USERTAG_IME);
+    if (piiex)
+        *piiex = iiex;
 
     return piiex;
 }
@@ -1932,6 +1941,8 @@ co_IntLoadKeyboardLayoutEx(
     _In_ UINT Flags)
 {
     PKL pOldKL, pNewKL;
+    CHARSETINFO cs;
+    USER_REFERENCE_ENTRY Ref;
 
     if (hNewKL == NULL)
         return NULL;
@@ -1961,9 +1972,32 @@ co_IntLoadKeyboardLayoutEx(
     if (!pNewKL)
     {
         /* It wasn't, so load it. */
-        pNewKL = co_UserLoadKbdLayout(hKernelFile, offTable, puszSafeKLID, hNewKL);
+        if (!hKernelFile || !offTable)
+        {
+            ERR("hKernelFile %p, offTable 0x%08X\n", hKernelFile, offTable);
+            return NULL;
+        }
+
+        if (!co_UserGetKbdCharset(puszSafeKLID, &cs))
+            return NULL;
+
+        /* Another call can have loaded it during the callback */
+        pNewKL = UserHklToKbl(hNewKL);
+    }
+
+    if (pNewKL)
+    {
+        UserRefObjectCo(pNewKL, &Ref);
+    }
+    else
+    {
+        pNewKL = UserLoadKbdLayout(hKernelFile, offTable, puszSafeKLID, hNewKL, &cs);
         if (!pNewKL)
             return NULL;
+
+        /* Held until the end of this function: user mode can unload the layout in the callbacks. A held layout
+           stays in the list and is only marked (UserUnloadKbl) */
+        UserRefObjectCo(pNewKL, &Ref);
 
         if (gspklBaseLayout)
         {
@@ -1999,6 +2033,8 @@ co_IntLoadKeyboardLayoutEx(
     /* Activate this layout in current thread */
     if (Flags & KLF_ACTIVATE)
         co_UserActivateKeyboardLayout(pNewKL, Flags, NULL);
+
+    UserDerefObjectCo(pNewKL);
 
     /* Send shell message */
     if (!(Flags & KLF_NOTELLSHELL))
