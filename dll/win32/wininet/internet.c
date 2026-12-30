@@ -2158,8 +2158,15 @@ static BOOL crack_url(const WCHAR *lpszUrl, DWORD dwUrlLength, DWORD dwFlags, UR
         free(url_tmp);
         return ret;
     }
+
+    if (dwUrlLength == 7 && !wcsnicmp(lpszUrl, L"file://", 7))
+    {
+        SetLastError(ERROR_INTERNET_UNRECOGNIZED_SCHEME);
+        return FALSE;
+    }
+
     lpszap = lpszUrl;
-    
+
     /* Determine if the URI is absolute. */
     while (lpszap - lpszUrl < dwUrlLength)
     {
