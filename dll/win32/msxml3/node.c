@@ -5323,7 +5323,7 @@ HRESULT node_substring_data(struct domnode *node, LONG offset, LONG count, BSTR 
     if (count == 0 || offset >= length)
         return S_FALSE;
 
-    if (offset + count > length)
+    if (count > length - offset)
         *p = SysAllocString(node->data + offset);
     else
         *p = SysAllocStringLen(node->data + offset, count);

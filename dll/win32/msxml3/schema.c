@@ -1901,6 +1901,10 @@ static HRESULT WINAPI schema_cache_get_namespaceURI(IXMLDOMSchemaCollection2* if
 
     TRACE("%p, %ld, %p.\n", iface, index, uri);
 
+    /* As far outside as one that is too large */
+    if (index < 0)
+        index = MAXLONG;
+
     if (!uri)
         return E_POINTER;
 

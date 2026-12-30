@@ -1,6 +1,7 @@
 
 list(APPEND SOURCE
     AttributeEntities.c
+    BoundsCheck.c
     DOMDocument.c
     ExternalEntity.c
     PersistMoniker.c
