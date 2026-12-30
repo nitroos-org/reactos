@@ -1008,7 +1008,7 @@ CmpDoSort(
         do
         {
             if (*Current == UNICODE_NULL) End = Current;
-        } while ((*(--Current - 1) != UNICODE_NULL) && (Current != OrderList->Buffer));
+        } while ((--Current != OrderList->Buffer) && (*(Current - 1) != UNICODE_NULL));
 
         /* This is our cleaned up string for this specific group */
         ASSERT(End != NULL);
