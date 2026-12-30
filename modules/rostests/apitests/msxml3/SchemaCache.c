@@ -15,6 +15,7 @@
 #include <winbase.h>
 #include <ole2.h>
 #include <oleauto.h>
+#include <ocidl.h>
 #include <msxml2.h>
 
 #define DEFINE_CLSID(name, a, b, c, d0, d1, d2, d3, d4, d5, d6, d7)     static const CLSID name = { a, b, c, { d0, d1, d2, d3, d4, d5, d6, d7 } }
@@ -264,6 +265,129 @@ static void TestImport(UINT i, BOOL Validate)
     IXMLDOMSchemaCollection2_Release(Cache);
 }
 
+static void CheckLength(IXMLDOMSchemaCollection2 *Cache, PCSTR What, LONG Expected)
+{
+    LONG Length = -1;
+    HRESULT hr = IXMLDOMSchemaCollection2_get_length(Cache, &Length);
+
+    ok(hr == S_OK && Length == Expected, "%s: length returned 0x%lx, %ld\n", What, hr, Length);
+}
+
+/* Schemas that wait because validateOnLoad was off when they were added */
+static void TestWaiting(void)
+{
+    IXMLDOMSchemaCollection2 *Cache = NULL;
+    BSTR Name = NULL;
+    HRESULT hr;
+    UINT i;
+
+    for (i = 0; i < 3; i++)
+    {
+        hr = CoCreateInstance(&TEST_XMLSchemaCache60, NULL, CLSCTX_INPROC_SERVER, &TEST_IXMLDOMSchemaCollection2, (void **)&Cache);
+        ok(hr == S_OK, "CoCreateInstance(XMLSchemaCache60) returned 0x%lx\n", hr);
+        if (hr != S_OK)
+            return;
+        IXMLDOMSchemaCollection2_put_validateOnLoad(Cache, VARIANT_FALSE);
+        if (i == 0)
+        {
+            AddSchema(Cache, L"name", L"urn:test:a", SchemaA, S_OK);
+            hr = IXMLDOMSchemaCollection2_get_namespaceURI(Cache, 0, &Name);
+            ok(hr == E_FAIL && !Name, "name of a waiting one returned 0x%lx\n", hr);
+            CheckLength(Cache, "after the name", 0);
+            hr = IXMLDOMSchemaCollection2_validate(Cache);
+            ok(hr == S_OK, "validate returned 0x%lx\n", hr);
+            CheckLength(Cache, "after validate", 1);
+            hr = IXMLDOMSchemaCollection2_get_namespaceURI(Cache, 0, &Name);
+            ok(hr == S_OK && Name && !lstrcmpW(Name, L"urn:test:a"), "name returned 0x%lx\n", hr);
+            SysFreeString(Name);
+        }
+        else if (i == 1)
+        {
+            AddSchema(Cache, L"dropped", L"urn:test:b", SchemaB, S_OK);
+            hr = IXMLDOMSchemaCollection2_validate(Cache);
+            ok(hr == E_FAIL, "validate without the other returned 0x%lx\n", hr);
+            CheckLength(Cache, "after validate without the other", 0);
+            AddSchema(Cache, L"dropped", L"urn:test:a", SchemaA, S_OK);
+            hr = IXMLDOMSchemaCollection2_validate(Cache);
+            ok(hr == S_OK, "validate with the other returned 0x%lx\n", hr);
+            CheckLength(Cache, "after validate with the other", 1);
+        }
+        else
+        {
+            AddSchema(Cache, L"on again", L"urn:test:a", SchemaA, S_OK);
+            hr = IXMLDOMSchemaCollection2_put_validateOnLoad(Cache, VARIANT_TRUE);
+            ok(hr == S_OK, "put_validateOnLoad returned 0x%lx\n", hr);
+            CheckLength(Cache, "on again", 0);
+            AddSchema(Cache, L"on again", L"urn:test:b", SchemaB, E_FAIL);
+            CheckLength(Cache, "on again, after the second", 0);
+        }
+        IXMLDOMSchemaCollection2_Release(Cache);
+    }
+}
+
+typedef struct
+{
+    IUnknown IUnknown_iface;
+    LONG Refs;
+} SITE;
+
+static HRESULT STDMETHODCALLTYPE Site_QueryInterface(IUnknown *This, REFIID riid, void **Object)
+{
+    *Object = IsEqualIID(riid, &IID_IUnknown) ? This : NULL;
+    if (*Object)
+        IUnknown_AddRef(This);
+    return *Object ? S_OK : E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE Site_AddRef(IUnknown *This)
+{
+    return InterlockedIncrement(&CONTAINING_RECORD(This, SITE, IUnknown_iface)->Refs);
+}
+
+static ULONG STDMETHODCALLTYPE Site_Release(IUnknown *This)
+{
+    return InterlockedDecrement(&CONTAINING_RECORD(This, SITE, IUnknown_iface)->Refs);
+}
+
+static const IUnknownVtbl SiteVtbl = { Site_QueryInterface, Site_AddRef, Site_Release };
+
+static void TestSite(REFCLSID Clsid, PCSTR Name, HRESULT hrNone)
+{
+    SITE Site = { { (IUnknownVtbl *)&SiteVtbl }, 1 };
+    IObjectWithSite *Object = NULL;
+    IUnknown *Cache = NULL, *Got;
+    HRESULT hr;
+
+    hr = CoCreateInstance(Clsid, NULL, CLSCTX_INPROC_SERVER, &IID_IUnknown, (void **)&Cache);
+    ok(hr == S_OK, "%s: CoCreateInstance returned 0x%lx\n", Name, hr);
+    if (!Cache)
+        return;
+    hr = IUnknown_QueryInterface(Cache, &IID_IObjectWithSite, (void **)&Object);
+    ok(hr == S_OK && Object, "%s: IObjectWithSite returned 0x%lx\n", Name, hr);
+    if (Object)
+    {
+        Got = &Site.IUnknown_iface;
+        hr = IObjectWithSite_GetSite(Object, &IID_IUnknown, (void **)&Got);
+        ok(hr == hrNone && !Got, "%s: GetSite at first returned 0x%lx, %p\n", Name, hr, Got);
+        hr = IObjectWithSite_SetSite(Object, &Site.IUnknown_iface);
+        ok(hr == S_OK && Site.Refs == 2, "%s: SetSite returned 0x%lx, %ld references\n", Name, hr, Site.Refs);
+        Got = NULL;
+        hr = IObjectWithSite_GetSite(Object, &IID_IUnknown, (void **)&Got);
+        ok(hr == S_OK && Got == &Site.IUnknown_iface && Site.Refs == 3, "%s: GetSite returned 0x%lx, %p, %ld references\n", Name, hr, Got, Site.Refs);
+        if (Got)
+            IUnknown_Release(Got);
+        hr = IObjectWithSite_SetSite(Object, NULL);
+        ok(hr == S_OK && Site.Refs == 1, "%s: SetSite(NULL) returned 0x%lx, %ld references\n", Name, hr, Site.Refs);
+        Got = &Site.IUnknown_iface;
+        hr = IObjectWithSite_GetSite(Object, &IID_IUnknown, (void **)&Got);
+        ok(hr == hrNone && !Got, "%s: GetSite at last returned 0x%lx, %p\n", Name, hr, Got);
+        IObjectWithSite_SetSite(Object, &Site.IUnknown_iface);
+        IObjectWithSite_Release(Object);
+    }
+    IUnknown_Release(Cache);
+    ok(Site.Refs == 1, "%s: %ld references at the end\n", Name, Site.Refs);
+}
+
 START_TEST(SchemaCache)
 {
     HRESULT hr;
@@ -276,6 +400,10 @@ START_TEST(SchemaCache)
     TestAdd(L"utf-8", L"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     TestAdd(L"utf-16", L"<?xml version=\"1.0\" encoding=\"utf-16\"?>\n");
     TestAdd(L"UTF-16 + comment", L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<!-- schema resource -->\n");
+
+    TestWaiting();
+    TestSite(&TEST_XMLSchemaCache30, "3.0", S_OK);
+    TestSite(&TEST_XMLSchemaCache60, "6.0", E_FAIL);
 
     for (i = 0; i < _countof(ImportTests); i++)
     {

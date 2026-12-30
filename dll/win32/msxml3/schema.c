@@ -92,7 +92,10 @@ typedef struct
 {
     DispatchEx dispex;
     IXMLDOMSchemaCollection2 IXMLDOMSchemaCollection2_iface;
+    IObjectWithSite IObjectWithSite_iface;
     LONG refcount;
+
+    IUnknown *site;
 
     MSXML_VERSION version;
     xmlHashTablePtr cache;
@@ -107,6 +110,7 @@ typedef struct
     struct pending_schema *pending;
     int pending_count;
     BOOL pending_changed; /* something was added or removed since they were tried */
+    BOOL pending_compile; /* they are being compiled, one may use another */
 } schema_cache;
 
 struct pending_schema
@@ -1056,7 +1060,7 @@ static xmlDocPtr get_cached_schema_doc(schema_cache *cache, const xmlChar *ns)
     BOOL match;
     int i;
 
-    for (i = 0; i < cache->pending_count; i++)
+    for (i = 0; cache->pending_compile && i < cache->pending_count; i++)
     {
         if (xmlStrEqual(cache->pending[i].uri, ns))
             doc = cache->pending[i].doc;
@@ -1453,8 +1457,12 @@ static HRESULT cache_compile_pending(schema_cache *cache)
 
     while (i < cache->pending_count)
     {
-        cache_entry *entry = cache_entry_from_xsd_doc(cache, cache->pending[i].doc, cache->pending[i].uri);
+        cache_entry *entry;
         xmlChar *uri;
+
+        cache->pending_compile = TRUE;
+        entry = cache_entry_from_xsd_doc(cache, cache->pending[i].doc, cache->pending[i].uri);
+        cache->pending_compile = FALSE;
 
         if (!entry)
         {
@@ -1580,6 +1588,10 @@ static HRESULT WINAPI schema_cache_QueryInterface(IXMLDOMSchemaCollection2* ifac
         WARN("riid CLSID_XMLSchemaCache60, returning IXMLDOMSchemaCollection2 interface.\n");
         *ppvObject = iface;
     }
+    else if ((This->version == MSXML3 || This->version == MSXML6) && IsEqualIID(riid, &IID_IObjectWithSite))
+    {
+        *ppvObject = &This->IObjectWithSite_iface;
+    }
     else if (dispex_query_interface(&This->dispex, riid, ppvObject))
     {
         return *ppvObject ? S_OK : E_NOINTERFACE;
@@ -1628,6 +1640,8 @@ static ULONG WINAPI schema_cache_Release(IXMLDOMSchemaCollection2* iface)
             cache_remove_pending(cache, cache->pending[0].uri);
         free(cache->pending);
         xmlHashFree(cache->cache, cache_free);
+        if (cache->site)
+            IUnknown_Release(cache->site);
         free(cache);
     }
 
@@ -1893,8 +1907,6 @@ static HRESULT WINAPI schema_cache_get_namespaceURI(IXMLDOMSchemaCollection2* if
     if (This->version == MSXML6)
         *uri = NULL;
 
-    cache_compile_pending(This);
-
     if (index >= This->count)
         return E_FAIL;
 
@@ -1955,8 +1967,15 @@ static HRESULT WINAPI schema_cache_validate(IXMLDOMSchemaCollection2* iface)
 
     if (cache->version == MSXML6)
     {
+        HRESULT hr;
+
         TRACE("%p.\n", iface);
-        return cache_compile_pending(cache);
+
+        /* a schema that does not compile now is not in the collection any more */
+        hr = cache_compile_pending(cache);
+        while (hr == E_FAIL && cache->pending_count)
+            cache_remove_pending(cache, cache->pending[0].uri);
+        return hr;
     }
 
     FIXME("%p: stub\n", iface);
@@ -1973,8 +1992,8 @@ static HRESULT WINAPI schema_cache_put_validateOnLoad(IXMLDOMSchemaCollection2* 
     {
         TRACE("%p, %d.\n", iface, value);
 
+        /* what waits goes on waiting */
         This->validateOnLoad = value;
-        if (value) cache_compile_pending(This);
         return S_OK;
     }
 
@@ -2141,6 +2160,70 @@ XDR_DT SchemaCache_get_node_dt(IXMLDOMSchemaCollection2* iface, const WCHAR *nam
     return dt;
 }
 
+static inline schema_cache *impl_from_IObjectWithSite(IObjectWithSite *iface)
+{
+    return CONTAINING_RECORD(iface, schema_cache, IObjectWithSite_iface);
+}
+
+static HRESULT WINAPI schema_cache_site_QueryInterface(IObjectWithSite *iface, REFIID riid, void **obj)
+{
+    schema_cache *cache = impl_from_IObjectWithSite(iface);
+    return IXMLDOMSchemaCollection2_QueryInterface(&cache->IXMLDOMSchemaCollection2_iface, riid, obj);
+}
+
+static ULONG WINAPI schema_cache_site_AddRef(IObjectWithSite *iface)
+{
+    schema_cache *cache = impl_from_IObjectWithSite(iface);
+    return IXMLDOMSchemaCollection2_AddRef(&cache->IXMLDOMSchemaCollection2_iface);
+}
+
+static ULONG WINAPI schema_cache_site_Release(IObjectWithSite *iface)
+{
+    schema_cache *cache = impl_from_IObjectWithSite(iface);
+    return IXMLDOMSchemaCollection2_Release(&cache->IXMLDOMSchemaCollection2_iface);
+}
+
+static HRESULT WINAPI schema_cache_site_SetSite(IObjectWithSite *iface, IUnknown *site)
+{
+    schema_cache *cache = impl_from_IObjectWithSite(iface);
+    IUnknown *previous = cache->site;
+
+    TRACE("%p, %p.\n", iface, site);
+
+    if (site)
+        IUnknown_AddRef(site);
+    cache->site = site;
+    if (previous)
+        IUnknown_Release(previous);
+
+    return S_OK;
+}
+
+static HRESULT WINAPI schema_cache_site_GetSite(IObjectWithSite *iface, REFIID riid, void **obj)
+{
+    schema_cache *cache = impl_from_IObjectWithSite(iface);
+
+    TRACE("%p, %s, %p.\n", iface, debugstr_guid(riid), obj);
+
+    if (!obj)
+        return E_POINTER;
+
+    *obj = NULL;
+    if (!cache->site)
+        return cache->version == MSXML6 ? E_FAIL : S_OK;
+
+    return IUnknown_QueryInterface(cache->site, riid, obj);
+}
+
+static const IObjectWithSiteVtbl schema_cache_site_vtbl =
+{
+    schema_cache_site_QueryInterface,
+    schema_cache_site_AddRef,
+    schema_cache_site_Release,
+    schema_cache_site_SetSite,
+    schema_cache_site_GetSite
+};
+
 static const tid_t schemacache_iface_tids[] =
 {
     IXMLDOMSchemaCollection2_tid,
@@ -2165,6 +2248,7 @@ HRESULT SchemaCache_create(MSXML_VERSION version, void **ret)
         return E_OUTOFMEMORY;
 
     object->IXMLDOMSchemaCollection2_iface.lpVtbl = &XMLDOMSchemaCollection2Vtbl;
+    object->IObjectWithSite_iface.lpVtbl = &schema_cache_site_vtbl;
     object->cache = xmlHashCreate(DEFAULT_HASHTABLE_SIZE);
     object->allocated = 10;
     object->uris = malloc(object->allocated * sizeof(xmlChar*));
