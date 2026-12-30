@@ -540,6 +540,12 @@ unsigned int dxgi_swapchain_flags_from_wined3d(unsigned int wined3d_flags)
         flags |= DXGI_SWAP_CHAIN_FLAG_GDI_COMPATIBLE;
     }
 
+    if (wined3d_flags & WINED3D_SWAPCHAIN_FRAME_LATENCY_WAITABLE_OBJECT)
+    {
+        wined3d_flags &= ~WINED3D_SWAPCHAIN_FRAME_LATENCY_WAITABLE_OBJECT;
+        flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    }
+
     if (wined3d_flags)
         FIXME("Unhandled flags %#x.\n", flags);
 
@@ -560,6 +566,12 @@ static unsigned int wined3d_swapchain_flags_from_dxgi(unsigned int flags)
     {
         flags &= ~DXGI_SWAP_CHAIN_FLAG_GDI_COMPATIBLE;
         wined3d_flags |= WINED3D_SWAPCHAIN_GDI_COMPATIBLE;
+    }
+
+    if (flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)
+    {
+        flags &= ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        wined3d_flags |= WINED3D_SWAPCHAIN_FRAME_LATENCY_WAITABLE_OBJECT;
     }
 
     if (flags)
@@ -600,6 +612,14 @@ HRESULT wined3d_swapchain_desc_from_dxgi(struct wined3d_swapchain_desc *wined3d_
         default:
             WARN("Invalid swap effect %#x.\n", dxgi_desc->SwapEffect);
             return DXGI_ERROR_INVALID_CALL;
+    }
+
+    if ((dxgi_desc->Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)
+            && dxgi_desc->SwapEffect != DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL
+            && dxgi_desc->SwapEffect != DXGI_SWAP_EFFECT_FLIP_DISCARD)
+    {
+        WARN("Invalid swap effect %#x for a frame latency waitable object.\n", dxgi_desc->SwapEffect);
+        return DXGI_ERROR_INVALID_CALL;
     }
 
     wined3d_desc->output = dxgi_output->wined3d_output;

@@ -460,6 +460,11 @@ static HRESULT STDMETHODCALLTYPE dxgi_factory_CreateSwapChainForComposition(IWin
         WARN("Showing alpha mode %#x as opaque.\n", composition_desc.AlphaMode);
         composition_desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
     }
+    if (composition_desc.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)
+    {
+        FIXME("Composition swap chains have no frame latency waitable object.\n");
+        composition_desc.Flags &= ~DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    }
 
     if (!(window = dxgi_create_composition_window(desc->Width, desc->Height)))
     {

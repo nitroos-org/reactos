@@ -186,6 +186,11 @@ struct d3d11_swapchain
     LONG present_count;
     LONG in_set_fullscreen_state;
 
+    /* Swap chains with DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT only. The application waits for the
+     * semaphore before a frame, and every present releases it. */
+    HANDLE frame_latency_semaphore;
+    UINT frame_latency;
+
     /* Swap chains of CreateSwapChainForComposition have no window of their own: wined3d works on a hidden
      * window, and a present copies back buffer 0 into the window DirectComposition committed the swap chain
      * to (none until then), at the offset of its visual. */

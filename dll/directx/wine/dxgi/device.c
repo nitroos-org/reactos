@@ -468,6 +468,18 @@ static HRESULT STDMETHODCALLTYPE dxgi_swapchain_factory_create_swapchain(IWineDX
         return hr;
     }
 
+    if (desc->Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT)
+    {
+        object->frame_latency = 1;
+        if (!(object->frame_latency_semaphore = CreateSemaphoreW(NULL, object->frame_latency, LONG_MAX, NULL)))
+        {
+            hr = HRESULT_FROM_WIN32(GetLastError());
+            WARN("Failed to create the frame latency semaphore, hr %#lx.\n", hr);
+            IDXGISwapChain4_Release(&object->IDXGISwapChain4_iface);
+            return hr;
+        }
+    }
+
     TRACE("Created swapchain %p.\n", object);
 
     *swapchain = (IDXGISwapChain1 *)&object->IDXGISwapChain4_iface;
