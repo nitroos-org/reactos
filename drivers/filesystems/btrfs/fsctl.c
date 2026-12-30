@@ -6158,13 +6158,39 @@ NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
             Status = set_inode_info(IrpSp->FileObject, Irp->AssociatedIrp.SystemBuffer, IrpSp->Parameters.FileSystemControl.InputBufferLength, Irp);
             break;
 
-        case FSCTL_BTRFS_GET_DEVICES:
-            Status = get_devices(DeviceObject->DeviceExtension, map_user_buffer(Irp, NormalPagePriority), IrpSp->Parameters.FileSystemControl.OutputBufferLength);
-            break;
+        case FSCTL_BTRFS_GET_DEVICES: {
+            ULONG length = IrpSp->Parameters.FileSystemControl.OutputBufferLength;
+            void* data = get_output_copy(Irp, &length);
 
-        case FSCTL_BTRFS_GET_USAGE:
-            Status = get_usage(DeviceObject->DeviceExtension, map_user_buffer(Irp, NormalPagePriority), IrpSp->Parameters.FileSystemControl.OutputBufferLength, Irp);
+            if (!data && length > 0) {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                break;
+            }
+
+            Status = get_devices(DeviceObject->DeviceExtension, data, length);
+
+            if (data)
+                put_output_copy(Irp, data, length);
+
             break;
+        }
+
+        case FSCTL_BTRFS_GET_USAGE: {
+            ULONG length = IrpSp->Parameters.FileSystemControl.OutputBufferLength;
+            void* data = get_output_copy(Irp, &length);
+
+            if (!data && length > 0) {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                break;
+            }
+
+            Status = get_usage(DeviceObject->DeviceExtension, data, length, Irp);
+
+            if (data)
+                put_output_copy(Irp, data, length);
+
+            break;
+        }
 
         case FSCTL_BTRFS_START_BALANCE:
             Status = start_balance(DeviceObject->DeviceExtension, Irp->AssociatedIrp.SystemBuffer, IrpSp->Parameters.FileSystemControl.InputBufferLength, Irp->RequestorMode);
@@ -6202,9 +6228,22 @@ NTSTATUS fsctl_request(PDEVICE_OBJECT DeviceObject, PIRP* Pirp, uint32_t type) {
             Status = start_scrub(DeviceObject->DeviceExtension, Irp->RequestorMode);
             break;
 
-        case FSCTL_BTRFS_QUERY_SCRUB:
-            Status = query_scrub(DeviceObject->DeviceExtension, Irp->RequestorMode, map_user_buffer(Irp, NormalPagePriority), IrpSp->Parameters.FileSystemControl.OutputBufferLength);
+        case FSCTL_BTRFS_QUERY_SCRUB: {
+            ULONG length = IrpSp->Parameters.FileSystemControl.OutputBufferLength;
+            void* data = get_output_copy(Irp, &length);
+
+            if (!data && length > 0) {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                break;
+            }
+
+            Status = query_scrub(DeviceObject->DeviceExtension, Irp->RequestorMode, data, length);
+
+            if (data)
+                put_output_copy(Irp, data, length);
+
             break;
+        }
 
         case FSCTL_BTRFS_PAUSE_SCRUB:
             Status = pause_scrub(DeviceObject->DeviceExtension, Irp->RequestorMode);
