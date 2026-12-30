@@ -505,6 +505,9 @@ NtQueryInformationAtom(RTL_ATOM Atom,
     PATOM_TABLE_INFORMATION TableInformation = AtomInformation;
     NTSTATUS Status = STATUS_SUCCESS;
     ULONG Flags, UsageCount, NameLength, RequiredLength = 0;
+    ULONG AtomCount, MaxAtomCount;
+    WCHAR Name[RTL_MAXIMUM_ATOM_LENGTH + 1];
+    PRTL_ATOM AtomList = NULL;
     KPROCESSOR_MODE PreviousMode;
 
     PAGED_CODE();
@@ -548,17 +551,24 @@ NtQueryInformationAtom(RTL_ATOM Atom,
                 /* Prepare query */
                 UsageCount = 0;
                 NameLength = AtomInformationLength - RequiredLength;
-                BasicInformation->Name[0] = UNICODE_NULL;
+                if (NameLength >= sizeof(WCHAR))
+                    BasicInformation->Name[0] = UNICODE_NULL;
+                NameLength = min(NameLength, sizeof(Name));
 
-                /* Query the data */
+                /* A cut name of an odd length does not fill the characters that are copied below */
+                RtlZeroMemory(Name, sizeof(Name));
+
+                /* Query the data. The table is locked meanwhile, so nothing of the caller is touched there */
                 Status = RtlQueryAtomInAtomTable(AtomTable,
                                                  Atom,
                                                  &UsageCount,
                                                  &Flags,
-                                                 BasicInformation->Name,
+                                                 Name,
                                                  &NameLength);
                 if (NT_SUCCESS(Status))
                 {
+                    RtlCopyMemory(BasicInformation->Name, Name, NameLength + sizeof(WCHAR));
+
                     /* Return data */
                     BasicInformation->UsageCount = (USHORT)UsageCount;
                     BasicInformation->Flags = (USHORT)Flags;
@@ -580,16 +590,29 @@ NtQueryInformationAtom(RTL_ATOM Atom,
                     _SEH2_LEAVE;
                 }
 
-                /* Query the data */
-                Status = RtlQueryAtomListInAtomTable(AtomTable,
-                                                     (AtomInformationLength - RequiredLength) /
-                                                     sizeof(RTL_ATOM),
-                                                     &TableInformation->NumberOfAtoms,
-                                                     TableInformation->Atoms);
+                /* A table has no more atoms than there are numbers from 0xC000 on */
+                MaxAtomCount = (AtomInformationLength - RequiredLength) / sizeof(RTL_ATOM);
+                MaxAtomCount = min(MaxAtomCount, 0x10000 - 0xC000);
+                if (MaxAtomCount != 0)
+                {
+                    AtomList = ExAllocatePoolWithTag(PagedPool, MaxAtomCount * sizeof(RTL_ATOM), TAG_ATOM);
+                    if (AtomList == NULL)
+                    {
+                        Status = STATUS_INSUFFICIENT_RESOURCES;
+                        _SEH2_LEAVE;
+                    }
+                }
+
+                /* Query the data. The table is locked meanwhile, so nothing of the caller is touched there */
+                Status = RtlQueryAtomListInAtomTable(AtomTable, MaxAtomCount, &AtomCount, AtomList);
+
+                /* The count is the one of the table also when the list does not fit */
+                TableInformation->NumberOfAtoms = AtomCount;
+                RtlCopyMemory(TableInformation->Atoms, AtomList, min(AtomCount, MaxAtomCount) * sizeof(RTL_ATOM));
                 if (NT_SUCCESS(Status))
                 {
                     /* Update the return length */
-                    RequiredLength += TableInformation->NumberOfAtoms * sizeof(RTL_ATOM);
+                    RequiredLength += AtomCount * sizeof(RTL_ATOM);
                 }
                 break;
 
@@ -612,6 +635,9 @@ NtQueryInformationAtom(RTL_ATOM Atom,
         Status = _SEH2_GetExceptionCode();
     }
     _SEH2_END;
+
+    if (AtomList != NULL)
+        ExFreePoolWithTag(AtomList, TAG_ATOM);
 
     /* Return to caller */
     return Status;
