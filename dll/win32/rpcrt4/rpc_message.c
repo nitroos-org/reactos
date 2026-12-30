@@ -781,6 +781,12 @@ RPC_STATUS RPCRT4_SendWithAuth(RpcConnection *Connection, RpcPktHdr *Header,
   buffer_pos = Buffer;
   /* The packet building functions save the packet header size, so we can use it. */
   hdr_size = Header->common.frag_len;
+  if (AuthLength > 0xffff)
+  {
+    WARN("a token of %u bytes does not fit in a packet\n", AuthLength);
+    RPCRT4_SetThreadCurrentConnection(NULL);
+    return RPC_S_PROTOCOL_ERROR;
+  }
   if (AuthLength)
     Header->common.auth_len = AuthLength;
   else if (Connection->AuthInfo && packet_has_auth_verifier(Header))
@@ -807,6 +813,15 @@ RPC_STATUS RPCRT4_SendWithAuth(RpcConnection *Connection, RpcPktHdr *Header,
      Header->common.frag_len = pkt_size;
     } else {
       auth_pad_len = 0;
+      /* a fragment holds the header, the verifier and some of the data: a header or a token that leaves no room for
+       * data (only the data is split) cannot be sent */
+      if (Connection->MaxTransmissionSize < hdr_size + alen + AUTH_ALIGNMENT)
+      {
+        WARN("header %lu and verifier %ld do not fit in fragments of %u\n", hdr_size, alen,
+             Connection->MaxTransmissionSize);
+        RPCRT4_SetThreadCurrentConnection(NULL);
+        return RPC_S_PROTOCOL_ERROR;
+      }
       /* make sure packet payload will be a multiple of 16 */
       Header->common.frag_len =
         ((Connection->MaxTransmissionSize - hdr_size - alen) & ~(AUTH_ALIGNMENT-1)) +
@@ -814,6 +829,11 @@ RPC_STATUS RPCRT4_SendWithAuth(RpcConnection *Connection, RpcPktHdr *Header,
     }
 
     pkt = calloc(1, Header->common.frag_len);
+    if (!pkt)
+    {
+      RPCRT4_SetThreadCurrentConnection(NULL);
+      return RPC_S_OUT_OF_RESOURCES;
+    }
 
     memcpy(pkt, Header, hdr_size);
 

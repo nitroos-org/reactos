@@ -25,6 +25,7 @@ list(APPEND SOURCE
     BindServerBounds.c
     CallAttributes.c
     call_attributes_srv.c
+    ClientFragmentSize.c
     conn_reuse.c
     AnsiBindingNoEndpoint.c
     corr_check_srv.c

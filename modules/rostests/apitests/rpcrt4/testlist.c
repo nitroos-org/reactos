@@ -6,6 +6,7 @@ extern void func_autolisten(void);
 extern void func_BindingCopy(void);
 extern void func_BindServerBounds(void);
 extern void func_CallAttributes(void);
+extern void func_ClientFragmentSize(void);
 extern void func_conn_reuse(void);
 extern void func_AnsiBindingNoEndpoint(void);
 extern void func_CorrelationCheck(void);
@@ -47,6 +48,7 @@ const struct test winetest_testlist[] =
     { "BindingCopy", func_BindingCopy },
     { "BindServerBounds", func_BindServerBounds },
     { "CallAttributes", func_CallAttributes },
+    { "ClientFragmentSize", func_ClientFragmentSize },
     { "conn_reuse", func_conn_reuse },
     { "AnsiBindingNoEndpoint", func_AnsiBindingNoEndpoint },
     { "CorrelationCheck", func_CorrelationCheck },

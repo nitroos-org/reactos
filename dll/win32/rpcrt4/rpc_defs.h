@@ -182,6 +182,9 @@ typedef struct
 #define RPC_FLG_OBJECT_UUID    0x80
 
 #define RPC_MIN_PACKET_SIZE  0x1000
+/* DCE 1.1: Remote Procedure Call (C706), appendix "Architected and Default Values for Protocol Machines": the fragment
+ * size that every implementation of the connection-oriented protocol must be able to receive (MustRecvFragSize) */
+#define RPC_MUST_RECV_FRAG_SIZE 1432
 #define RPC_MAX_PACKET_SIZE  0x16D0
 
 enum rpc_packet_type

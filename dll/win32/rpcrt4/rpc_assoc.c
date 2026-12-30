@@ -404,6 +404,15 @@ static RPC_STATUS RpcAssoc_BindConnection(const RpcAssoc *assoc, RpcConnection *
                 switch (results->results[0].result)
                 {
                 case RESULT_ACCEPT:
+                    /* no server may agree on fragments smaller than those every implementation must receive */
+                    if (response_hdr->bind_ack.max_tsize < RPC_MUST_RECV_FRAG_SIZE ||
+                        response_hdr->bind_ack.max_rsize < RPC_MUST_RECV_FRAG_SIZE)
+                    {
+                        ERR("fragment sizes %u and %u of the bind ack are too small\n",
+                            response_hdr->bind_ack.max_tsize, response_hdr->bind_ack.max_rsize);
+                        status = RPC_S_PROTOCOL_ERROR;
+                        break;
+                    }
                     /* respond to authorization request */
                     if (auth_length > sizeof(RpcAuthVerifier))
                         status = RPCRT4_ClientConnectionAuth(conn,
@@ -422,7 +431,8 @@ static RPC_STATUS RpcAssoc_BindConnection(const RpcAssoc *assoc, RpcConnection *
                     if (status == RPC_S_OK)
                     {
                         conn->assoc_group_id = response_hdr->bind_ack.assoc_gid;
-                        conn->MaxTransmissionSize = response_hdr->bind_ack.max_tsize;
+                        /* what the server receives, and not more than what the bind offered to send */
+                        conn->MaxTransmissionSize = min(response_hdr->bind_ack.max_rsize, RPC_MAX_PACKET_SIZE);
                         conn->ActiveInterface = *InterfaceId;
                     }
                     break;
