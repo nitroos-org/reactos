@@ -1923,7 +1923,7 @@ RPC_STATUS WINAPI I_RpcNegotiateTransferSyntax(PRPC_MESSAGE pMsg)
     RPC_CLIENT_INTERFACE *cif = pMsg->RpcInterfaceInformation;
     if (!cif) return RPC_S_INTERFACE_NOT_FOUND;
 
-    if (!bind->Endpoint || !bind->Endpoint[0])
+    if (!RPCRT4_HasEndpoint(bind))
     {
       TRACE("automatically resolving partially bound binding\n");
       status = RpcEpResolveBinding(bind, cif);
