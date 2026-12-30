@@ -158,7 +158,7 @@ IntGdiSetTextAlign(HDC  hDC,
     pdcattr = dc->pdcattr;
     prevAlign = pdcattr->lTextAlign;
     pdcattr->lTextAlign = Mode;
-    if (pdcattr->dwLayout & LAYOUT_RTL)
+    if (dc->dwLayout & LAYOUT_RTL)
     {
         if ((Mode & TA_CENTER) != TA_CENTER) Mode ^= TA_RIGHT;
     }
@@ -498,7 +498,7 @@ NtGdiGetDCDword(
             break;
 
         case GdiGetArcDirection:
-            if (pdcattr->dwLayout & LAYOUT_RTL)
+            if (pdc->dwLayout & LAYOUT_RTL)
                 SafeResult = AD_CLOCKWISE - ((pdc->dclevel.flPath & DCPATH_CLOCKWISE) != 0);
             else
                 SafeResult = ((pdc->dclevel.flPath & DCPATH_CLOCKWISE) != 0) + AD_COUNTERCLOCKWISE;
@@ -637,7 +637,7 @@ NtGdiGetAndSetDCDword(
                 Ret = FALSE;
                 break;
             }
-            if (pdcattr->dwLayout & LAYOUT_RTL) // Right to Left
+            if (pdc->dwLayout & LAYOUT_RTL) // Right to Left
             {
                 SafeResult = AD_CLOCKWISE - ((pdc->dclevel.flPath & DCPATH_CLOCKWISE) != 0);
                 if (dwIn == AD_CLOCKWISE)
@@ -841,6 +841,8 @@ NtGdiSetBoundsRect(
         if (!(flags & DCB_WINDOWMGR))
         {
            IntLPtoDP( pdc, (POINT *)&rcl, 2 );
+           if (DC_bMirrored(pdc))
+               RECTL_vMakeWellOrdered(&rcl);
            RECTL_bUnionRect(&pdc->erclBoundsApp, &pdc->erclBoundsApp, &rcl);
         }
         else

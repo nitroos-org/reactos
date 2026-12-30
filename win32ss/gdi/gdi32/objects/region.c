@@ -709,6 +709,7 @@ ExtSelectClipRgn(
             if (hrgn) pRgn_Attr = GdiGetRgnAttr(hrgn);
 
             if ( !(pdcattr->ulDirty_ & DC_DIBSECTION) &&
+                 !GdiIsMirroredDC(hdc, pdcattr) &&
                  !(pEntry->Flags & GDI_ENTRY_VALIDATE_VIS) )
             {
                 if (!hrgn || (hrgn && pRgn_Attr && pRgn_Attr->iComplexity <= SIMPLEREGION) )
@@ -761,9 +762,10 @@ GetClipRgn(
 )
 {
     INT Ret;
+    PDC_ATTR pdcattr = GdiGetDcAttr(hdc);
 
     /* Check if DC handle is valid */
-    if (!GdiGetDcAttr(hdc))
+    if (!pdcattr)
     {
         /* Last error code differs from what NtGdiGetRandomRgn returns */
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -772,10 +774,10 @@ GetClipRgn(
 
     Ret = NtGdiGetRandomRgn(hdc, hrgn, CLIPRGN);
 
-//  if (Ret)
-//  {
-//     if(GetLayout(hdc) & LAYOUT_RTL) MirrorRgnDC(hdc,(HRGN)Ret, NULL);
-//  }
+    /* A mirrored memory DC counts from the right side. The region of a window is as the window is drawn, from the left. */
+    if (Ret > 0 && GdiIsMirroredDC(hdc, pdcattr))
+        MirrorRgnDC(hdc, hrgn, NULL);
+
     return Ret;
 }
 

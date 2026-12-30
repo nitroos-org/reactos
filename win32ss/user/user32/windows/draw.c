@@ -1303,7 +1303,9 @@ IntDrawState(HDC hdc, HBRUSH hbr, DRAWSTATEPROC func, LPARAM lp, WPARAM wp,
         hfsave  = (HFONT)SelectObject(memdc, hNaaFont);
     else
         hfsave  = (HFONT)SelectObject(memdc, hFontOriginal);
-    SetLayout( memdc, GetLayout( hdc ));
+    /* The DC of a window or of a printer is drawn from the left side also with the right-to-left layout */
+    if (GetObjectType( hdc ) == OBJ_MEMDC && GetDeviceCaps( hdc, TECHNOLOGY ) != DT_RASPRINTER)
+        SetLayout( memdc, GetLayout( hdc ));
 
     /* DST_COMPLEX may draw text as well,
      * so we must be sure that correct font is selected

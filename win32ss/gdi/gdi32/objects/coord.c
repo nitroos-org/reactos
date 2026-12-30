@@ -556,7 +556,7 @@ GetWindowExtEx(
     lpSize->cy = pdcattr->szlWindowExt.cy;
 
     /* Handle right-to-left layout */
-    if (pdcattr->dwLayout & LAYOUT_RTL)
+    if ((pdcattr->dwLayout & LAYOUT_RTL) && !GdiIsMirroredDC(hdc, pdcattr))
         lpSize->cx = -lpSize->cx;
 
     return TRUE;
@@ -719,6 +719,7 @@ SetWindowExtEx(
     _Out_opt_ LPSIZE lpSize)
 {
     PDC_ATTR pdcattr;
+    BOOL bLayoutOnly;
 
     HANDLE_METADC(BOOL, SetWindowExtEx, FALSE, hdc, nXExtent, nYExtent);
 
@@ -731,6 +732,9 @@ SetWindowExtEx(
         return FALSE;
     }
 
+    /* A DC that has the right-to-left layout but is not mirrored keeps its extents */
+    bLayoutOnly = (pdcattr->dwLayout & LAYOUT_RTL) && !GdiIsMirroredDC(hdc, pdcattr);
+
     /* Check if the caller wants the old extension */
     if (lpSize)
     {
@@ -739,11 +743,11 @@ SetWindowExtEx(
         lpSize->cy = pdcattr->szlWindowExt.cy;
 
         /* Handle right-to-left layout */
-        if (pdcattr->dwLayout & LAYOUT_RTL)
+        if (bLayoutOnly)
             lpSize->cx = -lpSize->cx;
     }
 
-    if (pdcattr->dwLayout & LAYOUT_RTL)
+    if (bLayoutOnly)
     {
         NtGdiMirrorWindowOrg(hdc);
         pdcattr->flXform |= (PAGE_EXTENTS_CHANGED|INVALIDATE_ATTRIBUTES|DEVICE_TO_WORLD_INVALID);
@@ -770,9 +774,6 @@ SetWindowExtEx(
         pdcattr->szlWindowExt.cx = nXExtent;
         pdcattr->szlWindowExt.cy = nYExtent;
         pdcattr->flXform &= ~PAGE_TO_DEVICE_IDENTITY;
-        if (pdcattr->dwLayout & LAYOUT_RTL)
-            NtGdiMirrorWindowOrg(hdc);
-
         pdcattr->flXform |= (PAGE_EXTENTS_CHANGED|INVALIDATE_ATTRIBUTES|DEVICE_TO_WORLD_INVALID);
     }
 

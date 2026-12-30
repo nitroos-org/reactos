@@ -59,6 +59,294 @@ IntStretchHazard(
     }
 }
 
+/* The pixels that a copy to the (prepared) DC can reach: the clip of the DC as the engine call treats it, on its surface */
+VOID
+FASTCALL
+IntGetReachOfCopy(
+    _In_ PDC pdcDest,
+    _In_ CLIPLIMIT kind,
+    _Out_ RECTL *prclReach)
+{
+    SURFACE *psurfDest = pdcDest->dclevel.pSurface;
+
+    DC_vGetClipLimit(pdcDest, kind, prclReach);
+    prclReach->left = max(prclReach->left, 0);
+    prclReach->top = max(prclReach->top, 0);
+    prclReach->right = min(prclReach->right, psurfDest->SurfObj.sizlBitmap.cx);
+    prclReach->bottom = min(prclReach->bottom, psurfDest->SurfObj.sizlBitmap.cy);
+}
+
+/* One axis of IntGetNeededSource */
+static
+BOOL
+IntGetNeededSpan(
+    _In_ LONG lDest0,
+    _In_ LONG lDest1,
+    _In_ LONG lReach0,
+    _In_ LONG lReach1,
+    _In_ BOOL bReversed,
+    _Inout_ LONG *plSrc0,
+    _Inout_ LONG *plSrc1)
+{
+    LONGLONG cDest = (LONGLONG)lDest1 - lDest0, cSrc = (LONGLONG)*plSrc1 - *plSrc0;
+    LONGLONG llFirst = (LONGLONG)max(lReach0, lDest0) - lDest0, llLast = (LONGLONG)min(lReach1, lDest1) - lDest0;
+    LONGLONG llTmp, cMore, llSrc = *plSrc0;
+
+    /* The engine refuses sides that do not fit into a LONG */
+    if (llFirst >= llLast || cSrc <= 0 || cDest > MAXLONG || cSrc > MAXLONG)
+        return FALSE;
+
+    if (bReversed)
+    {
+        llTmp = llFirst;
+        llFirst = cDest - llLast;
+        llLast = cDest - llTmp;
+    }
+
+    /* A stretch rounds each piece that it draws */
+    cMore = cSrc == cDest ? 0 : cSrc / cDest + 3;
+    *plSrc0 = (LONG)max(llSrc + llFirst * cSrc / cDest - cMore, llSrc);
+    *plSrc1 = (LONG)min(llSrc + llLast * cSrc / cDest + cMore, llSrc + cSrc);
+    return TRUE;
+}
+
+/*
+ * The part of the source rectangle that a copy to prclDest reads when it draws only inside prclReach and turns the columns
+ * round, also the rows with bUpsideDown. Both rectangles can have their sides in any order. Empty when nothing is drawn.
+ */
+VOID
+FASTCALL
+IntGetNeededSource(
+    _In_ const RECTL *prclDest,
+    _In_ const RECTL *prclReach,
+    _In_ const RECTL *prclSrc,
+    _In_ BOOL bUpsideDown,
+    _Out_ RECTL *prclNeeded)
+{
+    RECTL rclDest = *prclDest;
+
+    RECTL_vMakeWellOrdered(&rclDest);
+    *prclNeeded = *prclSrc;
+    RECTL_vMakeWellOrdered(prclNeeded);
+    if (!IntGetNeededSpan(rclDest.left, rclDest.right, prclReach->left, prclReach->right, TRUE,
+                          &prclNeeded->left, &prclNeeded->right) ||
+        !IntGetNeededSpan(rclDest.top, rclDest.bottom, prclReach->top, prclReach->bottom, bUpsideDown,
+                          &prclNeeded->top, &prclNeeded->bottom))
+    {
+        RECTL_vSetEmptyRect(prclNeeded);
+    }
+}
+
+/*
+ * Cut a blend of a mirrored source to what the clip of the DC lets through. The blend refuses a source rectangle that
+ * reaches out of the source, so both rectangles have to go along with the copy. They are cut as EngAlphaBlend does it.
+ */
+static
+VOID
+IntCutMirroredBlend(
+    _In_ PDC pdcDest,
+    _In_ PSURFACE psurfSrc,
+    _Inout_ RECTL *prclDest,
+    _Inout_ RECTL *prclSrc)
+{
+    RECTL rclReach, rclCut;
+    LONGLONG cxDest, cyDest;
+    LONG cxSrc, cySrc, lRight;
+
+    /* The engine puts the sides in order, too */
+    RECTL_vMakeWellOrdered(prclDest);
+    RECTL_vMakeWellOrdered(prclSrc);
+    if (prclSrc->left < 0 || prclSrc->top < 0 ||
+        prclSrc->right > psurfSrc->SurfObj.sizlBitmap.cx || prclSrc->bottom > psurfSrc->SurfObj.sizlBitmap.cy)
+    {
+        /* It is refused as a whole, so any rectangle outside will do */
+        RECTL_vSetRect(prclSrc, -1, -1, 0, 0);
+        return;
+    }
+
+    cxDest = (LONGLONG)prclDest->right - prclDest->left;
+    cyDest = (LONGLONG)prclDest->bottom - prclDest->top;
+    cxSrc = prclSrc->right - prclSrc->left;
+    cySrc = prclSrc->bottom - prclSrc->top;
+    lRight = prclSrc->right;
+    if (cxSrc == 0 || cySrc == 0)
+        return;
+
+    IntGetReachOfCopy(pdcDest, CLIPLIM_ALPHA, &rclReach);
+    if (cxDest > MAXLONG || cyDest > MAXLONG || !RECTL_bIntersectRect(&rclCut, prclDest, &rclReach))
+    {
+        /* Nothing is drawn, the engine still looks at the call */
+        prclSrc->right = prclSrc->left + 1;
+        prclSrc->bottom = prclSrc->top + 1;
+        return;
+    }
+
+    /* The left side of the target shows the right side of the source */
+    prclSrc->right = lRight - (LONG)(((LONGLONG)rclCut.left - prclDest->left) * cxSrc / cxDest);
+    prclSrc->left += (LONG)(((LONGLONG)prclDest->right - rclCut.right) * cxSrc / cxDest);
+    prclSrc->bottom -= (LONG)(((LONGLONG)prclDest->bottom - rclCut.bottom) * cySrc / cyDest);
+    prclSrc->top += (LONG)(((LONGLONG)rclCut.top - prclDest->top) * cySrc / cyDest);
+    *prclDest = rclCut;
+}
+
+/*
+ * A copy of the part of psurfSrc that lies in prclSrc (well ordered), with its columns in the other order: a source that is
+ * drawn mirrored. Only what lies in prclNeeded, too, is copied. prclSrc is the rectangle in the copy afterwards; what is not
+ * in the copy lies outside of it.
+ */
+PSURFACE
+FASTCALL
+IntMirrorSource(
+    _In_ PSURFACE psurfSrc,
+    _In_ const RECTL *prclNeeded,
+    _Inout_ RECTL *prclSrc)
+{
+    SURFOBJ *psoSrc = &psurfSrc->SurfObj, *psoCopy;
+    PFN_DIB_GetPixel pfnGetPixel;
+    PFN_DIB_PutPixel pfnPutPixel;
+    PSURFACE psurfCopy;
+    RECTL rcl, rclCopy;
+    LONG x, y, cx, cy;
+
+    rcl.left = max(max(prclSrc->left, prclNeeded->left), 0);
+    rcl.top = max(max(prclSrc->top, prclNeeded->top), 0);
+    rcl.right = min(min(prclSrc->right, prclNeeded->right), psoSrc->sizlBitmap.cx);
+    rcl.bottom = min(min(prclSrc->bottom, prclNeeded->bottom), psoSrc->sizlBitmap.cy);
+    if (rcl.left >= rcl.right || rcl.top >= rcl.bottom)
+    {
+        /* Nothing of the source is there: one pixel, and the rectangle beside it */
+        rcl.left = rcl.top = 0;
+        rcl.right = rcl.bottom = 1;
+    }
+    cx = rcl.right - rcl.left;
+    cy = rcl.bottom - rcl.top;
+
+    /* The formats of a device independent surface */
+    if (psoSrc->iBitmapFormat < BMF_1BPP || psoSrc->iBitmapFormat > BMF_32BPP)
+        return NULL;
+
+    psurfCopy = SURFACE_AllocSurface(STYPE_BITMAP, cx, cy, psoSrc->iBitmapFormat, BMF_TOPDOWN, 0, 0, NULL);
+    if (!psurfCopy)
+        return NULL;
+
+    SURFACE_vSetPalette(psurfCopy, psurfSrc->ppal);
+    psoCopy = &psurfCopy->SurfObj;
+    RECTL_vSetRect(&rclCopy, 0, 0, cx, cy);
+    if (!IntEngCopyBits(psoCopy, psoSrc, NULL, NULL, &rclCopy, (POINTL*)&rcl))
+    {
+        GDIOBJ_vDeleteObject(&psurfCopy->BaseObject);
+        return NULL;
+    }
+
+    pfnGetPixel = DibFunctionsForBitmapFormat[psoCopy->iBitmapFormat].DIB_GetPixel;
+    pfnPutPixel = DibFunctionsForBitmapFormat[psoCopy->iBitmapFormat].DIB_PutPixel;
+    for (y = 0; y < cy; y++)
+    {
+        PULONG pulRow = (PULONG)((PBYTE)psoCopy->pvScan0 + y * psoCopy->lDelta);
+
+        for (x = 0; x < cx / 2; x++)
+        {
+            ULONG ulLeft;
+
+            if (psoCopy->iBitmapFormat == BMF_32BPP)
+            {
+                ulLeft = pulRow[x];
+                pulRow[x] = pulRow[cx - 1 - x];
+                pulRow[cx - 1 - x] = ulLeft;
+            }
+            else
+            {
+                ulLeft = pfnGetPixel(psoCopy, x, y);
+                pfnPutPixel(psoCopy, x, y, pfnGetPixel(psoCopy, cx - 1 - x, y));
+                pfnPutPixel(psoCopy, cx - 1 - x, y, ulLeft);
+            }
+        }
+    }
+
+    x = prclSrc->left;
+    prclSrc->left = rcl.right - prclSrc->right;
+    prclSrc->right = rcl.right - x;
+    prclSrc->top -= rcl.top;
+    prclSrc->bottom -= rcl.top;
+    return psurfCopy;
+}
+
+/*
+ * The device rectangle of a copy between two DCs. A DC with the right-to-left layout covers the mirrored pixels, and its
+ * rectangle comes back with the left and the right side in order. A window with this layout is drawn from the left side here,
+ * but a copy between it and a mirrored memory DC keeps the pixels as they are, so it takes the mirrored place in the window.
+ * Returns whether x runs from the right to the left in the DC.
+ */
+static
+BOOL
+IntCopyRectLPtoDP(
+    _In_ PDC pdc,
+    _In_opt_ PDC pdcOther,
+    _Inout_ RECTL *prcl)
+{
+    LONG lLeft = prcl->left;
+    BOOL bFlipped = prcl->left > prcl->right, bMirrored = TRUE;
+
+    if (DC_bMirrored(pdc))
+    {
+        /* Extents or a world transform that turn x round once more leave the columns in their order */
+        IntLPtoDPBox(pdc, prcl);
+        if (prcl->left != prcl->right)
+            bMirrored = (prcl->left > prcl->right) != bFlipped;
+    }
+    else
+    {
+        IntLPtoDP(pdc, (PPOINTL)prcl, 2);
+        if (!pdcOther || !DC_bMirrored(pdcOther) || !(pdc->dwLayout & LAYOUT_RTL))
+            return FALSE;
+
+        lLeft = prcl->left;
+        prcl->left = DC_lMirrorWidth(pdc) - prcl->right;
+        prcl->right = DC_lMirrorWidth(pdc) - lLeft;
+    }
+
+    if (prcl->left > prcl->right)
+    {
+        lLeft = prcl->left;
+        prcl->left = prcl->right;
+        prcl->right = lLeft;
+    }
+    return bMirrored;
+}
+
+/* Whether a copy to the DC keeps the order of the columns: asked for by the caller, or for all copies by the right-to-left
+   layout */
+static
+BOOL
+IntKeepsBitmapOrder(
+    _In_ PDC pdcDest,
+    _In_ BOOL bKeepBits)
+{
+    const DWORD dwKeeps = LAYOUT_RTL | LAYOUT_BITMAPORIENTATIONPRESERVED;
+
+    return bKeepBits || (pdcDest->dwLayout & dwKeeps) == dwKeeps;
+}
+
+/* A copy that keeps the order of the columns lies one pixel further to the left than a mirrored one. The window origin does not
+   move it, and the viewport origin moves it to the right (measured on Windows 10). */
+static
+VOID
+IntPlaceKeptBitmap(
+    _In_ PDC pdcDest,
+    _Inout_ RECTL *prclDest)
+{
+    PDC_ATTR pdcattr = pdcDest->pdcattr;
+    LONGLONG llOffset = pdcattr->ptlWindowOrg.x;
+    LONG cxWindow = *(volatile LONG *)&pdcattr->szlWindowExt.cx; /* Read once, user mode can write it */
+
+    if (cxWindow != 0)
+        llOffset = llOffset * pdcattr->szlViewportExt.cx / cxWindow;
+
+    llOffset += 2 * (LONGLONG)pdcattr->ptlViewportOrg.x + 1;
+    prclDest->left = (LONG)(prclDest->left - llOffset);
+    prclDest->right = (LONG)(prclDest->right - llOffset);
+}
+
 /* The whole source rectangle lies inside the bitmap of the source DC: the engine rejects the whole call otherwise, which pieces would not */
 static
 BOOL
@@ -309,6 +597,8 @@ NtGdiAlphaBlend(
     PDC DCSrc;
     HDC ahDC[2];
     PGDIOBJ apObj[2];
+    SURFACE *psurfMirror = NULL;
+    BOOL bMirrorDest, bMirror, bKeepBits;
     SURFACE *BitmapDest, *BitmapSrc;
     RECTL DestRect, SourceRect;
     BOOL bResult;
@@ -338,6 +628,7 @@ NtGdiAlphaBlend(
         EngSetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
     }
+    DC_vReadLayouts(apObj, 2);
     DCDest = apObj[0];
     DCSrc = apObj[1];
 
@@ -353,7 +644,10 @@ NtGdiAlphaBlend(
     DestRect.top    = YOriginDest;
     DestRect.right  = XOriginDest + WidthDest;
     DestRect.bottom = YOriginDest + HeightDest;
-    IntLPtoDP(DCDest, (LPPOINT)&DestRect, 2);
+    bMirrorDest = IntCopyRectLPtoDP(DCDest, DCSrc, &DestRect);
+    bKeepBits = IntKeepsBitmapOrder(DCDest, FALSE);
+    if (bKeepBits && DC_bMirrored(DCDest) && !DC_bMirrored(DCSrc))
+        IntPlaceKeptBitmap(DCDest, &DestRect);
 
     DestRect.left   += DCDest->ptlDCOrig.x;
     DestRect.top    += DCDest->ptlDCOrig.y;
@@ -369,7 +663,7 @@ NtGdiAlphaBlend(
     SourceRect.top    = YOriginSrc;
     SourceRect.right  = XOriginSrc + WidthSrc;
     SourceRect.bottom = YOriginSrc + HeightSrc;
-    IntLPtoDP(DCSrc, (LPPOINT)&SourceRect, 2);
+    bMirror = IntCopyRectLPtoDP(DCSrc, DCDest, &SourceRect) != bMirrorDest;
 
     SourceRect.left   += DCSrc->ptlDCOrig.x;
     SourceRect.top    += DCSrc->ptlDCOrig.y;
@@ -429,6 +723,22 @@ NtGdiAlphaBlend(
         goto leave;
     }
 
+    if (bMirror && !bKeepBits)
+    {
+        RECTL rclNeeded;
+
+        IntCutMirroredBlend(DCDest, BitmapSrc, &DestRect, &SourceRect);
+        rclNeeded = SourceRect;
+        psurfMirror = IntMirrorSource(BitmapSrc, &rclNeeded, &SourceRect);
+        if (!psurfMirror)
+        {
+            EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            bResult = FALSE;
+            goto leave;
+        }
+        BitmapSrc = psurfMirror;
+    }
+
     /* Create the XLATEOBJ. */
     EXLATEOBJ_vInitXlateFromDCs(&exlo, DCSrc, DCDest);
 
@@ -453,6 +763,8 @@ NtGdiAlphaBlend(
 
     EXLATEOBJ_vCleanup(&exlo);
 leave :
+    if (psurfMirror)
+        GDIOBJ_vDeleteObject(&psurfMirror->BaseObject);
     TRACE("Finishing blit\n");
     DC_vFinishBlit(DCDest, DCSrc);
     GDIOBJ_vUnlockObject(&DCSrc->BaseObject);
@@ -460,6 +772,8 @@ leave :
 
     return bResult;
 }
+
+static BOOL IntMaskBlt(HDC, INT, INT, INT, INT, HDC, INT, INT, HBITMAP, INT, INT, DWORD, DWORD, BOOL);
 
 BOOL APIENTRY
 NtGdiBitBlt(
@@ -475,6 +789,7 @@ NtGdiBitBlt(
     IN DWORD crBackColor,
     IN FLONG fl)
 {
+    BOOL bKeepBits;
 
     if (dwRop & CAPTUREBLT)
     {
@@ -492,23 +807,25 @@ NtGdiBitBlt(
                               crBackColor);
     }
 
+    bKeepBits = (dwRop & NOMIRRORBITMAP) != 0;
     dwRop = dwRop & ~(NOMIRRORBITMAP|CAPTUREBLT);
 
-    /* Forward to NtGdiMaskBlt */
+    /* Forward to IntMaskBlt */
     // TODO: What's fl for? LOL not to send this to MaskBit!
-    return NtGdiMaskBlt(hDCDest,
-                        XDest,
-                        YDest,
-                        Width,
-                        Height,
-                        hDCSrc,
-                        XSrc,
-                        YSrc,
-                        NULL,
-                        0,
-                        0,
-                        MAKEROP4(dwRop, dwRop),
-                        crBackColor);
+    return IntMaskBlt(hDCDest,
+                      XDest,
+                      YDest,
+                      Width,
+                      Height,
+                      hDCSrc,
+                      XSrc,
+                      YSrc,
+                      NULL,
+                      0,
+                      0,
+                      MAKEROP4(dwRop, dwRop),
+                      crBackColor,
+                      bKeepBits);
 }
 
 BOOL APIENTRY
@@ -550,6 +867,7 @@ NtGdiTransparentBlt(
         EngSetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
     }
+    DC_vReadLayouts(apObj, 2);
     DCDest = apObj[0];
     DCSrc = apObj[1];
 
@@ -565,7 +883,8 @@ NtGdiTransparentBlt(
     rcDest.top    = yDst;
     rcDest.right  = rcDest.left + cxDst;
     rcDest.bottom = rcDest.top + cyDst;
-    IntLPtoDP(DCDest, (LPPOINT)&rcDest, 2);
+    /* The columns keep their order, also in a copy between a mirrored and a plain DC (measured on Windows 10) */
+    IntCopyRectLPtoDP(DCDest, DCSrc, &rcDest);
 
     rcDest.left   += DCDest->ptlDCOrig.x;
     rcDest.top    += DCDest->ptlDCOrig.y;
@@ -576,7 +895,7 @@ NtGdiTransparentBlt(
     rcSrc.top    = ySrc;
     rcSrc.right  = rcSrc.left + cxSrc;
     rcSrc.bottom = rcSrc.top + cySrc;
-    IntLPtoDP(DCSrc, (LPPOINT)&rcSrc, 2);
+    IntCopyRectLPtoDP(DCSrc, DCDest, &rcSrc);
 
     rcSrc.left   += DCSrc->ptlDCOrig.x;
     rcSrc.top    += DCSrc->ptlDCOrig.y;
@@ -666,8 +985,9 @@ done:
     return Ret;
 }
 
-BOOL APIENTRY
-NtGdiMaskBlt(
+static
+BOOL
+IntMaskBlt(
     HDC hdcDest,
     INT nXDest,
     INT nYDest,
@@ -680,7 +1000,8 @@ NtGdiMaskBlt(
     INT xMask,
     INT yMask,
     DWORD dwRop4,
-    IN DWORD crBackColor)
+    IN DWORD crBackColor,
+    _In_ BOOL bKeepBits)
 {
     PDC DCDest;
     PDC DCSrc = NULL;
@@ -690,11 +1011,14 @@ NtGdiMaskBlt(
     SURFACE *BitmapDest, *BitmapSrc = NULL, *psurfMask = NULL;
     RECTL DestRect, SourceRect;
     POINTL SourcePoint, MaskPoint, BrushOrigin;
+    LONG y;
     BOOL Status = FALSE;
-    BOOL bBlind = FALSE;
+    BOOL bBlind = FALSE, bNoMemory = FALSE;
     EXLATEOBJ exlo;
     XLATEOBJ *XlateObj = NULL;
     BOOL UsesSource, UsesPattern, bSplit;
+    BOOL bMirrorDest = FALSE, bMirrorSrc = FALSE;
+    SURFACE *psurfMirror = NULL, *psurfMirrorMask = NULL;
     ROP4 rop4;
 
     rop4 = WIN32_ROP4_TO_ENG_ROP4(dwRop4);
@@ -748,6 +1072,7 @@ NtGdiMaskBlt(
         if(psurfMask) SURFACE_ShareUnlockSurface(psurfMask);
         return FALSE;
     }
+    DC_vReadLayouts(apObj, 2);
     DCDest = apObj[0];
     DCSrc = apObj[1];
 
@@ -785,11 +1110,24 @@ NtGdiMaskBlt(
 
     pdcattr = DCDest->pdcattr;
 
+    /* A mirrored copy counts from the side it starts on */
+    if (nWidth < 0 && (DC_bMirrored(DCDest) || (UsesSource && DC_bMirrored(DCSrc))))
+    {
+        nXDest += nWidth;
+        nXSrc += nWidth;
+        nWidth = -nWidth;
+    }
+
     DestRect.left   = nXDest;
     DestRect.top    = nYDest;
     DestRect.right  = nXDest + nWidth;
     DestRect.bottom = nYDest + nHeight;
-    IntLPtoDP(DCDest, (LPPOINT)&DestRect, 2);
+    bMirrorDest = IntCopyRectLPtoDP(DCDest, UsesSource ? DCSrc : NULL, &DestRect);
+    /* The layout keeps nothing of a copy through a mask */
+    if (!psurfMask)
+        bKeepBits = IntKeepsBitmapOrder(DCDest, bKeepBits);
+    if (UsesSource && bKeepBits && DC_bMirrored(DCDest) && !DC_bMirrored(DCSrc))
+        IntPlaceKeptBitmap(DCDest, &DestRect);
 
     DestRect.left   += DCDest->ptlDCOrig.x;
     DestRect.top    += DCDest->ptlDCOrig.y;
@@ -806,7 +1144,16 @@ NtGdiMaskBlt(
 
     if (UsesSource)
     {
-        IntLPtoDP(DCSrc, (LPPOINT)&SourcePoint, 1);
+        SourceRect.left = SourcePoint.x;
+        SourceRect.top = SourceRect.bottom = SourcePoint.y;
+        /* The other corner counts in a mirrored DC only */
+        SourceRect.right = SourcePoint.x;
+        if (DC_bMirrored(DCDest) || DC_bMirrored(DCSrc))
+            SourceRect.right = (LONG)((ULONG)SourcePoint.x + (ULONG)nWidth);
+        bMirrorSrc = IntCopyRectLPtoDP(DCSrc, DCDest, &SourceRect);
+        /* The pixels of the source are as many as those of the destination: they start on the right side of a mirrored one */
+        SourcePoint.x = bMirrorSrc ? SourceRect.right - (DestRect.right - DestRect.left) : SourceRect.left;
+        SourcePoint.y = SourceRect.top;
 
         SourcePoint.x += DCSrc->ptlDCOrig.x;
         SourcePoint.y += DCSrc->ptlDCOrig.y;
@@ -853,6 +1200,44 @@ NtGdiMaskBlt(
         if (!BitmapSrc)
             goto cleanup;
 
+        if (bMirrorDest != bMirrorSrc && !bKeepBits)
+        {
+            RECTL rclReach, rclNeeded;
+
+            IntGetReachOfCopy(DCDest, CLIPLIM_BITBLT, &rclReach);
+            SourceRect.top = min(SourcePoint.y, SourcePoint.y + DestRect.bottom - DestRect.top);
+            SourceRect.bottom = max(SourcePoint.y, SourcePoint.y + DestRect.bottom - DestRect.top);
+            y = SourceRect.top;
+            IntGetNeededSource(&DestRect, &rclReach, &SourceRect, FALSE, &rclNeeded);
+            psurfMirror = IntMirrorSource(BitmapSrc, &rclNeeded, &SourceRect);
+            if (!psurfMirror)
+            {
+                bNoMemory = TRUE;
+                goto cleanup;
+            }
+            BitmapSrc = psurfMirror;
+            SourcePoint.x = SourceRect.left;
+            SourcePoint.y += SourceRect.top - y;
+
+            if (psurfMask)
+            {
+                RECTL rcMask = {MaskPoint.x, MaskPoint.y, MaskPoint.x + DestRect.right - DestRect.left,
+                                MaskPoint.y + DestRect.bottom - DestRect.top};
+
+                RECTL_vMakeWellOrdered(&rcMask);
+                y = rcMask.top;
+                IntGetNeededSource(&DestRect, &rclReach, &rcMask, FALSE, &rclNeeded);
+                psurfMirrorMask = IntMirrorSource(psurfMask, &rclNeeded, &rcMask);
+                if (!psurfMirrorMask)
+                {
+                    bNoMemory = TRUE;
+                    goto cleanup;
+                }
+                MaskPoint.x = rcMask.left;
+                MaskPoint.y += rcMask.top - y;
+            }
+        }
+
         /* Create the XLATEOBJ. */
         EXLATEOBJ_vInitXlateFromDCsEx(&exlo, DCSrc, DCDest, crBackColor);
         XlateObj = &exlo.xlo;
@@ -897,7 +1282,7 @@ NtGdiMaskBlt(
         Status = IntEngBitBltAvoidPointer(DCDest,
                                           &BitmapDest->SurfObj,
                                           psurfGlass ? &psurfGlass->SurfObj : BitmapSrc ? &BitmapSrc->SurfObj : NULL,
-                                          psurfMask ? &psurfMask->SurfObj : NULL,
+                                          psurfMirrorMask ? &psurfMirrorMask->SurfObj : psurfMask ? &psurfMask->SurfObj : NULL,
                                           XlateObj,
                                           &DestRect,
                                           &SourcePoint,
@@ -926,7 +1311,7 @@ NtGdiMaskBlt(
 
         Status = IntEngBitBlt(&BitmapDest->SurfObj,
                               psurfGlass ? &psurfGlass->SurfObj : BitmapSrc ? &BitmapSrc->SurfObj : NULL,
-                              psurfMask ? &psurfMask->SurfObj : NULL,
+                              psurfMirrorMask ? &psurfMirrorMask->SurfObj : psurfMask ? &psurfMask->SurfObj : NULL,
                               (CLIPOBJ *)&DCDest->co,
                               XlateObj,
                               &DestRect,
@@ -942,6 +1327,10 @@ NtGdiMaskBlt(
     if (UsesSource)
         EXLATEOBJ_vCleanup(&exlo);
 cleanup:
+    if (psurfMirror)
+        GDIOBJ_vDeleteObject(&psurfMirror->BaseObject);
+    if (psurfMirrorMask)
+        GDIOBJ_vDeleteObject(&psurfMirrorMask->BaseObject);
     DC_vFinishBlit(DCDest, DCSrc);
     if (UsesSource)
     {
@@ -951,7 +1340,7 @@ cleanup:
     if(psurfMask) SURFACE_ShareUnlockSurface(psurfMask);
 
     if (!Status)
-        EngSetLastError(bBlind ? ERROR_INVALID_HANDLE : ERROR_INVALID_PARAMETER);
+        EngSetLastError(bBlind ? ERROR_INVALID_HANDLE : bNoMemory ? ERROR_NOT_ENOUGH_MEMORY : ERROR_INVALID_PARAMETER);
 
     return Status;
 }
@@ -972,6 +1361,27 @@ IntIsPlainDC(
               (DC_pmxWorldToDevice(pdc)->flAccel & (XFORM_SCALE | XFORM_UNITY)) == (XFORM_SCALE | XFORM_UNITY);
     DC_UnlockDc(pdc);
     return bResult;
+}
+
+BOOL
+APIENTRY
+NtGdiMaskBlt(
+    HDC hdcDest,
+    INT nXDest,
+    INT nYDest,
+    INT nWidth,
+    INT nHeight,
+    HDC hdcSrc,
+    INT nXSrc,
+    INT nYSrc,
+    HBITMAP hbmMask,
+    INT xMask,
+    INT yMask,
+    DWORD dwRop4,
+    IN DWORD crBackColor)
+{
+    return IntMaskBlt(hdcDest, nXDest, nYDest, nWidth, nHeight, hdcSrc, nXSrc, nYSrc, hbmMask, xMask, yMask, dwRop4,
+                      crBackColor, FALSE);
 }
 
 BOOL
@@ -1034,7 +1444,8 @@ GreStretchBltMask(
     IN DWORD dwBackColor,
     HDC hDCMask,
     INT XOriginMask,
-    INT YOriginMask)
+    INT YOriginMask,
+    _In_ BOOL bKeepBits)
 {
     PDC DCDest;
     PDC DCSrc  = NULL;
@@ -1056,6 +1467,8 @@ GreStretchBltMask(
     BOOL bSplit;
     ROP4 rop4;
     BOOL Case0000, Case0101, Case1010, CaseExcept;
+    BOOL bMirror = FALSE;
+    SURFACE *psurfMirror = NULL;
 
     rop4 = WIN32_ROP4_TO_ENG_ROP4(dwRop4);
 
@@ -1083,6 +1496,7 @@ GreStretchBltMask(
         EngSetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
     }
+    DC_vReadLayouts(apObj, 3);
     DCDest = apObj[0];
     DCSrc = apObj[1];
     DCMask = apObj[2];
@@ -1133,7 +1547,11 @@ GreStretchBltMask(
         DestRect.bottom++;
     }
 
-    IntLPtoDP(DCDest, (LPPOINT)&DestRect, 2);
+    if (IntCopyRectLPtoDP(DCDest, UsesSource ? DCSrc : NULL, &DestRect))
+        bMirror = !bMirror;
+    bKeepBits = IntKeepsBitmapOrder(DCDest, bKeepBits);
+    if (UsesSource && bKeepBits && DC_bMirrored(DCDest) && !DC_bMirrored(DCSrc))
+        IntPlaceKeptBitmap(DCDest, &DestRect);
 
     DestRect.left   += DCDest->ptlDCOrig.x;
     DestRect.top    += DCDest->ptlDCOrig.y;
@@ -1164,7 +1582,8 @@ GreStretchBltMask(
 
     if (UsesSource)
     {
-        IntLPtoDP(DCSrc, (LPPOINT)&SourceRect, 2);
+        if (IntCopyRectLPtoDP(DCSrc, DCDest, &SourceRect))
+            bMirror = !bMirror;
 
         SourceRect.left   += DCSrc->ptlDCOrig.x;
         SourceRect.top    += DCSrc->ptlDCOrig.y;
@@ -1208,6 +1627,33 @@ GreStretchBltMask(
         BitmapSrc = DCSrc->dclevel.pSurface;
         if (BitmapSrc == NULL)
             goto failed;
+
+        /* A source rectangle with its right side first (a source DC that counts from the right, or a negative width)
+           turns the columns round in the engine already: they stay as they are without the layout */
+        if (bMirror && !bKeepBits && SourceRect.left < SourceRect.right)
+        {
+            RECTL rcMirror = SourceRect, rclReach, rclNeeded;
+
+            /* A flipped stretch writes a pixel beside the rectangle, see IntStretchHazard */
+            IntGetReachOfCopy(DCDest, CLIPLIM_NOTRIVIAL, &rclReach);
+            RECTL_vInflateRect(&rclReach, 1, 1);
+            IntGetNeededSource(&DestRect, &rclReach, &SourceRect,
+                               (SourceRect.top > SourceRect.bottom) != (DestRect.top > DestRect.bottom), &rclNeeded);
+            RECTL_vMakeWellOrdered(&rcMirror);
+            SourceRect.top -= rcMirror.top;
+            SourceRect.bottom -= rcMirror.top;
+            psurfMirror = IntMirrorSource(BitmapSrc, &rclNeeded, &rcMirror);
+            if (!psurfMirror)
+            {
+                EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                goto failed;
+            }
+            BitmapSrc = psurfMirror;
+            SourceRect.left = rcMirror.left;
+            SourceRect.right = rcMirror.right;
+            SourceRect.top += rcMirror.top;
+            SourceRect.bottom += rcMirror.top;
+        }
 
         /* Create the XLATEOBJ. */
         EXLATEOBJ_vInitXlateFromDCsEx(&exlo, DCSrc, DCDest, dwBackColor);
@@ -1320,6 +1766,8 @@ GreStretchBltMask(
     }
 
 failed:
+    if (psurfMirror)
+        GDIOBJ_vDeleteObject(&psurfMirror->BaseObject);
     DC_vFinishBlit(DCDest, DCSrc);
     if (UsesSource)
     {
@@ -1350,6 +1798,8 @@ NtGdiStretchBlt(
     DWORD dwRop3,
     IN DWORD dwBackColor)
 {
+    BOOL bKeepBits = (dwRop3 & NOMIRRORBITMAP) != 0;
+
     dwRop3 = dwRop3 & ~(NOMIRRORBITMAP|CAPTUREBLT);
 
     return GreStretchBltMask(
@@ -1367,7 +1817,8 @@ NtGdiStretchBlt(
                 dwBackColor,
                 NULL,
                 0,
-                0);
+                0,
+                bKeepBits);
 }
 
 
@@ -1419,7 +1870,9 @@ IntPatBlt(
         DestRect.bottom = YLeft;
     }
 
-    IntLPtoDP(pdc, (LPPOINT)&DestRect, 2);
+    IntLPtoDPBox(pdc, &DestRect);
+    if (DC_bMirrored(pdc))
+        RECTL_vMakeWellOrdered(&DestRect);
 
     DestRect.left   += pdc->ptlDCOrig.x;
     DestRect.top    += pdc->ptlDCOrig.y;

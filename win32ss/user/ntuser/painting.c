@@ -2765,7 +2765,7 @@ BOOL UserDrawCaption(
    // Draw the caption background
    if((uFlags & DC_GRADIENT) && !(uFlags & DC_INBUTTON))
    {
-      static GRADIENT_RECT gcap = {0, 1};
+      GRADIENT_RECT gcap = {0, 1};
       TRIVERTEX Vertices[2];
       COLORREF Colors[2];
 

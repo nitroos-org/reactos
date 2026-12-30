@@ -19,6 +19,8 @@ DC_vCopyState(PDC pdcSrc, PDC pdcDst, BOOL To)
 
     /* Copy full DC attribute */
     *pdcDst->pdcattr = *pdcSrc->pdcattr;
+    pdcDst->pdcattr->dwLayout = pdcSrc->dwLayout;
+    DC_vUseLayout(pdcDst, pdcSrc->dwLayout);
 
     /*
      * The brush origin is kept twice: in the DC attributes, copied just above, and in the DC level, which is

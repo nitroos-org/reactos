@@ -1965,7 +1965,9 @@ UserDrawIconEx(
 
     /* Calculate destination rectangle */
     RECTL_vSetRect(&rcDest, xLeft, yTop, xLeft + cxWidth, yTop + cyHeight);
-    IntLPtoDP(pdc, (LPPOINT)&rcDest, 2);
+    IntLPtoDPBox(pdc, &rcDest);
+    if (DC_bMirrored(pdc))
+        RECTL_vMakeWellOrdered(&rcDest);
     RECTL_vOffsetRect(&rcDest, pdc->ptlDCOrig.x, pdc->ptlDCOrig.y);
 
     /* Prepare the underlying surface (the icon is drawn into rcDest only) */
