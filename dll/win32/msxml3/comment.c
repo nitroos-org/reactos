@@ -38,6 +38,7 @@ typedef struct _domcomment
 {
     DispatchEx dispex;
     IXMLDOMComment IXMLDOMComment_iface;
+    struct node_unknown unknown;
     LONG refcount;
     struct domnode *node;
 } domcomment;
@@ -63,11 +64,13 @@ static HRESULT WINAPI domcomment_QueryInterface(IXMLDOMComment *iface, REFIID ri
     if (IsEqualGUID(riid, &IID_IXMLDOMComment) ||
         IsEqualGUID(riid, &IID_IXMLDOMCharacterData) ||
         IsEqualGUID(riid, &IID_IXMLDOMNode) ||
-        IsEqualGUID(riid, &IID_IDispatch) ||
-        IsEqualGUID(riid, &IID_IUnknown) ||
-        node_is_msxml6_interface(comment->node, riid))
+        IsEqualGUID(riid, &IID_IDispatch))
     {
         *obj = iface;
+    }
+    else if (IsEqualGUID(riid, &IID_IUnknown) || node_is_msxml6_interface(comment->node, riid))
+    {
+        *obj = &comment->unknown.IUnknown_iface;
     }
     else if (dispex_query_interface(&comment->dispex, riid, obj))
     {
@@ -597,6 +600,7 @@ HRESULT create_comment(struct domnode *node, IUnknown **obj)
         return E_OUTOFMEMORY;
 
     object->IXMLDOMComment_iface.lpVtbl = &domcomment_vtbl;
+    node_init_unknown(&object->unknown, &object->IXMLDOMComment_iface);
     object->refcount = 1;
     object->node = domnode_addref(node);
 

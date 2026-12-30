@@ -38,6 +38,7 @@ typedef struct _docfrag
 {
     DispatchEx dispex;
     IXMLDOMDocumentFragment IXMLDOMDocumentFragment_iface;
+    struct node_unknown unknown;
     LONG refcount;
     struct domnode *node;
 } docfrag;
@@ -62,11 +63,13 @@ static HRESULT WINAPI docfrag_QueryInterface(IXMLDOMDocumentFragment *iface, REF
 
     if (IsEqualGUID( riid, &IID_IXMLDOMDocumentFragment) ||
         IsEqualGUID( riid, &IID_IXMLDOMNode) ||
-        IsEqualGUID( riid, &IID_IDispatch) ||
-        IsEqualGUID( riid, &IID_IUnknown) ||
-        node_is_msxml6_interface(docfrag->node, riid))
+        IsEqualGUID( riid, &IID_IDispatch))
     {
         *obj = iface;
+    }
+    else if (IsEqualGUID(riid, &IID_IUnknown) || node_is_msxml6_interface(docfrag->node, riid))
+    {
+        *obj = &docfrag->unknown.IUnknown_iface;
     }
     else if (dispex_query_interface(&docfrag->dispex, riid, obj))
     {
@@ -512,6 +515,7 @@ HRESULT create_doc_fragment(struct domnode *node, IUnknown **obj)
         return E_OUTOFMEMORY;
 
     object->IXMLDOMDocumentFragment_iface.lpVtbl = &docfrag_vtbl;
+    node_init_unknown(&object->unknown, &object->IXMLDOMDocumentFragment_iface);
     object->refcount = 1;
     object->node = domnode_addref(node);
 

@@ -156,6 +156,29 @@ bool node_is_msxml6_interface(const struct domnode *node, REFIID riid)
     return doc->type == NODE_DOCUMENT && domdoc_version(doc) == MSXML6;
 }
 
+static HRESULT WINAPI node_unknown_QueryInterface(IUnknown *iface, REFIID riid, void **obj)
+{
+    return IUnknown_QueryInterface(CONTAINING_RECORD(iface, struct node_unknown, IUnknown_iface)->outer, riid, obj);
+}
+
+static ULONG WINAPI node_unknown_AddRef(IUnknown *iface)
+{
+    return IUnknown_AddRef(CONTAINING_RECORD(iface, struct node_unknown, IUnknown_iface)->outer);
+}
+
+static ULONG WINAPI node_unknown_Release(IUnknown *iface)
+{
+    return IUnknown_Release(CONTAINING_RECORD(iface, struct node_unknown, IUnknown_iface)->outer);
+}
+
+static const IUnknownVtbl node_unknown_vtbl = { node_unknown_QueryInterface, node_unknown_AddRef, node_unknown_Release };
+
+void node_init_unknown(struct node_unknown *unknown, void *outer)
+{
+    unknown->IUnknown_iface.lpVtbl = &node_unknown_vtbl;
+    unknown->outer = outer;
+}
+
 /* common ISupportErrorInfo implementation */
 typedef struct {
    ISupportErrorInfo ISupportErrorInfo_iface;
