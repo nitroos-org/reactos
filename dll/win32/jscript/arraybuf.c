@@ -52,6 +52,9 @@ typedef struct {
 #endif
 } ArrayBufferInstance;
 
+/* The instance and its data together have a size of 32 bits */
+#define MAX_ARRAYBUF_SIZE (UINT_MAX - FIELD_OFFSET(ArrayBufferInstance, buf[0]))
+
 typedef struct {
     jsdisp_t dispex;
 
@@ -175,6 +178,8 @@ static HRESULT create_arraybuf(script_ctx_t *ctx, DWORD size, ArrayBufferInstanc
     ArrayBufferInstance *arraybuf;
     HRESULT hres;
 
+    if(size > MAX_ARRAYBUF_SIZE)
+        return E_OUTOFMEMORY;
     if(!(arraybuf = calloc(1, FIELD_OFFSET(ArrayBufferInstance, buf[size]))))
         return E_OUTOFMEMORY;
 
@@ -242,7 +247,7 @@ static HRESULT ArrayBufferConstr_value(script_ctx_t *ctx, jsval_t vthis, WORD fl
                 return hres;
             if(n < 0.0)
                 return JS_E_INVALID_LENGTH;
-            if(n > (UINT_MAX - FIELD_OFFSET(ArrayBufferInstance, buf[0])))
+            if(n > MAX_ARRAYBUF_SIZE)
                 return E_OUTOFMEMORY;
             size = n;
         }
@@ -1121,7 +1126,7 @@ static HRESULT TypedArrayConstr_value(const builtin_info_t *info, script_ctx_t *
                         if(n < 0.0 || n > UINT_MAX)
                             return JS_E_TYPEDARRAY_INVALID_OFFSLEN;
                         length = n;
-                        if(offset + length * elem_size > buffer->size)
+                        if(length > (buffer->size - offset) / elem_size)
                             return JS_E_TYPEDARRAY_INVALID_OFFSLEN;
                     }else {
                         length = buffer->size - offset;
@@ -1133,7 +1138,6 @@ static HRESULT TypedArrayConstr_value(const builtin_info_t *info, script_ctx_t *
                 }else {
                     jsval_t val;
                     UINT32 len;
-                    DWORD size;
 
                     hres = jsdisp_propget_name(obj, L"length", &val);
                     if(FAILED(hres))
@@ -1147,11 +1151,10 @@ static HRESULT TypedArrayConstr_value(const builtin_info_t *info, script_ctx_t *
                         return hres;
 
                     length = len;
-                    size = length * elem_size;
-                    if(size < length || size > (UINT_MAX - FIELD_OFFSET(ArrayBufferInstance, buf[0])))
+                    if(length > MAX_ARRAYBUF_SIZE / elem_size)
                         return E_OUTOFMEMORY;
 
-                    hres = create_arraybuf(ctx, size, &buffer);
+                    hres = create_arraybuf(ctx, length * elem_size, &buffer);
                     if(FAILED(hres))
                         return hres;
 
@@ -1167,7 +1170,7 @@ static HRESULT TypedArrayConstr_value(const builtin_info_t *info, script_ctx_t *
                     return hres;
                 if(n < 0.0)
                     return JS_E_TYPEDARRAY_INVALID_OFFSLEN;
-                if(n * elem_size > (UINT_MAX - FIELD_OFFSET(ArrayBufferInstance, buf[0])))
+                if(n * elem_size > MAX_ARRAYBUF_SIZE)
                     return E_OUTOFMEMORY;
                 length = n;
             }else

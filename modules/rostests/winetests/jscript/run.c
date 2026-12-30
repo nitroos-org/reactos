@@ -4479,6 +4479,28 @@ static void test_parse_proc(void)
     invoke_procedure(L" _x1 , y_2", L"return _x1 === 1 && y_2 === 2;", &dp);
 }
 
+#ifdef __REACTOS__
+/* apply() takes the number of arguments from a length that the script chooses */
+static void run_apply_length_tests(void)
+{
+    run_script(L"function f(a, b, c) { return arguments.length + a + b + c; }"
+               L"var a = ['a', 'b']; a.length = 3; a[2] = 'c';"
+               L"ok(f.apply(null, a) === '3abc', 'wrong arguments');");
+
+    /* the size of the argument list does not fit 32 bits; on 64 bits it would have to be allocated */
+    if(sizeof(void*) == 4) {
+        run_script(L"var i, lengths = [0x20000000, 0x20000001];"
+                   L"for(i = 0; i < lengths.length; i++) {"
+                   L"    var a = [1, 2], number = 0;"
+                   L"    a.length = lengths[i];"
+                   L"    try { (function() {}).apply(null, a); } catch(e) { number = e.number; }"
+                   L"    ok(number === -2147024882, 'length ' + lengths[i] + ': error ' + number);"
+                   L"}"
+                   L"ok((function(a) { return a; }).apply(null, [1]) === 1, 'engine does not work after the error');");
+    }
+}
+#endif
+
 static void run_encoded_tests(void)
 {
     BSTR src;
@@ -4542,6 +4564,27 @@ static void run_encoded_tests(void)
     hres = parse_script(SCRIPTITEM_GLOBALMEMBERS, src);
     SysFreeString(src);
     ok(hres == JS_E_INVALID_CHAR, "parse_script failed %08lx\n", hres);
+
+#ifdef __REACTOS__
+    {
+        /* lengths that go beyond the end of the script, and an escape cut off by it */
+        static const WCHAR *const cut[] = {
+            L"#@~^QAAAAA==.\x7fwGMYUEm1+kd`*iAQYAAA==^#~@",
+            L"#@~^AAAAEA==.\x7fwGMYUEm1+kd`*iAQYAAA==^#~@",
+            L"#@~^/////w==.\x7fwGMYUEm1+kd`*iAQYAAA==^#~@",
+            L"#@~^EAAAAA==",
+            L"#@~^EAAAAA==.\x7fw@",
+        };
+        unsigned i;
+
+        for(i = 0; i < ARRAY_SIZE(cut); i++) {
+            src = SysAllocString(cut[i]);
+            hres = parse_script(SCRIPTITEM_GLOBALMEMBERS, src);
+            SysFreeString(src);
+            ok(hres == JS_E_INVALID_CHAR, "%u: parse_script returned %08lx\n", i, hres);
+        }
+    }
+#endif
 }
 
 static void run_benchmark(const char *script_name)
@@ -4682,7 +4725,10 @@ START_TEST(run)
         invoke_version = 2;
         if(run_tests()) {
             trace("JSctipt.Encode tests...\n");
-            run_encoded_tests();
+        #ifdef __REACTOS__
+    run_apply_length_tests();
+#endif
+    run_encoded_tests();
             trace("ParseProcedureText tests...\n");
             test_parse_proc();
         }

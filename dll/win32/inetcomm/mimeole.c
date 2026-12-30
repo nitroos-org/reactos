@@ -496,7 +496,15 @@ static HRESULT copy_headers_to_buf(IStream *stm, char **ptr)
         char *end;
         DWORD read;
 
-        if(buf) size *= 2;
+        if(buf)
+        {
+            if(size > MAXDWORD / 4)
+            {
+                hr = E_OUTOFMEMORY;
+                goto fail;
+            }
+            size *= 2;
+        }
         new_buf = realloc(buf, size + 1);
         if(!new_buf)
         {
@@ -590,29 +598,26 @@ static header_t *read_prop(MimeBody *body, char **ptr)
     return ret;
 }
 
-static void unfold_header(char *header, int len)
+/* Joins the lines of a header value in place. The last line may lack its line end. */
+static void unfold_header(char *header)
 {
-    char *start = header, *cp = header;
+    const char *src = header;
+    char *dst = header;
 
-    do {
-        while(*cp == ' ' || *cp == '\t')
-        {
-            cp++;
-            len--;
-        }
-        if(cp != start)
-            memmove(start, cp, len + 1);
+    while(1)
+    {
+        while(*src == ' ' || *src == '\t') src++;
 
-        cp = strstr(start, "\r\n");
-        len -= (cp - start);
-        start = cp;
-        *start = ' ';
-        start++;
-        len--;
-        cp += 2;
-    } while(*cp == ' ' || *cp == '\t');
+        while(*src && !(src[0] == '\r' && src[1] == '\n'))
+            *dst++ = *src++;
+        if(!*src) break;
 
-    *(start - 1) = '\0';
+        src += 2;
+        if(*src != ' ' && *src != '\t') break;
+        *dst++ = ' ';
+    }
+
+    *dst = '\0';
 }
 
 static char *unquote_string(const char *str)
@@ -631,7 +636,11 @@ static char *unquote_string(const char *str)
     for(cp = ret; *cp; cp++)
     {
         if(*cp == '\\')
+        {
             memmove(cp, cp + 1, strlen(cp + 1) + 1);
+            /* A backslash at the end escapes nothing, cp is at the terminator now */
+            if(!*cp) break;
+        }
         else if(*cp == '"')
         {
             if(!quoted)
@@ -700,12 +709,18 @@ static void split_params(header_t *header, char *value)
 
 static void read_value(header_t *header, char **cur)
 {
-    char *end = *cur, *value;
+    char *end = *cur, *value, *eol;
     DWORD len;
 
     do {
-        end = strstr(end, "\r\n");
-        end += 2;
+        eol = strstr(end, "\r\n");
+        if(!eol)
+        {
+            /* The headers stop in the middle of a line, the value is what there is of it */
+            end += strlen(end);
+            break;
+        }
+        end = eol + 2;
     } while(*end == ' ' || *end == '\t');
 
     len = end - *cur;
@@ -713,7 +728,7 @@ static void read_value(header_t *header, char **cur)
     memcpy(value, *cur, len);
     value[len] = '\0';
 
-    unfold_header(value, len);
+    unfold_header(value);
     TRACE("value %s\n", debugstr_a(value));
 
     if(header->prop->flags & MPF_HASPARAMS)
@@ -2042,13 +2057,33 @@ typedef struct
     BODYOFFSETS offsets;
 } offset_entry_t;
 
-static HRESULT create_body_offset_list(IStream *stm, const char *boundary, struct list *body_offsets)
+/* Reads until the buffer is full or the stream ends, a stream may return less than asked for */
+static HRESULT read_full(IStream *stm, char *buf, DWORD size, DWORD *ret_read)
+{
+    DWORD read;
+    HRESULT hr;
+
+    *ret_read = 0;
+    while(*ret_read < size)
+    {
+        read = 0;
+        hr = IStream_Read(stm, buf + *ret_read, size - *ret_read, &read);
+        if(FAILED(hr)) return hr;
+        if(read == 0) break;
+        *ret_read += read;
+    }
+    return S_OK;
+}
+
+/* Finds the parts between the stream's current position and the offset end */
+static HRESULT create_body_offset_list(IStream *stm, const char *boundary, DWORD end_offset,
+                                       struct list *body_offsets)
 {
     HRESULT hr;
     DWORD read, boundary_start;
-    int boundary_len = strlen(boundary);
-    char *buf, *ptr, *overlap;
-    DWORD start = 0, overlap_no;
+    DWORD boundary_len = strlen(boundary);
+    char *buf, *ptr;
+    DWORD start, overlap_no, chunk_size, avail = 0, keep;
     offset_entry_t *cur_body = NULL;
     BOOL is_first_line = TRUE;
     ULARGE_INTEGER cur;
@@ -2056,19 +2091,26 @@ static HRESULT create_body_offset_list(IStream *stm, const char *boundary, struc
 
     list_init(body_offsets);
 
-    overlap_no = boundary_len + 5;
-
-    overlap = buf = malloc(overlap_no + PARSER_BUF_SIZE + 1);
-
     zero.QuadPart = 0;
     hr = IStream_Seek(stm, zero, STREAM_SEEK_CUR, &cur);
+    if(FAILED(hr)) return hr;
     start = cur.LowPart;
+    if(start >= end_offset) return S_OK;
+
+    /* A boundary line that is cut off at the end of the buffer fits in the overlap */
+    overlap_no = boundary_len + 5;
+    chunk_size = max(PARSER_BUF_SIZE, overlap_no);
+
+    buf = malloc(overlap_no + chunk_size + 1);
+    if(!buf) return E_OUTOFMEMORY;
 
     do {
-        hr = IStream_Read(stm, overlap, PARSER_BUF_SIZE, &read);
+        /* buf holds avail bytes, the first of them is at the offset start */
+        hr = read_full(stm, buf + avail, min(chunk_size, end_offset - start - avail), &read);
         if(FAILED(hr)) goto end;
         if(read == 0) break;
-        overlap[read] = '\0';
+        avail += read;
+        buf[avail] = '\0';
 
         ptr = buf;
         while(1) {
@@ -2083,6 +2125,10 @@ static HRESULT create_body_offset_list(IStream *stm, const char *boundary, struc
 
             boundary_start = start + ptr - buf;
 
+            /* "--", the boundary, and "--" or a line end */
+            if(buf + avail - ptr < boundary_len + 4)
+                continue;
+
             if(*ptr == '-' && *(ptr + 1) == '-' && !memcmp(ptr + 2, boundary, boundary_len)) {
                 ptr += boundary_len + 2;
 
@@ -2095,6 +2141,11 @@ static HRESULT create_body_offset_list(IStream *stm, const char *boundary, struc
                         list_add_tail(body_offsets, &cur_body->entry);
                     }
                     cur_body = malloc(sizeof(*cur_body));
+                    if(!cur_body)
+                    {
+                        hr = E_OUTOFMEMORY;
+                        goto end;
+                    }
                     cur_body->offsets.cbBoundaryStart = boundary_start;
                     cur_body->offsets.cbHeaderStart = start + ptr - buf;
                 }
@@ -2104,31 +2155,30 @@ static HRESULT create_body_offset_list(IStream *stm, const char *boundary, struc
                     {
                         cur_body->offsets.cbBodyEnd = boundary_start - 2;
                         list_add_tail(body_offsets, &cur_body->entry);
+                        cur_body = NULL;
                         goto end;
                     }
                 }
             }
         }
 
-        if(overlap == buf) /* 1st iteration */
-        {
-            memmove(buf, buf + PARSER_BUF_SIZE - overlap_no, overlap_no);
-            overlap = buf + overlap_no;
-            start += read - overlap_no;
-        }
-        else
-        {
-            memmove(buf, buf + PARSER_BUF_SIZE, overlap_no);
-            start += read;
-        }
+        keep = min(avail, overlap_no);
+        memmove(buf, buf + avail - keep, keep);
+        start += avail - keep;
+        avail = keep;
     } while(1);
 
 end:
+    free(cur_body); /* the last part has no end */
     free(buf);
     return hr;
 }
 
-static body_t *create_sub_body(MimeMessage *msg, IStream *pStm, BODYOFFSETS *offset, body_t *parent)
+/* Multiparts nested deeper than this are not split into their parts */
+#define MAX_BODY_DEPTH 100
+
+static body_t *create_sub_body(MimeMessage *msg, IStream *pStm, BODYOFFSETS *offset, body_t *parent,
+                               DWORD depth)
 {
     ULARGE_INTEGER start, length;
     MimeBody *mime_body;
@@ -2153,8 +2203,16 @@ static body_t *create_sub_body(MimeMessage *msg, IStream *pStm, BODYOFFSETS *off
 
     body = new_body_entry(mime_body, msg->next_index++, parent);
 
+    if(depth >= MAX_BODY_DEPTH)
+    {
+        WARN("parts are nested too deep\n");
+        return body;
+    }
+
     if(IMimeBody_IsContentType(&mime_body->IMimeBody_iface, "multipart", NULL) == S_OK)
     {
+        /* The parts of a part end where it ends: at the boundary line behind its last line end */
+        DWORD end_offset = parent ? offset->cbBodyEnd + 2 : MAXDWORD;
         MIMEPARAMINFO *param_info;
         ULONG count, i;
         IMimeAllocator *alloc;
@@ -2171,12 +2229,13 @@ static body_t *create_sub_body(MimeMessage *msg, IStream *pStm, BODYOFFSETS *off
             {
                 struct list offset_list;
                 offset_entry_t *cur, *cursor2;
-                hr = create_body_offset_list(pStm, param_info[i].pszData, &offset_list);
+                hr = create_body_offset_list(pStm, param_info[i].pszData, end_offset, &offset_list);
+                if(FAILED(hr)) WARN("reading the parts failed: %08lx\n", hr);
                 LIST_FOR_EACH_ENTRY_SAFE(cur, cursor2, &offset_list, offset_entry_t, entry)
                 {
                     body_t *sub_body;
 
-                    sub_body = create_sub_body(msg, pStm, &cur->offsets, body);
+                    sub_body = create_sub_body(msg, pStm, &cur->offsets, body, depth + 1);
                     list_add_tail(&body->children, &sub_body->entry);
                     list_remove(&cur->entry);
                     free(cur);
@@ -2213,7 +2272,7 @@ static HRESULT WINAPI MimeMessage_Load(IMimeMessage *iface, IStream *pStm)
     offsets.cbBoundaryStart = offsets.cbHeaderStart = 0;
     offsets.cbBodyStart = offsets.cbBodyEnd = 0;
 
-    root_body = create_sub_body(This, pStm, &offsets, NULL);
+    root_body = create_sub_body(This, pStm, &offsets, NULL, 0);
 
     zero.QuadPart = 0;
     IStream_Seek(pStm, zero, STREAM_SEEK_END, &cur);

@@ -804,4 +804,39 @@ ok(tmp[0] === 1, "tmp[0] = " + tmp[0]);
 ok(tmp[1] === 3, "tmp[1] = " + tmp[1]);
 ok(tmp[2] === 5, "tmp[2] = " + tmp[2]);
 
+// there is no match behind the end of the string
+var indexes = [4, 5, 1000, 65536, 1073741824, 2147483640, 2147483645, 2147483646, 2147483647];
+for(i = 0; i < indexes.length; i++) {
+    re = /[^x]*/g;
+    re.lastIndex = indexes[i];
+    m = re.exec("abc");
+    ok(m === null, indexes[i] + ": m = " + m);
+    ok(re.lastIndex === 0, indexes[i] + ": re.lastIndex = " + re.lastIndex);
+
+    re.lastIndex = indexes[i];
+    ok(re.test("abc") === false, indexes[i] + ": test succeeded");
+    ok(re.lastIndex === 0, indexes[i] + ": re.lastIndex after test = " + re.lastIndex);
+}
+
+re = /b*/g;
+re.lastIndex = 3;
+m = re.exec("abc");
+ok(m !== null && m[0] === "" && m.index === 3, "m = " + m);
+
+re = /c/g;
+re.lastIndex = 3;
+ok(re.exec("abc") === null, "matched at the end");
+ok(re.lastIndex === 0, "re.lastIndex = " + re.lastIndex);
+
+re.lastIndex = 1;
+m = re.exec("");
+ok(m === null, "m = " + m);
+ok(re.lastIndex === 0, "re.lastIndex = " + re.lastIndex);
+
+// the index is not used without the global flag
+re = /c/;
+re.lastIndex = 2147483647;
+m = re.exec("abc");
+ok(m !== null && m[0] === "c" && m.index === 2, "m = " + m);
+
 reportSuccess();
