@@ -85,6 +85,7 @@ list(APPEND SOURCE
     ntuser/NtUserGetCursorInfo.c
 #    ntuser/NtUserGetIconInfo.c
     ntuser/NtUserGetIconInfoProbe.c
+    ntuser/NtUserNameRooms.c
     ntuser/NtUserUserMemoryIcon.c
     ntuser/NtUserGetKeyboardLayoutName.c
     ntuser/NtUserLoadKeyboardLayoutEx.c
