@@ -41,6 +41,7 @@
 #include "winuser.h"
 #include "ole2.h"
 #include "msxml6.h"
+#include "objsafe.h"
 
 #include "wine/debug.h"
 
@@ -93,9 +94,11 @@ typedef struct
     DispatchEx dispex;
     IXMLDOMSchemaCollection2 IXMLDOMSchemaCollection2_iface;
     IObjectWithSite IObjectWithSite_iface;
+    IObjectSafety IObjectSafety_iface;
     LONG refcount;
 
     IUnknown *site;
+    struct load_origin origin; /* the safety options, and the address of the page that the site is in */
 
     MSXML_VERSION version;
     xmlHashTablePtr cache;
@@ -616,6 +619,7 @@ static xmlParserInputPtr load_cached_schema(const char *name, xmlParserCtxtPtr c
 static xmlParserInputPtr external_entity_loader(const char *URL, const char *ID,
                                                 xmlParserCtxtPtr ctxt)
 {
+    import_context *context;
     xmlParserInputPtr input;
 
     TRACE("(%s %s %p)\n", debugstr_a(URL), debugstr_a(ID), ctxt);
@@ -634,9 +638,15 @@ static xmlParserInputPtr external_entity_loader(const char *URL, const char *ID,
     {
         input = load_cached_schema(URL + sizeof(CACHE_URI_PREFIX) - 1, ctxt);
     }
-    else
+    else if (!(context = TlsGetValue(import_context_tls)) || !is_untrusted(context->cache->origin.safety_options))
     {
         input = _external_entity_loader(URL, ID, ctxt);
+    }
+    else
+    {
+        /* libxml2 would load a file */
+        WARN("Refused to load %s for a schema.\n", debugstr_a(URL));
+        input = NULL;
     }
 
     return input;
@@ -1325,8 +1335,9 @@ static cache_entry* cache_entry_from_xsd_doc(schema_cache *cache, xmlDocPtr doc,
     return entry;
 }
 
-static cache_entry* cache_entry_from_xdr_doc(xmlDocPtr doc, xmlChar const* nsURI, MSXML_VERSION version)
+static cache_entry* cache_entry_from_xdr_doc(schema_cache *cache, xmlDocPtr doc, xmlChar const* nsURI)
 {
+    import_context context = { cache, BAD_CAST "" }, *old_context;
     cache_entry* entry = malloc(sizeof(cache_entry));
     xmlSchemaParserCtxtPtr spctx;
     xmlDocPtr new_doc = xmlCopyDoc(doc, 1), xsd_doc = XDR_to_XSD_doc(doc, nsURI);
@@ -1338,7 +1349,12 @@ static cache_entry* cache_entry_from_xdr_doc(xmlDocPtr doc, xmlChar const* nsURI
     entry->linked = FALSE;
     spctx = xmlSchemaNewDocParserCtxt(xsd_doc);
 
-    if ((entry->schema = Schema_parse(spctx)))
+    old_context = TlsGetValue(import_context_tls);
+    TlsSetValue(import_context_tls, &context);
+    entry->schema = Schema_parse(spctx);
+    TlsSetValue(import_context_tls, old_context);
+
+    if (entry->schema)
     {
         entry->doc = new_doc;
     }
@@ -1368,7 +1384,7 @@ static HRESULT cache_entry_on_data_available(void *obj, char *ptr, DWORD len)
     return S_OK;
 }
 
-static cache_entry* cache_entry_from_url(schema_cache *cache, const WCHAR *url, xmlChar const* nsURI)
+static HRESULT cache_entry_from_url(schema_cache *cache, const WCHAR *url, xmlChar const* nsURI, cache_entry **ret)
 {
     CacheEntryType type = CacheEntryType_Invalid;
     xmlDocPtr doc = NULL;
@@ -1376,17 +1392,25 @@ static cache_entry* cache_entry_from_url(schema_cache *cache, const WCHAR *url, 
     IMoniker *moniker;
     HRESULT hr;
     bsc_t *bsc;
+    IUri *uri;
 
-    if (FAILED(hr = create_moniker_from_url(url, &moniker)))
+    *ret = NULL;
+
+    if (SUCCEEDED(hr = create_uri_for_origin(&cache->origin, NULL, url, &uri)))
     {
-        WARN("Failed to create a url moniker, hr %#lx.\n", hr);
-        return NULL;
+        hr = CreateURLMonikerEx2(NULL, uri, &moniker, 0);
+        IUri_Release(uri);
     }
-
-    hr = bind_url(moniker, NULL, cache_entry_on_data_available, &doc, &bsc);
-    IMoniker_Release(moniker);
+    if (SUCCEEDED(hr))
+    {
+        hr = bind_url(moniker, &cache->origin, cache_entry_on_data_available, &doc, &bsc);
+        IMoniker_Release(moniker);
+    }
     if (FAILED(hr))
-        return NULL;
+    {
+        WARN("Failed to load a schema, hr %#lx.\n", hr);
+        return hr == E_ACCESSDENIED && is_untrusted(cache->origin.safety_options) ? hr : E_FAIL;
+    }
 
     detach_bsc(bsc);
 
@@ -1398,7 +1422,7 @@ static cache_entry* cache_entry_from_url(schema_cache *cache, const WCHAR *url, 
             entry = cache_entry_from_xsd_doc(cache, doc, nsURI);
             break;
         case CacheEntryType_XDR:
-            entry = cache_entry_from_xdr_doc(doc, nsURI, cache->version);
+            entry = cache_entry_from_xdr_doc(cache, doc, nsURI);
             break;
         default:
             entry = NULL;
@@ -1408,7 +1432,8 @@ static cache_entry* cache_entry_from_url(schema_cache *cache, const WCHAR *url, 
 
     xmlFreeDoc(doc);
 
-    return entry;
+    *ret = entry;
+    return entry ? S_OK : E_FAIL;
 }
 
 static void cache_free(void* data, const xmlChar* name /* ignored */)
@@ -1675,6 +1700,10 @@ static HRESULT WINAPI schema_cache_QueryInterface(IXMLDOMSchemaCollection2* ifac
     {
         *ppvObject = &This->IObjectWithSite_iface;
     }
+    else if ((This->version == MSXML3 || This->version == MSXML6) && IsEqualIID(riid, &IID_IObjectSafety))
+    {
+        *ppvObject = &This->IObjectSafety_iface;
+    }
     else if (dispex_query_interface(&This->dispex, riid, ppvObject))
     {
         return *ppvObject ? S_OK : E_NOINTERFACE;
@@ -1725,6 +1754,8 @@ static ULONG WINAPI schema_cache_Release(IXMLDOMSchemaCollection2* iface)
         xmlHashFree(cache->cache, cache_free);
         if (cache->site)
             IUnknown_Release(cache->site);
+        if (cache->origin.uri)
+            IUri_Release(cache->origin.uri);
         DeleteCriticalSection(&cache->cs);
         free(cache);
     }
@@ -1788,18 +1819,16 @@ static HRESULT WINAPI schema_cache_add(IXMLDOMSchemaCollection2* iface, BSTR uri
 
         case VT_BSTR:
             {
-                cache_entry* entry = cache_entry_from_url(cache, V_BSTR(&var), name);
+                cache_entry *entry;
+                HRESULT hr;
 
-                if (entry)
-                {
-                    cache_entry_add_ref(entry);
-                }
-                else
+                if (FAILED(hr = cache_entry_from_url(cache, V_BSTR(&var), name, &entry)))
                 {
                     free(name);
-                    return E_FAIL;
+                    return hr;
                 }
 
+                cache_entry_add_ref(entry);
                 cache_add_entry(cache, name, entry);
             }
             break;
@@ -1858,7 +1887,7 @@ static HRESULT WINAPI schema_cache_add(IXMLDOMSchemaCollection2* iface, BSTR uri
                 }
                 else if (type == CacheEntryType_XDR)
                 {
-                    entry = cache_entry_from_xdr_doc(doc, name, cache->version);
+                    entry = cache_entry_from_xdr_doc(cache, doc, name);
                 }
                 else
                 {
@@ -1930,6 +1959,7 @@ static HRESULT WINAPI schema_cache_get(IXMLDOMSchemaCollection2* iface, BSTR uri
         xmlSaveDoc(save, entry->doc);
 
         dom_document_create(cache->version, (void **)&doc);
+        dom_document_set_origin((IXMLDOMDocument3 *)doc, &cache->origin);
         if (SUCCEEDED(hr = stream_wrapper_create(xmlBufferContent(buffer), xmlBufferLength(buffer), &stream)))
         {
             V_VT(&v) = VT_UNKNOWN;
@@ -2311,12 +2341,16 @@ static HRESULT WINAPI schema_cache_site_SetSite(IObjectWithSite *iface, IUnknown
 {
     schema_cache *cache = impl_from_IObjectWithSite(iface);
     IUnknown *previous = cache->site;
+    IUri *previous_uri = cache->origin.uri;
 
     TRACE("%p, %p.\n", iface, site);
 
     if (site)
         IUnknown_AddRef(site);
     cache->site = site;
+    cache->origin.uri = site ? get_base_uri(site) : NULL;
+    if (previous_uri)
+        IUri_Release(previous_uri);
     if (previous)
         IUnknown_Release(previous);
 
@@ -2348,6 +2382,73 @@ static const IObjectWithSiteVtbl schema_cache_site_vtbl =
     schema_cache_site_GetSite
 };
 
+static inline schema_cache *impl_from_IObjectSafety(IObjectSafety *iface)
+{
+    return CONTAINING_RECORD(iface, schema_cache, IObjectSafety_iface);
+}
+
+static HRESULT WINAPI schema_cache_safety_QueryInterface(IObjectSafety *iface, REFIID riid, void **obj)
+{
+    schema_cache *cache = impl_from_IObjectSafety(iface);
+    return IXMLDOMSchemaCollection2_QueryInterface(&cache->IXMLDOMSchemaCollection2_iface, riid, obj);
+}
+
+static ULONG WINAPI schema_cache_safety_AddRef(IObjectSafety *iface)
+{
+    schema_cache *cache = impl_from_IObjectSafety(iface);
+    return IXMLDOMSchemaCollection2_AddRef(&cache->IXMLDOMSchemaCollection2_iface);
+}
+
+static ULONG WINAPI schema_cache_safety_Release(IObjectSafety *iface)
+{
+    schema_cache *cache = impl_from_IObjectSafety(iface);
+    return IXMLDOMSchemaCollection2_Release(&cache->IXMLDOMSchemaCollection2_iface);
+}
+
+#define SAFETY_SUPPORTED_OPTIONS (INTERFACESAFE_FOR_UNTRUSTED_CALLER|INTERFACESAFE_FOR_UNTRUSTED_DATA|INTERFACE_USES_SECURITY_MANAGER)
+
+static HRESULT WINAPI schema_cache_safety_GetInterfaceSafetyOptions(IObjectSafety *iface, REFIID riid,
+        DWORD *supported, DWORD *enabled)
+{
+    schema_cache *cache = impl_from_IObjectSafety(iface);
+
+    TRACE("%p, %s, %p, %p.\n", iface, debugstr_guid(riid), supported, enabled);
+
+    if (!supported || !enabled)
+        return E_POINTER;
+
+    *supported = SAFETY_SUPPORTED_OPTIONS;
+    *enabled = cache->origin.safety_options;
+
+    return S_OK;
+}
+
+static HRESULT WINAPI schema_cache_safety_SetInterfaceSafetyOptions(IObjectSafety *iface, REFIID riid,
+        DWORD mask, DWORD enabled)
+{
+    schema_cache *cache = impl_from_IObjectSafety(iface);
+
+    TRACE("%p, %s, %lx, %lx.\n", iface, debugstr_guid(riid), mask, enabled);
+
+    if (mask & ~SAFETY_SUPPORTED_OPTIONS)
+        return E_FAIL;
+
+    cache->origin.safety_options = (cache->origin.safety_options & ~mask) | (mask & enabled);
+
+    return S_OK;
+}
+
+#undef SAFETY_SUPPORTED_OPTIONS
+
+static const IObjectSafetyVtbl schema_cache_safety_vtbl =
+{
+    schema_cache_safety_QueryInterface,
+    schema_cache_safety_AddRef,
+    schema_cache_safety_Release,
+    schema_cache_safety_GetInterfaceSafetyOptions,
+    schema_cache_safety_SetInterfaceSafetyOptions
+};
+
 static const tid_t schemacache_iface_tids[] =
 {
     IXMLDOMSchemaCollection2_tid,
@@ -2373,6 +2474,7 @@ HRESULT SchemaCache_create(MSXML_VERSION version, void **ret)
 
     object->IXMLDOMSchemaCollection2_iface.lpVtbl = &XMLDOMSchemaCollection2Vtbl;
     object->IObjectWithSite_iface.lpVtbl = &schema_cache_site_vtbl;
+    object->IObjectSafety_iface.lpVtbl = &schema_cache_safety_vtbl;
     InitializeCriticalSection(&object->cs);
     object->cache = xmlHashCreate(DEFAULT_HASHTABLE_SIZE);
     object->allocated = 10;

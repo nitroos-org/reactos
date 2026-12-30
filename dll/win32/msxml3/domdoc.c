@@ -1520,13 +1520,7 @@ static HRESULT WINAPI domdoc_load(IXMLDOMDocument3 *iface, VARIANT source, VARIA
         origin.safety_options = doc->node->properties->safety_options;
         origin.uri = doc->node->properties->site_uri;
 
-        /* A relative address is one on the server of the page, not a file in the current directory */
-        if (is_untrusted(origin.safety_options) && origin.uri && filename && PathIsRelativeW(filename))
-            hr = CoInternetCombineUrlEx(origin.uri, filename, 0, &uri, 0);
-        else
-            hr = create_uri(origin.uri, filename, &uri);
-        if (SUCCEEDED(hr))
-            hr = check_load_origin(&origin, uri);
+        hr = create_uri_for_origin(&origin, origin.uri, filename, &uri);
         if (SUCCEEDED(hr))
             hr = CreateURLMonikerEx2(NULL, uri, &mon, 0);
         if (SUCCEEDED(hr))
