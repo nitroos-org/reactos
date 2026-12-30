@@ -2734,6 +2734,9 @@ BOOL __cdecl FDICopy(
           break;
         }
 
+        /* the methods share their memory: nothing of the old one may be taken for a window */
+        ZeroMemory(&CAB(methods), sizeof(CAB(methods)));
+
         CAB(decomp_cab) = NULL;
         CAB(fdi)->seek(CAB(cabhf), fol->offset, SEEK_SET);
         CAB(offset) = 0;
