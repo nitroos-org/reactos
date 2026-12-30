@@ -97,9 +97,11 @@ done:
         Cache->lpVtbl->Release(Cache);
 }
 
-#define SCHEMA(ns, body) \
+#define SCHEMA_START(ns) \
     L"<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:a=\"urn:test:a\" xmlns:c=\"http://test.invalid/c?d=1%20e#f\" " \
-    L"targetNamespace=\"" ns L"\" elementFormDefault=\"qualified\">" body L"</xs:schema>"
+    L"targetNamespace=\"" ns L"\" elementFormDefault=\"qualified\">"
+#define SCHEMA_END L"</xs:schema>"
+#define SCHEMA(ns, body) SCHEMA_START(ns) body SCHEMA_END
 #define IMPORT(ns) L"<xs:import namespace=\"" ns L"\"/>"
 #define ROOT(type) \
     L"<xs:element name=\"root\"><xs:complexType><xs:attribute name=\"v\" type=\"" type L"\"/></xs:complexType></xs:element>"
@@ -331,6 +333,216 @@ typedef struct
     LONG Refs;
 } SITE;
 
+/* Writes a file of this name in the temporary directory. Path gets its name with / */
+static void WriteTemp(PWSTR Path, PCWSTR Name, PCSTR Text)
+{
+    WCHAR Temp[MAX_PATH];
+    HANDLE File;
+    DWORD Done;
+    UINT i;
+
+    GetTempPathW(_countof(Temp), Temp);
+    /* without spaces, an address with one is no address */
+    GetShortPathNameW(Temp, Temp, _countof(Temp));
+    _snwprintf(Path, MAX_PATH + 32, L"%s%s%lu", Temp, Name, GetCurrentProcessId());
+    for (i = 0; Path[i]; i++)
+    {
+        if (Path[i] == L'\\')
+            Path[i] = L'/';
+    }
+    File = CreateFileW(Path, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    ok(File != INVALID_HANDLE_VALUE, "CreateFileW failed %lu\n", GetLastError());
+    WriteFile(File, Text, lstrlenA(Text), &Done, NULL);
+    CloseHandle(File);
+}
+
+/* What compiles alone does not depend on the other schemas, here on one whose included file is gone */
+static void TestAlone(void)
+{
+    static const char Part[] = "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:test:a'>"
+        "<xs:simpleType name='part'><xs:restriction base='xs:string'/></xs:simpleType></xs:schema>";
+    WCHAR Path[MAX_PATH + 32], Text[1024];
+    IXMLDOMSchemaCollection2 *Cache = NULL;
+    HRESULT hr;
+
+    WriteTemp(Path, L"part", Part);
+    hr = CoCreateInstance(&TEST_XMLSchemaCache60, NULL, CLSCTX_INPROC_SERVER, &TEST_IXMLDOMSchemaCollection2, (void **)&Cache);
+    ok(hr == S_OK, "CoCreateInstance(XMLSchemaCache60) returned 0x%lx\n", hr);
+    if (hr != S_OK)
+        return;
+    /* no format text: the macro has a % */
+    lstrcpyW(Text, SCHEMA_START(L"urn:test:a") L"<xs:include schemaLocation=\"file:///");
+    lstrcatW(Text, Path);
+    lstrcatW(Text, L"\"/>" ROOT(L"a:part") SCHEMA_END);
+    AddSchema(Cache, L"file there", L"urn:test:a", Text, S_OK);
+    ok(DeleteFileW(Path), "DeleteFileW failed %lu\n", GetLastError());
+
+    AddSchema(Cache, L"file gone, only a prefix", L"urn:test:b", SCHEMA(L"urn:test:b", ROOT(L"xs:string")), S_OK);
+    AddSchema(Cache, L"file gone, import not used", L"urn:test:d", SCHEMA(L"urn:test:d", IMPORT(L"urn:test:a") ROOT(L"xs:string")), S_OK);
+    CheckLength(Cache, "file gone", 3);
+    ok(ValidateDocument(Cache, L"file gone", L"<root xmlns=\"urn:test:b\" v=\"x\"/>") == 0, "file gone: document not valid\n");
+    IXMLDOMSchemaCollection2_Release(Cache);
+}
+
+/* An external entity of a waiting schema is not read for another one that uses it. The type is only in the file */
+static void TestEntity(void)
+{
+    WCHAR Path[MAX_PATH + 32], Text[1024];
+    IDispatch *Doc = NULL, *Root = NULL;
+    IXMLDOMSchemaCollection2 *Cache = NULL;
+    VARIANT Args[2], Result;
+    HRESULT hr;
+    BSTR Uri;
+
+    WriteTemp(Path, L"entity", "<xs:simpleType xmlns:xs='http://www.w3.org/2001/XMLSchema' name='missing'>"
+              "<xs:restriction base='xs:string'/></xs:simpleType>");
+    lstrcpyW(Text, L"<!DOCTYPE xs:schema [<!ENTITY e SYSTEM \"file:///");
+    lstrcatW(Text, Path);
+    lstrcatW(Text, L"\">]>");
+    lstrcatW(Text, SchemaA);
+
+    hr = CoCreateInstance(&TEST_DOMDocument60, NULL, CLSCTX_INPROC_SERVER, &IID_IDispatch, (void **)&Doc);
+    ok(hr == S_OK, "CoCreateInstance(DOMDocument60) returned 0x%lx\n", hr);
+    hr = CoCreateInstance(&TEST_XMLSchemaCache60, NULL, CLSCTX_INPROC_SERVER, &TEST_IXMLDOMSchemaCollection2, (void **)&Cache);
+    ok(hr == S_OK, "CoCreateInstance(XMLSchemaCache60) returned 0x%lx\n", hr);
+    if (!Doc || !Cache)
+        return;
+
+    V_VT(&Args[0]) = VT_BOOL;
+    V_BOOL(&Args[0]) = VARIANT_FALSE;
+    V_VT(&Args[1]) = VT_BSTR;
+    V_BSTR(&Args[1]) = SysAllocString(L"ProhibitDTD");
+    hr = Invoke(Doc, L"setProperty", DISPATCH_METHOD, Args, 2, NULL);
+    ok(hr == S_OK, "setProperty returned 0x%lx\n", hr);
+    VariantClear(&Args[1]);
+    V_VT(&Args[0]) = VT_BSTR;
+    V_BSTR(&Args[0]) = SysAllocString(Text);
+    VariantInit(&Result);
+    hr = Invoke(Doc, L"loadXML", DISPATCH_METHOD, Args, 1, &Result);
+    ok(hr == S_OK && V_BOOL(&Result) == VARIANT_TRUE, "loadXML returned 0x%lx\n", hr);
+    VariantClear(&Args[0]);
+
+    /* the reference as the last node of the schema */
+    V_VT(&Args[0]) = VT_BSTR;
+    V_BSTR(&Args[0]) = SysAllocString(L"e");
+    VariantInit(&Result);
+    hr = Invoke(Doc, L"createEntityReference", DISPATCH_METHOD, Args, 1, &Result);
+    ok(hr == S_OK && V_VT(&Result) == VT_DISPATCH, "createEntityReference returned 0x%lx\n", hr);
+    VariantClear(&Args[0]);
+    Args[0] = Result;
+    VariantInit(&Result);
+    hr = Invoke(Doc, L"documentElement", DISPATCH_PROPERTYGET, NULL, 0, &Result);
+    ok(hr == S_OK && V_VT(&Result) == VT_DISPATCH, "documentElement returned 0x%lx\n", hr);
+    Root = V_DISPATCH(&Result);
+    VariantInit(&Result);
+    hr = Invoke(Root, L"appendChild", DISPATCH_METHOD, Args, 1, &Result);
+    ok(hr == S_OK, "appendChild returned 0x%lx\n", hr);
+    VariantClear(&Result);
+    VariantClear(&Args[0]);
+    Root->lpVtbl->Release(Root);
+
+    IXMLDOMSchemaCollection2_put_validateOnLoad(Cache, VARIANT_FALSE);
+    AddSchema(Cache, L"entity", L"urn:test:b", SchemaBNoType, S_OK);
+    Uri = SysAllocString(L"urn:test:a");
+    V_VT(&Args[0]) = VT_DISPATCH;
+    V_DISPATCH(&Args[0]) = Doc;
+    hr = IXMLDOMSchemaCollection2_add(Cache, Uri, Args[0]);
+    ok(hr == S_OK, "add returned 0x%lx\n", hr);
+    SysFreeString(Uri);
+    hr = IXMLDOMSchemaCollection2_validate(Cache);
+    ok(hr == E_FAIL, "validate returned 0x%lx\n", hr);
+    CheckLength(Cache, "entity", 1);
+
+    IXMLDOMSchemaCollection2_Release(Cache);
+    Doc->lpVtbl->Release(Doc);
+    ok(DeleteFileW(Path), "DeleteFileW failed %lu\n", GetLastError());
+}
+
+/* A waiting schema uses the MSXML datatypes and is used by another one, added in both orders */
+static void TestWaitingDatatypes(void)
+{
+    static const WCHAR Datatypes[] =
+        L"<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:dt=\"urn:schemas-microsoft-com:datatypes\" "
+        L"targetNamespace=\"urn:test:a\"><xs:simpleType name=\"yesno\"><xs:restriction base=\"dt:char\"/></xs:simpleType></xs:schema>";
+    IXMLDOMSchemaCollection2 *Cache;
+    HRESULT hr;
+    UINT i;
+
+    for (i = 0; i < 2; i++)
+    {
+        Cache = NULL;
+        hr = CoCreateInstance(&TEST_XMLSchemaCache60, NULL, CLSCTX_INPROC_SERVER, &TEST_IXMLDOMSchemaCollection2, (void **)&Cache);
+        ok(hr == S_OK, "CoCreateInstance(XMLSchemaCache60) returned 0x%lx\n", hr);
+        if (hr != S_OK)
+            return;
+        IXMLDOMSchemaCollection2_put_validateOnLoad(Cache, VARIANT_FALSE);
+        AddSchema(Cache, L"datatypes", i ? L"urn:test:a" : L"urn:test:b", i ? Datatypes : SchemaB, S_OK);
+        AddSchema(Cache, L"datatypes", i ? L"urn:test:b" : L"urn:test:a", i ? SchemaB : Datatypes, S_OK);
+        hr = IXMLDOMSchemaCollection2_validate(Cache);
+        ok(hr == S_OK, "order %u: validate returned 0x%lx\n", i, hr);
+        CheckLength(Cache, "datatypes", 2);
+        ok(ValidateDocument(Cache, L"datatypes", L"<root xmlns=\"urn:test:b\" v=\"y\"/>") == 0, "order %u: document not valid\n", i);
+        IXMLDOMSchemaCollection2_Release(Cache);
+    }
+}
+
+/* Two threads validate documents with one collection, the first one compiles what waits */
+#define THREAD_ROUNDS 100
+static IXMLDOMSchemaCollection2 *s_Shared[THREAD_ROUNDS];
+static HANDLE s_Start;
+static LONG s_Ready;
+
+static DWORD WINAPI ValidateThread(PVOID Context)
+{
+    DWORD Valid = 0;
+    UINT i;
+
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    InterlockedIncrement(&s_Ready);
+    WaitForSingleObject(s_Start, INFINITE);
+    for (i = 0; i < THREAD_ROUNDS; i++)
+        Valid += ValidateDocument(s_Shared[i], L"thread", L"<root xmlns=\"urn:test:b\" v=\"yes\"/>") == 0;
+    CoUninitialize();
+    return Valid;
+}
+
+static void TestThreads(void)
+{
+    HANDLE Threads[2];
+    DWORD Valid;
+    HRESULT hr;
+    UINT i;
+
+    for (i = 0; i < THREAD_ROUNDS; i++)
+    {
+        hr = CoCreateInstance(&TEST_XMLSchemaCache60, NULL, CLSCTX_INPROC_SERVER, &TEST_IXMLDOMSchemaCollection2, (void **)&s_Shared[i]);
+        ok(hr == S_OK, "CoCreateInstance(XMLSchemaCache60) returned 0x%lx\n", hr);
+        if (hr != S_OK)
+            return;
+        IXMLDOMSchemaCollection2_put_validateOnLoad(s_Shared[i], VARIANT_FALSE);
+        AddSchema(s_Shared[i], L"thread", L"urn:test:b", SchemaB2, S_OK);
+        AddSchema(s_Shared[i], L"thread", L"http://test.invalid/c?d=1%20e#f", SchemaC, S_OK);
+        AddSchema(s_Shared[i], L"thread", L"urn:test:a", SchemaA, S_OK);
+    }
+    s_Start = CreateEventW(NULL, TRUE, FALSE, NULL);
+    for (i = 0; i < _countof(Threads); i++)
+        Threads[i] = CreateThread(NULL, 0, ValidateThread, NULL, 0, NULL);
+    while (s_Ready < _countof(Threads))
+        Sleep(1);
+    SetEvent(s_Start);
+    for (i = 0; i < _countof(Threads); i++)
+    {
+        ok(WaitForSingleObject(Threads[i], 30000) == WAIT_OBJECT_0, "thread %u did not end\n", i);
+        Valid = 0;
+        GetExitCodeThread(Threads[i], &Valid);
+        ok(Valid == THREAD_ROUNDS, "thread %u: %lu documents are valid\n", i, Valid);
+        CloseHandle(Threads[i]);
+    }
+    CloseHandle(s_Start);
+    for (i = 0; i < THREAD_ROUNDS; i++)
+        IXMLDOMSchemaCollection2_Release(s_Shared[i]);
+}
+
 static HRESULT STDMETHODCALLTYPE Site_QueryInterface(IUnknown *This, REFIID riid, void **Object)
 {
     *Object = IsEqualIID(riid, &IID_IUnknown) ? This : NULL;
@@ -402,6 +614,10 @@ START_TEST(SchemaCache)
     TestAdd(L"UTF-16 + comment", L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<!-- schema resource -->\n");
 
     TestWaiting();
+    TestAlone();
+    TestEntity();
+    TestWaitingDatatypes();
+    TestThreads();
     TestSite(&TEST_XMLSchemaCache30, "3.0", S_OK);
     TestSite(&TEST_XMLSchemaCache60, "6.0", E_FAIL);
 
