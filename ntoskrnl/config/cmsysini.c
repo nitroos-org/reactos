@@ -473,9 +473,8 @@ CmpQueryKeyName(IN PVOID ObjectBody,
     /* Calculate amount of bytes to copy into the buffer */
     BytesToCopy = KeyName->Length + sizeof(WCHAR);
 
-    /* Check if the provided buffer is too small to fit even anything */
-    if ((Length <= sizeof(OBJECT_NAME_INFORMATION)) ||
-        ((Length < *ReturnLength) && (BytesToCopy < sizeof(WCHAR))))
+    /* Check if the provided buffer is too small to fit even the terminator */
+    if (Length < sizeof(OBJECT_NAME_INFORMATION) + sizeof(WCHAR))
     {
         /* Free the buffer allocated by CmpConstructName */
         ExFreePoolWithTag(KeyName, TAG_CM);
