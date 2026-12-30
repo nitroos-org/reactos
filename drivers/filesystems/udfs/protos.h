@@ -638,6 +638,9 @@ PDEVICE_OBJECT              PtrTargetDeviceObject);
 extern VOID UDFReleaseIrpContext(
 PtrUDFIrpContext            PtrIrpContext);
 
+extern NTSTATUS UDFRefuseRequest(
+    IN PIRP Irp);
+
 extern NTSTATUS UDFPostRequest(
 PtrUDFIrpContext            PtrIrpContext,
 PIRP                        Irp);

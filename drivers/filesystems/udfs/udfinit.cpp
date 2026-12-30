@@ -224,7 +224,7 @@ DriverEntry(
                     &DriverDeviceName,  // name - can be used to "open" the driver
                                         // see the book for alternate choices
                     FILE_DEVICE_CD_ROM_FILE_SYSTEM,
-                    0,                  // no special characteristics
+                    FILE_DEVICE_SECURE_OPEN,    // the descriptor holds for names below the device too
                                         // do not want this as an exclusive device, though you might
                     FALSE,
                     &(UDFGlobalData.UDFDeviceObject)))) {
@@ -632,7 +632,7 @@ UDFCreateFsDeviceObject(
             &DriverDeviceName,              // name - can be used to "open" the driver
                                 // see the book for alternate choices
             DeviceType,
-            0,                  // no special characteristics
+            FILE_DEVICE_SECURE_OPEN,    // the descriptor holds for names below the device too
                                 // do not want this as an exclusive device, though you might
             FALSE,
             DeviceObject))) {

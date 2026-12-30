@@ -50,6 +50,12 @@ UDFLockControl(
     ASSERT(DeviceObject);
     ASSERT(Irp);
 
+    if (UDFIsFSDevObj(DeviceObject)) {
+        RC = UDFRefuseRequest(Irp);
+        FsRtlExitFileSystem();
+        return(RC);
+    }
+
     // set the top level context
     AreWeTopLevel = UDFIsIrpTopLevel(Irp);
     //  Call the common Lock Control routine, with blocking allowed if
@@ -225,6 +231,10 @@ UDFFastLock (
     //  sure it is only a user file open.
 
 
+    // A file object of the file system itself has no Ccb
+    if(!FileObject->FsContext2)
+        return FALSE;
+
     // Get the FCB and CCB pointers.
     Ccb = (PtrUDFCCB)(FileObject->FsContext2);
     ASSERT(Ccb);
@@ -329,6 +339,10 @@ UDFFastUnlockSingle(
 
     IoStatus->Information = 0;
 
+    // A file object of the file system itself has no Ccb
+    if(!FileObject->FsContext2)
+        return FALSE;
+
     // Get the FCB and CCB pointers.
     Ccb = (PtrUDFCCB)(FileObject->FsContext2);
     ASSERT(Ccb);
@@ -421,6 +435,10 @@ UDFFastUnlockAll(
     //  Decode the type of file object we're being asked to process and make
     //  sure it is only a user file open.
 
+    // A file object of the file system itself has no Ccb
+    if(!FileObject->FsContext2)
+        return FALSE;
+
     // Get the FCB and CCB pointers.
     Ccb = (PtrUDFCCB)(FileObject->FsContext2);
     ASSERT(Ccb);
@@ -511,6 +529,10 @@ UDFFastUnlockAllByKey(
     IoStatus->Information = 0;
     //  Decode the type of file object we're being asked to process and make
     //  sure it is only a user file open.
+
+    // A file object of the file system itself has no Ccb
+    if(!FileObject->FsContext2)
+        return FALSE;
 
     // Get the FCB and CCB pointers.
     Ccb = (PtrUDFCCB)(FileObject->FsContext2);

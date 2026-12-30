@@ -55,6 +55,10 @@ UDFFastIoCheckIfPossible(
     PtrUDFCCB           Ccb = NULL;
     LARGE_INTEGER       IoLength;
 
+    // A file object of the file system itself has no Ccb
+    if(!FileObject->FsContext2)
+        return FALSE;
+
     // Obtain a pointer to the FCB and CCB for the file stream.
     Ccb = (PtrUDFCCB)(FileObject->FsContext2);
     ASSERT(Ccb);
@@ -166,12 +170,15 @@ UDFFastIoQueryBasicInfo(
 {
     BOOLEAN          ReturnedStatus = FALSE;     // fast i/o failed/not allowed
     NTSTATUS         RC = STATUS_SUCCESS;
-    PtrUDFIrpContext PtrIrpContext = NULL;
     LONG             Length = sizeof(FILE_BASIC_INFORMATION);
     PtrUDFFCB        Fcb;
     PtrUDFCCB        Ccb;
     PtrUDFNTRequiredFCB NtReqFcb = NULL;
     BOOLEAN          MainResourceAcquired = FALSE;
+
+    // A file object of the file system itself has no Ccb
+    if(!FileObject->FsContext2)
+        return FALSE;
 
     FsRtlEnterFileSystem();
 
@@ -202,9 +209,12 @@ UDFFastIoQueryBasicInfo(
             ReturnedStatus =
                 ((RC = UDFGetBasicInformation(FileObject, Fcb, Buffer, &Length)) == STATUS_SUCCESS);
 
-        } _SEH2_EXCEPT(UDFExceptionFilter(PtrIrpContext, _SEH2_GetExceptionInformation())) {
+        } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
 
-            RC = UDFExceptionHandler(PtrIrpContext, NULL);
+            // The buffer can be the one of the caller. The request is
+            // repeated with an Irp, which has a buffer of the system.
+            RC = _SEH2_GetExceptionCode();
+            ReturnedStatus = FALSE;
 
             UDFLogEvent(UDF_ERROR_INTERNAL_ERROR, RC);
 
@@ -256,12 +266,15 @@ UDFFastIoQueryStdInfo(
 {
     BOOLEAN          ReturnedStatus = FALSE;     // fast i/o failed/not allowed
     NTSTATUS         RC = STATUS_SUCCESS;
-    PtrUDFIrpContext PtrIrpContext = NULL;
     LONG             Length = sizeof(FILE_STANDARD_INFORMATION);
     PtrUDFFCB        Fcb;
     PtrUDFCCB        Ccb;
 //    PtrUDFNTRequiredFCB NtReqFcb = NULL;
 //    BOOLEAN          MainResourceAcquired = FALSE;
+
+    // A file object of the file system itself has no Ccb
+    if(!FileObject->FsContext2)
+        return FALSE;
 
     FsRtlEnterFileSystem();
 
@@ -293,9 +306,12 @@ UDFFastIoQueryStdInfo(
             ReturnedStatus =
                 ((RC = UDFGetStandardInformation(Fcb, Buffer, &Length)) == STATUS_SUCCESS);
 
-        } _SEH2_EXCEPT(UDFExceptionFilter(PtrIrpContext, _SEH2_GetExceptionInformation())) {
+        } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
 
-            RC = UDFExceptionHandler(PtrIrpContext, NULL);
+            // The buffer can be the one of the caller. The request is
+            // repeated with an Irp, which has a buffer of the system.
+            RC = _SEH2_GetExceptionCode();
+            ReturnedStatus = FALSE;
 
             UDFLogEvent(UDF_ERROR_INTERNAL_ERROR, RC);
 
@@ -607,12 +623,15 @@ UDFFastIoQueryNetInfo(
 {
     BOOLEAN          ReturnedStatus = FALSE;     // fast i/o failed/not allowed
     NTSTATUS         RC = STATUS_SUCCESS;
-    PtrUDFIrpContext PtrIrpContext = NULL;
     LONG             Length = sizeof(FILE_NETWORK_OPEN_INFORMATION);
     PtrUDFFCB        Fcb;
     PtrUDFCCB        Ccb;
     PtrUDFNTRequiredFCB NtReqFcb = NULL;
     BOOLEAN          MainResourceAcquired = FALSE;
+
+    // A file object of the file system itself has no Ccb
+    if(!FileObject->FsContext2)
+        return FALSE;
 
     FsRtlEnterFileSystem();
 
@@ -643,9 +662,12 @@ UDFFastIoQueryNetInfo(
             ReturnedStatus =
                 ((RC = UDFGetNetworkInformation(Fcb, Buffer, &Length)) == STATUS_SUCCESS);
 
-        } _SEH2_EXCEPT(UDFExceptionFilter(PtrIrpContext, _SEH2_GetExceptionInformation())) {
+        } _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
 
-            RC = UDFExceptionHandler(PtrIrpContext, NULL);
+            // The buffer can be the one of the caller. The request is
+            // repeated with an Irp, which has a buffer of the system.
+            RC = _SEH2_GetExceptionCode();
+            ReturnedStatus = FALSE;
 
             UDFLogEvent(UDF_ERROR_INTERNAL_ERROR, RC);
 

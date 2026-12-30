@@ -183,6 +183,12 @@ UDFUserFsCtrlRequest(
     NTSTATUS RC;
     PEXTENDED_IO_STACK_LOCATION IrpSp = (PEXTENDED_IO_STACK_LOCATION) IoGetCurrentIrpStackLocation( Irp );
 
+    //  All but one of the requests are for a volume or a file of it
+    if (UDFIsFSDevObj(IrpContext->TargetDeviceObject) &&
+        IrpSp->Parameters.FileSystemControl.FsControlCode != FSCTL_INVALIDATE_VOLUMES) {
+        return UDFRefuseRequest(Irp);
+    }
+
     //  Case on the control code.
     switch ( IrpSp->Parameters.FileSystemControl.FsControlCode ) {
 

@@ -54,9 +54,14 @@ UDFWrite(
     ASSERT(DeviceObject);
     ASSERT(Irp);
 
+    if (UDFIsFSDevObj(DeviceObject)) {
+        RC = UDFRefuseRequest(Irp);
+        FsRtlExitFileSystem();
+        return(RC);
+    }
+
     // set the top level context
     AreWeTopLevel = UDFIsIrpTopLevel(Irp);
-    ASSERT(!UDFIsFSDevObj(DeviceObject));
 
     _SEH2_TRY {
 
