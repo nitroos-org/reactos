@@ -23,7 +23,7 @@
   #endif
 #endif
 
-#if defined(_WIN32) && !defined (__MINGW32__)
+#ifdef _WIN32
 #include <win32config.h>
 #else
 #include "config.h"
@@ -40,7 +40,7 @@
 #endif
 #endif
 
-#if defined(_MSC_VER) || defined(__MINGW32__)
+#ifdef _WIN32
 #include <io.h>
 #include <direct.h>
 #define mkdir(p,m) _mkdir(p)
