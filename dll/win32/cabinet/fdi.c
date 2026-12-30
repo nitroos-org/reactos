@@ -167,6 +167,11 @@ typedef struct fdi_cds_fwd {
     b|=((cab_ULONG)c)<<k;k+=8;}}
 #define ZIPDUMPBITS(n) {b>>=(n);k-=(n);}
 
+/* The decoders look a few bytes ahead of the bits they use. Beyond that, a block has ended too early */
+#define ZIPINPUTGONE() (ZIP(inpos) > ZIP(inend) + 4)
+#define LZXINPUTGONE() (inpos > endinp + 4)
+#define QTMINPUTGONE() (inpos > endinp + 16)
+
 /* endian-neutral reading of little-endian data */
 #define EndGetI32(a)  ((((a)[3])<<24)|(((a)[2])<<16)|(((a)[1])<<8)|((a)[0]))
 #define EndGetI16(a)  ((((a)[1])<<8)|((a)[0]))
@@ -1081,6 +1086,8 @@ static cab_LONG fdi_Zipinflate_codes(const struct Ziphuft *tl, const struct Ziph
 
   for(;;)
   {
+    if (ZIPINPUTGONE())
+      return 1;
     ZIPNEEDBITS((cab_ULONG)bl)
     if((e = (t = tl + (b & ml))->e) > 16)
       do
@@ -1176,8 +1183,8 @@ static cab_LONG fdi_Zipinflate_stored(fdi_decomp_state *decomp_state)
   if (n != ((~b) & 0xffff))
     return 1;                   /* error in compressed data */
   ZIPDUMPBITS(16)
-  if (n > ZIPWSIZE - w)
-    return 1;                   /* more than a block holds */
+  if (n > ZIPWSIZE - w || ZIPINPUTGONE() || n > ZIP(inend) + 4 - ZIP(inpos))
+    return 1;                   /* more than a block or the data holds */
 
   /* read and output the compressed data */
   while(n--)
@@ -1427,6 +1434,7 @@ static int ZIPfdi_decomp(int inlen, int outlen, fdi_decomp_state *decomp_state)
   TRACE("(inlen == %d, outlen == %d)\n", inlen, outlen);
 
   ZIP(inpos) = CAB(inbuf);
+  ZIP(inend) = CAB(inbuf) + inlen;
   ZIP(bb) = ZIP(bk) = ZIP(window_posn) = 0;
   if(outlen > ZIPWSIZE)
     return DECR_DATAFORMAT;
@@ -1437,7 +1445,7 @@ static int ZIPfdi_decomp(int inlen, int outlen, fdi_decomp_state *decomp_state)
   ZIP(inpos) += 2;
 
   do {
-    if(fdi_Zipinflate_block(&e, decomp_state))
+    if(ZIPINPUTGONE() || fdi_Zipinflate_block(&e, decomp_state))
       return DECR_ILLEGALDATA;
   } while(!e);
 
@@ -1451,6 +1459,7 @@ static int ZIPfdi_decomp(int inlen, int outlen, fdi_decomp_state *decomp_state)
 static int QTMfdi_decomp(int inlen, int outlen, fdi_decomp_state *decomp_state)
 {
   cab_UBYTE *inpos  = CAB(inbuf);
+  const cab_UBYTE *endinp = inpos + inlen;
   cab_UBYTE *window = QTM(window);
   cab_UBYTE *runsrc, *rundest;
   cab_ULONG window_posn = QTM(window_posn);
@@ -1489,6 +1498,8 @@ static int QTMfdi_decomp(int inlen, int outlen, fdi_decomp_state *decomp_state)
   }
 
   while (togo > 0) {
+    if (QTMINPUTGONE())
+      return DECR_ILLEGALDATA;
     GET_SYMBOL(model7, selector);
     switch (selector) {
     case 0:
@@ -1736,6 +1747,8 @@ static int LZXfdi_decomp(int inlen, int outlen, fdi_decomp_state *decomp_state) 
 
       case LZX_BLOCKTYPE_VERBATIM:
         while (this_run > 0) {
+          if (LZXINPUTGONE())
+            return DECR_ILLEGALDATA;
           READ_HUFFSYM(MAINTREE, main_element);
 
           if (main_element < LZX_NUM_CHARS) {
@@ -1814,6 +1827,8 @@ static int LZXfdi_decomp(int inlen, int outlen, fdi_decomp_state *decomp_state) 
 
       case LZX_BLOCKTYPE_ALIGNED:
         while (this_run > 0) {
+          if (LZXINPUTGONE())
+            return DECR_ILLEGALDATA;
           READ_HUFFSYM(MAINTREE, main_element);
   
           if (main_element < LZX_NUM_CHARS) {
