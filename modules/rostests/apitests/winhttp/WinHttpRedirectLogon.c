@@ -168,7 +168,7 @@ static void CheckNoOptions(HINTERNET Request, const char *Name)
 /* the logon ends at a redirect on the same server too */
 static void TestSameServer(HINTERNET Session)
 {
-    static const char *Location[] = { "http://a.test/ask", "/ask", "http://a.test:80/ask" };
+    static const char *Location[] = { "http://a.test/ask", "/ask", "http://a.test:80/ask", "http://A.TEST/ask" };
     HINTERNET Connect, Request;
     unsigned int i;
 
@@ -290,6 +290,60 @@ static void TestLogon(HINTERNET Session)
     WinHttpCloseHandle(Connect);
 }
 
+/* a redirect does not change the server of the other requests of the connection handle */
+static void TestConnection(HINTERNET Session)
+{
+    HINTERNET Connect, First, Second, Parent;
+    WCHAR Url[64];
+    DWORD Size;
+
+    Proxy.Location = "http://other.test/ask";
+    Connect = WinHttpConnect(Session, L"a.test", 80, 0);
+    ok(Connect != NULL, "WinHttpConnect failed: %lu\n", GetLastError());
+    Second = Open(Connect, L"/logon", FALSE);
+    First = Open(Connect, L"/logon", FALSE);
+    SetOptions(First);
+    Send(First, "first", NULL, 401);
+    ok(Proxy.Count == 3, "%d requests\n", Proxy.Count);
+    CheckRequest("first", 0, "http://a.test/logon", "");
+    CheckRequest("first", 1, "http://a.test/logon", Basic);
+    CheckRequest("first", 2, "http://other.test/ask", "");
+
+    Size = sizeof(Url);
+    ok(WinHttpQueryOption(First, WINHTTP_OPTION_URL, Url, &Size), "error %lu\n", GetLastError());
+    ok(!lstrcmpW(Url, L"http://other.test/ask"), "URL %ls\n", Url);
+    Parent = NULL;
+    Size = sizeof(Parent);
+    ok(WinHttpQueryOption(First, WINHTTP_OPTION_PARENT_HANDLE, &Parent, &Size), "error %lu\n", GetLastError());
+    ok(Parent == Connect, "parent %p, expected %p\n", Parent, Connect);
+
+    /* a request that was open before the redirect */
+    ok(WinHttpSetCredentials(Second, WINHTTP_AUTH_TARGET_SERVER, WINHTTP_AUTH_SCHEME_BASIC, L"user", L"password", NULL),
+       "WinHttpSetCredentials failed: %lu\n", GetLastError());
+    Send(Second, "second", NULL, 401);
+    ok(Proxy.Count == 2, "%d requests\n", Proxy.Count);
+    CheckRequest("second", 0, "http://a.test/logon", Basic);
+    CheckRequest("second", 1, "http://other.test/ask", "");
+    WinHttpCloseHandle(Second);
+    WinHttpCloseHandle(First);
+
+    /* and one that is opened after it, without the user name of the first */
+    Second = Open(Connect, L"/ask", FALSE);
+    Send(Second, "third", NULL, 401);
+    ok(Proxy.Count == 1, "%d requests\n", Proxy.Count);
+    CheckRequest("third", 0, "http://a.test/ask", "");
+
+    /* the request keeps its server when the connection handle is closed first */
+    Proxy.Location = "http://other.test/end";
+    First = Open(Connect, L"/go", FALSE);
+    WinHttpCloseHandle(Connect);
+    Send(First, "connection closed", NULL, 200);
+    CheckRequest("connection closed", 0, "http://a.test/go", "");
+    CheckRequest("connection closed", 1, "http://other.test/end", "");
+    WinHttpCloseHandle(First);
+    WinHttpCloseHandle(Second);
+}
+
 START_TEST(WinHttpRedirectLogon)
 {
     struct sockaddr_in Address;
@@ -328,6 +382,7 @@ START_TEST(WinHttpRedirectLogon)
         TestSameServer(Session);
         TestOnce(Session);
         TestLogon(Session);
+        TestConnection(Session);
     }
     if (Session)
         WinHttpCloseHandle(Session);
