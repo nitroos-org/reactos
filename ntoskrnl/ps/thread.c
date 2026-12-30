@@ -85,6 +85,13 @@ PspUserThreadStartup(IN PKSTART_ROUTINE StartRoutine,
     }
 #endif
 
+    /* The interrupt that delivers a queued start-up suspension can arrive after the IRQL was lowered:
+       deliver it here, so that nothing below runs before the thread is resumed */
+    if (!IsListEmpty(&Thread->Tcb.ApcState.ApcListHead[KernelMode]))
+    {
+        KiCheckForKernelApcDelivery();
+    }
+
     /* Check if the thread is dead */
     if (Thread->DeadThread)
     {
