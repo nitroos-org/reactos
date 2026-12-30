@@ -58,7 +58,7 @@ Modifications: added .spec file
 
 Title: libpng
 Path: dll/3rdparty/libpng
-Used Version: 1.6.51
+Used Version: 1.6.59
 License: PNG Reference Library version 2
 URL: http://libpng.sourceforge.net/
 Modifications: added .spec file
