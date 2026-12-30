@@ -37,6 +37,9 @@ typedef struct _WMIP_RESULT
     BOOLEAN Unknown10;
 } WMIP_RESULT, *PWMIP_RESULT;
 
+/* The number of bytes a register request returns */
+#define WMIP_REGISTER_RESULT_LENGTH 24
+
 typedef struct _WMI_UNREGISTER_GUID
 {
     GUID Guid;
@@ -233,9 +236,14 @@ WmipRegisterGuids(
     ObDereferenceObject(GuidObject);
 
     /* Return the handle (user mode will close it) */
+    C_ASSERT(sizeof(WMIP_REGISTER_GUIDS) >= WMIP_REGISTER_RESULT_LENGTH);
+    C_ASSERT(FIELD_OFFSET(WMIP_RESULT, TraceHandle) + sizeof(TRACEHANDLE) <= WMIP_REGISTER_RESULT_LENGTH);
+    RtlZeroMemory(Result, WMIP_REGISTER_RESULT_LENGTH);
     Result->Handle = GuidObjectHandle;
     Result->TraceHandle = 0;
-    *OutputLength = 24;
+
+    /* The caller gets the result, or as much of it as it has room for */
+    *OutputLength = min(*OutputLength, WMIP_REGISTER_RESULT_LENGTH);
 
     return STATUS_SUCCESS;
 }
@@ -248,7 +256,8 @@ WmipUnregisterGuids(
     _In_ ULONG InputLength,
     _Inout_ PULONG OutputLength)
 {
-    /* For now we have nothing to do */
+    /* For now we have nothing to do, and nothing to return */
+    *OutputLength = 0;
     return STATUS_SUCCESS;
 }
 
@@ -428,7 +437,10 @@ WmipOpenGuidForEvents(
         return Status;
     }
 
+    /* The result takes the place of the request in the buffer */
+    RtlZeroMemory(Result, sizeof(*Result));
     Result->Handle = GuidObjectHandle;
+    *OutputLength = sizeof(*Result);
 
     ObDereferenceObject(GuidObject);
 
@@ -467,6 +479,14 @@ WmipIoControl(
     InputLength = IoStackLocation->Parameters.DeviceIoControl.InputBufferLength;
     OutputLength = IoStackLocation->Parameters.DeviceIoControl.OutputBufferLength;
 
+    /* The buffer of a buffered request holds the input only: what lies behind it
+       is not for the caller. Each request below sets OutputLength to what it wrote. */
+    if ((METHOD_FROM_CTL_CODE(IoControlCode) == METHOD_BUFFERED) &&
+        (Buffer != NULL) && (OutputLength > InputLength))
+    {
+        RtlZeroMemory((PUCHAR)Buffer + InputLength, OutputLength - InputLength);
+    }
+
     switch (IoControlCode)
     {
 
@@ -499,6 +519,7 @@ WmipIoControl(
         case 0x228168:
         {
             DPRINT1("IOCTL 0x228168 is unimplemented, ignoring\n");
+            OutputLength = 0;
             Status = STATUS_SUCCESS;
             break;
         }
@@ -518,6 +539,7 @@ WmipIoControl(
             }
 
             Status = WmiSetMark(Buffer, InputLength);
+            OutputLength = 0;
             break;
         }
 
