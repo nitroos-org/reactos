@@ -30,6 +30,8 @@ list(APPEND SOURCE
     g8net.c
     tdiaddr6.c
     ipv6addr.c
+    transportname.c
+    sockettoken.c
     nitrofw.c)
 
 # fwprompt.c is COM code: it needs COBJMACROS before the first header

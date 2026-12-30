@@ -43,6 +43,8 @@ extern void func_g8hwquery(void);
 extern void func_g8tableinfo(void);
 extern void func_tdiaddr6(void);
 extern void func_ipv6addr(void);
+extern void func_transportname(void);
+extern void func_sockettoken(void);
 extern void func_nitrofw(void);
 extern void func_fwprompt(void);
 
@@ -87,6 +89,8 @@ const struct test winetest_testlist[] =
     { "g8tableinfo", func_g8tableinfo },
     { "tdiaddr6", func_tdiaddr6 },
     { "ipv6addr", func_ipv6addr },
+    { "transportname", func_transportname },
+    { "sockettoken", func_sockettoken },
     { "nitrofw", func_nitrofw },
     { 0, 0 }
 };
