@@ -188,6 +188,7 @@ list(APPEND SOURCE
     SetDIBitsToDevice.c
     SetDIBitsToDeviceRle.c
     SetLayout.c
+    SetLayoutDrawing.c
     SetMapMode.c
     SetPixel.c
     SetSysColors.c
