@@ -5,6 +5,9 @@ add_definitions(
     -DLIBXML_STATIC
     -DCOM_NO_WINDOWS_H)
 
+# libxslt/security.h is beside the sources of libxslt
+include_directories(${REACTOS_SOURCE_DIR}/dll/3rdparty)
+
 spec2def(msxml3.dll msxml3.spec ADD_IMPORTLIB NO_PRIVATE_WARNINGS)
 add_typelib(msxml3_v1.idl)
 

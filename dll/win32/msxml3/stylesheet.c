@@ -44,6 +44,7 @@ typedef struct
     LONG ref;
 
     IXMLDOMNode *node;
+    struct xslt_permissions permissions; /* of the document of the node, when it was set */
 } xsltemplate;
 
 enum output_type
@@ -205,6 +206,8 @@ static HRESULT WINAPI xsltemplate_putref_stylesheet( IXSLTemplate *iface,
     IXMLDOMNode *node)
 {
     xsltemplate *This = impl_from_IXSLTemplate( iface );
+    struct xslt_permissions permissions;
+    HRESULT hr;
 
     TRACE("(%p)->(%p)\n", This, node);
 
@@ -215,7 +218,11 @@ static HRESULT WINAPI xsltemplate_putref_stylesheet( IXSLTemplate *iface,
     }
 
     /* FIXME: test for document type */
+    if (FAILED(hr = node_check_stylesheet(node, &permissions)))
+        return hr;
+
     xsltemplate_set_node(This, node);
+    This->permissions = permissions;
 
     return S_OK;
 }
@@ -287,6 +294,7 @@ HRESULT XSLTemplate_create(void **ppObj)
     This->IXSLTemplate_iface.lpVtbl = &XSLTemplateVtbl;
     This->ref = 1;
     This->node = NULL;
+    memset(&This->permissions, 0, sizeof(This->permissions));
     init_dispex(&This->dispex, (IUnknown*)&This->IXSLTemplate_iface, &xsltemplate_dispex);
 
     *ppObj = &This->IXSLTemplate_iface;
@@ -611,6 +619,7 @@ static HRESULT WINAPI xslprocessor_transform(
 {
     xslprocessor *This = impl_from_IXSLProcessor( iface );
     ISequentialStream *stream = NULL;
+    BOOL failed;
     HRESULT hr;
 
     TRACE("(%p)->(%p)\n", This, ret);
@@ -639,10 +648,12 @@ static HRESULT WINAPI xslprocessor_transform(
     }
 
     SysFreeString(This->outstr);
+    This->outstr = NULL;
 
     hr = node_transform_node_params(get_node_obj(This->input), This->template->node,
-            &This->outstr, stream, &This->params);
-    if (SUCCEEDED(hr))
+            &This->outstr, stream, &This->params, &This->template->permissions);
+    failed = FAILED(hr);
+    if (!failed)
     {
         IStream *src = (IStream *)stream;
 
@@ -708,6 +719,12 @@ static HRESULT WINAPI xslprocessor_transform(
     This->output.type = PROCESSOR_OUTPUT_NOT_SET;
 
     *ret = hr == S_OK ? VARIANT_TRUE : VARIANT_FALSE;
+    if (failed && !stream)
+    {
+        /* A transform that fails is done too, with an empty output */
+        This->outstr = SysAllocStringLen(NULL, 0);
+        *ret = VARIANT_TRUE;
+    }
     return hr;
 }
 

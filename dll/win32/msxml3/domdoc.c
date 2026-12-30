@@ -111,21 +111,13 @@ struct domdoc
     IConnectionPointContainer IConnectionPointContainer_iface;
     LONG refcount;
     VARIANT_BOOL async;
-    VARIANT_BOOL resolving;
     HRESULT error;
 
     struct domnode *node;
 
-    /* IObjectWithSite */
-    IUnknown *site;
-    IUri *base_uri;
-
     /* IPersistMoniker */
     IMoniker *moniker;
     bool free_threaded;
-
-    /* IObjectSafety */
-    DWORD safeopt;
 
     /* connection list */
     ConnectionPoint *cp_list;
@@ -476,10 +468,6 @@ static ULONG WINAPI domdoc_Release( IXMLDOMDocument3 *iface )
     {
         int eid;
 
-        if (doc->site)
-            IUnknown_Release(doc->site);
-        if (doc->base_uri)
-            IUri_Release(doc->base_uri);
         if (doc->moniker)
             IMoniker_Release(doc->moniker);
 
@@ -1508,7 +1496,7 @@ static HRESULT WINAPI domdoc_load(IXMLDOMDocument3 *iface, VARIANT source, VARIA
             doc->node->properties->uri = NULL;
         }
 
-        hr = create_uri(doc->base_uri, filename, &uri);
+        hr = create_uri(doc->node->properties->site_uri, filename, &uri);
         if (SUCCEEDED(hr))
             hr = CreateURLMonikerEx2(NULL, uri, &mon, 0);
         if (SUCCEEDED(hr))
@@ -1774,7 +1762,7 @@ static HRESULT WINAPI domdoc_get_resolveExternals(IXMLDOMDocument3 *iface, VARIA
 
     TRACE("%p, %p.\n", iface, v);
 
-    *v = doc->resolving;
+    *v = doc->node->properties->resolve_externals;
     return S_OK;
 }
 
@@ -1784,7 +1772,8 @@ static HRESULT WINAPI domdoc_put_resolveExternals(IXMLDOMDocument3 *iface, VARIA
 
     TRACE("%p, %d.\n", iface, v);
 
-    doc->resolving = v;
+    doc->node->properties->resolve_externals = v;
+    doc->node->properties->external_entities = v != VARIANT_FALSE;
     return S_OK;
 }
 
@@ -2007,9 +1996,6 @@ static HRESULT WINAPI domdoc_setProperty(IXMLDOMDocument3 *iface, BSTR p, VARIAN
         }
     }
     else if (wcsicmp(p, L"NewParser") == 0 ||
-             wcsicmp(p, L"ResolveExternals") == 0 ||
-             wcsicmp(p, L"AllowXsltScript") == 0 ||
-             wcsicmp(p, L"AllowDocumentFunction") == 0 ||
              wcsicmp(p, L"UseInlineSchema") == 0 ||
              wcscmp(p, L"MaxXMLSize") == 0)
     {
@@ -2024,6 +2010,34 @@ static HRESULT WINAPI domdoc_setProperty(IXMLDOMDocument3 *iface, BSTR p, VARIAN
             return hr;
 
         properties->prohibit_dtd = b == VARIANT_TRUE;
+        return S_OK;
+    }
+
+    if (!wcsicmp(p, L"AllowXsltScript"))
+    {
+        if (FAILED(hr = variant_get_bool_property(&value, &b)))
+            return hr;
+
+        properties->allow_xslt_script = b != VARIANT_FALSE;
+        return S_OK;
+    }
+
+    if (!wcsicmp(p, L"AllowDocumentFunction"))
+    {
+        if (FAILED(hr = variant_get_bool_property(&value, &b)))
+            return hr;
+
+        properties->allow_document_function = b != VARIANT_FALSE;
+        return S_OK;
+    }
+
+    if (!wcsicmp(p, L"ResolveExternals"))
+    {
+        if (FAILED(hr = variant_get_bool_property(&value, &b)))
+            return hr;
+
+        properties->resolve_externals = b;
+        properties->external_entities = b != VARIANT_FALSE;
         return S_OK;
     }
 
@@ -2097,6 +2111,31 @@ static HRESULT WINAPI domdoc_getProperty(IXMLDOMDocument3 *iface, BSTR p, VARIAN
     {
         V_VT(var) = VT_BOOL;
         V_BOOL(var) = properties->prohibit_dtd ? VARIANT_TRUE : VARIANT_FALSE;
+        return S_OK;
+    }
+
+    if (!wcsicmp(p, L"AllowXsltScript"))
+    {
+        V_VT(var) = VT_BOOL;
+        V_BOOL(var) = properties->allow_xslt_script ? VARIANT_TRUE : VARIANT_FALSE;
+        return S_OK;
+    }
+
+    if (!wcsicmp(p, L"AllowDocumentFunction"))
+    {
+        V_VT(var) = VT_BOOL;
+        V_BOOL(var) = properties->allow_document_function ? VARIANT_TRUE : VARIANT_FALSE;
+        return S_OK;
+    }
+
+    if (!wcsicmp(p, L"ResolveExternals"))
+    {
+        /* Older versions have only the resolveExternals attribute */
+        if (properties->version < MSXML6)
+            return E_FAIL;
+
+        V_VT(var) = VT_BOOL;
+        V_BOOL(var) = properties->resolve_externals;
         return S_OK;
     }
 
@@ -2465,42 +2504,34 @@ static HRESULT WINAPI domdoc_ObjectWithSite_GetSite(IObjectWithSite *iface, REFI
 
     TRACE("%p, %s, %p.\n", iface, debugstr_guid(iid), obj);
 
-    if (!doc->site)
+    if (!doc->node->properties->site)
         return E_FAIL;
 
-    return IUnknown_QueryInterface(doc->site, iid, obj);
+    return IUnknown_QueryInterface(doc->node->properties->site, iid, obj);
 }
 
 static HRESULT WINAPI domdoc_ObjectWithSite_SetSite(IObjectWithSite *iface, IUnknown *punk)
 {
     domdoc *doc = impl_from_IObjectWithSite(iface);
+    struct domdoc_properties *properties = doc->node->properties;
+    IUnknown *old_site;
+    IUri *uri, *old_uri;
 
     TRACE("%p, %p.\n", iface, punk);
 
-    if (!punk)
-    {
-        if (doc->site)
-        {
-            IUnknown_Release(doc->site);
-            doc->site = NULL;
-        }
+    if (punk)
+        IUnknown_AddRef(punk);
+    uri = punk ? get_base_uri(punk) : NULL;
 
-        if (doc->base_uri)
-        {
-            IUri_Release(doc->base_uri);
-            doc->base_uri = NULL;
-        }
+    old_site = properties->site;
+    old_uri = properties->site_uri;
+    properties->site = punk;
+    properties->site_uri = uri;
 
-        return S_OK;
-    }
-
-    IUnknown_AddRef(punk);
-
-    if (doc->site)
-        IUnknown_Release(doc->site);
-
-    doc->site = punk;
-    doc->base_uri = get_base_uri(doc->site);
+    if (old_uri)
+        IUri_Release(old_uri);
+    if (old_site)
+        IUnknown_Release(old_site);
 
     return S_OK;
 }
@@ -2545,7 +2576,7 @@ static HRESULT WINAPI domdoc_Safety_GetInterfaceSafetyOptions(IObjectSafety *ifa
         return E_POINTER;
 
     *supported = SAFETY_SUPPORTED_OPTIONS;
-    *enabled = doc->safeopt;
+    *enabled = doc->node->properties->safety_options;
 
     return S_OK;
 }
@@ -2554,13 +2585,14 @@ static HRESULT WINAPI domdoc_Safety_SetInterfaceSafetyOptions(IObjectSafety *ifa
         DWORD mask, DWORD enabled)
 {
     domdoc *doc = impl_from_IObjectSafety(iface);
+    DWORD *options = &doc->node->properties->safety_options;
 
     TRACE("%p, %s, %lx, %lx.\n", iface, debugstr_guid(riid), mask, enabled);
 
     if ((mask & ~SAFETY_SUPPORTED_OPTIONS) != 0)
         return E_FAIL;
 
-    doc->safeopt = (doc->safeopt & ~mask) | (mask & enabled);
+    *options = (*options & ~mask) | (mask & enabled);
 
     return S_OK;
 }

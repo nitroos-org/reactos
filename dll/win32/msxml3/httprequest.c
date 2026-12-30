@@ -1204,6 +1204,7 @@ static HRESULT httprequest_get_responseText(httprequest *This, BSTR *body)
 
 static HRESULT httprequest_get_responseXML(httprequest *This, IDispatch **body)
 {
+    IObjectSafety *safety;
     IXMLDOMDocument3 *doc;
     HRESULT hr;
     BSTR str;
@@ -1213,6 +1214,13 @@ static HRESULT httprequest_get_responseXML(httprequest *This, IDispatch **body)
 
     hr = dom_document_create(MSXML_DEFAULT, (void**)&doc);
     if (hr != S_OK) return hr;
+
+    /* The document is no freer than the request that it comes from */
+    if (SUCCEEDED(IXMLDOMDocument3_QueryInterface(doc, &IID_IObjectSafety, (void **)&safety)))
+    {
+        IObjectSafety_SetInterfaceSafetyOptions(safety, &IID_IXMLDOMDocument3, This->safeopt, This->safeopt);
+        IObjectSafety_Release(safety);
+    }
 
     hr = httprequest_get_responseText(This, &str);
     if (hr == S_OK)
