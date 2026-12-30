@@ -356,6 +356,9 @@ static HRESULT WINAPI BindStatusCallback_OnStartBinding(IBindStatusCallback *ifa
     IBinding_AddRef(pbind);
 
     httprequest_setreadystate(This->request, READYSTATE_LOADED);
+    /* The handler may have released the request */
+    if (!This->request)
+        return E_ABORT;
 
     if (This->stream) IStream_Release(This->stream);
     This->stream = NULL;
@@ -494,6 +497,9 @@ static HRESULT WINAPI BindStatusCallback_GetBindInfo(IBindStatusCallback *iface,
 
     TRACE("(%p)->(%p %p)\n", This, bind_flags, pbindinfo);
 
+    if (!This->request)
+        return E_ABORT;
+
     *bind_flags = 0;
     if (This->request->async) *bind_flags |= BINDF_ASYNCHRONOUS;
 
@@ -612,6 +618,9 @@ static HRESULT WINAPI BSCHttpNegotiate_BeginningTransaction(IHttpNegotiate *ifac
     TRACE("%p, %s, %s, %ld, %p.\n", iface, debugstr_w(url), debugstr_w(headers), reserved, add_headers);
 
     *add_headers = NULL;
+
+    if (!This->request)
+        return E_ABORT;
 
     utf8 = This->request->use_utf8_content && !This->redirections;
     if (utf8)
@@ -989,6 +998,8 @@ static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback *
     if ((bsc->origin.uri = This->base_uri))
         IUri_AddRef(bsc->origin.uri);
     set_running(This, bsc);
+    /* The handler of the caller may release the request, and the callback with it */
+    IBindStatusCallback_AddRef(&bsc->IBindStatusCallback_iface);
     do
     {
         bsc->again = FALSE;
@@ -1007,8 +1018,11 @@ static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback *
             bsc->request = NULL;
             IBindStatusCallback_Release(&bsc->IBindStatusCallback_iface);
         }
-        bsc = NULL;
     }
+
+    IBindStatusCallback_Release(&bsc->IBindStatusCallback_iface);
+    if (FAILED(hr))
+        bsc = NULL;
 
     *obj = bsc;
     return hr;
