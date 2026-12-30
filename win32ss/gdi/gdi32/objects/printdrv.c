@@ -1063,8 +1063,9 @@ PrnDcPageEscape(HDC hdc, INT nEscape, PPOINT ppt)
 
 /*
  * A metafile DC has the size and the resolution of its reference DC. Give it
- * those of the page of a printer DC; its other capabilities stay the ones of
- * the display, whose device it draws with.
+ * those of the page of a printer DC, also for its clip box and for the metric
+ * mapping modes; its other capabilities stay the ones of the display, whose
+ * device it draws with. If that fails it describes the display as a whole.
  */
 VOID
 PrnDcDescribePage(HDC hdcRef, HDC hdcMeta)
@@ -1077,6 +1078,21 @@ PrnDcDescribePage(HDC hdcRef, HDC hdcMeta)
         return;
 
     pRef = &pldcRef->DevCaps;
+    if (!NtGdiSetVirtualResolution(hdcMeta,
+                                   pRef->ulHorzRes,
+                                   pRef->ulVertRes,
+                                   pRef->ulHorzSize,
+                                   pRef->ulVertSize))
+    {
+        return;
+    }
+    if (!NtGdiSetSizeDevice(hdcMeta, pRef->ulHorzRes, pRef->ulVertRes))
+    {
+        /* Zeroes stand for the values of the device */
+        NtGdiSetVirtualResolution(hdcMeta, 0, 0, 0, 0);
+        return;
+    }
+
     pldc->DevCaps.ulHorzSizeM = pRef->ulHorzSizeM;
     pldc->DevCaps.ulVertSizeM = pRef->ulVertSizeM;
     pldc->DevCaps.ulHorzSize = pRef->ulHorzSize;
@@ -1090,13 +1106,6 @@ PrnDcDescribePage(HDC hdcRef, HDC hdcMeta)
     pldc->DevCaps.ulPhysicalOffsetX = pRef->ulPhysicalOffsetX;
     pldc->DevCaps.ulPhysicalOffsetY = pRef->ulPhysicalOffsetY;
     pldc->Flags |= LDC_DEVCAPS;
-
-    /* The metric mapping modes count in units of the page too */
-    NtGdiSetVirtualResolution(hdcMeta,
-                              pRef->ulHorzRes,
-                              pRef->ulVertRes,
-                              pRef->ulHorzSize,
-                              pRef->ulVertSize);
 }
 
 /* Page size in tenths of a millimetre of a DEVMODE.dmPaperSize value */
