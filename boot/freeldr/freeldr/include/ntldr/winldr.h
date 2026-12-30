@@ -67,6 +67,7 @@ extern UCHAR HALAutoDetectMode;
 #define BOOT_LOGGING    (1 << 0)
 #define BOOT_VGA_MODE   (1 << 1)
 #define BOOT_DEBUGGING  (1 << 2)
+#define BOOT_PREVIOUS_VERSION (1 << 3)  /* From the boot set "prev" (see ntldr/bootset.c) */
 extern LOGICAL BootFlags;
 
 VOID

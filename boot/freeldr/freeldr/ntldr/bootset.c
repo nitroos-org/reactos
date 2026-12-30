@@ -328,10 +328,21 @@ WinLdrSelectBootSet(
     Usable = !NtLdrGetOption(BootOptions, "KERNEL=") && !NtLdrGetOption(BootOptions, "HAL=") &&
              !NtLdrGetOption(BootOptions, "PAE");
 
-    Present = BootSetReadSwitch(BootPath, &Set);
+    /* The choice in the F8 menu comes before the switch file */
+    if ((BootFlags & BOOT_PREVIOUS_VERSION) && Usable && BootSetUse(BootPath, "prev"))
+    {
+        Present = TRUE;
+        Set = "prev";
+    }
+    else
+    {
+        if (BootFlags & BOOT_PREVIOUS_VERSION)
+            UiMessageBox("There is no previous version on this computer.\nThe installed version will be started.");
+        Present = BootSetReadSwitch(BootPath, &Set);
+    }
     if (!Present)
         return;
-    if (Set && Usable && BootSetUse(BootPath, Set))
+    if (PeLdrImagePathCallback || (Set && Usable && BootSetUse(BootPath, Set)))
     {
         Set = (*Set == 'n') ? "BOOTSET=NEW" : "BOOTSET=PREV";
     }
