@@ -2494,7 +2494,9 @@ UDFUseStandard(
 //        LocalTocLength = PtrOffset( toc, &(toc->TrackData[LocalTrackCount + 1]) );  /* FIXME ReactOS Assume PtrOffset is not changing it's arguments? */
 
         // Get out if there is an immediate problem with the TOC.
-        if(toc->Tracks.First_TrackSes > toc->Tracks.Last_TrackSes) {
+        // It has one entry per track and one for the lead-out.
+        if(toc->Tracks.First_TrackSes > toc->Tracks.Last_TrackSes ||
+           toc->Tracks.Last_TrackSes >= MAXIMUM_NUMBER_OF_TRACKS) {
             try_return(RC = STATUS_DISK_CORRUPT_ERROR);
         }
 
@@ -2531,7 +2533,7 @@ UDFUseStandard(
             TrkNum = LastSes->LastSes_1stTrack.TrackNum;
             Vcb->LastSession = LastSes->Sessions.First_TrackSes;
             for(TocEntry=0;TocEntry<LocalTrackCount + 1;TocEntry++) {
-                if(toc->TrackData[TocEntry].TrackNum == TrkNum) {
+                if(toc->TrackData[TocEntry].TrackNum == TrkNum && TrkNum <= MAXIMUM_NUMBER_OF_TRACKS) {
                     Vcb->TrackMap[TrkNum].Session = Vcb->LastSession;
                 }
             }
@@ -2542,13 +2544,12 @@ UDFUseStandard(
         for(TocEntry=0;TocEntry<LocalTrackCount + 1;TocEntry++) {
 #define TempMSF toc->TrackData[TocEntry].LBA
             TrkNum = toc->TrackData[TocEntry].TrackNum;
-#ifdef UDF_DBG
             if (TrkNum >= MAXIMUM_NUMBER_OF_TRACKS &&
                 TrkNum != TOC_LastTrack_ID) {
                 UDFPrint(("UDFUseStandard: Array out of bounds\n"));
-                BrutePoint();
-                try_return(RC = STATUS_SUCCESS);
+                try_return(RC = STATUS_DISK_CORRUPT_ERROR);
             }
+#ifdef UDF_DBG
             UDFPrint(("Track N %d (0x%x) first LBA %ld (%lx) \n",TrkNum,TrkNum,
                 MSF_TO_LBA(TempMSF[1],TempMSF[2],TempMSF[3]),
                 MSF_TO_LBA(TempMSF[1],TempMSF[2],TempMSF[3])));
