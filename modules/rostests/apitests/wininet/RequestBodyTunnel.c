@@ -75,7 +75,8 @@ static int AnswerTunnel(SOCKET Socket, LONG Number)
         Note(Number, "CONNECT to another server");
         return -1;
     }
-    Note(Number, "CONNECT");
+    /* The headers of the application are for the server only */
+    Note(Number, strstr(Request, "\r\nX-Test:") ? "CONNECT with X-Test" : "CONNECT");
 
     Index = InterlockedIncrement(&g_Tunnels) - 1;
     Letter = g_Answers[min(Index, (LONG)strlen(g_Answers) - 1)];
@@ -112,8 +113,8 @@ static BOOL ServeInTunnel(TLS_CONNECTION *Tls, LONG Number)
         Length = atoi(Header + 18);
     while (Got < Length && Got < (int)sizeof(Body) && (Ret = TlsRead(Tls, Body + Got, sizeof(Body) - Got)) > 0)
         Got += Ret;
-    sprintf(Text, "tls %s %s, length %d, got %d%s", Method, Path, Length, Got,
-            Got == 10 && memcmp(Body, BODY, 10) ? " other" : "");
+    sprintf(Text, "tls %s %s, length %d, got %d%s%s", Method, Path, Length, Got,
+            Got == 10 && memcmp(Body, BODY, 10) ? " other" : "", strstr(Request, "\r\nX-Test: 1\r\n") ? "" : " without X-Test");
     Note(Number, Text);
     return TlsWrite(Tls, Answer, sizeof(Answer) - 1) > 0;
 }

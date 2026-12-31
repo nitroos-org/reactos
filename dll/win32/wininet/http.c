@@ -624,8 +624,19 @@ static void HTTP_FixURL(http_request_t *request)
     }
 }
 
-/* 'tunnel' is TRUE for the CONNECT request to a proxy. It is sent in plain text and is not for the
- * server, so the headers with the cookies and the credentials for the server are left out of it. */
+/* The headers of the application are for the server, those that the tunnel request to the proxy carries are few */
+static BOOL is_tunnel_header(const WCHAR *field)
+{
+    static const WCHAR * const names[] = { L"Host", L"User-Agent", L"Connection", L"Content-Length", L"Pragma", L"Cache-Control" };
+    unsigned int i;
+
+    if (!wcsnicmp(field, L"Proxy-", 6)) return TRUE;
+    for (i = 0; i < ARRAY_SIZE(names); i++)
+        if (!wcsicmp(field, names[i])) return TRUE;
+    return FALSE;
+}
+
+/* 'tunnel' is TRUE for the CONNECT request to a proxy, which is sent in plain text */
 static WCHAR* build_request_header(http_request_t *request, const WCHAR *verb,
         const WCHAR *path, const WCHAR *version, BOOL use_cr, BOOL tunnel)
 {
@@ -660,8 +671,7 @@ static WCHAR* build_request_header(http_request_t *request, const WCHAR *verb,
     {
         if (request->custHeaders[i].wFlags & HDR_ISREQUEST)
         {
-            if (tunnel && (!wcsicmp(request->custHeaders[i].lpszField, L"Cookie") ||
-                           !wcsicmp(request->custHeaders[i].lpszField, L"Authorization")))
+            if (tunnel && !is_tunnel_header(request->custHeaders[i].lpszField))
                 continue;
 
             req[n++] = request->custHeaders[i].lpszField;
