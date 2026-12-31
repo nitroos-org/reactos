@@ -1085,8 +1085,8 @@ static void test_vectors(void)
         enum { MAXID = 64 };
         char listed[MAXID][17], found[MAXID][17];
         size_t ilen = 0, nl = 0, nf = 0, k, q, j, s;
-        nu_vecset extra = { 0 }, regops = { 0 };
-        const nu_vecset *packs[3] = { &set, &extra, &regops };
+        nu_vecset extra = { 0 }, regops = { 0 }, engine = { 0 };
+        const nu_vecset *packs[4] = { &set, &extra, &regops, &engine };
         uint8_t *ids = read_file("nitro-update-test-key-ids.txt", &ilen);
 
         ok(ids != NULL, "cannot read testdata\\nitro-update-test-key-ids.txt\n");
@@ -1119,8 +1119,11 @@ static void test_vectors(void)
             free(x);
             x = read_file("nitro-update-regops.nuv", &xlen);
             ok(x && nu_vec_unpack(x, xlen, &regops), "cannot read testdata\\nitro-update-regops.nuv\n");
+            free(x);
+            x = read_file("nitro-update-engine.nuv", &xlen);
+            ok(x && nu_vec_unpack(x, xlen, &engine), "cannot read testdata\\nitro-update-engine.nuv\n");
         }
-        for (s = 0; s < 3; s++)                        /* every pack that has keys of its own */
+        for (s = 0; s < 4; s++)                        /* every pack that has keys of its own */
         for (i = 0; i < packs[s]->n; i++)
             for (k = 0; k < packs[s]->v[i].nfiles; k++)
             {
@@ -1160,6 +1163,7 @@ static void test_vectors(void)
         ok(nl >= 1 && nf == nl, "key id list: %u listed, %u keys in the packed roots\n", (unsigned)nl, (unsigned)nf);
         nu_vecset_free(&extra);
         nu_vecset_free(&regops);
+        nu_vecset_free(&engine);
     }
     nu_vecset_free(&set);
 }

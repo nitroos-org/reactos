@@ -3856,6 +3856,14 @@ static void t_engine_first(void)
         NUT_CHECK(rc == NU_OK && state == NU_TX_COMMITTED && ef_is(&w, 1, 3, 1) && !any_stage_file(&w),
                   "only the update program is installed (record %d): %s state %d\n", record, nu_code_name(rc), state);
         NUT_CHECK(installed_seq(&w) == 1 && ef_record_clean(&w), "the installed release stays 1 and the record is not stale (%d)\n", installed_seq(&w));
+        {
+            nu_txn_report rep;
+
+            rc = nu_txn_verify(&w.env, &rep);
+            NUT_CHECK(rc == NU_OK && rep.only_program == !record, "verify knows whether only the program is recorded (%d): %d\n", record, rep.only_program);
+            if (!rc)
+                nu_txn_report_free(&rep);
+        }
         NUT_CHECK(!ef_offered(&w, &r3, 1) && ef_engine(&w, &r3, 1, NULL) == NU_E_NOTHING, "not offered twice\n");
         NUT_CHECK(ef_apply(&w, &r3, NULL) == NU_E_BOOT_CRITICAL && ef_is(&w, 1, 3, 1), "release 3 stays refused\n");
         rc = nu_txn_rollback(&w.env, &res);
@@ -4018,6 +4026,36 @@ static void t_engine_first(void)
                       record, busy, bad, runs, nold, nnew);
         }
         w_free(&s);
+    }
+
+    /* newer means above all three numbers, the image's, the installed release's and the one the program on the disk came from: each alone stops it */
+    {
+        trel o4, n3, n4, n5, up;
+
+        ef_rel(&o4, 4, 1, 4, 5);            /* an ordinary release 4 */
+        ef_rel(&n3, 3, 3, 9, 3);            /* each changes the kernel and has a program of its own */
+        ef_rel(&n4, 4, 3, 9, 3);
+        ef_rel(&n5, 5, 5, 9, 5);
+        ef_machine(&w, &r1, 1);
+        rc = ef_apply(&w, &o4, NULL);
+        NUT_CHECK(rc == NU_OK && installed_seq(&w) == 4, "release 4 installed: %s\n", nu_code_name(rc));
+        NUT_CHECK(!ef_offered(&w, &n3, 1) && !ef_offered(&w, &n4, 1), "the installed number: nothing up to release 4 offers a program\n");
+        NUT_CHECK(ef_offered(&w, &n5, 4) && !ef_offered(&w, &n5, 5), "the image number: release 5 above image 4, not above image 5\n");
+        w_free(&w);
+
+        ef_machine(&w, &r1, 1);
+        rc = ef_engine(&w, &r3, 1, NULL);
+        NUT_CHECK(rc == NU_OK && installed_seq(&w) == 1, "the program of release 3 taken: %s\n", nu_code_name(rc));
+        NUT_CHECK(!ef_offered(&w, &n3, 1) && ef_offered(&w, &n4, 1), "the program's number: release 3 offers no other program, release 4 does\n");
+
+        /* a release that spells the program's path in another case leaves the newer program all the same */
+        trel_init(&up, 2);
+        trel_add(&up, EF_K, "KERNEL1" PAD, 0);
+        trel_add(&up, EF_A, "A4" PAD, 0);
+        trel_add(&up, "System32/Nitro-Update.EXE", "ENGINE2" PAD, 0);
+        rc = ef_apply(&w, &up, NULL);
+        NUT_CHECK(rc == NU_OK && installed_seq(&w) == 2 && ef_is(&w, 1, 3, 4) && ef_record_clean(&w), "another spelling: %s\n", nu_code_name(rc));
+        trel_free(&up); trel_free(&o4); trel_free(&n3); trel_free(&n4); trel_free(&n5); w_free(&w);
     }
 
     /* a release that lists registry operations: refused whole by an apply and a repair, its update program taken */

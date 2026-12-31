@@ -2004,6 +2004,8 @@ static void row_leftout_cmd(const WCHAR *root, const char *const *idp, size_t ni
     free(rootjson);
 }
 
+static void row_engine_cmd(const WCHAR *root, const char *const *idp, size_t nids);
+
 static void row_net(const WCHAR *root)
 {
     static const struct { int status, want, failed; } st_[] =
@@ -2215,6 +2217,7 @@ static void row_net(const WCHAR *root)
         free(rootjson);
     }
     row_leftout_cmd(root, idp, nids, now);
+    row_engine_cmd(root, idp, nids);
     closesocket(g_stub.s);
     WaitForSingleObject(th, 10000);
     CloseHandle(th);
@@ -4680,6 +4683,108 @@ static void put_file(const WCHAR *path, const void *data, size_t len)
     }
     FlushFileBuffers(h);
     CloseHandle(h);
+}
+
+static int disk_is(const WCHAR *path, const char *want)
+{
+    char got[128];
+    DWORD n = 0;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    int same;
+
+    if (h == INVALID_HANDLE_VALUE)
+        return 0;
+    same = ReadFile(h, got, sizeof(got), &n, NULL) && n == strlen(want) && !memcmp(got, want, n);
+    CloseHandle(h);
+    return same;
+}
+
+/* The commands of the update program against a release that changes the kernel and has a newer update program: check and download say so,
+ * apply installs the program alone and answers 16, and the apply after that gives the plain refusal. With the program in use the apply does not
+ * claim that it is updated, and the next apply (what a restart allows) finishes it. */
+static void row_engine_cmd(const WCHAR *root, const char *const *idp, size_t nids)
+{
+    static const char k_old[] = "the kernel of the image", p_old[] = "the update program of the image", p_new[] = "the update program of release 7";
+    size_t plen = 0;
+    uint8_t *pack = testdata("nitro-update-engine.nuv", &plen);
+    nu_vecset set;
+    const nu_vfile *pr;
+    char *rootjson;
+    nu_cmd_cfg cfg;
+    int64_t now = 0;
+    WCHAR kernel[MAX_PATH], prog[MAX_PATH];
+    int busy, rc;
+
+    printf("== cmd with a release that only a newer update program installs\n");
+    NUT_CHECK(pack && nu_vec_unpack(pack, plen, &set) && set.n == 1, "the vector is read\n");
+    if (!pack || set.n != 1)
+        return;
+    pr = nu_vec_find(&set.v[0], "pinned-root.json");
+    rootjson = pr ? stub_root(pr, g_stub.port) : NULL;
+    NUT_CHECK(rootjson && nu_parse_ts("2026-11-12T12:00:00Z", &now), "a root for the loopback mirror\n");
+    if (!rootjson)
+        return;
+    g_stub.v = &set.v[0];
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.root = (const uint8_t *)rootjson;
+    cfg.root_len = strlen(rootjson);
+    cfg.sysdir = root;
+    cfg.say = cmd_collect;
+    cfg.test_ids = idp;
+    cfg.ntest_ids = nids;
+    cfg.now = now;
+    cfg.channel = "test";
+    cfg.image_seq = 1;
+    swprintf(kernel, L"%ls\\system32\\ntoskrnl.exe", root);
+    swprintf(prog, L"%ls\\system32\\nitro-update.exe", root);
+
+    for (busy = 0; busy < 2; busy++)
+    {
+        HANDLE hold = INVALID_HANDLE_VALUE;
+        wenv e;
+
+        if (layout_fresh('h', &e))
+        {
+            NUT_CHECK(0, "a fresh scratch root\n");
+            break;
+        }
+        wenv_close(&e);
+        put_file(kernel, k_old, strlen(k_old));
+        put_file(prog, p_old, strlen(p_old));
+        stub_set("", 0);
+
+        rc = cmd_run(&cfg, 0, 0);
+        NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "BOOT_CRITICAL") && strstr(g_cmd_out, "has a newer update program") &&
+                  strstr(g_cmd_out, "restart the computer"), "check says it (exit %d: %s)\n", rc, g_cmd_out);
+        rc = cmd_run(&cfg, 1, 0);
+        NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "has a newer update program") && disk_is(prog, p_old),
+                  "download says it and installs nothing (exit %d: %s)\n", rc, g_cmd_out);
+
+        if (busy)
+        {
+            hold = CreateFileW(prog, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+            NUT_CHECK(hold != INVALID_HANDLE_VALUE, "the program is held\n");
+        }
+        rc = cmd_run(&cfg, 2, 0);
+        NUT_CHECK(rc == NU_CMD_ENGINE_UPDATED && disk_is(kernel, k_old), "apply answers 16 and leaves the kernel (busy %d, exit %d: %s)\n", busy, rc, g_cmd_out);
+        if (busy)
+        {
+            NUT_CHECK(disk_is(prog, p_old) && strstr(g_cmd_out, "not updated yet") && !strstr(g_cmd_out, "was updated"),
+                      "a program in use is not said to be updated (%s)\n", g_cmd_out);
+            if (hold != INVALID_HANDLE_VALUE)
+                CloseHandle(hold);
+        }
+        else
+            NUT_CHECK(disk_is(prog, p_new) && strstr(g_cmd_out, "the update engine was updated"), "the newer program is there (%s)\n", g_cmd_out);
+
+        /* the next run, as after the restart */
+        rc = cmd_run(&cfg, 2, 0);
+        NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "BOOT_CRITICAL") && !strstr(g_cmd_out, "installing only") && disk_is(prog, p_new) &&
+                  disk_is(kernel, k_old), "the second apply is the plain refusal (busy %d, exit %d: %s)\n", busy, rc, g_cmd_out);
+        rc = cmd_run(&cfg, 4, 0);
+        NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "only the update program is recorded"), "verify says what it looked at (exit %d: %s)\n", rc, g_cmd_out);
+    }
+    free(rootjson);
 }
 
 /* a guest with release 1 and 2 applied through the real system directory, the canaries next to them; returns the journal of that (malloc'ed) */

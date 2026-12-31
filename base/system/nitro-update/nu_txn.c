@@ -947,10 +947,20 @@ int nu_txn_installed_seq(const nu_txn_env *env, int64_t *seq)
     return rc;
 }
 
-/* The update program on the disk was installed alone from a release newer than rel: an install or a repair of rel leaves it. */
-static int engine_newer(const inst *in, const nu_release *rel)
+/* The record's entry of the update program. No allocation: NU_P_PROGRAM is the lower-case key itself. */
+static const irec *inst_program(const inst *i)
 {
-    return in->present && in->eng > rel->seq && inst_find(in, NU_P_PROGRAM);
+    irec key;
+
+    key.lc = (char *)NU_P_PROGRAM;
+    return bsearch(&key, i->f, i->nf, sizeof(irec), irec_cmp);
+}
+
+/* The record's entry of the update program when the program was installed alone from a release newer than rel, else NULL: an install or a repair
+ * of rel leaves such a program. */
+static const irec *engine_newer(const inst *in, const nu_release *rel)
+{
+    return in->present && in->eng > rel->seq ? inst_program(in) : NULL;
 }
 
 /* A file of the installed record that the release no longer has and that is not what a release put there: a kept driver, or a boot file somebody
@@ -995,6 +1005,7 @@ static void carry_marks(const nu_txn_env *env, const nu_release *rel, const inst
 /* json for the installed record of a release; kept = config files that stay as the user has them (listed by name) */
 static int installed_json(const nu_txn_env *env, const nu_release *rel, const nu_plan *plan, const inst *in, sb *b)
 {
+    const irec *newer = engine_newer(in, rel);
     int first = 1;
 
     sb_puts(b, "{\"v\":"); sb_num(b, NU_TXN_FORMAT); sb_puts(b, ",\"seq\":"); sb_num(b, rel->seq);
@@ -1006,8 +1017,8 @@ static int installed_json(const nu_txn_env *env, const nu_release *rel, const nu
         uint64_t sz;
         int ex = 0;
 
-        if (engine_newer(in, rel))
-            img = inst_find(in, NU_P_PROGRAM)->h;
+        if (newer)
+            img = newer->h;
         for (size_t i = 0; i < rel->nfiles && !img; i++)
             if (is_program(rel->files[i].dest))
                 img = rel->files[i].sha256;
@@ -1021,7 +1032,7 @@ static int installed_json(const nu_txn_env *env, const nu_release *rel, const nu
                 img = disk;
         }
         sb_puts(b, ",\"img\":\""); if (img) sb_hex(b, img); sb_puts(b, "\"");
-        if (engine_newer(in, rel))
+        if (newer)
         {
             sb_puts(b, ",\"eng\":"); sb_num(b, in->eng);
         }
@@ -1040,8 +1051,8 @@ static int installed_json(const nu_txn_env *env, const nu_release *rel, const nu
         if (!boot && env->is_boot_critical)
             boot = env->is_boot_critical(env->boot_ctx, f->dest);
         nk += kept;
-        if (engine_newer(in, rel) && is_program(f->dest))
-            h = inst_find(in, f->dest)->h;
+        if (newer && is_program(f->dest))
+            h = newer->h;
         if (boot || kept)                               /* never changed by an apply: the record says what is there, and nothing when it is not */
         {
             uint64_t sz;
@@ -2626,6 +2637,7 @@ int nu_txn_verify(const nu_txn_env *env, nu_txn_report *rep)
     if (in.stale) { inst_free(&in); return NU_E_STALE_RECORD; }
     if (!in.present) { inst_free(&in); return NU_E_NOTHING; }
     rep->seq = in.seq;
+    rep->only_program = in.eng && in.nf == 1 && is_program(in.f[0].lc);
     for (size_t i = 0; i < in.nf; i++)
     {
         const irec *r = &in.f[i];
@@ -2695,16 +2707,17 @@ int nu_txn_repair(const nu_txn_env *env, const nu_release *rel, const nu_txn_blo
     {
         const nu_file *f = &rel->files[i];
         const irec *r = inst_find(&in, f->dest);
+        const irec *newer = engine_newer(&in, rel);
         mf *e = &m.f[m.nf];
         uint8_t h[32];
         int ex = 0;
         uint64_t sz = 0;
 
-        if (engine_newer(&in, rel) && is_program(f->dest) && r)
+        if (newer && is_program(f->dest))
         {
             rc = fs_hash(env, f->dest, h, &ex, NULL);
             if (rc) goto out;
-            if (ex && !memcmp(h, r->h, 32)) continue;   /* newer than the release's: not put back */
+            if (ex && !memcmp(h, newer->h, 32)) continue;   /* newer than the release's: not put back */
         }
         if (f->is_config)
         {

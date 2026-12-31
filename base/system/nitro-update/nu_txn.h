@@ -183,6 +183,7 @@ typedef struct nu_txn_report
     char  **kept;
     size_t  nk;
     int64_t seq;
+    int     only_program;           /* the record holds the update program alone, installed from a newer release: no other file was compared */
 } nu_txn_report;
 int nu_txn_verify(const nu_txn_env *env, nu_txn_report *rep);
 void nu_txn_report_free(nu_txn_report *rep);

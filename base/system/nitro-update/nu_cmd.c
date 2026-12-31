@@ -531,7 +531,7 @@ static const nu_file *engine_offer(sess *s)
 static void say_engine_offer(sess *s, int rc)
 {
     if (nu_txn_engine_cannot(rc) && engine_offer(s))
-        say(s->cfg, "this release has a newer update program: nitro-update apply installs that one file, then run the command again");
+        say(s->cfg, "this release has a newer update program: nitro-update apply installs that one file; then restart the computer and run the command again");
 }
 
 int nu_cmd_check(const nu_cmd_cfg *cfg, const char *channel)
@@ -647,7 +647,8 @@ static int engine_first(sess *s, int refused)
     ec = report_result(s, "the update program", rc, &res);
     if (!rc && (res.state == NU_TX_PENDING || res.state == NU_TX_COMMITTED))
     {
-        say(s->cfg, "the update engine was updated; restart and run the command again");
+        say(s->cfg, res.state == NU_TX_PENDING ? "the update engine is not updated yet: restart the computer, then run the command again"
+                                               : "the update engine was updated; restart and run the command again");
         ec = NU_CMD_ENGINE_UPDATED;
     }
     nu_txn_result_free(&res);
@@ -747,6 +748,8 @@ int nu_cmd_verify(const nu_cmd_cfg *cfg)
     {
         say(cfg, "release %lld: %u file(s), %u as recorded, %u missing, %u changed, %u config file(s) edited (allowed)", (long long)rep.seq,
             (unsigned)rep.nfiles, (unsigned)rep.nok, (unsigned)rep.nmissing, (unsigned)rep.nchanged, (unsigned)rep.nconfig_changed);
+        if (rep.only_program)
+            say(cfg, "only the update program is recorded (it was installed from a newer release): no other file of this system was checked");
         for (size_t i = 0; i < rep.nbad && i < 20; i++)
             say(cfg, "  differs: %s", rep.bad[i]);
         if (rep.nkept)
