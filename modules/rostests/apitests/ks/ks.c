@@ -311,6 +311,14 @@ START_TEST(wellformed)
         ok(Current.DataFormat.FormatSize == Returned, "Size %lu, %lu bytes\n", Current.DataFormat.FormatSize, Returned);
         ok(Current.WaveFormatEx.nSamplesPerSec == 44100, "%lu Hz\n", Current.WaveFormatEx.nSamplesPerSec);
 
+        /* a property the pin does not have: an unknown set, an unknown number of a known set */
+        Status = Property(Pin, &TypeAudio, 0, KSPROPERTY_TYPE_GET, &State, sizeof(State), NULL);
+        ok(!NT_SUCCESS(Status), "Status %lx\n", Status);
+        Status = Property(Pin, &ConnectionSet, 1000, KSPROPERTY_TYPE_GET, &State, sizeof(State), NULL);
+        ok(!NT_SUCCESS(Status), "Status %lx\n", Status);
+        Status = Property(Pin, &TypeAudio, 0, KSPROPERTY_TYPE_SET, &State, sizeof(State), NULL);
+        ok(!NT_SUCCESS(Status), "Status %lx\n", Status);
+
         /* the current format and another one */
         InitFormat(&Format, 44100);
         ok_ntstatus(Property(Pin, &ConnectionSet, KSPROPERTY_CONNECTION_DATAFORMAT, KSPROPERTY_TYPE_SET, &Format, sizeof(Format), NULL), STATUS_SUCCESS);
