@@ -1,0 +1,17 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
+ * PURPOSE:     An interface with full pointers in both directions, for the FullPointerIds test
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+
+[uuid(5ec0ad43-4321-1234-0000-000000000005), version(1.0)]
+interface full_pointer_ids
+{
+    typedef [ptr] long *FULL_LONG;
+
+    /* 0: two pointers to the server; they can be the same */
+    void full_in([in] handle_t h, [in, ptr] long *first, [in, ptr] long *second);
+    /* 1: one pointer to the server, and the same new one twice back */
+    void full_out([in] handle_t h, [in, ptr] long *value, [out] FULL_LONG *first, [out] FULL_LONG *second);
+}

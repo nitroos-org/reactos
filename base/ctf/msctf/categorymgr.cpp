@@ -345,32 +345,41 @@ STDMETHODIMP CCategoryMgr::RegisterGUID(
     if (!pguidatom)
         return E_INVALIDARG;
 
+    /* one lock over the lookup and the insert, so that a GUID gets one atom */
+    lock_Cookies();
+    HRESULT hr = S_OK;
     DWORD dwCookieId = 0, dwEnumIndex = 0;
     do
     {
         dwCookieId = enumerate_Cookie(COOKIE_MAGIC_GUIDATOM, &dwEnumIndex);
         if (dwCookieId && rguid == *(const GUID *)get_Cookie_data(dwCookieId))
-        {
-            *pguidatom = dwCookieId;
-            return S_OK;
-        }
+            break;
     } while (dwCookieId != 0);
 
-    GUID *pNewGuid = (GUID *)cicMemAlloc(sizeof(GUID));
-    if (!pNewGuid)
-        return E_OUTOFMEMORY;
-
-    *pNewGuid = rguid;
-
-    dwCookieId = generate_Cookie(COOKIE_MAGIC_GUIDATOM, pNewGuid);
-    if (dwCookieId == 0)
+    if (!dwCookieId)
     {
-        cicMemFree(pNewGuid);
-        return E_FAIL;
-    }
+        GUID *pNewGuid = (GUID *)cicMemAlloc(sizeof(GUID));
+        if (pNewGuid)
+        {
+            *pNewGuid = rguid;
 
-    *pguidatom = dwCookieId;
-    return S_OK;
+            dwCookieId = generate_Cookie(COOKIE_MAGIC_GUIDATOM, pNewGuid);
+            if (dwCookieId == 0)
+            {
+                cicMemFree(pNewGuid);
+                hr = E_FAIL;
+            }
+        }
+        else
+        {
+            hr = E_OUTOFMEMORY;
+        }
+    }
+    unlock_Cookies();
+
+    if (SUCCEEDED(hr))
+        *pguidatom = dwCookieId;
+    return hr;
 }
 
 STDMETHODIMP CCategoryMgr::GetGUID(

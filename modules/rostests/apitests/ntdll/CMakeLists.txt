@@ -196,6 +196,8 @@ list(APPEND SOURCE
     NtQuerySection.c
     NtQuerySystemEnvironmentValue.c
     NtQuerySystemHandleList.c
+    NtQueryInformationAtom_Buffers.c
+    NtSetInformationToken_PrimaryGroup.c
     NtQuerySystemProcessList.c
     NtQuerySystemModuleList.c
     NtQuerySystemModuleListEx.c

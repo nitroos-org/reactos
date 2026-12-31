@@ -1,4 +1,9 @@
 
+include_directories(
+    ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl
+    ${CMAKE_CURRENT_BINARY_DIR})
+add_rpc_files(client ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/pnp.idl)
+
 list(APPEND SOURCE
     UsbDiskRequests.c
     CM_Is_Dock_Station_Present.c
@@ -15,6 +20,7 @@ list(APPEND SOURCE
     RegisterDeviceNotification.c
     devclass.c
     HdaFunctionDevice.c
+    PnpPropertyBuffer.c
     RootBusDisable.c
     RootDeviceDisable.c
     RootDeviceInstallRestart.c
@@ -26,11 +32,13 @@ list(APPEND SOURCE
     SetupDiGetDeviceRegistryProperty.c
     SetupInstallServicesFromInfSectionEx.c
     SetupOpenInfFileClass.c
+    ${CMAKE_CURRENT_BINARY_DIR}/pnp_c.c
     testlist.c)
 
 include_directories(${REACTOS_SOURCE_DIR}/modules/rostests/drivers/fakemp)
 add_executable(setupapi_apitest ${SOURCE})
 set_module_type(setupapi_apitest win32cui)
-add_importlibs(setupapi_apitest advapi32 comctl32 netapi32 setupapi shlwapi user32 msvcrt kernel32)
+target_link_libraries(setupapi_apitest ${PSEH_LIB})
+add_importlibs(setupapi_apitest advapi32 comctl32 netapi32 rpcrt4 setupapi shlwapi user32 msvcrt kernel32 ntdll)
 add_dependencies(setupapi_apitest fakemps fakebus)
 add_rostests_file(TARGET setupapi_apitest)

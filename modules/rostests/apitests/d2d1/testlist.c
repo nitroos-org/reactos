@@ -19,6 +19,7 @@ extern void func_d2d1_textpaths(void);
 extern void func_d2d1_bitmaptarget(void);
 extern void func_d2d1_colourfill(void);
 extern void func_d2d1_surfacedc(void);
+extern void func_d2d1_flush(void);
 
 const struct test winetest_testlist[] =
 {
@@ -39,6 +40,7 @@ const struct test winetest_testlist[] =
     { "d2d1_bitmaptarget", func_d2d1_bitmaptarget },
     { "d2d1_colourfill", func_d2d1_colourfill },
     { "d2d1_surfacedc", func_d2d1_surfacedc },
+    { "d2d1_flush", func_d2d1_flush },
 
     { 0, 0 }
 };

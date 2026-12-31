@@ -5,6 +5,7 @@ set(IDL_FLAGS ${IDL_FLAGS} -Oif --prefix-client=)
 add_rpc_files(client interface_access.idl)
 add_rpc_files(client ntlm_auth.idl)
 add_rpc_files(client primitive_handle.idl)
+add_rpc_files(client reply_counts.idl)
 set(IDL_FLAGS ${OLD_IDL_FLAGS})
 set(IDL_FLAGS ${IDL_FLAGS} --prefix-client= --prefix-server=s_)
 add_rpc_files(client generic_handle.idl)
@@ -15,6 +16,8 @@ add_rpc_files(client call_attributes.idl)
 add_rpc_files(server call_attributes.idl)
 add_rpc_files(client corr_check.idl)
 add_rpc_files(server corr_check.idl)
+add_rpc_files(client full_pointer_ids.idl)
+add_rpc_files(server full_pointer_ids.idl)
 set(IDL_FLAGS ${OLD_IDL_FLAGS})
 
 list(APPEND SOURCE
@@ -25,6 +28,7 @@ list(APPEND SOURCE
     BindServerBounds.c
     CallAttributes.c
     call_attributes_srv.c
+    ClientFragmentSize.c
     conn_reuse.c
     AnsiBindingNoEndpoint.c
     corr_check_srv.c
@@ -34,6 +38,9 @@ list(APPEND SOURCE
     EpmRegistrantEnds.c
     ExplicitCredentials.c
     FirstConnectBusy.c
+    FragmentHeaders.c
+    full_pointer_ids_srv.c
+    FullPointerIds.c
     generic_handle.c
     generic_handle_srv.c
     GetBufferFailure.c
@@ -46,11 +53,13 @@ list(APPEND SOURCE
     interface_access.c
     negotiate_auth.c
     ntlm_auth.c
+    PacketProtection.c
     PartialBinding.c
     PduAuthLenBounds.c
     primitive_handle.c
     FirstPipeInstance.c
     RefusedPipeClient.c
+    ReplyCounts.c
     RestrictedServerPipe.c
     SendReceiveFailure.c
     SetAuthInfoRows.c
@@ -65,11 +74,14 @@ list(APPEND SOURCE
     ${CMAKE_CURRENT_BINARY_DIR}/call_attributes_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/corr_check_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/corr_check_s.c
+    ${CMAKE_CURRENT_BINARY_DIR}/full_pointer_ids_c.c
+    ${CMAKE_CURRENT_BINARY_DIR}/full_pointer_ids_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/generic_handle_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/generic_handle_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/interface_access_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/ntlm_auth_c.c
-    ${CMAKE_CURRENT_BINARY_DIR}/primitive_handle_c.c)
+    ${CMAKE_CURRENT_BINARY_DIR}/primitive_handle_c.c
+    ${CMAKE_CURRENT_BINARY_DIR}/reply_counts_c.c)
 
 list(APPEND PCH_SKIP_SOURCE
     testlist.c)

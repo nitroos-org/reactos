@@ -404,6 +404,15 @@ static RPC_STATUS RpcAssoc_BindConnection(const RpcAssoc *assoc, RpcConnection *
                 switch (results->results[0].result)
                 {
                 case RESULT_ACCEPT:
+                    /* no server may agree on fragments smaller than those every implementation must receive */
+                    if (response_hdr->bind_ack.max_tsize < RPC_MUST_RECV_FRAG_SIZE ||
+                        response_hdr->bind_ack.max_rsize < RPC_MUST_RECV_FRAG_SIZE)
+                    {
+                        ERR("fragment sizes %u and %u of the bind ack are too small\n",
+                            response_hdr->bind_ack.max_tsize, response_hdr->bind_ack.max_rsize);
+                        status = RPC_S_PROTOCOL_ERROR;
+                        break;
+                    }
                     /* respond to authorization request */
                     if (auth_length > sizeof(RpcAuthVerifier))
                         status = RPCRT4_ClientConnectionAuth(conn,
@@ -411,10 +420,19 @@ static RPC_STATUS RpcAssoc_BindConnection(const RpcAssoc *assoc, RpcConnection *
                                                              auth_length,
                                                              response_hdr->bind_ack.assoc_gid,
                                                              InterfaceId, TransferSyntax);
+                    /* without the server's part of the exchange there are no keys: at a level that protects the
+                     * packets no request goes out then */
+                    if (status == RPC_S_OK && rpcrt4_conn_is_authorized(conn) && !conn->auth_complete &&
+                        conn->AuthInfo->AuthnLevel > RPC_C_AUTHN_LEVEL_CONNECT)
+                    {
+                        WARN("bind_ack leaves the authentication unfinished\n");
+                        status = RPC_S_SEC_PKG_ERROR;
+                    }
                     if (status == RPC_S_OK)
                     {
                         conn->assoc_group_id = response_hdr->bind_ack.assoc_gid;
-                        conn->MaxTransmissionSize = response_hdr->bind_ack.max_tsize;
+                        /* what the server receives, and not more than what the bind offered to send */
+                        conn->MaxTransmissionSize = min(response_hdr->bind_ack.max_rsize, RPC_MAX_PACKET_SIZE);
                         conn->ActiveInterface = *InterfaceId;
                     }
                     break;

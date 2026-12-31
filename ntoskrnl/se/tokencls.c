@@ -2091,7 +2091,7 @@ NtSetInformationToken(
                                 {
                                     RtlMoveMemory(Token->DynamicPart,
                                                   Token->DefaultDacl,
-                                                  RtlLengthSid(Token->PrimaryGroup));
+                                                  AclSize);
                                     Token->DefaultDacl = (PACL)(Token->DynamicPart);
                                 }
 
@@ -2442,55 +2442,76 @@ NtSetInformationToken(
                 PTOKEN_AUDIT_POLICY_INFORMATION PolicyInformation =
                     (PTOKEN_AUDIT_POLICY_INFORMATION)TokenInformation;
                 SEP_AUDIT_POLICY AuditPolicy;
-                ULONG i;
+                ULONG i, PolicyCount, Category;
+                UCHAR Value;
+
+                /*
+                 * The buffer was probed for the length the caller gave, which can be anything for this class:
+                 * nothing outside of that length may be read.
+                 */
+                if (TokenInformationLength < FIELD_OFFSET(TOKEN_AUDIT_POLICY_INFORMATION, Policies))
+                {
+                    Status = STATUS_INFO_LENGTH_MISMATCH;
+                    break;
+                }
+
+                /* Categories that are not in the list are not audited */
+                RtlZeroMemory(&AuditPolicy, sizeof(AuditPolicy));
 
                 _SEH2_TRY
                 {
-                    ProbeForRead(PolicyInformation,
-                                 FIELD_OFFSET(TOKEN_AUDIT_POLICY_INFORMATION,
-                                              Policies[PolicyInformation->PolicyCount]),
-                                 sizeof(ULONG));
+                    /* The caller can change the count at any time: read it once */
+                    PolicyCount = *(volatile ULONG *)&PolicyInformation->PolicyCount;
+                    if (PolicyCount > (TokenInformationLength - FIELD_OFFSET(TOKEN_AUDIT_POLICY_INFORMATION, Policies)) /
+                                      sizeof(PolicyInformation->Policies[0]))
+                    {
+                        Status = STATUS_INFO_LENGTH_MISMATCH;
+                        PolicyCount = 0;
+                    }
 
                     /* Loop all policies in the structure */
-                    for (i = 0; i < PolicyInformation->PolicyCount; i++)
+                    for (i = 0; i < PolicyCount; i++)
                     {
+                        Category = *(volatile ULONG *)&PolicyInformation->Policies[i].Category;
+                        Value = *(volatile UCHAR *)&PolicyInformation->Policies[i].Value;
+
                         /* Set the corresponding bits in the packed structure */
-                        switch (PolicyInformation->Policies[i].Category)
+                        switch (Category)
                         {
                             case AuditCategorySystem:
-                                AuditPolicy.PolicyElements.System = PolicyInformation->Policies[i].Value;
+                                AuditPolicy.PolicyElements.System = Value;
                                 break;
 
                             case AuditCategoryLogon:
-                                AuditPolicy.PolicyElements.Logon = PolicyInformation->Policies[i].Value;
+                                AuditPolicy.PolicyElements.Logon = Value;
                                 break;
 
                             case AuditCategoryObjectAccess:
-                                AuditPolicy.PolicyElements.ObjectAccess = PolicyInformation->Policies[i].Value;
+                                AuditPolicy.PolicyElements.ObjectAccess = Value;
                                 break;
 
                             case AuditCategoryPrivilegeUse:
-                                AuditPolicy.PolicyElements.PrivilegeUse = PolicyInformation->Policies[i].Value;
+                                AuditPolicy.PolicyElements.PrivilegeUse = Value;
                                 break;
 
                             case AuditCategoryDetailedTracking:
-                                AuditPolicy.PolicyElements.DetailedTracking = PolicyInformation->Policies[i].Value;
+                                AuditPolicy.PolicyElements.DetailedTracking = Value;
                                 break;
 
                             case AuditCategoryPolicyChange:
-                                AuditPolicy.PolicyElements.PolicyChange = PolicyInformation->Policies[i].Value;
+                                AuditPolicy.PolicyElements.PolicyChange = Value;
                                 break;
 
                             case AuditCategoryAccountManagement:
-                                AuditPolicy.PolicyElements.AccountManagement = PolicyInformation->Policies[i].Value;
+                                AuditPolicy.PolicyElements.AccountManagement = Value;
                                 break;
 
                             case AuditCategoryDirectoryServiceAccess:
-                                AuditPolicy.PolicyElements.DirectoryServiceAccess = PolicyInformation->Policies[i].Value;
+                                AuditPolicy.PolicyElements.DirectoryServiceAccess = Value;
                                 break;
 
                             case AuditCategoryAccountLogon:
-                                AuditPolicy.PolicyElements.AccountLogon = PolicyInformation->Policies[i].Value;
+                                AuditPolicy.PolicyElements.AccountLogon = Value;
                                 break;
                         }
                     }
@@ -2501,6 +2522,9 @@ NtSetInformationToken(
                     _SEH2_YIELD(goto Cleanup);
                 }
                 _SEH2_END;
+
+                if (!NT_SUCCESS(Status))
+                    break;
 
                 /* Check for TCB privilege */
                 if (!SeSinglePrivilegeCheck(SeTcbPrivilege, PreviousMode))

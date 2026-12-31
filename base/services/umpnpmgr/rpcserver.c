@@ -1761,6 +1761,7 @@ PNP_GetDeviceList(
     WCHAR szEnumerator[MAX_DEVICE_ID_LEN];
     WCHAR szDevice[MAX_DEVICE_ID_LEN];
     WCHAR szInstance[MAX_DEVICE_ID_LEN];
+    DWORD ulBufferLength;
     CONFIGRET ret = CR_SUCCESS;
 
     DPRINT("PNP_GetDeviceList(%p %S %p %p 0x%08lx)\n",
@@ -1775,6 +1776,8 @@ PNP_GetDeviceList(
     if ((ulFlags != CM_GETIDLIST_FILTER_NONE) &&
         (pszFilter == NULL))
         return CR_INVALID_POINTER;
+
+    ulBufferLength = *pulLength;
 
     if (ulFlags &
         (CM_GETIDLIST_FILTER_BUSRELATIONS |
@@ -1821,6 +1824,13 @@ PNP_GetDeviceList(
     {
         ret = GetAllInstanceList(Buffer,
                                  pulLength);
+    }
+
+    /* An empty list is a lone terminator, which a buffer without any room does not hold either */
+    if (ret == CR_SUCCESS && *pulLength > ulBufferLength)
+    {
+        *pulLength = 0;
+        ret = CR_BUFFER_SMALL;
     }
 
     return ret;
@@ -2290,9 +2300,8 @@ PNP_GetDeviceRegProp(
         goto done;
     }
 
-    if (*pulLength < *pulTransferLen)
-        *pulLength = *pulTransferLen;
-
+    /* The transfer length is the size of Buffer; the length that the caller sent beside it says nothing about it */
+    *pulLength = *pulTransferLen;
     *pulTransferLen = 0;
 
     switch (ulProperty)
@@ -2697,20 +2706,23 @@ PNP_GetClassInstance(
     if (!IsValidDeviceInstanceID(pDeviceId))
         return CR_INVALID_DEVINST;
 
-    ulTransferLength = ulLength;
+    /* ulLength is the size of pszClassInstance in characters */
+    ulTransferLength = ulLength * sizeof(WCHAR);
+    ulDataLength = ulTransferLength;
     ret = PNP_GetDeviceRegProp(hBinding,
                                pDeviceId,
                                CM_DRP_DRIVER,
                                &dwDataType,
                                (BYTE *)pszClassInstance,
                                &ulTransferLength,
-                               &ulLength,
+                               &ulDataLength,
                                0);
-    if (ret == CR_SUCCESS)
+    if (ret == CR_SUCCESS || ret == CR_BUFFER_SMALL)
         return ret;
 
-    ulTransferLength = sizeof(szClassGuid);
-    ulDataLength = sizeof(szClassGuid);
+    ZeroMemory(szClassGuid, sizeof(szClassGuid));
+    ulTransferLength = sizeof(szClassGuid) - sizeof(WCHAR);
+    ulDataLength = ulTransferLength;
     ret = PNP_GetDeviceRegProp(hBinding,
                                pDeviceId,
                                CM_DRP_CLASSGUID,
@@ -2730,6 +2742,13 @@ PNP_GetClassInstance(
     if (!IsCallerAdmin(hBinding))
     {
         ret = CR_ACCESS_DENIED;
+        goto done;
+    }
+
+    /* The name of the driver key, "<class GUID>\<four digits>", has to fit before the key is created */
+    if (wcslen(szClassGuid) + 1 + _countof(szClassInstance) > ulLength)
+    {
+        ret = CR_BUFFER_SMALL;
         goto done;
     }
 
@@ -3106,17 +3125,25 @@ PNP_GetInterfaceDeviceList(
                                sizeof(PLUGPLAY_CONTROL_INTERFACE_DEVICE_LIST_DATA));
     if (NT_SUCCESS(Status))
     {
-        /* The kernel reports the size the list needs and copies it only when the buffer holds it */
+        /* The kernel reports the size the list needs and copies it only when the buffer holds it. The length is also
+         * the number of bytes of Buffer that are sent back, so it never says more than the buffer has: the size of
+         * the list is what PNP_GetInterfaceDeviceListSize is for. */
         if (PlugPlayData.BufferSize > *pulLength)
+        {
+            *pulLength = 0;
             ret = CR_BUFFER_SMALL;
-        *pulLength = PlugPlayData.BufferSize;
+        }
+        else
+        {
+            *pulLength = PlugPlayData.BufferSize;
+        }
     }
     else if (Status == STATUS_OBJECT_NAME_NOT_FOUND)
     {
         /* No interface of the class: the list is empty (a lone terminator), not an error */
         if (*pulLength < sizeof(WCHAR))
         {
-            *pulLength = sizeof(WCHAR);
+            *pulLength = 0;
             ret = CR_BUFFER_SMALL;
         }
         else
@@ -3230,7 +3257,8 @@ PNP_RegisterDeviceClassAssociation(
     RtlInitUnicodeString(&PlugPlayData.Reference, pszReference);
     PlugPlayData.Register = TRUE;
     PlugPlayData.SymbolicLinkName = pszSymLink;
-    PlugPlayData.SymbolicLinkNameLength = *pulLength;
+    /* The transfer length is the size of the buffer */
+    PlugPlayData.SymbolicLinkNameLength = *pulTransferLen;
 
     Status = NtPlugPlayControl(PlugPlayControlDeviceClassAssociation,
                                &PlugPlayData,
@@ -3327,9 +3355,8 @@ PNP_GetClassRegProp(
         goto done;
     }
 
-    if (*pulLength < *pulTransferLen)
-        *pulLength = *pulTransferLen;
-
+    /* The transfer length is the size of Buffer; the length that the caller sent beside it says nothing about it */
+    *pulLength = *pulTransferLen;
     *pulTransferLen = 0;
 
     switch (ulProperty)
@@ -6082,9 +6109,7 @@ PNP_GetCustomDevProp(
     if (!IsValidDeviceInstanceID(pDeviceID))
         return CR_INVALID_DEVINST;
 
-    if (*pulLength < *pulTransferLen)
-        *pulLength = *pulTransferLen;
-
+    /* Here the length is the size of Buffer; the transfer length is only returned */
     *pulTransferLen = 0;
 
     lError = RegOpenKeyExW(hEnumKey,

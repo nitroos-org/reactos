@@ -27,8 +27,27 @@ typedef struct
 
 static MEMORY_FILE s_Cabinet, s_Output;
 
-static void * __cdecl MemAlloc(ULONG Size) { return HeapAlloc(GetProcessHeap(), 0, Size); }
-static void __cdecl MemFree(void *Memory) { HeapFree(GetProcessHeap(), 0, Memory); }
+/* New memory is not empty, and none may be left at the end */
+static UINT s_Allocations;
+
+static void * __cdecl MemAlloc(ULONG Size)
+{
+    void *Memory = HeapAlloc(GetProcessHeap(), 0, Size);
+
+    if (Memory)
+    {
+        memset(Memory, 0xA5, Size);
+        s_Allocations++;
+    }
+    return Memory;
+}
+
+static void __cdecl MemFree(void *Memory)
+{
+    if (Memory)
+        s_Allocations--;
+    HeapFree(GetProcessHeap(), 0, Memory);
+}
 
 static INT_PTR __cdecl MemOpen(char *Name, int Flags, int Mode)
 {
@@ -72,11 +91,6 @@ static LONG __cdecl MemSeek(INT_PTR Handle, LONG Distance, int From)
     File->Position = From == SEEK_SET ? Distance : From == SEEK_CUR ? File->Position + Distance : File->Size + Distance;
     return File->Position;
 }
-
-static UINT s_Allocations;
-
-static void * __cdecl CountedAlloc(ULONG Size) { s_Allocations++; return MemAlloc(Size); }
-static void __cdecl CountedFree(void *Memory) { s_Allocations--; MemFree(Memory); }
 
 static INT_PTR __cdecl Notify(FDINOTIFICATIONTYPE Type, PFDINOTIFICATION Data)
 {
@@ -148,6 +162,7 @@ static void Extract(int Line, USHORT Compression, const PACKED_BLOCK *Blocks, UI
     s_Output.Size = Total;
     s_Output.Position = 0;
     memset(&Error, 0, sizeof(Error));
+    s_Allocations = 0;
     Fdi = FDICreate(MemAlloc, MemFree, MemOpen, MemRead, MemWrite, MemClose, MemSeek, cpuUNKNOWN, &Error);
     ok_(__FILE__, Line)(Fdi != NULL, "FDICreate failed\n");
     Ret = FDICopy(Fdi, Name, Path, 0, Notify, NULL, NULL);
@@ -166,6 +181,7 @@ static void Extract(int Line, USHORT Compression, const PACKED_BLOCK *Blocks, UI
         ok_(__FILE__, Line)((UINT)s_Output.Position == Total - Blocks[Count - 1].Expanded, "%ld bytes\n", s_Output.Position);
     }
     FDIDestroy(Fdi);
+    ok_(__FILE__, Line)(s_Allocations == 0, "%d blocks are left\n", (int)s_Allocations);
     HeapFree(GetProcessHeap(), 0, s_Output.Data);
     HeapFree(GetProcessHeap(), 0, s_Cabinet.Data);
 }
@@ -321,6 +337,24 @@ static void TestZip(void)
         ZipCode(1, 1);
         Extract(__LINE__, 1, s_Blocks, 1, i ? NULL : Zeros);
     }
+
+    /* Two runs of zeros that are longer than all codes */
+    ZipStart(&s_Blocks[0], 2);
+    ZipBits(1, 1);
+    ZipBits(2, 2);
+    ZipBits(0, 5);
+    ZipBits(0, 5);
+    ZipBits(14, 4);
+    ZipBits(0, 3 * 2);
+    ZipBits(1, 3);
+    ZipBits(0, 3 * 14);
+    ZipBits(1, 3);
+    for (i = 0; i < 2; i++)
+    {
+        ZipCode(1, 1);
+        ZipBits(138 - 11, 7);
+    }
+    Extract(__LINE__, 1, s_Blocks, 1, NULL);
 
     /* A match of three bytes with the only distance code there is, or with the code that has no distance */
     for (i = 0; i < 2; i++)
@@ -879,7 +913,7 @@ static void ExtractFolders(int Line, const USHORT *Compression, PACKED_BLOCK *co
     s_Output.Position = 0;
     memset(&Error, 0, sizeof(Error));
     s_Allocations = 0;
-    Fdi = FDICreate(CountedAlloc, CountedFree, MemOpen, MemRead, MemWrite, MemClose, MemSeek, cpuUNKNOWN, &Error);
+    Fdi = FDICreate(MemAlloc, MemFree, MemOpen, MemRead, MemWrite, MemClose, MemSeek, cpuUNKNOWN, &Error);
     ok_(__FILE__, Line)(Fdi != NULL, "FDICreate failed\n");
     Ret = FDICopy(Fdi, Name, Path, 0, Notify, NULL, NULL);
     ok_(__FILE__, Line)(Ret == Good, "FDICopy returned %d, error %d\n", Ret, Error.erfOper);
@@ -946,10 +980,48 @@ static void TestFolders(void)
     }
 }
 
+/* A match before the first literal: there is nothing yet, also behind another folder with the same method */
+static void TestEmptyWindow(void)
+{
+    static const USHORT Methods[] = { 2 | (1 << 4) | (10 << 8), 3 | (15 << 8) };
+    static PACKED_BLOCK Packed[2];
+    PACKED_BLOCK *Blocks[3];
+    USHORT Compression[3];
+    UINT i, k;
+
+    FillPlain();
+    memset(s_Plain, 0, 30);
+    QuantumStart();
+    QuantumFrame();
+    QuantumMatch(30, 500);
+    QuantumLiterals(s_Plain + 30, 970);
+    QuantumEnd(&Packed[0], 1000);
+    s_Aligned = FALSE;
+    LzxFrame(&Packed[1], 1000);
+    LzxBits(0, 1);
+    LzxBlock(1000);
+    LzxMatch(30, 32000);
+    LzxLiterals(s_Plain + 30, 970);
+
+    for (i = 0; i < 2; i++)
+    {
+        winetest_push_context("empty window, method %u", i);
+        Extract(__LINE__, Methods[i], &Packed[i], 1, s_Plain);
+        for (k = 0; k < 3; k++)
+        {
+            Blocks[k] = &Packed[i];
+            Compression[k] = Methods[i];
+        }
+        ExtractFolders(__LINE__, Compression, Blocks, s_Plain, TRUE);
+        winetest_pop_context();
+    }
+}
+
 START_TEST(FdiBounds)
 {
     TestZip();
     TestLzx();
     TestQuantum();
     TestFolders();
+    TestEmptyWindow();
 }

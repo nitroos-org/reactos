@@ -500,6 +500,10 @@ void client_do_args( PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING pFormat, enum s
     const NDR_PARAM_OIF *params = (const NDR_PARAM_OIF *)pFormat;
     unsigned int i;
 
+    /* the reply may overwrite a size before the array it belongs to is unmarshalled */
+    if (phase == STUBLESS_UNMARSHAL)
+        NdrpKeepCallerSizes(pStubMsg, params, number_of_params);
+
     for (i = 0; i < number_of_params; i++)
     {
         unsigned char *pArg = pStubMsg->StackTop + params[i].stack_offset;

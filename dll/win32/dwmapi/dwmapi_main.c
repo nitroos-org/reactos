@@ -607,6 +607,37 @@ static HRESULT set_ncrendering_policy(HWND hwnd, DWORD policy)
     PostMessageW(hwnd, WM_DWMNCRENDERINGCHANGED, 0, NITRO_NC_POLICY_POSTED_LPARAM);
     return S_OK;
 }
+
+#define NITRO_PROP_CLOAK L"NitroDwmCloaked"
+
+/*
+ * Cloaking is not implemented, a cloaked window stays on screen. A program cloaks a window that it shows for the
+ * first time and may fill it through GetWindowDC meanwhile. With a compositor the frame is drawn apart from that
+ * picture; here the fill goes over the caption and borders, so they are drawn again when the cloak is taken off.
+ */
+static void repaint_frame_after_cloak(HWND hwnd, BOOL cloak)
+{
+    RECT window, client;
+    HRGN frame, inner;
+
+    if (cloak)
+    {
+        SetPropW(hwnd, NITRO_PROP_CLOAK, (HANDLE)1);
+        return;
+    }
+    if (!RemovePropW(hwnd, NITRO_PROP_CLOAK))
+        return;
+
+    GetWindowRect(hwnd, &window);
+    MapWindowPoints(NULL, hwnd, (POINT *)&window, 2);
+    GetClientRect(hwnd, &client);
+    frame = CreateRectRgnIndirect(&window);
+    inner = CreateRectRgnIndirect(&client);
+    if (frame && inner && CombineRgn(frame, frame, inner, RGN_DIFF) > NULLREGION)
+        RedrawWindow(hwnd, NULL, frame, RDW_INVALIDATE | RDW_FRAME | RDW_ERASENOW | RDW_NOCHILDREN);
+    DeleteObject(frame);
+    DeleteObject(inner);
+}
 #endif
 
 HRESULT WINAPI DwmSetWindowAttribute(HWND hwnd, DWORD attributenum, LPCVOID attribute, DWORD size)
@@ -630,6 +661,8 @@ HRESULT WINAPI DwmSetWindowAttribute(HWND hwnd, DWORD attributenum, LPCVOID attr
      */
     if (attributenum >= 34 && attributenum <= 36)
         return E_INVALIDARG;
+    if (attributenum == 13 /* DWMWA_CLOAK */ && attribute && size == sizeof(BOOL) && IsWindow(hwnd))
+        repaint_frame_after_cloak(hwnd, *(const BOOL *)attribute);
 #endif
     {
         static BOOL once;

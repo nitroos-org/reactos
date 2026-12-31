@@ -435,6 +435,8 @@ MsafdAddressListChange(
     {
         Waiter->Overlapped = lpOverlapped;
         Waiter->Routine = lpCompletionRoutine;
+        if (lpCompletionRoutine)
+            MsafdStayLoaded(); /* the routine is called from an APC of ours */
         if (lpCompletionRoutine &&
             !DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(),
                              &Waiter->Thread, THREAD_SET_CONTEXT, FALSE, 0))

@@ -8,6 +8,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_DwmCloakFrame(void);
 extern void func_DwmCompositionStyle(void);
 extern void func_DwmCompositionSwitch(void);
 extern void func_DwmExtendFrame(void);
@@ -20,6 +21,7 @@ extern void func_DwmFrameStrip(void);
 
 const struct test winetest_testlist[] =
 {
+    { "DwmCloakFrame", func_DwmCloakFrame },
     { "DwmCompositionStyle", func_DwmCompositionStyle },
     { "DwmCompositionSwitch", func_DwmCompositionSwitch },
     { "DwmExtendFrame", func_DwmExtendFrame },

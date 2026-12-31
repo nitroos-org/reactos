@@ -34,6 +34,9 @@ typedef struct
     ActivatedTextService *ats;
 } AtsEntry;
 
+/* The cookie table is shared by all threads of the process. Recursive, and never
+ * held while another object is called */
+static CRITICAL_SECTION cookies_cs;
 static CookieInternal *cookies;
 static UINT id_last;
 static UINT array_size;
@@ -154,7 +157,18 @@ static HRESULT ClassFactory_Constructor(LPFNCONSTRUCTOR ctor, LPVOID *ppvOut)
  * DWORD Cookie Management
  */
 EXTERN_C
-DWORD generate_Cookie(DWORD magic, LPVOID data)
+void lock_Cookies(void)
+{
+    ::EnterCriticalSection(&cookies_cs);
+}
+
+EXTERN_C
+void unlock_Cookies(void)
+{
+    ::LeaveCriticalSection(&cookies_cs);
+}
+
+static DWORD insert_Cookie(DWORD magic, LPVOID data)
 {
     UINT i;
 
@@ -200,59 +214,77 @@ DWORD generate_Cookie(DWORD magic, LPVOID data)
 }
 
 EXTERN_C
-DWORD get_Cookie_magic(DWORD id)
+DWORD generate_Cookie(DWORD magic, LPVOID data)
+{
+    lock_Cookies();
+    DWORD id = insert_Cookie(magic, data);
+    unlock_Cookies();
+    return id;
+}
+
+/* the entry of a cookie that is in use, or NULL; the table must be locked */
+static CookieInternal *find_Cookie(DWORD id)
 {
     UINT index = id - 1;
 
-    if (index >= id_last)
-        return 0;
+    if (index >= id_last || cookies[index].id == 0)
+        return NULL;
 
-    if (cookies[index].id == 0)
-        return 0;
+    return &cookies[index];
+}
 
-    return cookies[index].magic;
+EXTERN_C
+DWORD get_Cookie_magic(DWORD id)
+{
+    lock_Cookies();
+    CookieInternal *entry = find_Cookie(id);
+    DWORD magic = entry ? entry->magic : 0;
+    unlock_Cookies();
+    return magic;
 }
 
 EXTERN_C
 LPVOID get_Cookie_data(DWORD id)
 {
-    UINT index = id - 1;
-
-    if (index >= id_last)
-        return NULL;
-
-    if (cookies[index].id == 0)
-        return NULL;
-
-    return cookies[index].data;
+    lock_Cookies();
+    CookieInternal *entry = find_Cookie(id);
+    LPVOID data = entry ? entry->data : NULL;
+    unlock_Cookies();
+    return data;
 }
 
 EXTERN_C
 LPVOID remove_Cookie(DWORD id)
 {
-    UINT index = id - 1;
+    LPVOID data = NULL;
 
-    if (index >= id_last)
-        return NULL;
-
-    if (cookies[index].id == 0)
-        return NULL;
-
-    cookies[index].id = 0;
-    return cookies[index].data;
+    lock_Cookies();
+    CookieInternal *entry = find_Cookie(id);
+    if (entry)
+    {
+        entry->id = 0;
+        data = entry->data;
+    }
+    unlock_Cookies();
+    return data;
 }
 
 EXTERN_C
 DWORD enumerate_Cookie(DWORD magic, DWORD *index)
 {
     unsigned int i;
+    DWORD id = 0;
+
+    lock_Cookies();
     for (i = *index; i < id_last; i++)
         if (cookies[i].id != 0 && cookies[i].magic == magic)
         {
             *index = (i+1);
-            return cookies[i].id;
+            id = cookies[i].id;
+            break;
         }
-    return 0x0;
+    unlock_Cookies();
+    return id;
 }
 
 EXTERN_C
@@ -543,10 +575,14 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD fdwReason, LPVOID fImpLoad)
     {
         case DLL_PROCESS_ATTACH:
             MSCTF_hinstance = hinst;
+            ::InitializeCriticalSection(&cookies_cs);
             return ProcessAttach(hinst);
 
         case DLL_PROCESS_DETACH:
             ProcessDetach(hinst);
+            /* at process exit other threads may have died inside the lock */
+            if (!fImpLoad)
+                ::DeleteCriticalSection(&cookies_cs);
             break;
     }
     return TRUE;
