@@ -131,6 +131,9 @@ KSPIN_LOCK HalpIoApicLock;
 /* Serializes the lookup and allocation of interrupt vectors */
 KSPIN_LOCK HalpVectorAllocationLock;
 
+/* The inputs that are active low when they are level triggered */
+static BOOLEAN HalpInputActiveLow[APIC_MAX_IRQ];
+
 #ifdef APIC_LAZY_IRQL
 /* Trigger mode of each redirection entry, for the lazy IRQL deferral in interrupt context */
 UCHAR HalpIoApicTriggerMode[APIC_MAX_IRQ];
@@ -764,6 +767,32 @@ HalpGetRootInterruptVector(
     return Vector;
 }
 
+/* Takes effect when the input is enabled next. Fails when it is enabled already, by a device that is not on the PCI bus:
+   it drives the input as it is now. */
+static
+BOOLEAN
+NTAPI
+ApicSetLineInputPolarity(
+    _In_ ULONG Input,
+    _In_ BOOLEAN ActiveLow)
+{
+    IOAPIC_REDIRECTION_REGISTER ReDirReg;
+
+    ASSERT(Input < APIC_MAX_IRQ);
+    if (HalpInputActiveLow[Input] == ActiveLow)
+        return TRUE;
+
+    ReDirReg = ApicReadIORedirectionEntry((UCHAR)Input);
+    if (!ReDirReg.Mask)
+    {
+        DbgPrint("HAL: I/O APIC input %lu is in use already with polarity %u\n", Input, (ULONG)ReDirReg.Polarity);
+        return FALSE;
+    }
+
+    HalpInputActiveLow[Input] = ActiveLow;
+    return TRUE;
+}
+
 VOID
 NTAPI
 ApicInitializeIOApic(VOID)
@@ -816,6 +845,8 @@ ApicInitializeIOApic(VOID)
     ReDirReg.Mask = 1;
     ReDirReg.Destination = ApicGetLocalId();
     ApicWriteIORedirectionEntry(APIC_CLOCK_INDEX, ReDirReg);
+
+    HalpSetLineInputPolarity = ApicSetLineInputPolarity;
 }
 
 /*!
@@ -1108,6 +1139,7 @@ HalEnableSystemInterrupt(
     ReDirReg.Destination = ApicGetLocalId();
     ReDirReg.TriggerMode = (InterruptMode == LevelSensitive) ?
         APIC_TGM_Level : APIC_TGM_Edge;
+    ReDirReg.Polarity = ((InterruptMode == LevelSensitive) && HalpInputActiveLow[Index]) ? 1 : 0;
     ReDirReg.Mask = FALSE;
 
     /* Write back the entry */

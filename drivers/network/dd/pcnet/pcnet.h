@@ -63,6 +63,7 @@ typedef struct _ADAPTER
   NDIS_HANDLE MiniportAdapterHandle;
   ULONG Flags;
   ULONG InterruptVector;
+  ULONG InterruptLevel;
   ULONG IoBaseAddress;
   ULONG_PTR PortOffset;
   NDIS_MINIPORT_INTERRUPT InterruptObject;

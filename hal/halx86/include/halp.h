@@ -379,6 +379,17 @@ HaliSetSystemInformation(
     IN OUT PVOID Buffer
 );
 
+extern BOOLEAN (NTAPI *HalpSetLineInputPolarity)(_In_ ULONG Input, _In_ BOOLEAN ActiveLow);
+extern BOOLEAN HalpNoPciLineInputs;
+
+BOOLEAN
+NTAPI
+HalpSetPciLineInput(
+    _In_ ULONG BusNumber,
+    _In_ PCI_SLOT_NUMBER SlotNumber,
+    _In_ UCHAR Pin,
+    _In_ UCHAR Input);
+
 //
 // BIOS Routines
 //

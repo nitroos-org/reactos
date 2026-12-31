@@ -175,6 +175,8 @@ PciAddDevice(
     DeviceExtension->Ldo = IoAttachDeviceToDeviceStack(Fdo,
                                                        PhysicalDeviceObject);
 
+    DeviceExtension->Pdo = PhysicalDeviceObject;
+
     DeviceExtension->State = dsStopped;
 
     Fdo->Flags &= ~DO_DEVICE_INITIALIZING;

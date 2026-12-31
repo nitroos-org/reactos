@@ -4,6 +4,7 @@
 #include <ntifs.h>
 #include <cmreslist.h>
 #include <ntstrsafe.h>
+#include <acpi/pciline.h>
 
 #define TAG_PCI '0ICP'
 
@@ -31,6 +32,10 @@ typedef struct _PCI_DEVICE
     UCHAR MsixCapability;
     // Whether MSI-X is enabled in the device
     BOOLEAN MsixEnabled;
+    // I/O APIC input of the interrupt pin, 0 if the interrupt line register has the number to use
+    UCHAR LineInput;
+    // Whether the device was started with its interrupt pin in use
+    BOOLEAN LineStarted;
 } PCI_DEVICE, *PPCI_DEVICE;
 
 
@@ -100,6 +105,10 @@ typedef struct _FDO_DEVICE_EXTENSION
     KSPIN_LOCK DeviceListLock;
     // Lower device object
     PDEVICE_OBJECT Ldo;
+    // Physical device object of the bus
+    PDEVICE_OBJECT Pdo;
+    // Routing of interrupt pins to I/O APIC inputs; only for a root bus, and FindInput is NULL without it
+    PCI_LINE_INTERFACE LineInterface;
 } FDO_DEVICE_EXTENSION, *PFDO_DEVICE_EXTENSION;
 
 

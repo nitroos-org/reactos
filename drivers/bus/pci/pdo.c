@@ -800,6 +800,26 @@ PdoDisableMsix(
     PciDevice->MsixEnabled = FALSE;
 }
 
+/* A device with an I/O APIC input shares it with others, and without a driver nobody quiets its interrupt.
+   A device that was not started here can be in use by a driver that found it on its own. */
+static
+VOID
+PdoDisableLineInterrupt(
+    IN PPCI_DEVICE PciDevice)
+{
+    USHORT Command;
+
+    if (!PciDevice->LineStarted)
+        return;
+    PciDevice->LineStarted = FALSE;
+
+    HalGetBusDataByOffset(PCIConfiguration, PciDevice->BusNumber, PciDevice->SlotNumber.u.AsULONG,
+                          &Command, FIELD_OFFSET(PCI_COMMON_CONFIG, Command), sizeof(Command));
+    Command |= PCI_DISABLE_LEVEL_INTERRUPT;
+    HalSetBusDataByOffset(PCIConfiguration, PciDevice->BusNumber, PciDevice->SlotNumber.u.AsULONG,
+                          &Command, FIELD_OFFSET(PCI_COMMON_CONFIG, Command), sizeof(Command));
+}
+
 static NTSTATUS
 PdoQueryResourceRequirements(
     IN PDEVICE_OBJECT DeviceObject,
@@ -842,6 +862,9 @@ PdoQueryResourceRequirements(
     }
 
     DPRINT("Command register: 0x%04hx\n", PciConfig.Command);
+
+    if (DeviceExtension->PciDevice->LineInput != 0)
+        PciConfig.u.type0.InterruptLine = DeviceExtension->PciDevice->LineInput;
 
     MessageInterrupt = PdoOffersMessageInterrupt(DeviceExtension, &PciConfig);
 
@@ -1010,8 +1033,9 @@ PdoQueryResourceRequirements(
             Descriptor->ShareDisposition = CmResourceShareShared;
             Descriptor->Flags = CM_RESOURCE_INTERRUPT_LEVEL_SENSITIVE;
 
-            /* With a message offered, the boot configuration has no line interrupt to start from */
-            if (MessageInterrupt &&
+            /* With a message offered, the boot configuration has no line interrupt to start from.
+               A pin that is wired to an I/O APIC input has no other choice. */
+            if ((MessageInterrupt || (DeviceExtension->PciDevice->LineInput != 0)) &&
                 (PciConfig.u.type0.InterruptLine != 0) &&
                 (PciConfig.u.type0.InterruptLine != 0xFF))
             {
@@ -1159,6 +1183,9 @@ PdoQueryResources(
     }
 
     DPRINT("Command register: 0x%04hx\n", PciConfig.Command);
+
+    if (DeviceExtension->PciDevice->LineInput != 0)
+        PciConfig.u.type0.InterruptLine = DeviceExtension->PciDevice->LineInput;
 
     /* The line interrupt is then only the alternative of a message, see PdoQueryResourceRequirements */
     MessageInterrupt = PdoOffersMessageInterrupt(DeviceExtension, &PciConfig);
@@ -1756,6 +1783,10 @@ PdoStartDevice(
                         DeviceExtension->PciDevice->SlotNumber.u.AsULONG,
                         DeviceExtension->PciDevice->BusNumber);
 
+                /* The register is for the numbers of the 8259 */
+                if (DeviceExtension->PciDevice->LineInput != 0)
+                    continue;
+
                 Irq = (UCHAR)RawPartialDesc->u.Interrupt.Vector;
                 HalSetBusDataByOffset(PCIConfiguration,
                                       DeviceExtension->PciDevice->BusNumber,
@@ -1790,7 +1821,9 @@ PdoStartDevice(
         DBGPRINT("[I/O space enable] ");
     }
 
-    if (Command != 0)
+    /* INTx of a device with an I/O APIC input can be off: FdoFindLineInput, PdoDisableLineInterrupt */
+    DeviceExtension->PciDevice->LineStarted = !MessageDesc && (DeviceExtension->PciDevice->LineInput != 0);
+    if ((Command != 0) || (DeviceExtension->PciDevice->LineInput != 0))
     {
         DBGPRINT("\n");
 
@@ -1998,6 +2031,7 @@ PdoPnpControl(
         case IRP_MN_SURPRISE_REMOVAL:
             /* The function driver disconnected its interrupt already */
             PdoDisableMsix(((PPDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension)->PciDevice);
+            PdoDisableLineInterrupt(((PPDO_DEVICE_EXTENSION)DeviceObject->DeviceExtension)->PciDevice);
             Status = STATUS_SUCCESS;
             break;
 

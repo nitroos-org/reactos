@@ -293,4 +293,14 @@ Bus_InterfaceDereference (
     PVOID Context
    );
 
+/* pciline.c */
+
+VOID
+AcpiPciLineInitialize(VOID);
+
+NTSTATUS
+AcpiPciLineQueryInterface(
+    _In_ PPDO_DEVICE_DATA DeviceData,
+    _In_ PIO_STACK_LOCATION IrpSp);
+
 /* EOF */
