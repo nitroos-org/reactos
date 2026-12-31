@@ -1253,7 +1253,7 @@ UDFLoadLogicalVolInt(
     uint16      ident;
     LogicalVolIntegrityDescImpUse* LVID_iUse;
     LogicalVolHeaderDesc* LVID_hd;
-    extent_ad   last_loc;
+    extent_ad   last_loc = {0};     // no descriptor read yet
     BOOLEAN     read_last = FALSE;
     uint32      lvid_count = 0;
 
@@ -1937,12 +1937,9 @@ UDFVerifyFreeSpaceBitmap(
     IN uint32 Lba                   // UnallocSpaceDesc
     )
 {
-    OSSTATUS status;
-    uint32 i, l;
+    OSSTATUS status = STATUS_SUCCESS;
     uint16 Ident;
     int8* AllocDesc;
-    PEXTENT_MAP Extent;
-    lb_addr locAddr;
     uint32 PartNum;
 
     PartNum = UDFGetPartNumByPartNdx(Vcb, PartNdx);
@@ -1957,59 +1954,23 @@ UDFVerifyFreeSpaceBitmap(
         if(!OS_SUCCESS(status = UDFVerifyXSpaceBitmap(Vcb, PartNum, &(phd->freedSpaceBitmap), UDF_ZSPACE_BM)))
             return status;
     }
-    // read UnallocatedSpaceDesc & convert to Bitmap
+    // Check the UnallocatedSpaceDesc as UDFBuildFreeSpaceBitmap() does. Its
+    // extents are addressed in volume space: there is nothing to translate.
     if(Lba) {
         UDFPrint((" Lba @%x\n", Lba));
-        if(!(AllocDesc = (int8*)MyAllocatePool__(NonPagedPool, Vcb->LBlockSize + sizeof(EXTENT_AD) )))
+        if(!(AllocDesc = (int8*)MyAllocatePool__(NonPagedPool, Vcb->LBlockSize)))
             return STATUS_INSUFFICIENT_RESOURCES;
-        RtlZeroMemory(((int8*)AllocDesc) + Vcb->LBlockSize, sizeof(EXTENT_AD));
-        if(!OS_SUCCESS(status = UDFReadTagged(Vcb, AllocDesc, Lba, Lba, &Ident)) ||
-           !(Extent = (PEXTENT_MAP)MyAllocatePool__(NonPagedPool, l = (((PUNALLOC_SPACE_DESC)AllocDesc)->numAllocDescs+1) * sizeof(EXTENT_AD) ))) {
-            MyFreePool__(AllocDesc);
-            return status;
-        }
-        UDFRegisterFsStructure(Vcb, Lba, Vcb->BlockSize);
-        RtlCopyMemory((int8*)Extent, AllocDesc+sizeof(UNALLOC_SPACE_DESC), (((PUNALLOC_SPACE_DESC)AllocDesc)->numAllocDescs+1) * sizeof(EXTENT_AD) );
-        locAddr.partitionReferenceNum = (uint16)PartNum;
-        // read extent is recorded with relative addresses
-        // so, we should convert it to suitable form
-        for(i=0; Extent[i].extLength; i++) {
-            locAddr.logicalBlockNum = Extent[i].extLocation;
-            Extent[i].extLocation = UDFPartLbaToPhys(Vcb, &locAddr);
-            if(Extent[i].extLocation == LBA_OUT_OF_EXTENT) {
-                BrutePoint();
-                MyFreePool__(AllocDesc);
-                return STATUS_DISK_CORRUPT_ERROR;
-            }
-            if((Extent[i].extLocation >> 30) == EXTENT_NEXT_EXTENT_ALLOCDESC) {
-                // load continuation
-                Lba = Extent[i].extLocation & UDF_EXTENT_LENGTH_MASK;
-                if(!OS_SUCCESS(status = UDFReadTagged(Vcb, AllocDesc, Lba, Lba, &Ident)) ||
-                   !(Extent = (PEXTENT_MAP)MyAllocatePool__(NonPagedPool, (((PUNALLOC_SPACE_DESC)AllocDesc)->numAllocDescs+1) * sizeof(EXTENT_AD) ))) {
-                    MyFreePool__(AllocDesc);
-                    return status;
-                }
-                if(Ident == TID_UNALLOC_SPACE_DESC) {
-                    UDFRegisterFsStructure(Vcb, Lba, Vcb->BlockSize);
-                    if(!(l = MyReallocPool__((int8*)Extent, l, (int8**)&Extent, i*sizeof(EXTENT_MAP)))) {
-                        MyFreePool__(Extent);
-                        MyFreePool__(AllocDesc);
-                        return STATUS_INSUFFICIENT_RESOURCES;
-                    }
-                    Extent[i].extLength =
-                    Extent[i].extLocation = 0;
-                    Extent = UDFMergeMappings(Extent, (PEXTENT_MAP)(AllocDesc+sizeof(UNALLOC_SPACE_DESC)) );
-#ifdef UDF_DBG
-                } else {
-                    UDFPrint(("Broken unallocated space descriptor sequence\n"));
-#endif // UDF_DBG
-                }
+        status = UDFReadTagged(Vcb, AllocDesc, Lba, Lba, &Ident);
+        if(OS_SUCCESS(status)) {
+            if(Ident != TID_UNALLOC_SPACE_DESC ||
+               ((PUNALLOC_SPACE_DESC)AllocDesc)->numAllocDescs >
+                   (Vcb->BlockSize - sizeof(UNALLOC_SPACE_DESC)) / sizeof(EXTENT_AD)) {
+                status = STATUS_DISK_CORRUPT_ERROR;
+            } else {
+                UDFRegisterFsStructure(Vcb, Lba, Vcb->BlockSize);
             }
         }
-//        UDFMarkSpaceAsXXX(Vcb, (-1), Extent, AS_USED); // mark as used
-        MyFreePool__(Extent);
         MyFreePool__(AllocDesc);
-        status = STATUS_SUCCESS;
     }
     return status;
 } // end UDFBuildFreeSpaceBitmap()

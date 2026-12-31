@@ -665,9 +665,12 @@ lock_retry_remap:
 	if (rl)
 		up_read(&ni->runlist.lock);
 
-	/* Just a precaution. */
-	if (cb_pos + 2 <= cb + cb_size)
-		*(u16 *)cb_pos = 0;
+	/*
+	 * The buffer is shared by all files: what the last block left behind
+	 * the clusters just read must not be taken for compressed data.
+	 */
+	if (vcn != start_vcn - cb_clusters)
+		memset(cb_pos, 0, cb + cb_size - cb_pos);
 
 	/* Reset cb_pos back to the beginning. */
 	cb_pos = cb;

@@ -77,9 +77,14 @@ typedef struct
     DispatchEx dispex;
     IXMLDOMSelection IXMLDOMSelection_iface;
     LONG refcount;
+    /* What was asked, and from where; empty if the nodes do not come from a query */
     struct domnode *node;
+    BSTR query;
+    BSTR namespaces; /* the prefixes at that time */
+    bool xpath;
 
     struct selected_list result;
+    HRESULT status; /* of the query, if it was set later */
 
     IEnumVARIANT *enumvariant;
 } domselection;
@@ -103,6 +108,13 @@ static const struct enumvariant_funcs selection_enumvariant =
     selection_get_item,
     selection_next
 };
+
+static HRESULT select_nodes(struct domnode *node, const WCHAR *query, bool xpath,
+        const struct domdoc_properties *properties, struct selected_list *list);
+static dispex_static_data_t domselection_dispex;
+static const struct IXMLDOMSelectionVtbl domselection_vtbl;
+static void release_nodes(struct selected_list *list);
+static struct domdoc_properties *get_properties(const struct domnode *node);
 
 static inline domselection *impl_from_IXMLDOMSelection( IXMLDOMSelection *iface )
 {
@@ -177,9 +189,11 @@ static ULONG WINAPI domselection_Release(IXMLDOMSelection *iface)
         if (selection->enumvariant)
             IEnumVARIANT_Release(selection->enumvariant);
 
-        for (int i = 0; i < selection->result.count; ++i)
-            domnode_release(selection->result.nodes[i]);
-        free(selection->result.nodes);
+        release_nodes(&selection->result);
+        if (selection->node)
+            domnode_release(selection->node);
+        SysFreeString(selection->query);
+        SysFreeString(selection->namespaces);
         free(selection);
     }
 
@@ -224,6 +238,9 @@ static HRESULT WINAPI domselection_get_item(IXMLDOMSelection *iface, LONG index,
 
     *item = NULL;
 
+    if (FAILED(selection->status))
+        return selection->status;
+
     if (index < 0 || index >= selection->result.count)
         return S_FALSE;
 
@@ -241,6 +258,9 @@ static HRESULT WINAPI domselection_get_length(IXMLDOMSelection *iface, LONG *len
     if (!length)
         return E_INVALIDARG;
 
+    if (FAILED(selection->status))
+        return selection->status;
+
     *length = selection->result.count;
     return S_OK;
 }
@@ -255,6 +275,9 @@ static HRESULT WINAPI domselection_nextNode(IXMLDOMSelection *iface, IXMLDOMNode
         return E_INVALIDARG;
 
     *node = NULL;
+
+    if (FAILED(selection->status))
+        return selection->status;
 
     if (selection->result.pos >= selection->result.count)
         return S_FALSE;
@@ -281,72 +304,415 @@ static HRESULT WINAPI domselection_get__newEnum(IXMLDOMSelection *iface, IUnknow
 
 static HRESULT WINAPI domselection_get_expr(IXMLDOMSelection *iface, BSTR *p)
 {
-    FIXME("%p, %p.\n", iface, p);
+    domselection *selection = impl_from_IXMLDOMSelection(iface);
 
-    return E_NOTIMPL;
+    TRACE("%p, %p.\n", iface, p);
+
+    if (!p)
+        return E_INVALIDARG;
+
+    *p = NULL;
+    if (!selection->query)
+        return E_NOTIMPL;
+
+    *p = SysAllocString(selection->query);
+    return *p ? S_OK : E_OUTOFMEMORY;
+}
+
+/* The properties of the document of a node, with the prefixes of the selection */
+static void init_selection_properties(const domselection *selection, const struct domnode *node, struct domdoc_properties *properties)
+{
+    *properties = *get_properties(node);
+    list_init(&properties->namespaces.entries);
+    xpath_parse_selection_namespaces(selection->namespaces, properties);
+}
+
+static HRESULT selection_evaluate(const domselection *selection, struct domnode *node, const WCHAR *query, struct selected_list *list)
+{
+    struct domdoc_properties properties;
+    HRESULT hr;
+
+    memset(list, 0, sizeof(*list));
+    init_selection_properties(selection, node, &properties);
+    hr = select_nodes(node, query, selection->xpath, &properties, list);
+    domdoc_properties_clear_selection_namespaces(&properties);
+    return hr;
+}
+
+static void selection_set_result(domselection *selection, const struct selected_list *list, HRESULT status)
+{
+    release_nodes(&selection->result);
+    selection->result = *list;
+    selection->status = status;
 }
 
 static HRESULT WINAPI domselection_put_expr(IXMLDOMSelection *iface, BSTR p)
 {
-    FIXME("%p, %s.\n", iface, debugstr_w(p));
+    domselection *selection = impl_from_IXMLDOMSelection(iface);
+    struct selected_list list;
+    HRESULT hr;
+    BSTR query;
 
-    return E_NOTIMPL;
+    TRACE("%p, %s.\n", iface, debugstr_w(p));
+
+    if (!p || !selection->query)
+        return E_NOTIMPL;
+
+    /* MSXML 6.0 gives the error of a wrong expression with the nodes */
+    hr = selection_evaluate(selection, selection->node, p, &list);
+    if (FAILED(hr) && get_properties(selection->node)->version < MSXML6)
+        return hr;
+
+    if (!(query = SysAllocString(p)))
+    {
+        release_nodes(&list);
+        return E_OUTOFMEMORY;
+    }
+
+    SysFreeString(selection->query);
+    selection->query = query;
+    selection_set_result(selection, &list, hr);
+    return S_OK;
 }
 
 static HRESULT WINAPI domselection_get_context(IXMLDOMSelection *iface, IXMLDOMNode **node)
 {
-    FIXME("%p, %p.\n", iface, node);
+    domselection *selection = impl_from_IXMLDOMSelection(iface);
 
-    return E_NOTIMPL;
+    TRACE("%p, %p.\n", iface, node);
+
+    if (!node)
+        return E_INVALIDARG;
+
+    *node = NULL;
+    if (!selection->node)
+        return E_NOTIMPL;
+
+    return create_node(selection->node, node);
 }
 
 static HRESULT WINAPI domselection_putref_context(IXMLDOMSelection *iface, IXMLDOMNode *node)
 {
-    FIXME("%p, %p.\n", iface, node);
+    domselection *selection = impl_from_IXMLDOMSelection(iface);
+    struct selected_list list;
+    struct domnode *context;
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("%p, %p.\n", iface, node);
+
+    if (!node || !selection->query)
+        return E_NOTIMPL;
+
+    if (!(context = get_node_obj(node)))
+        return E_FAIL;
+
+    hr = selection_evaluate(selection, context, selection->query, &list);
+    if (FAILED(hr) && get_properties(context)->version < MSXML6)
+        return hr;
+
+    domnode_addref(context);
+    domnode_release(selection->node);
+    selection->node = context;
+    selection_set_result(selection, &list, hr);
+    return S_OK;
 }
 
 static HRESULT WINAPI domselection_peekNode(IXMLDOMSelection *iface, IXMLDOMNode **node)
 {
-    FIXME("%p, %p.\n", iface, node);
+    domselection *selection = impl_from_IXMLDOMSelection(iface);
 
-    return E_NOTIMPL;
+    TRACE("%p, %p.\n", iface, node);
+
+    if (!node)
+        return E_INVALIDARG;
+
+    *node = NULL;
+
+    if (FAILED(selection->status))
+        return selection->status;
+
+    if (selection->result.pos >= selection->result.count)
+        return S_FALSE;
+
+    return create_node(selection->result.nodes[selection->result.pos], node);
+}
+
+/* The end of the first part of a union, or NULL if there is a step that a pattern cannot have */
+static const WCHAR *get_pattern_end(const WCHAR *query)
+{
+    const WCHAR *p, *axis = query;
+    unsigned int depth = 0;
+    WCHAR quote = 0;
+
+    for (p = query; *p; ++p)
+    {
+        if (quote)
+        {
+            if (*p == quote)
+                quote = 0;
+        }
+        else if (*p == '\'' || *p == '"')
+            quote = *p;
+        else if (*p == '[' || *p == '(')
+            ++depth;
+        else if (*p == ']' || *p == ')')
+        {
+            if (depth)
+                --depth;
+        }
+        else if (depth)
+            continue;
+        else if (*p == '|')
+            break;
+        else if (*p == ':' && p[1] == ':')
+        {
+            size_t length;
+
+            while (iswspace(*axis))
+                ++axis;
+            for (length = p - axis; length && iswspace(axis[length - 1]); --length)
+                ;
+            if (!(length == 5 && !wcsncmp(axis, L"child", 5)) && !(length == 9 && !wcsncmp(axis, L"attribute", 9)))
+                return NULL;
+            ++p;
+        }
+        else if (*p == '/')
+            axis = p + 1;
+        /* A dot in a name is not a step */
+        else if (*p == '.' && p == axis + wcsspn(axis, L" \t\r\n"))
+            return NULL;
+    }
+
+    return p;
+}
+
+/* Gives the node from which the query finds the other one: the document if the path starts there, or the nearest one */
+static HRESULT match_node(const domselection *selection, const WCHAR *query, const struct domdoc_properties *properties,
+        struct domnode *node, struct domnode **context)
+{
+    struct domnode *from;
+    bool absolute;
+    HRESULT hr;
+
+    query += wcsspn(query, L" \t\r\n");
+    /* Version 6 finds what is anywhere in the document from the nearest node */
+    if (properties->version == MSXML6 && query[0] == '/' && query[1] == '/')
+        query += 2;
+    absolute = query[0] == '/';
+
+    for (from = node; from && !*context; from = from->parent)
+    {
+        struct selected_list list = { 0 };
+
+        if (absolute && from->parent)
+            continue;
+
+        if (FAILED(hr = select_nodes(from, query, selection->xpath, properties, &list)))
+            return hr;
+
+        for (LONG i = 0; i < list.count && !*context; ++i)
+        {
+            if (list.nodes[i] == node)
+                *context = from;
+        }
+        release_nodes(&list);
+    }
+
+    return S_OK;
 }
 
 static HRESULT WINAPI domselection_matches(IXMLDOMSelection *iface, IXMLDOMNode *node, IXMLDOMNode **out_node)
 {
-    FIXME("%p, %p, %p.\n", iface, node, out_node);
+    domselection *selection = impl_from_IXMLDOMSelection(iface);
+    struct domnode *domnode, *context = NULL;
+    struct domdoc_properties properties;
+    const WCHAR *query, *end;
+    HRESULT hr = S_OK;
+    BSTR part;
 
-    return E_NOTIMPL;
+    TRACE("%p, %p, %p.\n", iface, node, out_node);
+
+    if (!node || !out_node)
+        return E_INVALIDARG;
+
+    *out_node = NULL;
+
+    if (!selection->query || !selection->xpath)
+        return E_NOTIMPL;
+
+    if (!(domnode = get_node_obj(node)))
+        return E_FAIL;
+
+    for (query = selection->query; (end = get_pattern_end(query)) && *end; query = end + 1)
+        ;
+    if (!end)
+    {
+        FIXME("Not a pattern: %s.\n", debugstr_w(selection->query));
+        return get_properties(selection->node)->version < MSXML6 ? E_NOTIMPL : E_FAIL;
+    }
+
+    init_selection_properties(selection, domnode, &properties);
+    for (query = selection->query; SUCCEEDED(hr) && !context; query = end + 1)
+    {
+        end = get_pattern_end(query);
+        if (!(part = SysAllocStringLen(query, end - query)))
+            hr = E_OUTOFMEMORY;
+        else
+            hr = match_node(selection, part, &properties, domnode, &context);
+        SysFreeString(part);
+        if (!*end)
+            break;
+    }
+    /* Of several patterns version 6 does not say from where the node is found */
+    if (context && *get_pattern_end(selection->query) && properties.version == MSXML6)
+        context = domnode;
+    domdoc_properties_clear_selection_namespaces(&properties);
+
+    return SUCCEEDED(hr) && context ? create_node(context, out_node) : hr;
+}
+
+static HRESULT remove_node(struct domnode *node)
+{
+    IXMLDOMNode *object;
+    HRESULT hr;
+
+    if (!node->parent)
+        return S_OK;
+
+    if (FAILED(hr = create_node(node, &object)))
+        return hr;
+
+    if (node->type == NODE_ATTRIBUTE)
+        hr = node_remove_attribute_node(node->parent, (IXMLDOMAttribute *)object, NULL);
+    else
+        hr = node_remove_child(node->parent, object, NULL);
+    IXMLDOMNode_Release(object);
+
+    return hr;
 }
 
 static HRESULT WINAPI domselection_removeNext(IXMLDOMSelection *iface, IXMLDOMNode **node)
 {
-    FIXME("%p, %p.\n", iface, node);
+    domselection *selection = impl_from_IXMLDOMSelection(iface);
+    struct selected_list *list = &selection->result;
+    struct domnode *next;
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("%p, %p.\n", iface, node);
+
+    if (!node)
+        return E_NOTIMPL;
+
+    *node = NULL;
+
+    if (FAILED(selection->status))
+        return selection->status;
+
+    if (list->pos >= list->count)
+        return S_FALSE;
+
+    next = list->nodes[list->pos];
+    if (FAILED(hr = create_node(next, node)))
+        return hr;
+
+    if (FAILED(hr = remove_node(next)))
+    {
+        IXMLDOMNode_Release(*node);
+        *node = NULL;
+        return hr;
+    }
+
+    --list->count;
+    memmove(&list->nodes[list->pos], &list->nodes[list->pos + 1], (list->count - list->pos) * sizeof(*list->nodes));
+    domnode_release(next);
+    return S_OK;
 }
 
 static HRESULT WINAPI domselection_removeAll(IXMLDOMSelection *iface)
 {
-    FIXME("%p.\n", iface);
+    domselection *selection = impl_from_IXMLDOMSelection(iface);
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("%p.\n", iface);
+
+    if (FAILED(selection->status))
+        return selection->status;
+
+    for (LONG i = 0; i < selection->result.count; ++i)
+    {
+        if (FAILED(hr = remove_node(selection->result.nodes[i])))
+            return hr;
+    }
+
+    release_nodes(&selection->result);
+    memset(&selection->result, 0, sizeof(selection->result));
+    return S_OK;
 }
 
 static HRESULT WINAPI domselection_clone(IXMLDOMSelection *iface, IXMLDOMSelection **node)
 {
-    FIXME("%p, %p.\n", iface, node);
+    domselection *selection = impl_from_IXMLDOMSelection(iface), *object;
 
-    return E_NOTIMPL;
+    TRACE("%p, %p.\n", iface, node);
+
+    if (!node)
+        return E_INVALIDARG;
+
+    *node = NULL;
+    if (!selection->query)
+        return E_NOTIMPL;
+
+    if (!(object = calloc(1, sizeof(*object))))
+        return E_OUTOFMEMORY;
+
+    object->query = SysAllocString(selection->query);
+    object->namespaces = SysAllocString(selection->namespaces);
+    object->result.nodes = calloc(selection->result.count, sizeof(*object->result.nodes));
+    if (!object->query || (selection->namespaces && !object->namespaces) || (selection->result.count && !object->result.nodes))
+    {
+        SysFreeString(object->query);
+        SysFreeString(object->namespaces);
+        free(object->result.nodes);
+        free(object);
+        return E_OUTOFMEMORY;
+    }
+
+    for (LONG i = 0; i < selection->result.count; ++i)
+        object->result.nodes[i] = domnode_addref(selection->result.nodes[i]);
+    object->result.count = selection->result.count;
+    object->result.pos = selection->result.pos;
+    object->node = domnode_addref(selection->node);
+    object->xpath = selection->xpath;
+    object->status = selection->status;
+
+    object->IXMLDOMSelection_iface.lpVtbl = &domselection_vtbl;
+    object->refcount = 1;
+    init_dispex(&object->dispex, (IUnknown *)&object->IXMLDOMSelection_iface, &domselection_dispex);
+
+    *node = &object->IXMLDOMSelection_iface;
+    return S_OK;
 }
 
 static HRESULT WINAPI domselection_getProperty(IXMLDOMSelection *iface, BSTR p, VARIANT *var)
 {
-    FIXME("%p, %s, %p.\n", iface, debugstr_w(p), var);
+    domselection *selection = impl_from_IXMLDOMSelection(iface);
+    const WCHAR *value;
 
-    return E_NOTIMPL;
+    TRACE("%p, %s, %p.\n", iface, debugstr_w(p), var);
+
+    if (!p || !var || !selection->query)
+        return E_NOTIMPL;
+
+    if (!wcsicmp(p, L"SelectionLanguage"))
+        value = selection->xpath ? L"XPath" : L"XSLPattern";
+    else if (!wcscmp(p, L"SelectionNamespaces"))
+        value = selection->namespaces ? selection->namespaces : L"";
+    else
+        return E_FAIL;
+
+    V_VT(var) = VT_BSTR;
+    V_BSTR(var) = SysAllocString(value);
+    return V_BSTR(var) ? S_OK : E_OUTOFMEMORY;
 }
 
 static HRESULT WINAPI domselection_setProperty(IXMLDOMSelection *iface, BSTR p, VARIANT var)
@@ -596,13 +962,19 @@ static dispex_static_data_t domselection_dispex =
     domselection_iface_tids
 };
 
-static HRESULT select_nodes(struct domnode *node, const WCHAR *query, bool xpath, struct selected_list *list)
+static struct domdoc_properties *get_properties(const struct domnode *node)
+{
+    return node->owner ? node->owner->properties : node->properties;
+}
+
+static HRESULT select_nodes(struct domnode *node, const WCHAR *query, bool xpath,
+        const struct domdoc_properties *properties, struct selected_list *list)
 {
     struct xpath_object *result;
     struct xpath_context *ctxt;
     HRESULT hr;
 
-    ctxt = xpath_create_context(xpath, node);
+    ctxt = xpath_create_context(xpath, node, properties);
 
     result = xpath_eval(query, ctxt);
     if (result && result->type == _XPATH_NODESET)
@@ -627,6 +999,13 @@ static HRESULT select_nodes(struct domnode *node, const WCHAR *query, bool xpath
     return hr;
 }
 
+static void release_nodes(struct selected_list *list)
+{
+    for (LONG i = 0; i < list->count; ++i)
+        domnode_release(list->nodes[i]);
+    free(list->nodes);
+}
+
 HRESULT create_selection(struct domnode *node, BSTR query, bool xpath, IXMLDOMNodeList **out)
 {
     domselection *object;
@@ -639,11 +1018,22 @@ HRESULT create_selection(struct domnode *node, BSTR query, bool xpath, IXMLDOMNo
     if (!(object = calloc(1, sizeof(*object))))
         return E_OUTOFMEMORY;
 
-    if (FAILED(hr = select_nodes(node, query, xpath, &object->result)))
+    if (!(object->query = SysAllocString(query)))
     {
+        free(object);
+        return E_OUTOFMEMORY;
+    }
+
+    if (FAILED(hr = select_nodes(node, query, xpath, get_properties(node), &object->result)))
+    {
+        SysFreeString(object->query);
         free(object);
         return hr;
     }
+
+    object->node = domnode_addref(node);
+    object->xpath = xpath;
+    object->namespaces = SysAllocString(get_properties(node)->namespaces.value);
 
     object->IXMLDOMSelection_iface.lpVtbl = &domselection_vtbl;
     object->refcount = 1;

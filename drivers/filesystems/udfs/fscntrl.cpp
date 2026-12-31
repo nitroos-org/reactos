@@ -722,10 +722,11 @@ try_raw_mount:
 #endif //UDF_READ_ONLY_BUILD
 
         Vcb->Vpb->SerialNumber = Vcb->PhSerialNumber;
-        Vcb->Vpb->VolumeLabelLength = Vcb->VolIdent.Length;
+        // The identifier on the medium can be longer than the label of a VPB
+        Vcb->Vpb->VolumeLabelLength = (USHORT)min(Vcb->VolIdent.Length, sizeof(Vcb->Vpb->VolumeLabel));
         RtlCopyMemory( Vcb->Vpb->VolumeLabel,
                        Vcb->VolIdent.Buffer,
-                       Vcb->VolIdent.Length );
+                       Vcb->Vpb->VolumeLabelLength );
 
         Vcb->VCBFlags |= UDF_VCB_FLAGS_VOLUME_MOUNTED;
 

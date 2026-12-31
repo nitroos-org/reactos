@@ -194,6 +194,7 @@ list(APPEND SOURCE
     IsWindowArranged.c
     JobUIRestrictions.c
     KbdLayout.c
+    KbdLayoutReplace.c
     KernelProcNullParam.c
     ForegroundQuantumShare.c
     keybd_event.c
@@ -332,6 +333,7 @@ list(APPEND SOURCE
     SysCommandHidden.c
     SysTimerDispatch.c
     SystemMenu.c
+    WindowSystemMenu.c
     SystemParametersDesktop.c
     SystemParametersInfo.c
     TaskButtonNotify.c

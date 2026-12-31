@@ -535,6 +535,24 @@ UserGetHandleOwner(HANDLE h)
    return entry ? UserGetEntryOwner(entry) : NULL;
 }
 
+/* Whether an object of this type is at the address now. For a pointer that was stored without a reference: it is only
+   compared. This walks the handle table */
+BOOL FASTCALL
+UserIsObjectAddress(_In_opt_ PVOID Object, _In_ HANDLE_TYPE type)
+{
+   int i;
+
+   if (!Object)
+      return FALSE;
+
+   for (i = 0; i < gHandleTable->nb_handles; i++)
+   {
+      if (gHandleTable->handles[i].ptr == Object && gHandleTable->handles[i].type == type)
+         return TRUE;
+   }
+   return FALSE;
+}
+
 /* JOB_OBJECT_UILIMIT_HANDLES: a process in such a job does not see the objects of
    processes outside it. A process in no job pays one read. */
 static BOOL

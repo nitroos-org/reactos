@@ -54,7 +54,7 @@ struct xpath_namespace
 
 struct xpath_context;
 
-extern struct xpath_context * xpath_create_context(bool xpath, struct domnode *node);
+extern struct xpath_context * xpath_create_context(bool xpath, struct domnode *node, const struct domdoc_properties *properties);
 extern void xpath_free_context(struct xpath_context *ctxt);
 extern HRESULT xpath_parse_selection_namespaces(const WCHAR *value, struct domdoc_properties *properties);
 extern struct xpath_object * xpath_eval(const WCHAR *str, struct xpath_context *ctx);

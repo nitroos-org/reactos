@@ -147,7 +147,7 @@ struct xpath_context
 
     bool xpath;
 
-    struct domdoc_properties *properties;
+    const struct domdoc_properties *properties;
 
     int contextSize;
     int proximityPosition;
@@ -7830,9 +7830,8 @@ static void xpath_register_xslpattern_functions(struct xpath_context *ctxt)
     xpath_register_func_uri(ctxt, L"string-compare", L"urn:schemas-microsoft-com:xslt", xpath_ms_string_compare);
 }
 
-struct xpath_context * xpath_create_context(bool xpath, struct domnode *node)
+struct xpath_context * xpath_create_context(bool xpath, struct domnode *node, const struct domdoc_properties *properties)
 {
-    struct domnode *doc = node->owner ? node->owner : node;
     struct xpath_context *ret;
 
     if (!(ret = calloc(1, sizeof(*ret))))
@@ -7842,7 +7841,7 @@ struct xpath_context * xpath_create_context(bool xpath, struct domnode *node)
     while (xpath_get_parent(ret->root))
         ret->root = xpath_get_parent(ret->root);
     ret->node = node;
-    ret->properties = doc->properties;
+    ret->properties = properties;
 
     ret->xpath = xpath;
     ret->contextSize = -1;

@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_BtrfsRequests(void);
 extern void func_DriverAccess(void);
 extern void func_OpenValidation(void);
 extern void func_DamagedIso(void);
@@ -11,7 +12,9 @@ extern void func_ShellEject(void);
 extern void func_ShellEjectOwner(void);
 extern void func_ShellEjectOwnerSecond(void);
 extern void func_DriveRemoval(void);
+extern void func_UdfDescriptors(void);
 extern void func_UdfRemoval(void);
+extern void func_UdfVolumeLabel(void);
 extern void func_UdfRemount(void);
 extern void func_DriveSecurity(void);
 extern void func_DeviceChange(void);
@@ -20,6 +23,7 @@ extern void func_DvdKeyRequests(void);
 
 const struct test winetest_testlist[] =
 {
+    { "BtrfsRequests", func_BtrfsRequests },
     { "DriverAccess", func_DriverAccess },
     { "OpenValidation", func_OpenValidation },
     { "DamagedIso", func_DamagedIso },
@@ -29,7 +33,9 @@ const struct test winetest_testlist[] =
     { "ShellEjectOwner", func_ShellEjectOwner },
     { "ShellEjectOwnerSecond", func_ShellEjectOwnerSecond },
     { "DriveRemoval", func_DriveRemoval },
+    { "UdfDescriptors", func_UdfDescriptors },
     { "UdfRemoval", func_UdfRemoval },
+    { "UdfVolumeLabel", func_UdfVolumeLabel },
     { "UdfRemount", func_UdfRemount },
     { "DriveSecurity", func_DriveSecurity },
     { "DeviceChange", func_DeviceChange },

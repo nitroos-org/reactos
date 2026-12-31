@@ -2572,7 +2572,8 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
              EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
              goto Error;
           }
-          if (hMenu) IntSetMenu(pWnd, hMenu, &MenuChanged);
+          /* the handle comes from user mode, and the window destroys its menu: only one of this process */
+          if (hMenu && UserGetHandleOwner(hMenu) == GetW32ProcessInfo()) IntSetMenu(pWnd, hMenu, &MenuChanged);
       }
    }
    else // Not a child

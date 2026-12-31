@@ -225,6 +225,8 @@ extern void func_IsServerSideWindow(void);
 extern void func_IsWindowArranged(void);
 extern void func_JobUIRestrictions(void);
 extern void func_KbdLayout(void);
+extern void func_KbdLayoutReplace(void);
+extern void func_KbdLayoutReplaceCallback(void);
 extern void func_KernelProcNullParam(void);
 extern void func_keybd_event(void);
 extern void func_MouseHookTransport(void);
@@ -365,6 +367,8 @@ extern void func_SysCommandHidden(void);
 extern void func_SysTimerDispatch(void);
 extern void func_SystemParametersInfo(void);
 extern void func_SystemMenu(void);
+extern void func_WindowSystemMenu(void);
+extern void func_WindowSystemMenuCallback(void);
 extern void func_SystemParametersDesktop(void);
 extern void func_TimerLifetime(void);
 extern void func_TimerPublishRace(void);
@@ -645,6 +649,8 @@ const struct test winetest_testlist[] =
     { "IsWindowArranged", func_IsWindowArranged },
     { "JobUIRestrictions", func_JobUIRestrictions },
     { "KbdLayout", func_KbdLayout },
+    { "KbdLayoutReplace", func_KbdLayoutReplace },
+    { "KbdLayoutReplaceCallback", func_KbdLayoutReplaceCallback },
     { "KernelProcNullParam", func_KernelProcNullParam },
     { "keybd_event", func_keybd_event },
     { "MouseHookTransport", func_MouseHookTransport },
@@ -784,6 +790,8 @@ const struct test winetest_testlist[] =
     { "SysCommandHidden", func_SysCommandHidden },
     { "SysTimerDispatch", func_SysTimerDispatch },
     { "SystemMenu", func_SystemMenu },
+    { "WindowSystemMenu", func_WindowSystemMenu },
+    { "WindowSystemMenuCallback", func_WindowSystemMenuCallback },
     { "SystemParametersDesktop", func_SystemParametersDesktop },
     { "SystemParametersInfo", func_SystemParametersInfo },
     { "TimerLifetime", func_TimerLifetime },

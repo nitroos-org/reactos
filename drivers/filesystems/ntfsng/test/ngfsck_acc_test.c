@@ -146,6 +146,10 @@ static void test_records(void)
 		CHECK(!ngf_fn_ok(&fn, sizeof(fn) + 2), "a name longer than its value refused");
 		CHECK(ngf_fn_ok(&fn, sizeof(fn) + 510), "a 255-character name in its value");
 		CHECK(!ngf_fn_ok(&fn, 4), "a value shorter than a $FILE_NAME refused");
+		CHECK(!ngf_key_ok(COLLATION_FILE_NAME, &fn, sizeof(fn) + 2), "a key whose name is longer is not collated");
+		CHECK(!ngf_key_ok(COLLATION_FILE_NAME, &fn, 0), "an empty key is not collated as a name");
+		CHECK(ngf_key_ok(COLLATION_FILE_NAME, &fn, sizeof(fn) + 510), "a key that holds its name is collated");
+		CHECK(ngf_key_ok(COLLATION_NTOFS_ULONG, &fn, 4), "the other rules bound their keys by the length");
 	}
 }
 

@@ -606,9 +606,12 @@ UserPaintCaption(PWND pWnd, INT Flags)
       }
       else
       {
+         USER_REFERENCE_ENTRY Ref;
          HDC hDC = UserGetDCEx(pWnd, NULL, DCX_WINDOW|DCX_USESTYLE);
+         UserRefObjectCo(pWnd, &Ref);
          UserDrawCaptionBar(pWnd, hDC, Flags | DC_FRAME); // DCFRAME added as fix for CORE-10855.
          UserReleaseDC(pWnd, hDC, FALSE);
+         UserDerefObjectCo(pWnd);
       }
       Ret = TRUE;
    }
@@ -810,7 +813,7 @@ co_UserTrackSystemMenu(_In_ PWND pWnd, _In_ LONG nClickPos, _In_opt_ PUINT puCmd
     IntTrackPopupMenuEx(pMenu, TPM_LEFTBUTTON | TPM_RIGHTBUTTON | TPM_SYSTEM_MENU,
                         LOWORD(nClickPos), HIWORD(nClickPos), pWnd, NULL);
 
-    UserDerefObjectCo(pMenu);
+    MENU_LetGoOfMenu(pMenu, TRUE);
     UserDerefObjectCo(pWnd);
     return TRUE;
 }
@@ -1060,18 +1063,23 @@ IntDefWindowProc(
                 {
                     PMENU SystemMenu;
                     UINT Flags;
+                    USER_REFERENCE_ENTRY MenuRef, WndRef;
 
+                    UserRefObjectCo(Wnd, &WndRef);
                     if((SystemMenu = IntGetSystemMenu(Wnd, FALSE)))
                     {
-                      MENU_InitSysMenuPopup(SystemMenu, Wnd->style, Wnd->pcls->style, HitCode);
+                      UserRefObjectCo(SystemMenu, &MenuRef);
 
                       if(HitCode == HTCAPTION)
                         Flags = TPM_LEFTBUTTON | TPM_RIGHTBUTTON;
                       else
                         Flags = TPM_LEFTBUTTON;
 
-                      IntTrackPopupMenuEx(SystemMenu, Flags|TPM_SYSTEM_MENU, Pt.x, Pt.y, Wnd, NULL);
+                      if (MENU_InitSysMenuPopup(SystemMenu, Wnd, HitCode))
+                        IntTrackPopupMenuEx(SystemMenu, Flags|TPM_SYSTEM_MENU, Pt.x, Pt.y, Wnd, NULL);
+                      MENU_LetGoOfMenu(SystemMenu, TRUE);
                     }
+                    UserDerefObjectCo(Wnd);
                 }
                 if (HitCode == HTHSCROLL || HitCode == HTVSCROLL)
                 {
