@@ -5375,6 +5375,7 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
 
         /* Nothing of an https request goes out before the handshake, on a kept connection neither: that to a proxy
          * which refused the tunnel is still clear */
+        secure_proxy_connect = FALSE; /* this round can have got a kept tunnel */
         if ((request->hdr.dwFlags & INTERNET_FLAG_SECURE) && !request->netconn->secure)
         {
             if (request->proxy) secure_proxy_connect = TRUE;
@@ -5404,6 +5405,9 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
         }
         else
         {
+            /* In a kept tunnel: the credentials for the proxy are not for the server */
+            if (request->proxy) remove_header(request, L"Proxy-Authorization", TRUE);
+
             /* HttpSendRequestEx without a total length: the application's own header stays */
             if (request->proxy && (bEndRequest || dwContentLength)
                 && HTTP_GetCustomHeaderIndex(request, L"Content-Length", 0, TRUE) >= 0)

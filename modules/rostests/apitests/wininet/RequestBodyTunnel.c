@@ -60,7 +60,7 @@ static BOOL ReadHeaders(SOCKET Socket, TLS_CONNECTION *Tls, char *Request, int S
     return TRUE;
 }
 
-/* 'o': open, 'f': forbidden, 'a': asks for credentials, 'r': redirection, 'x': no answer.
+/* 'o': open, 'f': forbidden, 'a': asks for credentials, 'c': the same and closes, 'r': redirection, 'x': no answer.
    Returns 1 when the tunnel is open, 0 when it is refused and -1 when the connection ends. */
 static int AnswerTunnel(SOCKET Socket, LONG Number)
 {
@@ -86,12 +86,15 @@ static int AnswerTunnel(SOCKET Socket, LONG Number)
     else if (Letter == 'a')
         strcpy(Answer, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\n"
                "Content-Length: 0\r\n\r\n");
+    else if (Letter == 'c')     /* the text of the answer is missing */
+        strcpy(Answer, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"test\"\r\n"
+               "Content-Length: 5\r\n\r\n");
     else if (Letter == 'r')
         sprintf(Answer, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%u/end\r\nContent-Length: 0\r\n\r\n", g_Port);
     else
         strcpy(Answer, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
     send(Socket, Answer, (int)strlen(Answer), 0);
-    return Letter == 'o';
+    return Letter == 'c' ? -1 : Letter == 'o';
 }
 
 static BOOL ServeInTunnel(TLS_CONNECTION *Tls, LONG Number)
@@ -323,6 +326,51 @@ static void TestTunnel(BOOL Async)
     }
 }
 
+static HINTERNET OpenRequest(HINTERNET *Session, const char *Server, BOOL Async)
+{
+    DWORD Flags = ACCEPT_ALL;
+    HINTERNET Connection, Request;
+    char Name[40];
+
+    sprintf(Name, "127.0.0.1:%u", g_Port);
+    *Session = InternetOpenA("test", INTERNET_OPEN_TYPE_PROXY, Name, NULL, Async ? INTERNET_FLAG_ASYNC : 0);
+    InternetSetStatusCallbackA(*Session, StatusCallback);
+    Connection = InternetConnectA(*Session, Server, 443, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 1);
+    Request = HttpOpenRequestA(Connection, "POST", "/up", NULL, NULL, NULL, REQUEST_FLAGS, 1);
+    ok(Request != NULL, "HttpOpenRequest: %lu\n", GetLastError());
+    ok(InternetSetOptionA(Request, INTERNET_OPTION_SECURITY_FLAGS, &Flags, sizeof(Flags)),
+       "InternetSetOption: %lu\n", GetLastError());
+    return Request;
+}
+
+/* The proxy closes the connection of the first request while the tunnel of the second one to the same server is kept.
+   The first request goes on in that tunnel as it is: no CONNECT request arrives there. */
+static void TestKeptTunnel(BOOL Async)
+{
+    static const SEND Refused = { 0, 407, TUNNEL };
+    static const SEND Other = { 0, 200, "2 CONNECT|2 hello|2 tls POST /up, length 10, got 10|" };
+    static const SEND Kept = { 0, 200, TUNNEL "2 tls POST /up, length 10, got 10|" };
+    const char *Server = Async ? "serverka.test" : "serverks.test";
+    HINTERNET Sessions[2], Requests[2];
+
+    if (!StartProxy("aoc"))
+        return;
+    winetest_push_context("%s, kept tunnel", Async ? "asynchronous" : "synchronous");
+    Requests[0] = OpenRequest(&Sessions[0], Server, Async);
+    SendBody(Requests[0], &Refused, FALSE);
+    Requests[1] = OpenRequest(&Sessions[1], Server, Async);
+    SendBody(Requests[1], &Other, FALSE);
+    InternetCloseHandle(Requests[1]);
+    InternetSetOptionA(Requests[0], INTERNET_OPTION_PROXY_USERNAME, "user", 4);
+    InternetSetOptionA(Requests[0], INTERNET_OPTION_PROXY_PASSWORD, "word", 4);
+    SendBody(Requests[0], &Kept, FALSE);
+    InternetCloseHandle(Requests[0]);
+    InternetCloseHandle(Sessions[0]);
+    InternetCloseHandle(Sessions[1]);
+    closesocket(g_Listener);
+    winetest_pop_context();
+}
+
 START_TEST(RequestBodyTunnel)
 {
     WSADATA Data;
@@ -341,5 +389,7 @@ START_TEST(RequestBodyTunnel)
     }
     TestTunnel(FALSE);
     TestTunnel(TRUE);
+    TestKeptTunnel(FALSE);
+    TestKeptTunnel(TRUE);
     WSACleanup();
 }
