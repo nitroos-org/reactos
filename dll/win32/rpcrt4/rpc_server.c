@@ -198,6 +198,7 @@ static RpcPktHdr *handle_bind_error(RpcConnection *conn, RPC_STATUS error)
         /* fall through */
     case RPC_S_NO_CONTEXT_AVAILABLE: /* unknown association group */
     case RPC_S_INVALID_BOUND:
+    case RPC_S_UNKNOWN_AUTHN_LEVEL: /* there is no reason of its own for it */
         reject_reason = REJECT_REASON_NOT_SPECIFIED;
         break;
     }
@@ -237,6 +238,7 @@ static RPC_STATUS process_bind_packet_no_send(
   }
 
   if (hdr->max_tsize < RPC_MIN_PACKET_SIZE ||
+      hdr->max_rsize < RPC_MUST_RECV_FRAG_SIZE ||
       !UuidIsNil(&conn->ActiveInterface.SyntaxGUID, &status) ||
       conn->server_binding)
   {
@@ -336,8 +338,9 @@ static RPC_STATUS process_bind_packet_no_send(
                                             results);
   free(results);
 
+  /* the replies are no larger than what the client says it receives */
   if (*ack_response)
-      conn->MaxTransmissionSize = hdr->max_tsize;
+      conn->MaxTransmissionSize = min(hdr->max_rsize, RPC_MAX_PACKET_SIZE);
   else
       status = RPC_S_OUT_OF_RESOURCES;
 

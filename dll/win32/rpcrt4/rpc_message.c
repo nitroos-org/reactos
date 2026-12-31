@@ -1243,6 +1243,13 @@ RPC_STATUS RPCRT4_ServerConnectionAuth(RpcConnection* conn,
     if (auth_length_in)
         auth_length_in += sizeof(RpcAuthVerifier);
 
+    /* the level is what the server routines are told about the caller, so it has to be one that exists */
+    if (start && auth_length_in && auth_data_in->auth_level > RPC_C_AUTHN_LEVEL_PKT_PRIVACY)
+    {
+        WARN("unknown authentication level %u\n", auth_data_in->auth_level);
+        return RPC_S_UNKNOWN_AUTHN_LEVEL;
+    }
+
     if (start)
     {
         /* remove any existing authentication information */
@@ -1678,16 +1685,22 @@ static BOOL is_unprotected_fault(RpcConnection *conn, const RpcPktHdr *hdr)
          conn->AuthInfo->AuthnLevel > RPC_C_AUTHN_LEVEL_CONNECT;
 }
 
-/* Is the verifier of a received packet one of the authentication that was agreed for this connection? */
+/* Is the verifier of a received packet one of the authentication that was agreed for this connection? The level "call" is
+ * documented to be the level "packet" on connection-oriented transports, and the two protect a packet the same way: a
+ * peer may say "packet" where "call" was asked for. */
 static BOOL auth_verifier_matches(RpcConnection *conn, const RpcPktHdr *hdr, const RpcAuthVerifier *verifier)
 {
+  ULONG level = verifier->auth_level;
+
   if (!rpcrt4_conn_is_authorized(conn))
     return TRUE;
   /* these name the authentication they ask for: the server compares it where it processes them */
   if (hdr->common.ptype == PKT_BIND || hdr->common.ptype == PKT_ALTER_CONTEXT)
     return TRUE;
+  if (level == RPC_C_AUTHN_LEVEL_PKT && conn->AuthInfo->AuthnLevel == RPC_C_AUTHN_LEVEL_CALL)
+    level = RPC_C_AUTHN_LEVEL_CALL;
   return verifier->auth_type == rpcrt4_wire_authn_svc(conn) &&
-         verifier->auth_level == conn->AuthInfo->AuthnLevel &&
+         level == conn->AuthInfo->AuthnLevel &&
          verifier->auth_context_id == conn->auth_context_id;
 }
 

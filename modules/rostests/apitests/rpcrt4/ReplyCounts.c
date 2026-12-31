@@ -8,6 +8,9 @@
  * elements of the row. The buffer of the caller ends at a page that cannot be accessed. As many elements as stated, or
  * fewer, arrive; with more the call raises RPC_X_BAD_STUB_DATA and the buffer is as it was. An array that the stub
  * allocates has the size that came.
+ *
+ * A reply may bring another arm of a union than the one the caller filled. What the caller had there is then not taken for
+ * a pointer of the new arm: the stub allocates what that points to.
  */
 
 #include <apitest.h>
@@ -23,14 +26,17 @@
 #define STATED      24
 #define GUARD_SIZE  0x1000
 
-enum { OP_BYTES, OP_VARYING, OP_SIZE_FIRST, OP_SIZE_LAST, OP_STRING, OP_STRUCT, OP_COMPLEX, OP_ITEMS, OP_ALLOCATED, OP_COUNT };
+enum { OP_BYTES, OP_VARYING, OP_SIZE_FIRST, OP_SIZE_LAST, OP_STRING, OP_STRUCT, OP_COMPLEX, OP_ITEMS, OP_ALLOCATED,
+       OP_CHOICE, OP_UNION, OP_TAGGED, OP_COUNT };
 
 static const char * const Names[OP_COUNT] =
 {
-    "bytes", "varying", "size first", "size last", "string", "structure", "complex structure", "items", "allocated"
+    "bytes", "varying", "size first", "size last", "string", "structure", "complex structure", "items", "allocated",
+    "union in a structure", "union", "union with its discriminant"
 };
 
 static ULONG ReplyCount;    /* elements in the reply */
+static LONG ReplyKind;      /* the arm in the reply */
 
 void __RPC_FAR * __RPC_USER midl_user_allocate(SIZE_T Size);
 void __RPC_USER midl_user_free(void __RPC_FAR *Memory);
@@ -118,6 +124,19 @@ static void WINAPI Dispatch(PRPC_MESSAGE Msg)
             Buffer = PutLong(Buffer, 0x20000);
             Buffer = PutLong(Buffer, ReplyCount);
             Buffer = PutBytes(Buffer, ReplyCount);
+            break;
+        case OP_CHOICE:
+        case OP_UNION:
+            Buffer = PutLong(Buffer, ReplyKind);
+            /* fall through */
+        case OP_TAGGED:
+            Buffer = PutLong(Buffer, ReplyKind);
+            Buffer = PutLong(Buffer, ReplyKind == 1 ? 1001 : 0x20000);
+            if (ReplyKind == 2)
+            {
+                Buffer = PutLong(Buffer, 1002);
+                Buffer = PutLong(Buffer, 1003);
+            }
             break;
     }
     Msg->BufferLength = (unsigned)(Buffer - (BYTE *)Msg->Buffer);
@@ -259,6 +278,77 @@ static void AllocatedRow(handle_t Handle, ULONG Count)
         midl_user_free(Data);
 }
 
+/* the caller fills the arm Kind of a union, the reply brings the arm NewKind */
+static void UnionRow(handle_t Handle, ULONG Op, LONG Kind, LONG NewKind)
+{
+    REPLY_BLOCK Block = { 1, 2 };
+    REPLY_CHOICE Choice;
+    REPLY_TAGGED Tagged;
+    REPLY_ARM Arm;
+    LONG GotKind = Kind;
+    DWORD Code = 0;
+
+    memset(&Arm, FILLER, sizeof(Arm));
+    if (Kind == 1)
+        Arm.Value = 16;
+    else
+        Arm.Block = &Block;
+    memset(&Choice, FILLER, sizeof(Choice));
+    Choice.Kind = Kind;
+    Choice.Arm = Arm;
+    memset(&Tagged, FILLER, sizeof(Tagged));
+    Tagged.Kind = Kind;
+    memcpy(&Tagged.Arm, &Arm, sizeof(Arm));
+
+    ReplyCount = 0;
+    ReplyKind = NewKind;
+    RpcTryExcept
+    {
+        switch (Op)
+        {
+            case OP_CHOICE: reply_choice(Handle, &Choice); break;
+            case OP_UNION:  reply_union(Handle, &GotKind, &Arm); break;
+            case OP_TAGGED: reply_tagged(Handle, &Tagged); break;
+        }
+    }
+    RpcExcept(EXCEPTION_EXECUTE_HANDLER)
+    {
+        Code = RpcExceptionCode();
+    }
+    RpcEndExcept
+    ok(Code == 0, "%s, arm %ld for %ld: code 0x%lx\n", Names[Op], NewKind, Kind, Code);
+    if (Code)
+        return;
+
+    if (Op == OP_CHOICE)
+    {
+        GotKind = Choice.Kind;
+        Arm = Choice.Arm;
+    }
+    else if (Op == OP_TAGGED)
+    {
+        GotKind = Tagged.Kind;
+        memcpy(&Arm, &Tagged.Arm, sizeof(Arm));
+    }
+    ok(GotKind == NewKind, "%s, arm %ld for %ld: arm %ld came\n", Names[Op], NewKind, Kind, GotKind);
+    if (NewKind == 1)
+    {
+        ok(Arm.Value == 1001, "%s, arm %ld for %ld: value %ld\n", Names[Op], NewKind, Kind, Arm.Value);
+        ok(Block.First == 1 && Block.Second == 2, "%s, arm %ld for %ld: the block was written\n", Names[Op], NewKind, Kind);
+        return;
+    }
+    ok(Arm.Block != NULL, "%s, arm %ld for %ld: no block\n", Names[Op], NewKind, Kind);
+    if (!Arm.Block)
+        return;
+    ok(Arm.Block->First == 1002 && Arm.Block->Second == 1003, "%s, arm %ld for %ld: block %ld %ld\n", Names[Op], NewKind,
+       Kind, Arm.Block->First, Arm.Block->Second);
+    /* the block of the caller is used when there is one */
+    if (Kind == 2)
+        ok_eq_pointer(Arm.Block, &Block);
+    else
+        midl_user_free(Arm.Block);
+}
+
 START_TEST(ReplyCounts)
 {
     static const RPC_SYNTAX_IDENTIFIER NdrSyntax =
@@ -302,6 +392,9 @@ START_TEST(ReplyCounts)
             Row(Handle, Memory + GUARD_SIZE, Op, Counts[i]);
     for (i = 0; i < ARRAYSIZE(Counts); i++)
         AllocatedRow(Handle, Counts[i]);
+    for (Op = OP_CHOICE; Op <= OP_TAGGED; Op++)
+        for (i = 0; i < 4; i++)
+            UnionRow(Handle, Op, 1 + i / 2, 1 + i % 2);
 
     VirtualFree(Memory, 0, MEM_RELEASE);
     RpcBindingFree(&Handle);

@@ -144,7 +144,9 @@ static DWORD WINAPI ServerThread(PVOID Param)
     *(ULONG *)(Answer + 16) = 4;
     *(ULONG *)(Answer + 24) = Server->Received;
     send(Socket, (const char *)Answer, 28, 0);
-    /* until the client goes */
+    /* until the client goes; it may also keep the connection for a next call */
+    Timeout = 500;
+    setsockopt(Socket, SOL_SOCKET, SO_RCVTIMEO, (const char *)&Timeout, sizeof(Timeout));
     ReadPdu(Socket, Pdu, NULL);
 
 done:
