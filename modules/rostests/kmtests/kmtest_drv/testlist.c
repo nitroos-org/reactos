@@ -81,6 +81,7 @@ KMT_TESTFUNC Test_IoMdl;
 KMT_TESTFUNC Test_IoCreateDeviceSecure;
 KMT_TESTFUNC Test_KeProcessorGroups;
 KMT_TESTFUNC Test_ObWithTag;
+KMT_TESTFUNC Test_IoAssignResources;
 KMT_TESTFUNC Test_IoCreateSystemThread;
 KMT_TESTFUNC Test_IoNonFileName;
 KMT_TESTFUNC Test_IoPartitionTable;
@@ -297,6 +298,7 @@ const KMT_TEST TestList[] =
     { "IoCreateDeviceSecure",               Test_IoCreateDeviceSecure },
     { "KeProcessorGroups",                  Test_KeProcessorGroups },
     { "ObWithTag",                          Test_ObWithTag },
+    { "IoAssignResources",                  Test_IoAssignResources },
     { "IoCreateSystemThread",               Test_IoCreateSystemThread },
     { "IoNonFileName",                      Test_IoNonFileName },
     { "IoPartitionTable",                   Test_IoPartitionTable },

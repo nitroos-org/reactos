@@ -117,6 +117,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/IoInterrupt.c
     ntos_io/IoIrp.c
     ntos_io/KsCapture.c
+    ntos_io/IoAssignResources.c
     ntos_io/IoMdl.c
     ntos_io/IoNonFileName.c
     ntos_io/IoPartitionTable.c
