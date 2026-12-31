@@ -101,6 +101,9 @@ BatteryClassStatusNotify(
     {
         case EVENT_BATTERY_TAG:
             ExReleaseFastMutex(&BattClass->Mutex);
+            if (!BattClass->MiniportInfo.QueryTag)
+                return STATUS_NOT_SUPPORTED;
+
             Status = BattClass->MiniportInfo.QueryTag(BattClass->MiniportInfo.Context,
                                                       &Tag);
             if (!NT_SUCCESS(Status))
@@ -113,6 +116,9 @@ BatteryClassStatusNotify(
 
         case EVENT_BATTERY_STATUS:
             ExReleaseFastMutex(&BattClass->Mutex);
+            if (!BattClass->MiniportInfo.QueryStatus)
+                return STATUS_NOT_SUPPORTED;
+
             Status = BattClass->MiniportInfo.QueryStatus(BattClass->MiniportInfo.Context,
                                                          BattWait->BatteryTag,
                                                          &BattStatus);
@@ -230,6 +236,12 @@ BatteryClassIoctl(PVOID ClassData,
                 break;
             }
 
+            if (!BattClass->MiniportInfo.QueryTag)
+            {
+                Status = STATUS_NOT_SUPPORTED;
+                break;
+            }
+
             WaitTime = IrpSp->Parameters.DeviceIoControl.InputBufferLength == sizeof(ULONG) ? *(PULONG)Irp->AssociatedIrp.SystemBuffer : 0;
 
             Timeout.QuadPart = Int32x32To64(WaitTime, -10000);
@@ -279,6 +291,12 @@ BatteryClassIoctl(PVOID ClassData,
                 break;
             }
 
+            if (!BattClass->MiniportInfo.QueryStatus)
+            {
+                Status = STATUS_NOT_SUPPORTED;
+                break;
+            }
+
             BattWait = *(PBATTERY_WAIT_STATUS)Irp->AssociatedIrp.SystemBuffer;
 
             if (BattWait.Timeout != 0)
@@ -287,9 +305,16 @@ BatteryClassIoctl(PVOID ClassData,
                 BattNotify.HighCapacity = BattWait.HighCapacity;
                 BattNotify.LowCapacity = BattWait.LowCapacity;
 
-                Status = BattClass->MiniportInfo.SetStatusNotify(BattClass->MiniportInfo.Context,
-                                                                 BattWait.BatteryTag,
-                                                                 &BattNotify);
+                if (BattClass->MiniportInfo.SetStatusNotify)
+                {
+                    Status = BattClass->MiniportInfo.SetStatusNotify(BattClass->MiniportInfo.Context,
+                                                                     BattWait.BatteryTag,
+                                                                     &BattNotify);
+                }
+                else
+                {
+                    Status = STATUS_NOT_SUPPORTED;
+                }
                 if (!NT_SUCCESS(Status))
                 {
                     DPRINT("SetStatusNotify failed (0x%x)\n", Status);
@@ -320,7 +345,8 @@ BatteryClassIoctl(PVOID ClassData,
                 BattClass->Waiting = FALSE;
                 ExReleaseFastMutex(&BattClass->Mutex);
 
-                BattClass->MiniportInfo.DisableStatusNotify(BattClass->MiniportInfo.Context);
+                if (BattClass->MiniportInfo.DisableStatusNotify)
+                    BattClass->MiniportInfo.DisableStatusNotify(BattClass->MiniportInfo.Context);
             }
 
             /* Zero the output buffer to prevent leakage of kernel data */
@@ -343,7 +369,14 @@ BatteryClassIoctl(PVOID ClassData,
                 break;
             }
 
+            if (!BattClass->MiniportInfo.QueryInformation)
+            {
+                Status = STATUS_NOT_SUPPORTED;
+                break;
+            }
+
             BattQueryInfo = Irp->AssociatedIrp.SystemBuffer;
+            ReturnedLength = 0;
 
             Status = BattClass->MiniportInfo.QueryInformation(BattClass->MiniportInfo.Context,
                                                               BattQueryInfo->BatteryTag,
@@ -366,6 +399,13 @@ BatteryClassIoctl(PVOID ClassData,
                 break;
             }
 
+            /* Setting information is optional for a miniport */
+            if (!BattClass->MiniportInfo.SetInformation)
+            {
+                Status = STATUS_NOT_SUPPORTED;
+                break;
+            }
+
             BattSetInfo = Irp->AssociatedIrp.SystemBuffer;
 
             Status = BattClass->MiniportInfo.SetInformation(BattClass->MiniportInfo.Context,
@@ -380,8 +420,15 @@ BatteryClassIoctl(PVOID ClassData,
 
         default:
             DPRINT1("Received unsupported IRP %x\n", IrpSp->Parameters.DeviceIoControl.IoControlCode);
-            /* Do NOT complete the irp */
-            return STATUS_NOT_SUPPORTED;
+            Status = STATUS_NOT_SUPPORTED;
+            break;
+    }
+
+    if (Status == STATUS_NOT_SUPPORTED)
+    {
+        /* Do NOT complete the irp: the miniport does it, or passes the irp down */
+        Irp->IoStatus.Information = 0;
+        return Status;
     }
 
     Irp->IoStatus.Status = Status;

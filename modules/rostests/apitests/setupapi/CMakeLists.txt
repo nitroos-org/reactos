@@ -5,6 +5,7 @@ include_directories(
 add_rpc_files(client ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/pnp.idl)
 
 list(APPEND SOURCE
+    BatteryDevice.c
     UsbDiskRequests.c
     CM_Is_Dock_Station_Present.c
     CM_Get_DevNode_Property.c

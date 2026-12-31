@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_BatteryDevice(void);
 extern void func_UsbDiskRequests(void);
 extern void func_CM_Is_Dock_Station_Present(void);
 extern void func_CM_Get_DevNode_Property(void);
@@ -34,6 +35,7 @@ extern void func_PnpPropertyBuffer(void);
 
 const struct test winetest_testlist[] =
 {
+    { "BatteryDevice", func_BatteryDevice },
     { "UsbDiskRequests", func_UsbDiskRequests },
     { "CM_Is_Dock_Station_Present", func_CM_Is_Dock_Station_Present },
     { "CM_Get_DevNode_Property", func_CM_Get_DevNode_Property },
