@@ -4836,6 +4836,43 @@ static ULONG WINAPI MarkupServices_Release(IMarkupServices *iface)
     return IHTMLDOMNode_Release(&This->node.IHTMLDOMNode_iface);
 }
 
+/* TAGID_NULL, TAGID_UNKNOWN, TAGID_GENERIC, TAGID_TC and TAGID_ROOT have no name */
+static const WCHAR *const tag_names[TAGID_COUNT] = {
+    [TAGID_A] = L"A", [TAGID_ACRONYM] = L"ACRONYM", [TAGID_ADDRESS] = L"ADDRESS", [TAGID_APPLET] = L"APPLET", [TAGID_AREA] = L"AREA",
+    [TAGID_B] = L"B", [TAGID_BASE] = L"BASE", [TAGID_BASEFONT] = L"BASEFONT", [TAGID_BDO] = L"BDO", [TAGID_BGSOUND] = L"BGSOUND",
+    [TAGID_BIG] = L"BIG", [TAGID_BLINK] = L"BLINK", [TAGID_BLOCKQUOTE] = L"BLOCKQUOTE", [TAGID_BODY] = L"BODY", [TAGID_BR] = L"BR",
+    [TAGID_BUTTON] = L"BUTTON", [TAGID_CAPTION] = L"CAPTION", [TAGID_CENTER] = L"CENTER", [TAGID_CITE] = L"CITE", [TAGID_CODE] = L"CODE",
+    [TAGID_COL] = L"COL", [TAGID_COLGROUP] = L"COLGROUP", [TAGID_COMMENT] = L"COMMENT", [TAGID_COMMENT_RAW] = L"!", [TAGID_DD] = L"DD",
+    [TAGID_DEL] = L"DEL", [TAGID_DFN] = L"DFN", [TAGID_DIR] = L"DIR", [TAGID_DIV] = L"DIV", [TAGID_DL] = L"DL", [TAGID_DT] = L"DT",
+    [TAGID_EM] = L"EM", [TAGID_EMBED] = L"EMBED", [TAGID_FIELDSET] = L"FIELDSET", [TAGID_FONT] = L"FONT", [TAGID_FORM] = L"FORM",
+    [TAGID_FRAME] = L"FRAME", [TAGID_FRAMESET] = L"FRAMESET", [TAGID_H1] = L"H1", [TAGID_H2] = L"H2", [TAGID_H3] = L"H3",
+    [TAGID_H4] = L"H4", [TAGID_H5] = L"H5", [TAGID_H6] = L"H6", [TAGID_HEAD] = L"HEAD", [TAGID_HR] = L"HR", [TAGID_HTML] = L"HTML",
+    [TAGID_I] = L"I", [TAGID_IFRAME] = L"IFRAME", [TAGID_IMG] = L"IMG", [TAGID_INPUT] = L"INPUT", [TAGID_INS] = L"INS",
+    [TAGID_KBD] = L"KBD", [TAGID_LABEL] = L"LABEL", [TAGID_LEGEND] = L"LEGEND", [TAGID_LI] = L"LI", [TAGID_LINK] = L"LINK",
+    [TAGID_LISTING] = L"LISTING", [TAGID_MAP] = L"MAP", [TAGID_MARQUEE] = L"MARQUEE", [TAGID_MENU] = L"MENU", [TAGID_META] = L"META",
+    [TAGID_NEXTID] = L"NEXTID", [TAGID_NOBR] = L"NOBR", [TAGID_NOEMBED] = L"NOEMBED", [TAGID_NOFRAMES] = L"NOFRAMES",
+    [TAGID_NOSCRIPT] = L"NOSCRIPT", [TAGID_OBJECT] = L"OBJECT", [TAGID_OL] = L"OL", [TAGID_OPTION] = L"OPTION", [TAGID_P] = L"P",
+    [TAGID_PARAM] = L"PARAM", [TAGID_PLAINTEXT] = L"PLAINTEXT", [TAGID_PRE] = L"PRE", [TAGID_Q] = L"Q", [TAGID_RP] = L"RP",
+    [TAGID_RT] = L"RT", [TAGID_RUBY] = L"RUBY", [TAGID_S] = L"S", [TAGID_SAMP] = L"SAMP", [TAGID_SCRIPT] = L"SCRIPT",
+    [TAGID_SELECT] = L"SELECT", [TAGID_SMALL] = L"SMALL", [TAGID_SPAN] = L"SPAN", [TAGID_STRIKE] = L"STRIKE", [TAGID_STRONG] = L"STRONG",
+    [TAGID_STYLE] = L"STYLE", [TAGID_SUB] = L"SUB", [TAGID_SUP] = L"SUP", [TAGID_TABLE] = L"TABLE", [TAGID_TBODY] = L"TBODY",
+    [TAGID_TD] = L"TD", [TAGID_TEXTAREA] = L"TEXTAREA", [TAGID_TFOOT] = L"TFOOT", [TAGID_TH] = L"TH", [TAGID_THEAD] = L"THEAD",
+    [TAGID_TITLE] = L"TITLE", [TAGID_TR] = L"TR", [TAGID_TT] = L"TT", [TAGID_U] = L"U", [TAGID_UL] = L"UL", [TAGID_VAR] = L"VAR",
+    [TAGID_WBR] = L"WBR", [TAGID_XMP] = L"XMP", [TAGID_OPTGROUP] = L"OPTGROUP", [TAGID_ABBR] = L"ABBR"
+};
+
+static ELEMENT_TAG_ID tag_id_from_name(const WCHAR *name, BOOL case_sensitive)
+{
+    unsigned int i;
+
+    for(i = 0; i < ARRAY_SIZE(tag_names); i++) {
+        if(tag_names[i] && !(case_sensitive ? wcscmp(tag_names[i], name) : wcsicmp(tag_names[i], name)))
+            return i;
+    }
+
+    return TAGID_NULL;
+}
+
 static HRESULT WINAPI MarkupServices_CreateMarkupPointer(IMarkupServices *iface, IMarkupPointer **ppPointer)
 {
     HTMLDocumentNode *This = impl_from_IMarkupServices(iface);
@@ -4866,8 +4903,22 @@ static HRESULT WINAPI MarkupServices_CreateElement(IMarkupServices *iface,
     ELEMENT_TAG_ID tagID, OLECHAR *pchAttributes, IHTMLElement **ppElement)
 {
     HTMLDocumentNode *This = impl_from_IMarkupServices(iface);
-    FIXME("(%p)->(%d,%s,%p)\n", This, tagID, debugstr_w(pchAttributes), ppElement);
-    return E_NOTIMPL;
+    HTMLElement *elem;
+    HRESULT hres;
+
+    TRACE("(%p)->(%d,%s,%p)\n", This, tagID, debugstr_w(pchAttributes), ppElement);
+
+    if(tagID < 0 || tagID >= ARRAY_SIZE(tag_names) || !tag_names[tagID] || tagID == TAGID_COMMENT_RAW || (pchAttributes && *pchAttributes)) {
+        FIXME("Unsupported tag %d or attributes %s\n", tagID, debugstr_w(pchAttributes));
+        return E_NOTIMPL;
+    }
+
+    hres = create_element(This, tag_names[tagID], &elem);
+    if(FAILED(hres))
+        return hres;
+
+    *ppElement = &elem->IHTMLElement_iface;
+    return S_OK;
 }
 
 static HRESULT WINAPI MarkupServices_CloneElement(IMarkupServices *iface,
@@ -5002,24 +5053,61 @@ static HRESULT WINAPI MarkupServices_GetElementTagId(IMarkupServices *iface,
     IHTMLElement *pElement, ELEMENT_TAG_ID *ptagId)
 {
     HTMLDocumentNode *This = impl_from_IMarkupServices(iface);
-    FIXME("(%p)->(%p,%p)\n", This, pElement, ptagId);
-    return E_NOTIMPL;
+    HRESULT hres;
+    BSTR name;
+
+    TRACE("(%p)->(%p,%p)\n", This, pElement, ptagId);
+
+    if(!pElement || !ptagId)
+        return E_INVALIDARG;
+
+    hres = IHTMLElement_get_tagName(pElement, &name);
+    if(FAILED(hres))
+        return hres;
+
+    /* The names of HTML elements are in capitals, others like the ones of SVG have numbers of their own */
+    *ptagId = name ? tag_id_from_name(name, TRUE) : TAGID_NULL;
+    if(*ptagId == TAGID_NULL) {
+        FIXME("No number for %s\n", debugstr_w(name));
+        hres = E_NOTIMPL;
+    }
+    SysFreeString(name);
+    return hres;
 }
 
 static HRESULT WINAPI MarkupServices_GetTagIDForName(IMarkupServices *iface,
     BSTR bstrName, ELEMENT_TAG_ID *ptagId)
 {
     HTMLDocumentNode *This = impl_from_IMarkupServices(iface);
-    FIXME("(%p)->(%s,%p)\n", This, debugstr_w(bstrName), ptagId);
-    return E_NOTIMPL;
+
+    TRACE("(%p)->(%s,%p)\n", This, debugstr_w(bstrName), ptagId);
+
+    if(!ptagId)
+        return E_INVALIDARG;
+
+    *ptagId = !bstrName || !wcscmp(bstrName, L"!") ? TAGID_NULL : tag_id_from_name(bstrName, FALSE);
+    return S_OK;
 }
 
 static HRESULT WINAPI MarkupServices_GetNameForTagID(IMarkupServices *iface,
     ELEMENT_TAG_ID tagId, BSTR *pbstrName)
 {
     HTMLDocumentNode *This = impl_from_IMarkupServices(iface);
-    FIXME("(%p)->(%d,%p)\n", This, tagId, pbstrName);
-    return E_NOTIMPL;
+
+    TRACE("(%p)->(%d,%p)\n", This, tagId, pbstrName);
+
+    if(!pbstrName)
+        return E_INVALIDARG;
+
+    if(tagId < 0 || tagId >= ARRAY_SIZE(tag_names)) {
+        FIXME("Unknown tag %d\n", tagId);
+        return E_NOTIMPL;
+    }
+
+    *pbstrName = NULL;
+    if(tag_names[tagId] && !(*pbstrName = SysAllocString(tag_names[tagId])))
+        return E_OUTOFMEMORY;
+    return S_OK;
 }
 
 static HRESULT WINAPI MarkupServices_MovePointersToRange(IMarkupServices *iface,

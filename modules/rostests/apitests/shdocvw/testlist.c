@@ -8,6 +8,7 @@ extern void func_GeckoControl(void);
 extern void func_HtmlStream(void);
 extern void func_IexploreGecko(void);
 extern void func_InternetShortcut(void);
+extern void func_TagNumbers(void);
 extern void func_MRUList(void);
 extern void func_WinList(void);
 
@@ -20,6 +21,7 @@ const struct test winetest_testlist[] =
     { "HtmlStream", func_HtmlStream },
     { "IexploreGecko", func_IexploreGecko },
     { "InternetShortcut", func_InternetShortcut },
+    { "TagNumbers", func_TagNumbers },
     { "MRUList", func_MRUList },
     { "WinList", func_WinList },
     { 0, 0 }
