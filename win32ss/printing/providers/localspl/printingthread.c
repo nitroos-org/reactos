@@ -32,15 +32,20 @@ PrintingThreadProc(PLOCAL_JOB pJob)
     TRACE("PrintingThreadProc(%p)\n", pJob);
 
     // A job with an output file is printed to the FILE: port, which writes it into that file.
+    // The thread uses the port until it ends, also when the printer is deleted after the job has been sent to it.
     if (pJob->pwszOutputFile)
     {
-        pPort = FindPort(L"FILE:");
+        pPort = AcquirePort(L"FILE:");
         if (!pPort)
         {
             dwErrorCode = ERROR_UNKNOWN_PORT;
             ERR("No FILE: port for the output file of job %lu!\n", dwJobID);
             goto Cleanup;
         }
+    }
+    else
+    {
+        AddPortUser(pPort);
     }
 
     // Prepare the pPrinterName parameter.
@@ -145,6 +150,9 @@ Cleanup:
         pPort->dwPrintingThreadId = 0;
         LeaveCriticalSection(&pPort->PrintingSection);
     }
+
+    if (pPort)
+        ReleasePort(pPort);
 
     // A job that could not be printed is discarded with its spool file, so that it does not stay in the queue forever.
     // The job is still in the job list unless the Print Monitor reported it as sent to the printer.

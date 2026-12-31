@@ -14,11 +14,13 @@ list(APPEND SOURCE
     GetPrintProcessorDirectory.c
     IsValidDevmode.c
     OpenPrinter.c
+    PortMonitorAccess.c
     PrinterDriverPackage.c
     PrinterDrivers.c
     PrinterPage.c
     PrintToFile.c
     ScheduleJob.c
+    SpoolerTest.c
     StartDocPrinter.c
     UploadPrinterDriverPackage.c
     XcvData.c

@@ -7,10 +7,12 @@
 
 #include "precomp.h"
 
+// The handle of the Print Monitor was opened with the rights that the caller of OpenPrinter was granted (see
+// _LocalOpenXcvHandle): the Print Monitor checks them for the commands that change something.
 static DWORD
-_HandleAddPort(HANDLE hXcv, PBYTE pInputData, PDWORD pcbOutputNeeded, DWORD* pdwStatus)
+_HandleAddPort(HANDLE hXcv, PBYTE pInputData, DWORD cbInputData, PDWORD pcbOutputNeeded, DWORD* pdwStatus)
 {
-    DWORD res;
+    DWORD res = ERROR_INVALID_PARAMETER;
     PLOCAL_PRINT_MONITOR pPrintMonitor;
     PLOCAL_XCV_HANDLE pXcv;
     PLOCAL_HANDLE pHandle = (PLOCAL_HANDLE)hXcv;
@@ -42,18 +44,24 @@ _HandleAddPort(HANDLE hXcv, PBYTE pInputData, PDWORD pcbOutputNeeded, DWORD* pdw
         goto Cleanup;
     }
 
-    pPrintMonitor->refcount++;
+    // This action can only happen at SERVER_ACCESS_ADMINISTER access level.
+    if (!(pXcv->GrantedAccess & SERVER_ACCESS_ADMINISTER))
+    {
+        res = ERROR_ACCESS_DENIED;
+        goto Cleanup;
+    }
+
+    // The handle keeps the monitor loaded.
     if ( pPrintMonitor->bIsLevel2 && ((PMONITOR2)pPrintMonitor->pMonitor)->pfnXcvDataPort )
     {
-        res = ((PMONITOR2)pPrintMonitor->pMonitor)->pfnXcvDataPort(pXcv->hXcv, L"AddPort", pInputData, 0, NULL, 0, pcbOutputNeeded);
+        res = ((PMONITOR2)pPrintMonitor->pMonitor)->pfnXcvDataPort(pXcv->hXcv, L"AddPort", pInputData, cbInputData, NULL, 0, pcbOutputNeeded);
     }
     else if ( !pPrintMonitor->bIsLevel2 && ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnXcvDataPort )
     {
-        res = ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnXcvDataPort(pXcv->hXcv, L"AddPort", pInputData, 0, NULL, 0, pcbOutputNeeded);
+        res = ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnXcvDataPort(pXcv->hXcv, L"AddPort", pInputData, cbInputData, NULL, 0, pcbOutputNeeded);
     }
-    pPrintMonitor->refcount--;
 
-    if ( res == ERROR_SUCCESS )
+    if ( res == ERROR_SUCCESS && !PortExists( pPortName ) )
     {
         CreatePortEntry( pPortName, pPrintMonitor );
     }
@@ -66,12 +74,12 @@ Cleanup:
 }
 
 static DWORD
-_HandleDeletePort(HANDLE hXcv, PBYTE pInputData, PDWORD pcbOutputNeeded, DWORD* pdwStatus)
+_HandleDeletePort(HANDLE hXcv, PBYTE pInputData, DWORD cbInputData, PDWORD pcbOutputNeeded, DWORD* pdwStatus)
 {
     DWORD res;
     PLOCAL_PRINT_MONITOR pPrintMonitor;
     PLOCAL_XCV_HANDLE pXcv;
-    PLOCAL_PORT pPort;
+    PLOCAL_PORT pPort = NULL;
     PLOCAL_HANDLE pHandle = (PLOCAL_HANDLE)hXcv;
     PWSTR pPortName = (PWSTR)pInputData;
 
@@ -101,45 +109,46 @@ _HandleDeletePort(HANDLE hXcv, PBYTE pInputData, PDWORD pcbOutputNeeded, DWORD* 
         goto Cleanup;
     }
 
+    // This action can only happen at SERVER_ACCESS_ADMINISTER access level.
+    if (!(pXcv->GrantedAccess & SERVER_ACCESS_ADMINISTER))
+    {
+        res = ERROR_ACCESS_DENIED;
+        goto Cleanup;
+    }
 
-    pPrintMonitor->refcount++;
+    // Nobody may use the port while the monitor deletes it, and it isn't deleted while somebody uses it.
+    res = BeginDeletePort(pPortName, &pPort);
+    if (res != ERROR_SUCCESS && res != ERROR_UNKNOWN_PORT)
+        goto Cleanup;
+
+    if (pPort && pPort->pPrintMonitor != pPrintMonitor)
+    {
+        // The port of another monitor
+        EndDeletePort(pPort, FALSE);
+        res = ERROR_INVALID_PARAMETER;
+        goto Cleanup;
+    }
+
     //
     //  Call back to monitor, update the Registry and Registry List.
     //
+    res = ERROR_INVALID_PARAMETER;
     if ( pPrintMonitor->bIsLevel2 && ((PMONITOR2)pPrintMonitor->pMonitor)->pfnXcvDataPort )
     {
-        res = ((PMONITOR2)pPrintMonitor->pMonitor)->pfnXcvDataPort(pXcv->hXcv, L"DeletePort", pInputData, 0, NULL, 0, pcbOutputNeeded);
+        res = ((PMONITOR2)pPrintMonitor->pMonitor)->pfnXcvDataPort(pXcv->hXcv, L"DeletePort", pInputData, cbInputData, NULL, 0, pcbOutputNeeded);
     }
     else if ( !pPrintMonitor->bIsLevel2 && ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnXcvDataPort )
     {
-        res = ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnXcvDataPort(pXcv->hXcv, L"DeletePort", pInputData, 0, NULL, 0, pcbOutputNeeded);
+        res = ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnXcvDataPort(pXcv->hXcv, L"DeletePort", pInputData, cbInputData, NULL, 0, pcbOutputNeeded);
     }
-    pPrintMonitor->refcount--;
+
     //
-    //  Now find and remove Local Port data.
+    //  Now remove Local Port data.
     //
-    if ( res == ERROR_SUCCESS )
-    {
-        pPort = FindPort( pPortName );
-        if (pPort )
-        {
-            // Refuse while the printing thread holds PrintingSection (a job is active); taking it
-            // here guarantees that thread is not mid-write on the port we are about to free.
-            if (!TryEnterCriticalSection(&pPort->PrintingSection))
-            {
-                res = ERROR_BUSY;
-            }
-            else
-            {
-                FIXME("LocalXcvDeletePort removed Port Entry\n");
-                RemoveEntryList(&pPort->Entry);
-                LeaveCriticalSection(&pPort->PrintingSection);
-                DeleteCriticalSection(&pPort->PrintingSection);
-                DllFreeSplMem(pPort);
-            }
-        }
-        FIXME("=> %u with %u\n", res, GetLastError() );
-    }
+    if (pPort)
+        EndDeletePort(pPort, res == ERROR_SUCCESS);
+
+    FIXME("=> %u\n", res);
 
 Cleanup:
     if (pdwStatus) *pdwStatus = res;
@@ -165,10 +174,10 @@ _LocalXcvData(HANDLE hXcv, const WCHAR* pszDataName, BYTE* pInputData, DWORD cbI
 
     // Call the appropriate handler for the requested data name.
     if (wcscmp(pszDataName, L"AddPort") == 0)
-        return _HandleAddPort(hXcv, pInputData, pcbOutputNeeded, pdwStatus);
+        return _HandleAddPort(hXcv, pInputData, cbInputData, pcbOutputNeeded, pdwStatus);
 
     if (wcscmp(pszDataName, L"DeletePort") == 0)
-        return _HandleDeletePort(hXcv, pInputData, pcbOutputNeeded, pdwStatus);
+        return _HandleDeletePort(hXcv, pInputData, cbInputData, pcbOutputNeeded, pdwStatus);
 
     //
     // After the two Intercept Handlers, defer call back to Monitor.
@@ -191,7 +200,8 @@ _LocalXcvData(HANDLE hXcv, const WCHAR* pszDataName, BYTE* pInputData, DWORD cbI
         goto Cleanup;
     }
 
-    pPrintMonitor->refcount++;
+    // The handle keeps the monitor loaded.
+    res = ERROR_INVALID_PARAMETER;
     if ( pPrintMonitor->bIsLevel2 && ((PMONITOR2)pPrintMonitor->pMonitor)->pfnXcvDataPort )
     {
         res = ((PMONITOR2)pPrintMonitor->pMonitor)->pfnXcvDataPort(pXcv->hXcv, pszDataName, pInputData, cbInputData, pOutputData, cbOutputData, pcbOutputNeeded);
@@ -200,7 +210,6 @@ _LocalXcvData(HANDLE hXcv, const WCHAR* pszDataName, BYTE* pInputData, DWORD cbI
     {
         res = ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnXcvDataPort(pXcv->hXcv, pszDataName, pInputData, cbInputData, pOutputData, cbOutputData, pcbOutputNeeded);
     }
-    pPrintMonitor->refcount--;
 
 Cleanup:
     SetLastError(res);

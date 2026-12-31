@@ -25,6 +25,7 @@ extern void func_GetPrintProcessorDirectoryW(void);
 extern void func_IsValidDevmodeA(void);
 extern void func_IsValidDevmodeW(void);
 extern void func_OpenPrinter(void);
+extern void func_PortMonitorAccess(void);
 extern void func_PrinterDriverPackage(void);
 extern void func_PrinterDrivers(void);
 extern void func_PrinterPage(void);
@@ -54,6 +55,7 @@ const struct test winetest_testlist[] =
     { "IsValidDevmodeA", func_IsValidDevmodeA },
     { "IsValidDevmodeW", func_IsValidDevmodeW },
     { "OpenPrinter", func_OpenPrinter },
+    { "PortMonitorAccess", func_PortMonitorAccess },
     { "PrinterDriverPackage", func_PrinterDriverPackage },
     { "PrinterDrivers", func_PrinterDrivers },
     { "PrinterPage", func_PrinterPage },
