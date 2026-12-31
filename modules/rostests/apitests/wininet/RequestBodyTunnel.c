@@ -6,7 +6,7 @@
  *
  * The proxy is a listener on 127.0.0.1, which is also the server behind the tunnel. It looks at the first byte of what
  * comes, without taking it from the socket, and reads on only for a CONNECT request or for TLS inside the tunnel.
- * Anything else is noted as "clear" and is not read. Not measured on Windows.
+ * Anything else is noted as "clear" and is not read. The errors and the status are the same as on Windows.
  */
 
 #include <apitest.h>
@@ -26,6 +26,9 @@
 #define BODY "0123456789"
 #define TUNNEL "1 CONNECT|"
 #define SERVED "1 hello|1 tls POST /up, length 10, got 10|"
+/* After a refusal that HttpEndRequest has returned, on a new connection */
+#define TUNNEL2 "2 CONNECT|"
+#define SERVED2 "2 hello|2 tls POST /up, length 10, got 10|"
 
 static SOCKET g_Listener;
 static USHORT g_Port;
@@ -93,7 +96,7 @@ static int AnswerTunnel(SOCKET Socket, LONG Number)
     else if (Letter == 'r')
         sprintf(Answer, "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:%u/end\r\nContent-Length: 0\r\n\r\n", g_Port);
     else
-        strcpy(Answer, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+        strcpy(Answer, "HTTP/1.1 403 Forbidden\r\nContent-Length: 7\r\n\r\nrefused");
     send(Socket, Answer, (int)strlen(Answer), 0);
     return Letter == 'c' ? -1 : Letter == 'o';
 }
@@ -254,6 +257,17 @@ static void SendBody(HINTERNET Request, const SEND *Expected, BOOL OwnLength)
     ResetEvent(g_Done);
     Error = Finish(HttpEndRequestA(Request, NULL, 0, 1));
     ok((Error == ERROR_SUCCESS) == (Expected->Status != 0), "HttpEndRequest: %lu\n", Error);
+    if (Expected->Status && Expected->Status != HTTP_STATUS_OK)
+    {
+        /* The page of the proxy is not given to the application */
+        static char Page[20];
+        static DWORD Got;
+
+        Got = 0;
+        ResetEvent(g_Done);
+        Error = Finish(InternetReadFile(Request, Page, sizeof(Page), &Got));
+        ok(Error == ERROR_SUCCESS && !Got, "InternetReadFile: %lu, %lu bytes\n", Error, Got);
+    }
     if (Expected->Status)
     {
         HttpQueryInfoA(Request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &Status, &Size, NULL);
@@ -276,13 +290,13 @@ static void TestTunnel(BOOL Async)
     {
         { "open", "o", { { 0, 200, TUNNEL SERVED }, { 0, 200, "1 tls POST /up, length 10, got 10|" } } },
         { "length from the application", "o", { { 0, 200, TUNNEL SERVED } }, TRUE },
-        { "forbidden, then open", "fo", { { 0, 403, TUNNEL }, { 0, 200, TUNNEL SERVED } } },
-        { "forbidden, then open, length from the application", "fo", { { 0, 403, TUNNEL }, { 0, 200, TUNNEL SERVED } }, TRUE },
-        { "forbidden twice", "ff", { { 0, 403, TUNNEL }, { 0, 403, TUNNEL } } },
-        { "credentials after the refusal", "aao", { { 0, 407, TUNNEL }, { 0, 200, TUNNEL TUNNEL SERVED } }, FALSE, FALSE, 2 },
+        { "forbidden, then open", "fo", { { 0, 403, TUNNEL }, { 0, 200, TUNNEL2 SERVED2 } } },
+        { "forbidden, then open, length from the application", "fo", { { 0, 403, TUNNEL }, { 0, 200, TUNNEL2 SERVED2 } }, TRUE },
+        { "forbidden twice", "ff", { { 0, 403, TUNNEL }, { 0, 403, TUNNEL2 } } },
+        { "credentials after the refusal", "aao", { { 0, 407, TUNNEL }, { 0, 200, TUNNEL2 TUNNEL2 SERVED2 } }, FALSE, FALSE, 2 },
         { "credentials before", "ao", { { 0, 200, TUNNEL TUNNEL SERVED } }, FALSE, FALSE, 1 },
-        { "redirection", "r", { { 0, 302, TUNNEL } } },
-        { "no answer", "x", { { ERROR_INTERNET_CONNECTION_ABORTED, 0, TUNNEL } } },
+        { "redirection", "r", { { ERROR_HTTP_INVALID_SERVER_RESPONSE, 302, TUNNEL } } },
+        { "no answer", "x", { { ERROR_HTTP_INVALID_SERVER_RESPONSE, 0, TUNNEL } } },
         { "certificate", "o", { { ERROR_INTERNET_INVALID_CA, 0, TUNNEL "1 hello|" } }, FALSE, TRUE },
     };
     HINTERNET Session, Connection, Request;
@@ -344,13 +358,25 @@ static HINTERNET OpenRequest(HINTERNET *Session, const char *Server, BOOL Async)
     return Request;
 }
 
+static void SendAtOnce(HINTERNET Request, DWORD ExpectedError, DWORD ExpectedStatus, const char *Log)
+{
+    DWORD Error, Status = 0, Size = sizeof(Status);
+
+    g_Log[0] = 0;
+    ResetEvent(g_Done);
+    Error = Finish(HttpSendRequestA(Request, "X-Test: 1\r\n", 11, (void *)BODY, 10));
+    ok(Error == ExpectedError, "HttpSendRequest: %lu\n", Error);
+    HttpQueryInfoA(Request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &Status, &Size, NULL);
+    ok(Status == ExpectedStatus, "The status is %lu\n", Status);
+    Sleep(100);
+    ok(!strcmp(g_Log, Log), "The proxy got '%s'\n", g_Log);
+}
+
 /* The proxy closes the connection of the first request while the tunnel of the second one to the same server is kept.
    The first request goes on in that tunnel as it is: no CONNECT request arrives there. */
 static void TestKeptTunnel(BOOL Async)
 {
-    static const SEND Refused = { 0, 407, TUNNEL };
-    static const SEND Other = { 0, 200, "2 CONNECT|2 hello|2 tls POST /up, length 10, got 10|" };
-    static const SEND Kept = { 0, 200, TUNNEL "2 tls POST /up, length 10, got 10|" };
+    static const SEND Other = { 0, 200, TUNNEL2 SERVED2 };
     const char *Server = Async ? "serverka.test" : "serverks.test";
     HINTERNET Sessions[2], Requests[2];
 
@@ -358,13 +384,13 @@ static void TestKeptTunnel(BOOL Async)
         return;
     winetest_push_context("%s, kept tunnel", Async ? "asynchronous" : "synchronous");
     Requests[0] = OpenRequest(&Sessions[0], Server, Async);
-    SendBody(Requests[0], &Refused, FALSE);
+    SendAtOnce(Requests[0], ERROR_SUCCESS, 407, TUNNEL);
     Requests[1] = OpenRequest(&Sessions[1], Server, Async);
     SendBody(Requests[1], &Other, FALSE);
     InternetCloseHandle(Requests[1]);
     InternetSetOptionA(Requests[0], INTERNET_OPTION_PROXY_USERNAME, "user", 4);
     InternetSetOptionA(Requests[0], INTERNET_OPTION_PROXY_PASSWORD, "word", 4);
-    SendBody(Requests[0], &Kept, FALSE);
+    SendAtOnce(Requests[0], ERROR_SUCCESS, 200, TUNNEL "2 tls POST /up, length 10, got 10|");
     InternetCloseHandle(Requests[0]);
     InternetCloseHandle(Sessions[0]);
     InternetCloseHandle(Sessions[1]);
@@ -372,30 +398,17 @@ static void TestKeptTunnel(BOOL Async)
     winetest_pop_context();
 }
 
-/* HttpSendRequest: the redirection that answers the tunnel request is the result, the next send asks for the tunnel again */
+/* HttpSendRequest: a redirection as answer to the tunnel request is an error, the next send asks for the tunnel again */
 static void TestRedirection(BOOL Async)
 {
     HINTERNET Session, Request;
-    DWORD Error, Status, Size;
-    int i;
 
     if (!StartProxy("ro"))
         return;
     winetest_push_context("%s, HttpSendRequest, redirection", Async ? "asynchronous" : "synchronous");
     Request = OpenRequest(&Session, Async ? "serverra.test" : "serverrs.test", Async);
-    for (i = 0; i < 2; i++)
-    {
-        g_Log[0] = 0;
-        ResetEvent(g_Done);
-        Error = Finish(HttpSendRequestA(Request, "X-Test: 1\r\n", 11, (void *)BODY, 10));
-        ok(Error == ERROR_SUCCESS, "%d: HttpSendRequest: %lu\n", i, Error);
-        Status = 0;
-        Size = sizeof(Status);
-        HttpQueryInfoA(Request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &Status, &Size, NULL);
-        ok(Status == (i ? 200 : 302), "%d: The status is %lu\n", i, Status);
-        Sleep(100);
-        ok(!strcmp(g_Log, i ? TUNNEL SERVED : TUNNEL), "%d: The proxy got '%s'\n", i, g_Log);
-    }
+    SendAtOnce(Request, ERROR_HTTP_INVALID_SERVER_RESPONSE, 302, TUNNEL);
+    SendAtOnce(Request, ERROR_SUCCESS, 200, TUNNEL SERVED);
     InternetCloseHandle(Request);
     InternetCloseHandle(Session);
     closesocket(g_Listener);
@@ -408,7 +421,7 @@ START_TEST(RequestBodyTunnel)
 
     if (!is_reactos())
     {
-        skip("Not measured\n");
+        skip("Not run on Windows\n");
         return;
     }
     InitializeCriticalSection(&g_Lock);

@@ -5483,7 +5483,7 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
             {
                 WARN("no answer to the tunnel request\n");
                 http_release_netconn(request, FALSE);
-                res = ERROR_INTERNET_CONNECTION_ABORTED;
+                res = ERROR_HTTP_INVALID_SERVER_RESPONSE;
                 goto lend;
             }
 
@@ -5503,8 +5503,7 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
             if(!request->contentLength && !secure_proxy_connect)
                 http_release_netconn(request, TRUE);
 
-            /* The answer of a proxy to the tunnel request does not redirect the request */
-            if (!secure_proxy_connect && !(request->hdr.dwFlags & INTERNET_FLAG_NO_AUTO_REDIRECT) && responseLen)
+            if (!(request->hdr.dwFlags & INTERNET_FLAG_NO_AUTO_REDIRECT) && responseLen)
             {
                 WCHAR *new_url;
 
@@ -5513,6 +5512,13 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
                 case HTTP_STATUS_MOVED:
                 case HTTP_STATUS_REDIRECT_KEEP_VERB:
                 case HTTP_STATUS_REDIRECT_METHOD:
+                    if (secure_proxy_connect)
+                    {
+                        /* A proxy does not redirect the request with its answer to the tunnel request */
+                        res = ERROR_HTTP_INVALID_SERVER_RESPONSE;
+                        break;
+                    }
+
                     new_url = get_redirect_url(request);
                     if(!new_url)
                         break;
@@ -5705,11 +5711,12 @@ static DWORD HTTP_HttpEndRequestW(http_request_t *request, DWORD dwFlags, DWORD_
 
     if ((request->hdr.dwFlags & INTERNET_FLAG_SECURE) && !request->netconn->secure)
     {
-        /* The proxy refused the tunnel. Its answer was read by HttpSendRequestEx and is the result. */
-        if (request->contentLength)
-            HTTP_ReceiveRequestData(request);
-        else
-            send_request_complete(request, 1, 0);
+        /* The proxy refused the tunnel. HttpSendRequestEx read the status and the headers of its answer, they are the
+         * result. The page is not given to the application and ends with the connection. */
+        http_release_netconn(request, FALSE);
+        reset_data_stream(request);
+        request->contentLength = request->netconn_stream.content_length = 0;
+        send_request_complete(request, 1, 0);
         return ERROR_SUCCESS;
     }
 
