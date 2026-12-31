@@ -70,6 +70,10 @@ static HRESULT WINAPI dom_pi_QueryInterface(IXMLDOMProcessingInstruction *iface,
     {
         *obj = iface;
     }
+    else if (IsEqualGUID(riid, &IID_IServiceProvider) && SUCCEEDED(node_create_provider(pi->node, iface, obj)))
+    {
+        return S_OK;
+    }
     else if (IsEqualGUID(riid, &IID_IUnknown) || node_is_msxml6_interface(pi->node, riid))
     {
         *obj = &pi->unknown.IUnknown_iface;

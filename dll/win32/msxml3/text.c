@@ -62,6 +62,10 @@ static HRESULT WINAPI domtext_QueryInterface(IXMLDOMText *iface, REFIID riid, vo
     {
         *obj = iface;
     }
+    else if (IsEqualGUID(riid, &IID_IServiceProvider) && SUCCEEDED(node_create_provider(text->node, iface, obj)))
+    {
+        return S_OK;
+    }
     else if (IsEqualGUID(riid, &IID_IUnknown) || node_is_msxml6_interface(text->node, riid))
     {
         *obj = &text->unknown.IUnknown_iface;
