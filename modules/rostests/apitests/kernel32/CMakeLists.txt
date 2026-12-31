@@ -72,6 +72,7 @@ list(APPEND SOURCE
     ConsoleRedraw.c
     GetModuleHandleLoaderLock.c
     GetProcAddressLoaderLock.c
+    ConsoleTitleBytes.c
     ConsoleUtf8CP.c
     ConsoleCreateRace.c
     ConsoleOrphanChild.c
