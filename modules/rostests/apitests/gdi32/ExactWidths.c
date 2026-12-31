@@ -127,6 +127,35 @@ static VOID TestTurned(HDC hDC, INT Height, const INT *pWidths)
     }
 }
 
+/* At 9 pixels the 'i' is thinner than a pixel and lies between the centres of two. It has ink in one column all the same */
+static VOID TestThinStroke(HDC hDC)
+{
+    HGDIOBJ hOld = SelectPlainFont(hDC, 9, 0, NONANTIALIASED_QUALITY);
+    INT x, y, First = -1, Last = -1;
+    ABC abc;
+
+    memset(&abc, 0, sizeof(abc));
+    ok(GetCharABCWidthsW(hDC, 'i', 'i', &abc), "GetCharABCWidthsW failed\n");
+    ok(abc.abcA == 1 && abc.abcB == 1 && abc.abcC == 0, "The box is %d/%u/%d, expected 1/1/0\n",
+       abc.abcA, abc.abcB, abc.abcC);
+
+    PatBlt(hDC, 0, 0, 30, 30, WHITENESS);
+    TextOutW(hDC, 10, 10, L"i", 1);
+    for (y = 0; y < 30; y++)
+    {
+        for (x = 0; x < 30; x++)
+        {
+            if (GetPixel(hDC, x, y) == RGB(255, 255, 255))
+                continue;
+            if (First < 0 || x < First)
+                First = x;
+            Last = max(Last, x);
+        }
+    }
+    ok(First == 11 && Last == 11, "The ink is in columns %d to %d, expected 11 to 11\n", First, Last);
+    DeleteObject(SelectObject(hDC, hOld));
+}
+
 START_TEST(ExactWidths)
 {
     static const BYTE Qualities[] = { DEFAULT_QUALITY, NONANTIALIASED_QUALITY, ANTIALIASED_QUALITY, CLEARTYPE_QUALITY };
@@ -160,6 +189,7 @@ START_TEST(ExactWidths)
             if (s_Samples[i].Height == 11 || s_Samples[i].Height == 20)
                 TestTurned(hDC, s_Samples[i].Height, s_Samples[i].Widths);
         }
+        TestThinStroke(hDC);
         SelectObject(hDC, hOld);
         DeleteObject(hBitmap);
     }
