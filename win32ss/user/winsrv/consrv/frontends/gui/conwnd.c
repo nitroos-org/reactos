@@ -3135,12 +3135,14 @@ CreateFrameBufferBitmap(HDC hDC, int width, int height)
     return CreateDIBSection(NULL, &bmi, DIB_RGB_COLORS, NULL, NULL, 0);
 }
 
+static LRESULT
+ConWndMessage(PGUI_CONSOLE_DATA GuiData, HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
 static LRESULT CALLBACK
 ConWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
-    LRESULT Result = 0;
+    LRESULT Result;
     PGUI_CONSOLE_DATA GuiData = NULL;
-    PCONSRV_CONSOLE Console = NULL;
 
     /*
      * - If it's the first time we create a window for the terminal,
@@ -3185,6 +3187,20 @@ ConWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 
     // TEMPORARY HACK until all of the functions can deal with a NULL GuiData->ActiveBuffer ...
     if (GuiData->ActiveBuffer == NULL) return DefWindowProcW(hWnd, msg, wParam, lParam);
+
+    /* The input thread keeps the window and its data until this call has returned */
+    GuiData->InputThreadUse++;
+    Result = ConWndMessage(GuiData, hWnd, msg, wParam, lParam);
+    GuiData->InputThreadUse--;
+
+    return Result;
+}
+
+static LRESULT
+ConWndMessage(PGUI_CONSOLE_DATA GuiData, HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    LRESULT Result = 0;
+    PCONSRV_CONSOLE Console;
 
     /*
      * Just retrieve a pointer to the console in case somebody needs it.

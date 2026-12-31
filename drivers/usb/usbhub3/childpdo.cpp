@@ -2903,7 +2903,7 @@ HubPdoEvtIoInternalDeviceControl(
     Child->Post(Event);
 }
 
-/* Everything else keeps the status the request carries (2.0 compat) */
+/* The port device serves no other device control: a new request carries status 0, and must not report success */
 static
 VOID
 NTAPI
@@ -2914,8 +2914,6 @@ HubPdoEvtIoDeviceControl(
     _In_ size_t InputBufferLength,
     _In_ ULONG IoControlCode)
 {
-    PIRP Irp = WdfRequestWdmGetIrp(Request);
-
     UNREFERENCED_PARAMETER(Queue);
     UNREFERENCED_PARAMETER(OutputBufferLength);
     UNREFERENCED_PARAMETER(InputBufferLength);
@@ -2928,8 +2926,8 @@ HubPdoEvtIoDeviceControl(
             break;
 
         default:
-            DPRINT("PDO IOCTL 0x%lx completed 0x%lx\n", IoControlCode, Irp->IoStatus.Status);
-            WdfRequestComplete(Request, Irp->IoStatus.Status);
+            DPRINT("PDO IOCTL 0x%lx is not supported\n", IoControlCode);
+            WdfRequestComplete(Request, STATUS_NOT_SUPPORTED);
             break;
     }
 }

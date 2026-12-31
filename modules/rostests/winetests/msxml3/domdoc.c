@@ -2779,14 +2779,12 @@ static void test_refs(void)
         hr = IXMLDOMNode_QueryInterface(node, &IID_IUnknown, (void**)&unk);
         ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
         EXPECT_REF(unk, 2);
-todo_wine {
-        EXPECT_REF(node, 1);
+        todo_wine EXPECT_REF(node, 1);
         ok(unk != (IUnknown*)node, "%d: got %p and %p\n", ptr->type, unk, node);
-}
         EXPECT_REF(unk, 2);
         hr = IUnknown_QueryInterface(unk, &IID_IDispatch, (void**)&disp);
         ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
-        todo_wine ok(unk != (IUnknown*)disp, "%d: got %p and %p\n", ptr->type, unk, disp);
+        ok(unk != (IUnknown*)disp, "%d: got %p and %p\n", ptr->type, unk, disp);
         EXPECT_REF(unk, 3);
         todo_wine EXPECT_REF(disp, 1);
 
@@ -2804,7 +2802,7 @@ todo_wine {
         EXPECT_REF(unk, 2);
         hr = IUnknown_QueryInterface(unk, &IID_IXMLDOMNode, (void**)&node2);
         ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
-        todo_wine ok(unk != (IUnknown*)node2, "%d: got %p and %p\n", ptr->type, unk, node2);
+        ok(unk != (IUnknown*)node2, "%d: got %p and %p\n", ptr->type, unk, node2);
         EXPECT_REF(unk, 3);
         todo_wine EXPECT_REF(node2, 1);
 

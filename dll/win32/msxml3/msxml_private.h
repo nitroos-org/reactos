@@ -383,6 +383,13 @@ extern void wineXmlCallbackError(char const* caller, const xmlError* err);
 #define LIBXML2_CALLBACK_SERROR(caller, err) wineXmlCallbackError(#caller, err)
 
 extern bool node_query_interface(struct domnode*,REFIID,void**);
+/* A node gives its IUnknown another address than its other interfaces */
+struct node_unknown
+{
+    IUnknown IUnknown_iface;
+    IUnknown *outer;
+};
+extern void node_init_unknown(struct node_unknown *unknown, void *outer);
 extern bool node_is_msxml6_interface(const struct domnode *node, REFIID riid);
 extern struct domnode *get_node_obj(void *iface);
 extern bool parser_is_valid_qualified_name(const WCHAR *name);

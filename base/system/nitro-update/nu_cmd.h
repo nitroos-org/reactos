@@ -12,7 +12,7 @@
 #include "nu_core.h"
 
 /* exit codes of a command */
-enum { NU_CMD_OK = 0, NU_CMD_PENDING = 10, NU_CMD_FAILED = 11, NU_CMD_BUSY = 12, NU_CMD_FORMAT = 14 };
+enum { NU_CMD_OK = 0, NU_CMD_PENDING = 10, NU_CMD_FAILED = 11, NU_CMD_BUSY = 12, NU_CMD_FORMAT = 14, NU_CMD_NOT_NTFS = 15 };
 
 typedef struct nu_cmd_cfg
 {
@@ -31,6 +31,11 @@ typedef struct nu_cmd_cfg
     void         (*say)(void *ctx, const char *line);
     void          *say_ctx;
 } nu_cmd_cfg;
+
+/* Updates need a system volume formatted with NTFS: the engine trusts its directory by its access lists, as NTFS keeps them. Every command that changes
+ * the system asks this first (before the lock, a download or a write): NU_CMD_OK, or NU_CMD_NOT_NTFS with the one line said. The commands below ask it
+ * themselves. */
+int nu_cmd_need_ntfs(const nu_cmd_cfg *cfg);
 
 /* channel NULL: the channel of the image (cfg->channel) */
 int nu_cmd_check(const nu_cmd_cfg *cfg, const char *channel);       /* verifies the mirror's metadata, says what would change, writes only the state */

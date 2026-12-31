@@ -39,6 +39,7 @@ typedef struct _domtext
 {
     DispatchEx dispex;
     IXMLDOMText IXMLDOMText_iface;
+    struct node_unknown unknown;
     LONG refcount;
     struct domnode *node;
 } domtext;
@@ -57,11 +58,13 @@ static HRESULT WINAPI domtext_QueryInterface(IXMLDOMText *iface, REFIID riid, vo
     if (IsEqualGUID(riid, &IID_IXMLDOMText) ||
         IsEqualGUID(riid, &IID_IXMLDOMCharacterData) ||
         IsEqualGUID(riid, &IID_IXMLDOMNode) ||
-        IsEqualGUID(riid, &IID_IDispatch) ||
-        IsEqualGUID(riid, &IID_IUnknown) ||
-        node_is_msxml6_interface(text->node, riid))
+        IsEqualGUID(riid, &IID_IDispatch))
     {
         *obj = iface;
+    }
+    else if (IsEqualGUID(riid, &IID_IUnknown) || node_is_msxml6_interface(text->node, riid))
+    {
+        *obj = &text->unknown.IUnknown_iface;
     }
     else if (dispex_query_interface(&text->dispex, riid, obj))
     {
@@ -673,6 +676,7 @@ HRESULT create_text(struct domnode *node, IUnknown **obj)
         return E_OUTOFMEMORY;
 
     object->IXMLDOMText_iface.lpVtbl = &domtext_vtbl;
+    node_init_unknown(&object->unknown, &object->IXMLDOMText_iface);
     object->refcount = 1;
     object->node = domnode_addref(node);
 

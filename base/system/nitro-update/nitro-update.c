@@ -15,7 +15,9 @@
  *              The commands that need a mirror trust the root that was built into this program; a build without one refuses them.
  *                nitro-update /service  the same as an auto-start LocalSystem service: reconciles at boot, in the background, and again on a schedule
  *              Exit codes: 0 clean, 10 files still in use (will be finished by a later run), 11 refused or failed, 12 another engine runs,
- *              13 not a native program on this system, 14 the records are of another format and were left alone, 2 usage.
+ *              13 not a native program on this system, 14 the records are of another format and were left alone,
+ *              15 the system volume is not NTFS (updates need it: no command that changes the system does anything there; status, verify and
+ *              hold without an argument still answer), 2 usage.
  *              It is a native program on every image: a 32-bit one on a 64-bit system would see (and write into) the redirected system directory,
  *              and refuses to run there.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
@@ -565,6 +567,13 @@ int wmain(int argc, WCHAR **argv)
         return StartServiceCtrlDispatcherW(Table) ? 0 : EX_FAILED;
     if (argc == 2 && !_wcsicmp(argv[1], L"recover"))
     {
+        nu_cmd_cfg cfg;
+        int ec;
+
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.say = cmd_say;
+        if ((ec = nu_cmd_need_ntfs(&cfg)))
+            return ec;
         reconcile(0, &r);
         return r.exit_code;
     }

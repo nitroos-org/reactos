@@ -38,6 +38,7 @@ typedef struct
 {
     DispatchEx dispex;
     IXMLDOMCDATASection IXMLDOMCDATASection_iface;
+    struct node_unknown unknown;
     LONG refcount;
     struct domnode *node;
 } domcdata;
@@ -62,11 +63,13 @@ static HRESULT WINAPI domcdata_QueryInterface(IXMLDOMCDATASection *iface, REFIID
     if ( IsEqualGUID( riid, &IID_IXMLDOMCDATASection ) ||
          IsEqualGUID( riid, &IID_IXMLDOMCharacterData) ||
          IsEqualGUID( riid, &IID_IXMLDOMNode ) ||
-         IsEqualGUID( riid, &IID_IDispatch ) ||
-         IsEqualGUID( riid, &IID_IUnknown ) ||
-         node_is_msxml6_interface(cdata->node, riid))
+         IsEqualGUID( riid, &IID_IDispatch ))
     {
         *obj = iface;
+    }
+    else if (IsEqualGUID(riid, &IID_IUnknown) || node_is_msxml6_interface(cdata->node, riid))
+    {
+        *obj = &cdata->unknown.IUnknown_iface;
     }
     else if (dispex_query_interface(&cdata->dispex, riid, obj))
     {
@@ -599,6 +602,7 @@ HRESULT create_cdata(struct domnode *node, IUnknown **obj)
         return E_OUTOFMEMORY;
 
     object->IXMLDOMCDATASection_iface.lpVtbl = &domcdata_vtbl;
+    node_init_unknown(&object->unknown, &object->IXMLDOMCDATASection_iface);
     object->refcount = 1;
     object->node = domnode_addref(node);
 

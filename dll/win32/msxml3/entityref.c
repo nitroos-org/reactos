@@ -38,6 +38,7 @@ typedef struct _entityref
 {
     DispatchEx dispex;
     IXMLDOMEntityReference IXMLDOMEntityReference_iface;
+    struct node_unknown unknown;
     LONG refcount;
     struct domnode *node;
 } entityref;
@@ -62,10 +63,13 @@ static HRESULT WINAPI entityref_QueryInterface(IXMLDOMEntityReference *iface, RE
 
     if (IsEqualGUID(riid, &IID_IXMLDOMEntityReference) ||
         IsEqualGUID(riid, &IID_IXMLDOMNode) ||
-        IsEqualGUID(riid, &IID_IDispatch) ||
-        IsEqualGUID(riid, &IID_IUnknown) )
+        IsEqualGUID(riid, &IID_IDispatch))
     {
         *obj = iface;
+    }
+    else if (IsEqualGUID(riid, &IID_IUnknown))
+    {
+        *obj = &ref->unknown.IUnknown_iface;
     }
     else if (dispex_query_interface(&ref->dispex, riid, obj))
     {
@@ -517,6 +521,7 @@ HRESULT create_entity_ref(struct domnode *node, IUnknown **obj)
         return E_OUTOFMEMORY;
 
     object->IXMLDOMEntityReference_iface.lpVtbl = &entityref_vtbl;
+    node_init_unknown(&object->unknown, &object->IXMLDOMEntityReference_iface);
     object->refcount = 1;
     object->node = domnode_addref(node);
 

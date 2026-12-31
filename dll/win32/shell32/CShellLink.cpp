@@ -1087,6 +1087,24 @@ HRESULT CShellLink::GetAdvertiseInfo(LPWSTR *str, DWORD dwSig)
     return S_OK;
 }
 
+/* TRUE when an item of the list, or the list's end, starts at this many bytes from its start */
+static BOOL IsItemOffset(LPCITEMIDLIST pidl, DWORD offset)
+{
+    DWORD at = 0;
+
+    if (!pidl)
+        return FALSE;
+    while (at < offset)
+    {
+        WORD cb = ((LPCITEMIDLIST)((const BYTE *)pidl + at))->mkid.cb;
+
+        if (!cb)
+            return FALSE;
+        at += cb;
+    }
+    return at == offset;
+}
+
 /************************************************************************
  * IPersistStream_Load (IPersistStream)
  */
@@ -1212,7 +1230,7 @@ HRESULT STDMETHODCALLTYPE CShellLink::Load(IStream *stm)
     LoadPropertyBlock();
 
     LPEXP_SPECIAL_FOLDER pSpecial = (LPEXP_SPECIAL_FOLDER)SHFindDataBlock(m_pDBList, EXP_SPECIAL_FOLDER_SIG);
-    if (pSpecial && pSpecial->cbSize == sizeof(*pSpecial) && ILGetSize(m_pPidl) > pSpecial->cbOffset)
+    if (pSpecial && pSpecial->cbSize == sizeof(*pSpecial) && IsItemOffset(m_pPidl, pSpecial->cbOffset))
     {
         if (LPITEMIDLIST folder = SHCloneSpecialIDList(NULL, pSpecial->idSpecialFolder, FALSE))
         {

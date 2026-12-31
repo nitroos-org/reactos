@@ -432,6 +432,7 @@ typedef struct _CONSOLE
 
     CONSOLE_STATE State;                    /* State of the console */
     TERMINAL TermIFace;                     /* Terminal-specific interface */
+    BOOLEAN TerminalLeft;                   /* The terminal could not be ended and can still use the console: it is never freed */
 
     BOOLEAN ConsolePaused;                  /* If TRUE, the console is paused */
 

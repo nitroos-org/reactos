@@ -2732,7 +2732,18 @@ USBPORT_Dispatch(IN PDEVICE_OBJECT DeviceObject,
     if (DeviceExtension->PnpStateFlags & USBPORT_PNP_STATE_FAILED)
     {
         DPRINT1("USBPORT_Dispatch: USBPORT_PNP_STATE_FAILED\n");
-        DbgBreakPoint();
+
+        /* The controller did not start: it cannot be opened, and a handle has no use */
+        if (IoStack->MajorFunction == IRP_MJ_CREATE ||
+            IoStack->MajorFunction == IRP_MJ_DEVICE_CONTROL ||
+            IoStack->MajorFunction == IRP_MJ_INTERNAL_DEVICE_CONTROL)
+        {
+            Status = STATUS_NO_SUCH_DEVICE;
+            Irp->IoStatus.Status = Status;
+            Irp->IoStatus.Information = 0;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return Status;
+        }
     }
 
     switch (IoStack->MajorFunction)

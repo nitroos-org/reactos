@@ -39,6 +39,7 @@ typedef struct _domelem
 {
     DispatchEx dispex;
     IXMLDOMElement IXMLDOMElement_iface;
+    struct node_unknown unknown;
     LONG refcount;
     struct domnode *node;
 } domelem;
@@ -65,11 +66,13 @@ static HRESULT WINAPI domelem_QueryInterface(IXMLDOMElement *iface, REFIID riid,
 
     if (IsEqualGUID(riid, &IID_IXMLDOMElement) ||
         IsEqualGUID(riid, &IID_IXMLDOMNode) ||
-        IsEqualGUID(riid, &IID_IDispatch) ||
-        IsEqualGUID(riid, &IID_IUnknown) ||
-        node_is_msxml6_interface(element->node, riid))
+        IsEqualGUID(riid, &IID_IDispatch))
     {
         *obj = &element->IXMLDOMElement_iface;
+    }
+    else if (IsEqualGUID(riid, &IID_IUnknown) || node_is_msxml6_interface(element->node, riid))
+    {
+        *obj = &element->unknown.IUnknown_iface;
     }
     else if (dispex_query_interface(&element->dispex, riid, obj))
     {
@@ -1265,6 +1268,7 @@ HRESULT create_element(struct domnode *node, IUnknown **obj)
         return E_OUTOFMEMORY;
 
     object->IXMLDOMElement_iface.lpVtbl = &domelem_vtbl;
+    node_init_unknown(&object->unknown, &object->IXMLDOMElement_iface);
     object->refcount = 1;
     object->node = domnode_addref(node);
 

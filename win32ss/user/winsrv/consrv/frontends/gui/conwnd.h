@@ -104,6 +104,9 @@ typedef struct _GUI_CONSOLE_DATA
     LIST_ENTRY OwnLink;
     UINT OwnState;              /* 0 (not listed) or GUI_OWN_* */
     ULONG_PTR OwnThread;        /* The input thread the record is for */
+    HWND hNotify;               /* The input thread's notification window: PM_CREATE_CONSOLE and PM_DESTROY_CONSOLE */
+    LONG InputThreadUse;        /* Calls of the input thread that use this data: the window ends at zero (that thread only) */
+    BOOLEAN Abandoned;          /* The input thread did not create or end the window in time: this data is never freed (list lock) */
     DWORD BlinkRestartTick;     /* When the blink timer was last (re)started (window thread only) */
     DWORD PaintCost;            /* Milliseconds the last paint took (window thread only) */
     DWORD PaintEndTick;         /* When it ended (window thread only) */

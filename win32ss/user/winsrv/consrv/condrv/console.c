@@ -182,8 +182,12 @@ ConDrvAttachTerminal(IN PCONSOLE Console,
     {
         DPRINT1("Terminal initialization failed, Status = 0x%08lx\n", Status);
 
-        /* We failed, detach the terminal from the console */
         Terminal->Console = NULL; // For the caller
+
+        /* The terminal can still use the console: it stays attached, and the caller leaves both */
+        if (Console->TerminalLeft) return Status;
+
+        /* We failed, detach the terminal from the console */
         ResetTerminal(Console);
         return Status;
     }
@@ -204,6 +208,9 @@ ConDrvDetachTerminal(IN PCONSOLE Console)
 
     /* Deinitialize the terminal BEFORE detaching it from the console */
     Console->TermIFace.Vtbl->DeinitTerminal(&Console->TermIFace/*, Console*/);
+
+    /* It did not end and can still call its interface: it stays attached */
+    if (Console->TerminalLeft) return STATUS_TIMEOUT;
 
     /*
      * Detach the terminal from the console:
@@ -257,6 +264,9 @@ ConDrvDeleteConsole(IN PCONSOLE Console)
     DPRINT("Deregister terminal\n");
     ConDrvDetachTerminal(Console);
     DPRINT("Terminal deregistered\n");
+
+    /* The terminal can still use the console: leave it, no longer running, as it is */
+    if (Console->TerminalLeft) return;
 
     /***
      * Check that the console is in terminating state before continuing

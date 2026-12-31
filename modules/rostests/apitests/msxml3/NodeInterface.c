@@ -74,6 +74,36 @@ static void Ask(PCSTR Version, PCSTR Name, IUnknown *Object, BOOL Has, BOOL IsId
     IUnknown_Release(Object);
 }
 
+/* The IUnknown of a node is always the same, and not the pointer of its other interfaces */
+static void CheckIdentity(PCSTR Version, PCSTR Name, IXMLDOMNode *Node)
+{
+    IUnknown *Unknown = NULL, *Again = NULL, *Dispatch = NULL, *Back = NULL;
+    HRESULT hr;
+
+    if (!Node)
+        return;
+
+    hr = IXMLDOMNode_QueryInterface(Node, &IID_IUnknown, (void **)&Unknown);
+    ok(hr == S_OK && Unknown != (IUnknown *)Node, "%s, %s: IUnknown 0x%lx, %p, node %p\n", Version, Name, hr, Unknown, Node);
+    hr = IXMLDOMNode_QueryInterface(Node, &IID_IDispatch, (void **)&Dispatch);
+    ok(hr == S_OK && Dispatch == (IUnknown *)Node, "%s, %s: IDispatch 0x%lx, %p, node %p\n", Version, Name, hr, Dispatch, Node);
+    if (Unknown && Dispatch)
+    {
+        hr = IUnknown_QueryInterface(Dispatch, &IID_IUnknown, (void **)&Again);
+        ok(hr == S_OK && Again == Unknown, "%s, %s: IUnknown 0x%lx, %p, before %p\n", Version, Name, hr, Again, Unknown);
+        hr = IUnknown_QueryInterface(Unknown, &IID_IXMLDOMNode, (void **)&Back);
+        ok(hr == S_OK && Back == (IUnknown *)Node, "%s, %s: IXMLDOMNode 0x%lx, %p, node %p\n", Version, Name, hr, Back, Node);
+    }
+    if (Back)
+        IUnknown_Release(Back);
+    if (Again)
+        IUnknown_Release(Again);
+    if (Dispatch)
+        IUnknown_Release(Dispatch);
+    if (Unknown)
+        IUnknown_Release(Unknown);
+}
+
 static void TestVersion(PCSTR Version, const CLSID *Class, BOOL Has)
 {
     static const PCSTR Names[] = { "text", "comment", "processing instruction", "CDATA section" };
@@ -82,6 +112,7 @@ static void TestVersion(PCSTR Version, const CLSID *Class, BOOL Has)
     IXMLDOMNamedNodeMap *Map = NULL;
     IXMLDOMNodeList *List = NULL;
     IXMLDOMDocumentFragment *Fragment = NULL;
+    IXMLDOMEntityReference *Reference = NULL;
     IXMLDOMNode *Node;
     VARIANT_BOOL Loaded = VARIANT_FALSE;
     HRESULT hr;
@@ -109,6 +140,7 @@ static void TestVersion(PCSTR Version, const CLSID *Class, BOOL Has)
         Node = NULL;
         if (Map)
             IXMLDOMNamedNodeMap_get_item(Map, 0, &Node);
+        CheckIdentity(Version, "attribute", Node);
         Ask(Version, "attribute", (IUnknown *)Node, Has, TRUE);
         Ask(Version, "attribute map", (IUnknown *)Map, FALSE, FALSE);
 
@@ -118,14 +150,25 @@ static void TestVersion(PCSTR Version, const CLSID *Class, BOOL Has)
             Node = NULL;
             if (List)
                 IXMLDOMNodeList_get_item(List, i, &Node);
+            CheckIdentity(Version, Names[i], Node);
             Ask(Version, Names[i], (IUnknown *)Node, Has, TRUE);
         }
         Ask(Version, "node list", (IUnknown *)List, FALSE, FALSE);
+        CheckIdentity(Version, "element", (IXMLDOMNode *)Element);
         Ask(Version, "element", (IUnknown *)Element, Has, TRUE);
     }
 
     IXMLDOMDocument_createDocumentFragment(Document, &Fragment);
+    CheckIdentity(Version, "fragment", (IXMLDOMNode *)Fragment);
     Ask(Version, "fragment", (IUnknown *)Fragment, Has, TRUE);
+
+    Text = SysAllocString(L"e");
+    IXMLDOMDocument_createEntityReference(Document, Text, &Reference);
+    SysFreeString(Text);
+    CheckIdentity(Version, "entity reference", (IXMLDOMNode *)Reference);
+    ok(Reference != NULL, "%s: no entity reference\n", Version);
+    if (Reference)
+        IXMLDOMEntityReference_Release(Reference);
 
     IXMLDOMDocument_Release(Document);
 }
