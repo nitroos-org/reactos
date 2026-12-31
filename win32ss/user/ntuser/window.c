@@ -5124,8 +5124,7 @@ co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue
             if ((Style.styleOld ^ Style.styleNew) & WS_EX_LAYERED)
             {
                UserRedirDetachWindow(Window);
-               if (!(Style.styleNew & WS_EX_LAYERED))
-                  UserRedirUlwForget(Window);
+               UserRedirDropSnapshot(Window);
                co_UserLayeredStyleChanged(Window);
             }
 

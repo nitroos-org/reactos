@@ -650,6 +650,48 @@ GlassBackdropMove(
 }
 
 /*
+ * redir.c: copies the part Rgn (screen coordinates) of the snapshot of the window into the frame buffer of a compose
+ * pass, whose pixel 0, 0 is at xFB, yFB on the screen. FALSE: there is no snapshot of exactly this rectangle.
+ */
+BOOL
+NTAPI
+GlassBackdropCompose(
+    HWND hwnd,
+    const RECTL *prcWnd,
+    SURFACE *psurfFB,
+    LONG xFB,
+    LONG yFB,
+    PREGION Rgn)
+{
+    PLIST_ENTRY pe;
+    BOOL bRet = FALSE;
+
+    if (!gGlassInit)
+        return FALSE;
+
+    ExAcquireFastMutex(&gGlassLock);
+    for (pe = gGlassList.Flink; pe != &gGlassList; pe = pe->Flink)
+    {
+        PGLASS_BACKDROP pbk = CONTAINING_RECORD(pe, GLASS_BACKDROP, Entry);
+
+        if (pbk->hwnd == hwnd && pbk->psurf && RtlEqualMemory(&pbk->rcWnd, prcWnd, sizeof(RECTL)))
+        {
+            REDIR_LAYER Layer;
+
+            RtlZeroMemory(&Layer, sizeof(Layer));
+            Layer.psurf = pbk->psurf;
+            Layer.x = prcWnd->left;
+            Layer.y = prcWnd->top;
+            Layer.Mode = REDIRMODE_COPY;
+            bRet = GreRedirComposeLayer(psurfFB, xFB, yFB, &Layer, Rgn);
+            break;
+        }
+    }
+    ExReleaseFastMutex(&gGlassLock);
+    return bRet;
+}
+
+/*
  * Copies the snapshot of the window to a 32 bpp surface of the size of the window (the base of a blend). Only a
  * snapshot of exactly this rectangle is used.
  */

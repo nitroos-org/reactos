@@ -2,7 +2,7 @@
 
 /* Redirected window surfaces (redir.c, windc.c, gdi/ntgdi/redirgdi.c) */
 extern BOOLEAN gRedirOn;        /* top-level windows draw into surfaces of their own (amd64) */
-extern BOOLEAN gRedirCompose;   /* layered and glass windows composed too: not the behaviour yet, never set */
+extern BOOLEAN gRedirCompose;   /* the windows of UpdateLayeredWindow are composed with what is below them (level 2) */
 extern PKTIMER gRedirTimer;
 extern PKTIMER gRedirTailTimer;
 
@@ -43,17 +43,19 @@ BOOL FASTCALL UserRedirSizeForMove(PWND Wnd);
 INT FASTCALL UserRedirDcKind(HDC hdc);
 VOID FASTCALL UserRedirExpose(PWND DesktopWnd, PREGION RgnScreen);
 BOOL FASTCALL UserRedirCopyToDC(PWND Wnd, HDC hdc, LONG xSrc, LONG ySrc, LONG cx, LONG cy);
-/* Level 2 (layered and glass windows composed) */
+/* Level 2 (gRedirCompose) */
+BOOL FASTCALL UserRedirIsComposed(PWND Wnd);
+BOOL FASTCALL UserRedirScreenDrawsBelow(PWND Wnd);
+BOOL FASTCALL UserRedirDrawsOnScreen(PWND Wnd);
+BOOL FASTCALL UserRedirIsBelowComposed(PWND Wnd);
 BOOL FASTCALL UserRedirIsUlw(PVOID pvRedir);
 BOOL FASTCALL UserRedirNoPaint(PWND Wnd);
 BOOL FASTCALL UserRedirKeepOnHide(PWND Wnd);
 VOID FASTCALL UserRedirLayoutChanged(PWND Wnd, const RECTL *prcOld);
-VOID FASTCALL UserRedirLayeredSet(PWND Wnd, BOOL bFirst);
+VOID FASTCALL UserRedirDropSnapshot(PWND Wnd);
+VOID FASTCALL UserRedirLayeredSet(PWND Wnd);
 BOOL FASTCALL UserRedirLayeredFits(PWND Wnd, LONG cx, LONG cy);
 VOID FASTCALL UserRedirLayeredNoSurface(PWND Wnd);
-BOOL FASTCALL UserRedirLayeredHasSize(PWND Wnd, LONG cx, LONG cy);
-VOID FASTCALL UserRedirUlwSeen(PWND Wnd);
-VOID FASTCALL UserRedirUlwForget(PWND Wnd);
 VOID FASTCALL UserRedirFreeFrameBuffer(VOID);
 BOOL FASTCALL UserRedirUpdateLayered(PWND Wnd, const RECTL *prcOld, HDC hdcSrc, const POINT *pptSrc, const RECT *prcDirty,
                                      const BLENDFUNCTION *pBlend, COLORREF crKey, DWORD dwFlags, PBOOL pbRet);

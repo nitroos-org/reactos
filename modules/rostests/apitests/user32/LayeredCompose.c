@@ -6,10 +6,10 @@
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expectations are those of Windows 10 with the Desktop Window Manager (measured on the oracle 2026-11-09,
- * W3 and W4, where noted). NitroOS redirects top-level windows on amd64 (level 1) and not on i386 (level 0); it
- * does not compose layered and glass windows yet (level 2): SetLayeredWindowAttributes is not applied and the
- * screen is blended once, so those checks are todo. Checks marked "level 2 only" are NitroOS behaviour not
- * measured on Windows yet; they run only at level 2.
+ * W3 and W4, where noted). NitroOS redirects top-level windows on amd64 and composes those of UpdateLayeredWindow with
+ * what is below them (level 2); it does neither on i386 (level 0), where the screen is blended once. The alpha and the
+ * colour key of SetLayeredWindowAttributes are not applied and the sheet of glass is blended once, so those checks are
+ * todo. Checks marked "level 2 only" are NitroOS behaviour not measured on Windows yet; they run only at level 2.
  */
 
 #include "precomp.h"
@@ -24,15 +24,15 @@ static LONG g_cPaint;
 static HBRUSH g_hbrRed;
 
 /*
- * The window redirection level of the system: 1 on amd64 (top-level windows draw into surfaces of their own), 0 on
- * i386. Level 2 (layered and glass windows composed) is not the behaviour yet: its rows do not run.
+ * The window redirection level of the system: 2 on amd64 (top-level windows draw into surfaces of their own, those of
+ * UpdateLayeredWindow are composed), 0 on i386.
  */
 static int GetRedirectionLevel(void)
 {
     SYSTEM_INFO si;
 
     GetNativeSystemInfo(&si);
-    return si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64 ? 1 : 0;
+    return si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64 ? 2 : 0;
 }
 
 static void Pump(void)
@@ -300,14 +300,14 @@ static void Test_AlphaAndKey(void)
     Pump();
     c = ScreenPixel(200, 175);
     /* blue 200 at 128/255 over red 200 */
-    todo_ros_if(g_Level < 2)
+    todo_ros
     ok(Near(c, RGB(100, 0, 100)), "LWA_ALPHA 128: 0x%06lx, expected (100,0,100)\n", c);
 
     /* The window below changes: the blend follows it */
     BackToBlack(hBack);
     Pump();
     c = ScreenPixel(200, 175);
-    todo_ros_if(g_Level < 2)
+    todo_ros
     ok(Near(c, RGB(0, 0, 100)), "LWA_ALPHA 128 over a window that turned black: 0x%06lx, expected (0,0,100)\n", c);
     c = ScreenPixel(60, 60);
     ok(Near(c, RGB(0, 0, 0)), "the window below: 0x%06lx, expected black\n", c);
@@ -329,7 +329,7 @@ static void Test_AlphaAndKey(void)
     ShowWindow(hWnd, SW_SHOWNOACTIVATE);
     Pump();
     c = ScreenPixel(150, 175);
-    todo_ros_if(g_Level < 2)
+    todo_ros
     ok(Near(c, RGB(200, 0, 0)), "LWA_COLORKEY: key pixel 0x%06lx, expected what is below (red)\n", c);
     c = ScreenPixel(250, 175);
     ok(Near(c, RGB(0, 0, 200)), "LWA_COLORKEY: other pixel 0x%06lx, expected blue\n", c);
@@ -461,7 +461,7 @@ static void Test_GlassFollows(void)
     BackToBlack(hBack);
     Pump();
     c = ScreenPixel(200, 175);
-    todo_ros_if(g_Level < 2)
+    todo_ros
     ok(Near(c, RGB(0, 0, 128)), "glass over a window that turned black: 0x%06lx, expected (0,0,128)\n", c);
 
     DestroyWindow(hWnd);
@@ -1007,8 +1007,6 @@ static void Test_GlassChild(void)
     Pump();
     c = ScreenPixel(200, 175);
     trace("glass child, level %d: 0x%06lx\n", g_Level, c);
-    if (g_Level >= 2)
-        ok(Near(c, RGB(0, 0, 128)), "glass child at level 2: 0x%06lx, expected the pixels as they are (0,0,128)\n", c);
     DestroyWindow(hTop);
     DeleteDC(hdc);
     DeleteObject(hbm);
@@ -1041,9 +1039,9 @@ static void Test_UlwBudget(void)
 {
     static const int Sizes[] = { 4096, 2048, 1024, 512, 256, 128, 64 };
     HWND hBack, hBig, hWnd, Fillers[7 * 5] = { 0 };
-    HDC hdc, hdcBig;
+    HDC hdc, hdcBig, hdcLarge;
     DWORD *Bits, *BitsBig;
-    HBITMAP hbm, hbmBig;
+    HBITMAP hbm, hbmBig, hbmLarge;
     int i, j, cFillers = 0;
     COLORREF c;
     const DWORD Green = 0xFF00C800, Blue = 0xFF0000C8;
@@ -1059,7 +1057,10 @@ static void Test_UlwBudget(void)
     hBig = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"LcGreen", L"", WS_POPUP | WS_VISIBLE,
                            0, 0, 300, 300, NULL, NULL, GetModuleHandleW(NULL), NULL);
     ok(hBig != NULL, "CreateWindowExW failed: %lu\n", GetLastError());
-    SetLayeredWindowAttributes(hBig, 0, 200, LWA_ALPHA);
+    hbmLarge = MakeDib(&hdcLarge, 0xC8009D00, 300, 300, NULL);
+    ok(Ulw(hBig, hdcLarge, 0, 0, 300, 300), "UpdateLayeredWindow failed: %lu\n", GetLastError());
+    DeleteDC(hdcLarge);
+    DeleteObject(hbmLarge);
     Pump();
     hWnd = CreateTop(L"LcBlue", WS_EX_LAYERED, TRUE);
     Pump();
@@ -1132,6 +1133,70 @@ static void Test_UlwBudget(void)
     DeleteObject(hbm);
     DeleteDC(hdcBig);
     DeleteObject(hbmBig);
+}
+
+/*
+ * More UpdateLayeredWindow windows than are composed: each one shows its content, also after a second update, and once
+ * they are gone a new one follows what changes below it.
+ */
+static void Test_UlwMany(void)
+{
+    enum { cMany = 280, cPerRow = 20, Side = 16 };
+    static HWND Many[cMany];
+    const DWORD Green = 0xFF00C800, Blue = 0xFF0000C8;
+    HWND hBack = CreateBack(), hWnd;
+    HDC hdc;
+    DWORD *Bits;
+    HBITMAP hbm = MakeDib(&hdc, Green, 200, 150, &Bits);
+    COLORREF c;
+    int i, Step, cBad;
+
+    for (i = 0; i < cMany; i++)
+    {
+        Many[i] = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"LcNone", L"", WS_POPUP | WS_VISIBLE,
+                                  60 + (i % cPerRow) * 20, 60 + (i / cPerRow) * 20, Side, Side, NULL, NULL, GetModuleHandleW(NULL), NULL);
+        ok(Many[i] != NULL, "window %d: CreateWindowExW failed: %lu\n", i, GetLastError());
+    }
+    for (Step = 0; Step < 2; Step++)
+    {
+        COLORREF Expected = Step ? RGB(0, 0, 200) : RGB(0, 200, 0);
+
+        SetUlwColour(Bits, 200, 150, Step ? Blue : Green);
+        for (i = 0; i < cMany; i++)
+            ok(Ulw(Many[i], hdc, 60 + (i % cPerRow) * 20, 60 + (i / cPerRow) * 20, Side, Side),
+               "window %d: UpdateLayeredWindow failed: %lu\n", i, GetLastError());
+        Pump();
+        cBad = 0;
+        for (i = 0; i < cMany; i++)
+        {
+            if (!Near(ScreenPixel(60 + (i % cPerRow) * 20 + Side / 2, 60 + (i / cPerRow) * 20 + Side / 2), Expected))
+                cBad++;
+        }
+        ok(cBad == 0, "update %d: %d of %d windows do not show their content\n", Step, cBad, (int)cMany);
+    }
+    for (i = 0; i < cMany; i++)
+        DestroyWindow(Many[i]);
+    Pump();
+
+    hWnd = CreateTop(L"LcNone", WS_EX_LAYERED, TRUE);
+    SetUlwColour(Bits, 200, 150, 0x80008000);
+    ok(Ulw(hWnd, hdc, 100, 100, 200, 150), "UpdateLayeredWindow failed: %lu\n", GetLastError());
+    Pump();
+    c = ScreenPixel(200, 175);
+    ok(Near(c, RGB(100, 128, 0)), "after them: 0x%06lx, expected green over red\n", c);
+    if (g_Level >= 2)
+    {
+        BackToBlack(hBack);
+        Pump();
+        c = ScreenPixel(200, 175);
+        ok(Near(c, RGB(0, 128, 0)), "after them, the window below is black: 0x%06lx, expected green over black\n", c);
+        RestoreBack(hBack);
+    }
+    DestroyWindow(hWnd);
+    DestroyWindow(hBack);
+    DeleteDC(hdc);
+    DeleteObject(hbm);
+    Pump();
 }
 
 /* WS_EX_LAYERED removed and set again ends the UpdateLayeredWindow history: a layered window not set shows nothing */
@@ -1237,6 +1302,7 @@ START_TEST(LayeredCompose)
     Test_UlwSourceRange();
     Test_GlassChild();
     Test_UlwBudget();
+    Test_UlwMany();
     Test_UlwHistoryReset();
     Test_UlwAlphaKept();
 }

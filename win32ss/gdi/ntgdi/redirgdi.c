@@ -701,6 +701,13 @@ GreRedirMirrorDrawn(
             ptlSrc.y = arcLeft[j].top;
             EngCopyBits(&psurf->SurfObj, &psurfScreen->SurfObj, NULL, &exlo.xlo, &rcDst, &ptlSrc);
             UserRedirMirrorCopied(pdc->pvRedir, &rcDst);
+            /* It was drawn over the pixels of a window over this one: the next present puts those right (a window that
+               is composed with what is below it) */
+            if (RECTL_bIntersectRect(&rcDst, &arcLeft[j], &pdc->rclMirrorForeign))
+            {
+                RECTL_vOffsetRect(&rcDst, -rcWnd.left, -rcWnd.top);
+                UserRedirMarkDirty(pdc->pvRedir, &rcDst);
+            }
         }
     }
     EXLATEOBJ_vCleanup(&exlo);
