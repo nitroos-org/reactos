@@ -572,8 +572,10 @@ static HRESULT prop_get(jsdisp_t *This, IDispatch *jsthis, dispex_prop_t *prop, 
         break;
     case PROP_ACCESSOR:
         if(prop->u.accessor.getter) {
-            hres = jsdisp_call_value(prop->u.accessor.getter, jsval_disp(jsthis),
-                                     DISPATCH_METHOD, 0, NULL, r);
+            /* the call may replace the getter */
+            jsdisp_t *getter = jsdisp_addref(prop->u.accessor.getter);
+            hres = jsdisp_call_value(getter, jsval_disp(jsthis), DISPATCH_METHOD, 0, NULL, r);
+            jsdisp_release(getter);
         }else {
             *r = jsval_undefined();
             hres = S_OK;
@@ -596,9 +598,30 @@ static HRESULT prop_get(jsdisp_t *This, IDispatch *jsthis, dispex_prop_t *prop, 
     return hres;
 }
 
+/* Releases what a property held. This can run code that uses the object, so the property
+   has its new content by then and must not be used through a pointer afterwards. */
+static void release_prop_content(const dispex_prop_t *content)
+{
+    switch(content->type) {
+    case PROP_JSVAL:
+        jsval_release(content->u.val);
+        break;
+    case PROP_ACCESSOR:
+        if(content->u.accessor.getter)
+            jsdisp_release(content->u.accessor.getter);
+        if(content->u.accessor.setter)
+            jsdisp_release(content->u.accessor.setter);
+        break;
+    default:
+        break;
+    }
+}
+
 static HRESULT prop_put(jsdisp_t *This, dispex_prop_t *prop, jsval_t val)
 {
+    jsval_t copy, old;
     HRESULT hres;
+    DWORD idx;
 
     if(prop->type == PROP_PROTREF) {
         dispex_prop_t *prop_iter = prop;
@@ -633,15 +656,20 @@ static HRESULT prop_put(jsdisp_t *This, dispex_prop_t *prop, jsval_t val)
     case PROP_JSVAL:
         if(!(prop->flags & PROPF_WRITABLE))
             return S_OK;
-
-        jsval_release(prop->u.val);
         break;
-    case PROP_ACCESSOR:
+    case PROP_ACCESSOR: {
+        jsdisp_t *setter;
+
         if(!prop->u.accessor.setter) {
             TRACE("no setter\n");
             return S_OK;
         }
-        return jsdisp_call_value(prop->u.accessor.setter, jsval_obj(This), DISPATCH_METHOD, 1, &val, NULL);
+        /* the call may replace the setter */
+        setter = jsdisp_addref(prop->u.accessor.setter);
+        hres = jsdisp_call_value(setter, jsval_obj(This), DISPATCH_METHOD, 1, &val, NULL);
+        jsdisp_release(setter);
+        return hres;
+    }
     case PROP_EXTERN:
         if(!This->builtin_info->prop_put) {
             TRACE("no prop_put\n");
@@ -649,9 +677,14 @@ static HRESULT prop_put(jsdisp_t *This, dispex_prop_t *prop, jsval_t val)
         }
         if(!(prop->flags & PROPF_WRITABLE))
             return S_OK;
+        idx = prop - This->props;
         hres = This->builtin_info->prop_put(This, prop->u.id, val);
         if(hres != S_FALSE)
             return hres;
+        /* the call may have added properties, or changed this one */
+        prop = &This->props[idx];
+        if(prop->type != PROP_EXTERN)
+            return prop_put(This, prop, val);
         prop->type = PROP_JSVAL;
         prop->flags = PROPF_ENUMERABLE | PROPF_CONFIGURABLE | PROPF_WRITABLE;
         prop->u.val = jsval_undefined();
@@ -663,13 +696,17 @@ static HRESULT prop_put(jsdisp_t *This, dispex_prop_t *prop, jsval_t val)
 
     TRACE("%p.%s = %s\n", This, debugstr_w(prop->name), debugstr_jsval(val));
 
-    hres = jsval_copy(val, &prop->u.val);
+    hres = jsval_copy(val, &copy);
     if(FAILED(hres))
         return hres;
+
+    old = prop->u.val;
+    prop->u.val = copy;
 
     if(This->builtin_info->on_put)
         This->builtin_info->on_put(This, prop->name);
 
+    jsval_release(old);
     return S_OK;
 }
 
@@ -799,37 +836,35 @@ static HRESULT fill_protrefs(jsdisp_t *This)
 
 static void unlink_jsdisp(jsdisp_t *jsdisp)
 {
-    dispex_prop_t *prop = jsdisp->props, *end;
+    jsdisp_t *prototype;
+    DWORD i;
 
-    for(end = prop + jsdisp->prop_cnt; prop < end; prop++) {
-        switch(prop->type) {
-        case PROP_DELETED:
-            continue;
-        case PROP_JSVAL:
-            jsval_release(prop->u.val);
-            break;
-        case PROP_ACCESSOR:
-            if(prop->u.accessor.getter)
-                jsdisp_release(prop->u.accessor.getter);
-            if(prop->u.accessor.setter)
-                jsdisp_release(prop->u.accessor.setter);
-            break;
-        default:
-            break;
-        }
-        prop->type = PROP_DELETED;
+    for(i = 0; i < jsdisp->prop_cnt; i++) {
+        dispex_prop_t content = jsdisp->props[i];
+
+        jsdisp->props[i].type = PROP_DELETED;
+        release_prop_content(&content);
     }
 
-    if(jsdisp->prototype) {
-        jsdisp_release(jsdisp->prototype);
+    if((prototype = jsdisp->prototype)) {
         jsdisp->prototype = NULL;
+        jsdisp_release(prototype);
     }
 
     if(jsdisp->builtin_info->gc_traverse)
         jsdisp->builtin_info->gc_traverse(NULL, GC_TRAVERSE_UNLINK, jsdisp);
 }
 
-
+/* Returns the first marked object after this place in the list, with a reference. */
+static jsdisp_t *grab_next_marked(struct thread_data *thread_data, struct list *pos)
+{
+    while((pos = list_next(&thread_data->objects, pos))) {
+        jsdisp_t *obj = LIST_ENTRY(pos, jsdisp_t, entry);
+        if(obj->gc_marked)
+            return jsdisp_addref(obj);
+    }
+    return NULL;
+}
 
 /*
  * To deal with circular refcounts, a basic Garbage Collector is used with a variant of the
@@ -856,8 +891,8 @@ static void unlink_jsdisp(jsdisp_t *jsdisp)
  *    are dangling in a circular refcount and not accessible. This should release them.
  *
  * During unlinking (GC_TRAVERSE_UNLINK), it is important that we unlink *all* linked objects
- * from the object, to be certain that releasing the object later will not delete any other
- * objects. Otherwise calculating the "next" object in the list becomes impossible.
+ * from the object. Releasing it can still delete other objects (the values WeakMaps have for
+ * it), so the next object is held before that.
  *
  * This collection process has to be done periodically, but can be pretty expensive so there
  * has to be a balance between reclaiming dangling objects and performance.
@@ -1105,7 +1140,6 @@ HRESULT gc_run(struct thread_data *thread_data)
     jsdisp_t *obj, *obj2;
     struct gc_ctx gc_ctx;
     HRESULT hres = S_OK;
-    struct list *iter;
     void *stack_obj;
 
     /* Prevent recursive calls from side-effects during unlinking (e.g. CollectGarbage from host object's Release) */
@@ -1321,22 +1355,15 @@ fail_init:
     /* 3. Remove all the links from the marked objects, since they are dangling */
     thread_data->gc_is_unlinking = TRUE;
 
-    iter = list_head(&thread_data->objects);
-    while(iter) {
-        obj = LIST_ENTRY(iter, jsdisp_t, entry);
-        if(!obj->gc_marked) {
-            iter = list_next(&thread_data->objects, iter);
-            continue;
-        }
-
-        /* Grab it since it gets removed when unlinked */
-        jsdisp_addref(obj);
+    /* An object is held while it is unlinked, so that it stays in the list. The next one is held before this one is
+       released: that can delete other objects, for example the value a WeakMap has for it. */
+    obj = grab_next_marked(thread_data, &thread_data->objects);
+    while(obj) {
         unlink_jsdisp(obj);
 
-        /* Releasing unlinked object should not delete any other object,
-           so we can safely obtain the next pointer now */
-        iter = list_next(&thread_data->objects, iter);
+        obj2 = grab_next_marked(thread_data, &obj->entry);
         jsdisp_release(obj);
+        obj = obj2;
     }
 
     thread_data->gc_is_unlinking = FALSE;
@@ -2499,6 +2526,8 @@ static HRESULT WINAPI DispatchEx_InvokeEx(IWineJSDispatch *iface, DISPID id, LCI
 
 static HRESULT delete_prop(jsdisp_t *obj, dispex_prop_t *prop, BOOL *ret)
 {
+    dispex_prop_t content;
+
     if(prop->type == PROP_PROTREF || prop->type == PROP_DELETED) {
         *ret = TRUE;
         return S_OK;
@@ -2511,28 +2540,19 @@ static HRESULT delete_prop(jsdisp_t *obj, dispex_prop_t *prop, BOOL *ret)
 
     *ret = TRUE;
 
-    switch(prop->type) {
-    case PROP_JSVAL:
-        jsval_release(prop->u.val);
-        break;
-    case PROP_ACCESSOR:
-        if(prop->u.accessor.getter)
-            jsdisp_release(prop->u.accessor.getter);
-        if(prop->u.accessor.setter)
-            jsdisp_release(prop->u.accessor.setter);
-        break;
-    case PROP_EXTERN:
-        if(obj->builtin_info->prop_delete) {
-            HRESULT hres;
-            hres = obj->builtin_info->prop_delete(obj, prop->u.id);
-            if(FAILED(hres))
-                return hres;
-        }
-        break;
-    default:
-        break;
+    if(prop->type == PROP_EXTERN && obj->builtin_info->prop_delete) {
+        const DWORD idx = prop - obj->props;
+        HRESULT hres;
+        hres = obj->builtin_info->prop_delete(obj, prop->u.id);
+        if(FAILED(hres))
+            return hres;
+        /* the call may have added properties */
+        prop = &obj->props[idx];
     }
+
+    content = *prop;
     prop->type = PROP_DELETED;
+    release_prop_content(&content);
     return S_OK;
 }
 
@@ -3568,8 +3588,11 @@ HRESULT jsdisp_get_own_property(jsdisp_t *obj, const WCHAR *name, BOOL flags_onl
 
 HRESULT jsdisp_define_property(jsdisp_t *obj, const WCHAR *name, property_desc_t *desc)
 {
-    dispex_prop_t *prop;
+    dispex_prop_t *prop, old;
+    jsval_t val;
     HRESULT hres;
+
+    old.type = PROP_DELETED;
 
     hres = find_prop_name(obj, string_hash(name), name, FALSE, NULL, &prop);
     if(FAILED(hres))
@@ -3617,17 +3640,14 @@ HRESULT jsdisp_define_property(jsdisp_t *obj, const WCHAR *name, property_desc_t
         if(prop->type == PROP_ACCESSOR) {
             if(!(prop->flags & PROPF_CONFIGURABLE))
                 return throw_error(obj->ctx, JS_E_NONCONFIGURABLE_REDEFINED, name);
-            if(prop->u.accessor.getter)
-                jsdisp_release(prop->u.accessor.getter);
-            if(prop->u.accessor.setter)
-                jsdisp_release(prop->u.accessor.setter);
 
-            prop->type = PROP_JSVAL;
-            hres = jsval_copy(desc->value, &prop->u.val);
-            if(FAILED(hres)) {
-                prop->u.val = jsval_undefined();
+            hres = jsval_copy(desc->value, &val);
+            if(FAILED(hres))
                 return hres;
-            }
+
+            old = *prop;
+            prop->type = PROP_JSVAL;
+            prop->u.val = val;
         }else {
             if(!(prop->flags & PROPF_CONFIGURABLE) && !(prop->flags & PROPF_WRITABLE)) {
                 if((desc->mask & PROPF_WRITABLE) && (desc->flags & PROPF_WRITABLE))
@@ -3646,21 +3666,23 @@ HRESULT jsdisp_define_property(jsdisp_t *obj, const WCHAR *name, property_desc_t
                 }
             }
             if(desc->explicit_value) {
-                if(prop->type == PROP_JSVAL)
-                    jsval_release(prop->u.val);
-                else {
-                    if(prop->type == PROP_EXTERN && obj->builtin_info->prop_delete) {
-                        hres = obj->builtin_info->prop_delete(obj, prop->u.id);
-                        if(FAILED(hres))
-                            return hres;
-                    }
-                    prop->type = PROP_JSVAL;
-                }
-                hres = jsval_copy(desc->value, &prop->u.val);
-                if(FAILED(hres)) {
-                    prop->u.val = jsval_undefined();
+                hres = jsval_copy(desc->value, &val);
+                if(FAILED(hres))
                     return hres;
+
+                if(prop->type == PROP_EXTERN && obj->builtin_info->prop_delete) {
+                    const DWORD idx = prop - obj->props;
+                    hres = obj->builtin_info->prop_delete(obj, prop->u.id);
+                    if(FAILED(hres)) {
+                        jsval_release(val);
+                        return hres;
+                    }
+                    /* the call may have added properties, or changed this one */
+                    prop = &obj->props[idx];
                 }
+                old = *prop;
+                prop->type = PROP_JSVAL;
+                prop->u.val = val;
             }
         }
     }else if(desc->explicit_getter || desc->explicit_setter) {
@@ -3668,34 +3690,32 @@ HRESULT jsdisp_define_property(jsdisp_t *obj, const WCHAR *name, property_desc_t
             if(!(prop->flags & PROPF_CONFIGURABLE))
                 return throw_error(obj->ctx, JS_E_NONCONFIGURABLE_REDEFINED, name);
             if(prop->type == PROP_JSVAL)
-                jsval_release(prop->u.val);
+                old = *prop;
             prop->type = PROP_ACCESSOR;
             prop->u.accessor.getter = prop->u.accessor.setter = NULL;
-        }else if(!(prop->flags & PROPF_CONFIGURABLE)) {
-            if((desc->explicit_getter && desc->getter != prop->u.accessor.getter)
-               || (desc->explicit_setter && desc->setter != prop->u.accessor.setter))
-                return throw_error(obj->ctx, JS_E_NONCONFIGURABLE_REDEFINED, name);
+        }else {
+            if(!(prop->flags & PROPF_CONFIGURABLE)) {
+                if((desc->explicit_getter && desc->getter != prop->u.accessor.getter)
+                   || (desc->explicit_setter && desc->setter != prop->u.accessor.setter))
+                    return throw_error(obj->ctx, JS_E_NONCONFIGURABLE_REDEFINED, name);
+            }
+
+            /* only the functions that are replaced */
+            old = *prop;
+            if(!desc->explicit_getter)
+                old.u.accessor.getter = NULL;
+            if(!desc->explicit_setter)
+                old.u.accessor.setter = NULL;
         }
 
-        if(desc->explicit_getter) {
-            if(prop->u.accessor.getter) {
-                jsdisp_release(prop->u.accessor.getter);
-                prop->u.accessor.getter = NULL;
-            }
-            if(desc->getter)
-                prop->u.accessor.getter = jsdisp_addref(desc->getter);
-        }
-        if(desc->explicit_setter) {
-            if(prop->u.accessor.setter) {
-                jsdisp_release(prop->u.accessor.setter);
-                prop->u.accessor.setter = NULL;
-            }
-            if(desc->setter)
-                prop->u.accessor.setter = jsdisp_addref(desc->setter);
-        }
+        if(desc->explicit_getter)
+            prop->u.accessor.getter = desc->getter ? jsdisp_addref(desc->getter) : NULL;
+        if(desc->explicit_setter)
+            prop->u.accessor.setter = desc->setter ? jsdisp_addref(desc->setter) : NULL;
     }
 
     prop->flags = (prop->flags & ~desc->mask) | (desc->flags & desc->mask);
+    release_prop_content(&old);
     return S_OK;
 }
 
@@ -3723,7 +3743,7 @@ HRESULT jsdisp_replace_builtin_property(jsdisp_t *obj, const WCHAR *name, jsval_
 
 HRESULT jsdisp_change_prototype(jsdisp_t *obj, jsdisp_t *proto)
 {
-    jsdisp_t *iter;
+    jsdisp_t *iter, *old;
     DWORD i;
 
     if(obj->prototype == proto)
@@ -3735,25 +3755,29 @@ HRESULT jsdisp_change_prototype(jsdisp_t *obj, jsdisp_t *proto)
         if(iter == obj)
             return JS_E_CYCLIC_PROTO_VALUE;
 
-    if(obj->prototype) {
+    if((old = obj->prototype)) {
         for(i = 0; i < obj->prop_cnt; i++)
             if(obj->props[i].type == PROP_PROTREF)
                 obj->props[i].type = PROP_DELETED;
-        jsdisp_release(obj->prototype);
     }
 
     obj->prototype = proto;
     if(proto)
         jsdisp_addref(proto);
+    if(old)
+        jsdisp_release(old);
     return S_OK;
 }
 
 static void set_prop_flags(jsdisp_t *obj, dispex_prop_t *prop, UINT32 flags)
 {
     if(prop->type == PROP_EXTERN && obj->builtin_info->prop_config) {
+        const DWORD idx = prop - obj->props;
         HRESULT hres = obj->builtin_info->prop_config(obj, prop->u.id, flags);
         if(hres != S_OK)
             return;
+        /* the call may have added properties */
+        prop = &obj->props[idx];
     }
     prop->flags = (prop->flags & ~PROPF_PUBLIC_MASK) | flags;
 }

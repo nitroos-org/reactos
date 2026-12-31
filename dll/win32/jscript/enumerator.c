@@ -48,30 +48,37 @@ static inline HRESULT enumvar_get_next_item(EnumeratorInstance *This, script_ctx
 {
     HRESULT hres;
     VARIANT nextitem;
+    jsval_t item;
 
     if (This->atend)
         return S_OK;
 
     /* don't leak previous value */
-    jsval_release(This->item);
+    item = This->item;
+    This->item = jsval_undefined();
+    jsval_release(item);
 
     /* not at end ... get next item */
     VariantInit(&nextitem);
     hres = IEnumVARIANT_Next(This->enumvar, 1, &nextitem, NULL);
     if (hres == S_OK)
     {
-        hres = variant_to_jsval(ctx, &nextitem, &This->item);
-        VariantClear(&nextitem);
+        jsval_t old;
+
+        hres = variant_to_jsval(ctx, &nextitem, &item);
         if (FAILED(hres))
         {
             WARN("failed to convert jsval to variant!\n");
-            This->item = jsval_undefined();
+            VariantClear(&nextitem);
             return hres;
         }
+        old = This->item;
+        This->item = item;
+        jsval_release(old);
+        VariantClear(&nextitem);
     }
     else
     {
-        This->item = jsval_undefined();
         This->atend = TRUE;
     }
 

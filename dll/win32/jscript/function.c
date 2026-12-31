@@ -158,7 +158,7 @@ static HRESULT Arguments_prop_get(jsdisp_t *jsdisp, unsigned idx, jsval_t *r)
 static HRESULT Arguments_prop_put(jsdisp_t *jsdisp, unsigned idx, jsval_t val)
 {
     ArgumentsInstance *arguments = arguments_from_jsdisp(jsdisp);
-    jsval_t copy, *ref;
+    jsval_t copy, old, *ref;
     HRESULT hres;
 
     TRACE("%p[%u] = %s\n", arguments, idx, debugstr_jsval(val));
@@ -168,8 +168,9 @@ static HRESULT Arguments_prop_put(jsdisp_t *jsdisp, unsigned idx, jsval_t val)
         return hres;
 
     ref = get_argument_ref(arguments, idx);
-    jsval_release(*ref);
+    old = *ref;
     *ref = copy;
+    jsval_release(old);
     return S_OK;
 }
 
