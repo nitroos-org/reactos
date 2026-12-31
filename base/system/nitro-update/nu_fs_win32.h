@@ -24,6 +24,10 @@ void nu_fs_win32_close(nu_w32fs *fs);
  * NOENT when there is no engine directory and create is 0, UNTRUSTED or ERR when the directory or file cannot be trusted or opened. */
 int nu_fs_win32_lock_try(nu_w32fs *fs, int create, void **h);
 
+/* The name of the file system of the volume the system directory is on, as that file system gives it ("NTFS", "FAT32", "Btrfs"): printable
+ * characters only, "unknown" when it cannot be had. */
+void nu_fs_win32_fs_name(nu_w32fs *fs, char *name, size_t cap);
+
 /* the NTSTATUS behind the most recent failure of a backend call (not counting "not found"); 0 when there was none. For the log line of a refusal. */
 LONG nu_fs_win32_last_status(void);
 

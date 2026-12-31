@@ -53,6 +53,8 @@ struct nu_w32fs
 #ifdef NU_TEST_HOOKS
 /* test builds only: lets a 32-bit test program run the backend on a scratch directory that WoW64 does not redirect */
 int nu_fs_win32_test_allow_wow64;
+/* test builds only: the file system name to report for the system volume, so that the answer to another file system can be run on NTFS */
+const char *nu_fs_win32_test_fs_name;
 #endif
 
 void w32_remove_quiet(void *ctx, const char *path);
@@ -1159,6 +1161,32 @@ static int volume_has_acls(HANDLE h)
             return 0;
     }
     return 1;
+}
+
+void nu_fs_win32_fs_name(nu_w32fs *fs, char *name, size_t cap)
+{
+    union { FILE_FS_ATTRIBUTE_INFORMATION fi; BYTE raw[sizeof(FILE_FS_ATTRIBUTE_INFORMATION) + 64 * sizeof(WCHAR)]; } u;
+    IO_STATUS_BLOCK iosb;
+    size_t n = 0;
+
+#ifdef NU_TEST_HOOKS
+    if (nu_fs_win32_test_fs_name)
+    {
+        _snprintf(name, cap - 1, "%s", nu_fs_win32_test_fs_name);
+        name[cap - 1] = 0;
+        return;
+    }
+#endif
+    if (NT_SUCCESS(NtQueryVolumeInformationFile(fs->root, &iosb, &u, sizeof(u), FileFsAttributeInformation)))
+    {
+        size_t len = u.fi.FileSystemNameLength / sizeof(WCHAR);
+        for (size_t i = 0; i < len && n + 1 < cap; i++)
+            if (u.fi.FileSystemName[i] >= 0x20 && u.fi.FileSystemName[i] < 0x7f)
+                name[n++] = (char)u.fi.FileSystemName[i];
+    }
+    name[n] = 0;
+    if (!n)
+        _snprintf(name, cap, "unknown");
 }
 
 static int w_dir_trusted(void *ctx, const char *dir)
