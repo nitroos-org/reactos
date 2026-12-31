@@ -278,6 +278,28 @@ static BOOLEAN disk_read(ULONG DeviceId, u64 physical, void *dest, u32 count)
     return TRUE;
 }
 
+/* whether the item table of a node, and the data of the items of a leaf, lie inside the node */
+static BOOLEAN btrfs_check_node(const union tree_buf *tree_buf, u32 nodesize)
+{
+    const u32 space = nodesize - sizeof(struct btrfs_header);
+    const u32 nritems = tree_buf->header.nritems;
+    u32 i;
+
+    if (tree_buf->header.level)
+        return nritems != 0 && nritems <= space / sizeof(struct btrfs_key_ptr);
+
+    if (nritems > space / sizeof(struct btrfs_item))
+        return FALSE;
+    for (i = 0; i < nritems; i++)
+    {
+        const struct btrfs_item *item = &tree_buf->leaf.items[i];
+
+        if (item->offset > space || item->size > space - item->offset)
+            return FALSE;
+    }
+    return TRUE;
+}
+
 static BOOLEAN
 _BtrFsSearchTree(PBTRFS_INFO BtrFsInfo, u64 loffset, u8 level,
                  struct btrfs_disk_key *key, struct btrfs_path *path)
@@ -292,6 +314,16 @@ _BtrFsSearchTree(PBTRFS_INFO BtrFsInfo, u64 loffset, u8 level,
     if (!tree_buf)
     {
         ERR("Path struct is not allocated\n");
+        return FALSE;
+    }
+
+    /* Without a leaf that has passed the checks below, the path has no current item */
+    path->itemsnr[0] = 0;
+
+    /* The level comes from the disk and is an index into the arrays of the path */
+    if (level >= BTRFS_MAX_LEVEL)
+    {
+        ERR("Tree level %u is not valid\n", level);
         return FALSE;
     }
 
@@ -311,6 +343,12 @@ _BtrFsSearchTree(PBTRFS_INFO BtrFsInfo, u64 loffset, u8 level,
         {
             ERR("Error when searching in tree: expected lvl=%u but got %u\n",
                 lvl, tree_buf->header.level);
+            return FALSE;
+        }
+
+        if (!btrfs_check_node(tree_buf, BtrFsInfo->SuperBlock.nodesize))
+        {
+            ERR("Bad item table in the tree node at 0x%llx\n", logical);
             return FALSE;
         }
 
@@ -335,15 +373,20 @@ _BtrFsSearchTree(PBTRFS_INFO BtrFsInfo, u64 loffset, u8 level,
                              path->slots[0],
                              tree_buf->header.nritems, &slot);
             TRACE("Leaf node, min=%lu max=%lu\n", path->slots[0], tree_buf->header.nritems);
-            if (slot == tree_buf->header.nritems)
+            if (slot && slot == tree_buf->header.nritems)
                 --slot;
         }
+
+        /* An empty leaf, or a slot that belongs to another node */
+        if (slot >= tree_buf->header.nritems)
+            return FALSE;
 
         path->itemsnr[lvl] = tree_buf->header.nritems;
         path->offsets[lvl] = logical;
         path->slots[lvl] = slot;
 
-        logical = tree_buf->node.ptrs[slot].blockptr;
+        if (lvl)
+            logical = tree_buf->node.ptrs[slot].blockptr;
     }
 
     TRACE("Found slot no=%lu\n", slot);
@@ -404,10 +447,16 @@ static int next_slot(PBTRFS_INFO BtrFsInfo,
                 continue;
             }
             path->slots[level] = slot;
-            path->slots[level - 1] = 0; /* reset low level slots info */
-            path->itemsnr[level - 1] = 0;
-            path->offsets[level - 1] = 0;
+            /* reset the slots info of all lower levels */
+            for (slot = 0; slot < level; slot++)
+            {
+                path->slots[slot] = 0;
+                path->itemsnr[slot] = 0;
+                path->offsets[slot] = 0;
+            }
             _BtrFsSearchTree(BtrFsInfo, path->offsets[level], level, key, path);
+            if (!path->itemsnr[0])
+                return 1;
             break;
         }
         if (level == BTRFS_MAX_LEVEL)
@@ -443,13 +492,16 @@ static void btrfs_read_sys_chunk_array(PBTRFS_INFO BtrFsInfo)
     const struct btrfs_super_block *sb = &BtrFsInfo->SuperBlock;
     struct btrfs_disk_key *key;
     struct btrfs_chunk *chunk;
-    u16 cur;
+    u32 cur;
 
     /* read chunk array in superblock */
     TRACE("reading chunk array\n-----------------------------\n");
     cur = 0;
     while (cur < sb->sys_chunk_array_size)
     {
+        /* the key and the chunk with all its stripes must be inside the array */
+        if (sb->sys_chunk_array_size - cur < sizeof(*key) + sizeof(*chunk))
+            break;
         key = (struct btrfs_disk_key *) (sb->sys_chunk_array + cur);
         TRACE("chunk key objectid: %llx, offset: %llx, type: %u\n",
               key->objectid, key->offset, key->type);
@@ -464,6 +516,10 @@ static void btrfs_read_sys_chunk_array(PBTRFS_INFO BtrFsInfo)
         TRACE("chunk sector_size: %u\n", chunk->sector_size);
         TRACE("chunk num_stripes: %u\n", chunk->num_stripes);
         TRACE("chunk sub_stripes: %u\n", chunk->sub_stripes);
+
+        if (!chunk->num_stripes ||
+            btrfs_chunk_item_size(chunk->num_stripes) > sb->sys_chunk_array_size - cur)
+            break;
 
         cur += btrfs_chunk_item_size(chunk->num_stripes);
         TRACE("read_sys_chunk_array() cur=%d\n", cur);
@@ -496,6 +552,11 @@ static void btrfs_read_chunk_tree(PBTRFS_INFO BtrFsInfo)
         search_key.offset = 0;
         init_path(sb, &path);
         _BtrFsSearchTree(BtrFsInfo, sb->chunk_root, sb->chunk_root_level, &search_key, &path);
+        if (!path.itemsnr[0])
+        {
+            free_path(&path);
+            return;
+        }
         do
         {
             /* skip information about underlying block
@@ -507,6 +568,9 @@ static void btrfs_read_chunk_tree(PBTRFS_INFO BtrFsInfo)
                 break;
 
             chunk = (struct btrfs_chunk *) (path_current_data(&path));
+            if (path_current_item(&path)->size < sizeof(*chunk) || !chunk->num_stripes ||
+                path_current_item(&path)->size < btrfs_chunk_item_size(chunk->num_stripes))
+                break;
             insert_map(&BtrFsInfo->ChunkMap, path_current_disk_key(&path), chunk);
         } while (!next_slot(BtrFsInfo, &search_key, &path));
         free_path(&path);
@@ -551,9 +615,14 @@ BtrFsMatchDirItemName(struct btrfs_path *path, const char *name, int name_len)
 
     while (cur < path_current_item(path)->size)
     {
+        if (path_current_item(path)->size - cur < sizeof(*item))
+            return NULL;
+
         this_len = sizeof(*item) + item->name_len + item->data_len;
         name_ptr = (const char *) item + sizeof(*item);
 
+        if (this_len > path_current_item(path)->size - cur)
+            return NULL;
         if (verify_dir_item(item, cur, this_len))
             return NULL;
         if (item->name_len == name_len && !memcmp(name_ptr, name, name_len))
@@ -614,7 +683,7 @@ BtrFsLookupDirItemI(PBTRFS_INFO BtrFsInfo,
 
     BtrFsSearchTree(BtrFsInfo, root, &key, &path);
 
-    if (btrfs_comp_keys_type(&key, path_current_disk_key(&path)))
+    if (!path.itemsnr[0] || btrfs_comp_keys_type(&key, path_current_disk_key(&path)))
         goto cleanup;
 
     do
@@ -624,6 +693,9 @@ BtrFsLookupDirItemI(PBTRFS_INFO BtrFsInfo,
         //       path.slots[0], path.item.key.objectid, path.item.key.type,
         //       path.item.key.offset, item->name_len, (char *)item + sizeof(*item));
 
+        if (path_current_item(&path)->size < sizeof(*item) ||
+            path_current_item(&path)->size - sizeof(*item) < item->name_len)
+            continue;
         if (verify_dir_item(item, 0, sizeof(*item) + item->name_len))
             continue;
         if (item->type == BTRFS_FT_XATTR)
@@ -675,6 +747,15 @@ static u64 btrfs_read_extent_inline(struct btrfs_path *path,
 
     if (extent->compression == BTRFS_COMPRESS_NONE)
     {
+        const u32 item_size = path_current_item(path)->size;
+
+        /* the data of an inline extent is inside its item */
+        if (item_size < data_off || offset + size > item_size - data_off)
+        {
+            ERR("Inline extent is longer than its item\n");
+            return READ_ERROR;
+        }
+
         TRACE("read_extent_inline %lu, \n", data_off);
         memcpy(out, cbuf + offset, size);
         return size;
@@ -726,6 +807,8 @@ static u64 btrfs_read_extent_reg(PBTRFS_INFO BtrFsInfo,
             u32 shift;
 
             temp_out = FrLdrTempAlloc(SECTOR_SIZE, TAG_BTRFS_FILE);
+            if (!temp_out)
+                return READ_ERROR;
 
             if (!disk_read(BtrFsInfo->DeviceId,
                            ALIGN_DOWN_BY(physical, SECTOR_SIZE),
@@ -786,6 +869,8 @@ static u64 btrfs_file_read(PBTRFS_INFO BtrFsInfo,
     init_path(&BtrFsInfo->SuperBlock, &path);
 
     find_res = BtrFsSearchTree(BtrFsInfo, root, &key, &path);
+    if (!path.itemsnr[0])
+        goto out;
 
     /* if we found greater key, switch to the previous one */
     if (!find_res && btrfs_comp_keys(&key, path_current_disk_key(&path)) < 0)
@@ -808,6 +893,14 @@ static u64 btrfs_file_read(PBTRFS_INFO BtrFsInfo,
               path_current_disk_key(&path)->offset);
 
         extent = (struct btrfs_file_extent_item *) path_current_data(&path);
+        if (path_current_item(&path)->size < offsetof(struct btrfs_file_extent_item, disk_bytenr) ||
+            (extent->type != BTRFS_FILE_EXTENT_INLINE &&
+             path_current_item(&path)->size < sizeof(*extent)))
+        {
+            ERR("Extent item is too short\n");
+            seek_pointer = READ_ERROR;
+            goto out;
+        }
 
         offset_in_extent = seek_pointer;
         /* check if we need clean extent offset when switching to the next extent */
@@ -929,6 +1022,12 @@ static BOOLEAN btrfs_readlink(PBTRFS_INFO BtrFsInfo,
         goto out;
 
     extent = (struct btrfs_file_extent_item *) path_current_data(&path);
+    if (path_current_item(&path)->size < offsetof(struct btrfs_file_extent_item, disk_bytenr))
+    {
+        ERR("Extent item is too short\n");
+        goto out;
+    }
+
     if (extent->type != BTRFS_FILE_EXTENT_INLINE)
     {
         ERR("Extent for symlink %llu not of INLINE type\n", inr);
@@ -948,6 +1047,13 @@ static BOOLEAN btrfs_readlink(PBTRFS_INFO BtrFsInfo,
     else if (extent->ram_bytes >= BtrFsInfo->SuperBlock.sectorsize)
     {
         ERR("Symlink %llu extent data too long (%llu)!\n", inr, extent->ram_bytes);
+        goto out;
+    }
+
+    if (extent->ram_bytes > path_current_item(&path)->size -
+                            offsetof(struct btrfs_file_extent_item, disk_bytenr))
+    {
+        ERR("Symlink %llu is longer than its item\n", inr);
         goto out;
     }
 
@@ -1384,6 +1490,18 @@ const DEVVTBL *BtrFsMount(ULONG DeviceId)
     /* Check if SuperBlock is valid. If yes, return BTRFS function table */
     if (BtrFsInfo->SuperBlock.magic != BTRFS_MAGIC_N)
     {
+        FrLdrTempFree(BtrFsInfo, TAG_BTRFS_INFO);
+        return NULL;
+    }
+
+    /* These sizes and levels are used for buffers and as indexes: nodes are 4 KB to 64 KB */
+    if (BtrFsInfo->SuperBlock.nodesize < 4096 || BtrFsInfo->SuperBlock.nodesize > 65536 ||
+        (BtrFsInfo->SuperBlock.nodesize & (BtrFsInfo->SuperBlock.nodesize - 1)) ||
+        BtrFsInfo->SuperBlock.sys_chunk_array_size > sizeof(BtrFsInfo->SuperBlock.sys_chunk_array) ||
+        BtrFsInfo->SuperBlock.chunk_root_level >= BTRFS_MAX_LEVEL ||
+        BtrFsInfo->SuperBlock.root_level >= BTRFS_MAX_LEVEL)
+    {
+        ERR("BtrFsMount(%lu) superblock is not valid\n", DeviceId);
         FrLdrTempFree(BtrFsInfo, TAG_BTRFS_INFO);
         return NULL;
     }

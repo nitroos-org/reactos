@@ -41,7 +41,7 @@ BOOLEAN    ExtReadInode(PEXT_VOLUME_INFO Volume, ULONG Inode, PEXT_INODE InodeBu
 BOOLEAN    ExtReadGroupDescriptor(PEXT_VOLUME_INFO Volume, ULONG Group, PEXT_GROUP_DESC GroupBuffer);
 ULONG*    ExtReadBlockPointerList(PEXT_VOLUME_INFO Volume, PEXT_INODE Inode);
 ULONGLONG        ExtGetInodeFileSize(PEXT_INODE Inode);
-BOOLEAN ExtCopyBlockPointersByExtents(PEXT_VOLUME_INFO Volume, ULONG* BlockList, ULONG* CurrentBlockInList, ULONG BlockCount, PEXT4_EXTENT_HEADER ExtentHeader);
+BOOLEAN ExtCopyBlockPointersByExtents(PEXT_VOLUME_INFO Volume, ULONG* BlockList, ULONG* CurrentBlockInList, ULONG BlockCount, PEXT4_EXTENT_HEADER ExtentHeader, ULONG ExtentAreaSize);
 BOOLEAN    ExtCopyIndirectBlockPointers(PEXT_VOLUME_INFO Volume, ULONG* BlockList, ULONG* CurrentBlockInList, ULONG BlockCount, ULONG IndirectBlock);
 BOOLEAN    ExtCopyDoubleIndirectBlockPointers(PEXT_VOLUME_INFO Volume, ULONG* BlockList, ULONG* CurrentBlockInList, ULONG BlockCount, ULONG DoubleIndirectBlock);
 BOOLEAN    ExtCopyTripleIndirectBlockPointers(PEXT_VOLUME_INFO Volume, ULONG* BlockList, ULONG* CurrentBlockInList, ULONG BlockCount, ULONG TripleIndirectBlock);
@@ -100,6 +100,11 @@ BOOLEAN ExtOpenVolume(PEXT_VOLUME_INFO Volume)
     return TRUE;
 }
 
+/* How many symbolic links one path may lead through */
+#define EXT_MAX_SYMLINKS 8
+
+static PEXT_FILE_INFO ExtOpenFileByLinks(PEXT_VOLUME_INFO Volume, PCSTR FileName, ULONG LinksLeft);
+
 /*
  * ExtOpenFile()
  * Tries to open the file 'name' and returns true or false
@@ -107,6 +112,12 @@ BOOLEAN ExtOpenVolume(PEXT_VOLUME_INFO Volume)
  */
 PEXT_FILE_INFO ExtOpenFile(PEXT_VOLUME_INFO Volume, PCSTR FileName)
 {
+    return ExtOpenFileByLinks(Volume, FileName, EXT_MAX_SYMLINKS);
+}
+
+static PEXT_FILE_INFO ExtOpenFileByLinks(PEXT_VOLUME_INFO Volume, PCSTR FileName, ULONG LinksLeft)
+{
+    NTSTATUS Status;
     EXT_FILE_INFO        TempExtFileInfo;
     PEXT_FILE_INFO        FileHandle;
     CHAR            SymLinkPath[EXT_DIR_ENTRY_MAX_NAME_LENGTH];
@@ -129,9 +140,12 @@ PEXT_FILE_INFO ExtOpenFile(PEXT_VOLUME_INFO Volume, PCSTR FileName)
     {
         TRACE("File is a symbolic link\n");
 
-        // Now read in the symbolic link path
-        if (!ExtReadFileBig(&TempExtFileInfo, TempExtFileInfo.FileSize, NULL, SymLinkPath))
+        // Now read in the symbolic link path. It must fit, with its terminator
+        if ((LinksLeft == 0) ||
+            (TempExtFileInfo.FileSize >= sizeof(SymLinkPath)) ||
+            !ExtReadFileBig(&TempExtFileInfo, TempExtFileInfo.FileSize, NULL, SymLinkPath))
         {
+            ERR("Cannot follow the symbolic link \"%s\"\n", FileName);
             if (TempExtFileInfo.FileBlockList != NULL)
             {
                 FrLdrTempFree(TempExtFileInfo.FileBlockList, TAG_EXT_BLOCK_LIST);
@@ -148,13 +162,13 @@ PEXT_FILE_INFO ExtOpenFile(PEXT_VOLUME_INFO Volume, PCSTR FileName)
             // Symbolic link is an absolute path
             // So copy it to FullPath, but skip over
             // the '/' character at the beginning
-            strcpy(FullPath, &SymLinkPath[1]);
+            Status = RtlStringCbCopyA(FullPath, sizeof(FullPath), &SymLinkPath[1]);
         }
         else
         {
             // Symbolic link is a relative path
             // Copy the first part of the path
-            strcpy(FullPath, FileName);
+            Status = RtlStringCbCopyA(FullPath, sizeof(FullPath), FileName);
 
             // Remove the last part of the path
             for (Index=strlen(FullPath); Index>0; )
@@ -168,8 +182,10 @@ PEXT_FILE_INFO ExtOpenFile(PEXT_VOLUME_INFO Volume, PCSTR FileName)
             FullPath[Index] = '\0';
 
             // Concatenate the symbolic link
-            strcat(FullPath, Index == 0 ? "" : "/");
-            strcat(FullPath, SymLinkPath);
+            if (NT_SUCCESS(Status))
+                Status = RtlStringCbCatA(FullPath, sizeof(FullPath), Index == 0 ? "" : "/");
+            if (NT_SUCCESS(Status))
+                Status = RtlStringCbCatA(FullPath, sizeof(FullPath), SymLinkPath);
         }
 
         TRACE("Full file path = \"%s\"\n", FullPath);
@@ -179,7 +195,11 @@ PEXT_FILE_INFO ExtOpenFile(PEXT_VOLUME_INFO Volume, PCSTR FileName)
             FrLdrTempFree(TempExtFileInfo.FileBlockList, TAG_EXT_BLOCK_LIST);
         }
 
-        return ExtOpenFile(Volume, FullPath);
+        // The joined path did not fit
+        if (!NT_SUCCESS(Status))
+            return NULL;
+
+        return ExtOpenFileByLinks(Volume, FullPath, LinksLeft - 1);
     }
     else
     {
@@ -341,6 +361,9 @@ BOOLEAN ExtSearchDirectoryBufferForFile(PVOID DirectoryBuffer, ULONG DirectorySi
     {
         CurrentDirectoryEntry = (PEXT_DIR_ENTRY)((ULONG_PTR)DirectoryBuffer + CurrentOffset);
 
+        if (DirectorySize - CurrentOffset < FIELD_OFFSET(EXT_DIR_ENTRY, Name))
+            break;
+
         if (!CurrentDirectoryEntry->EntryLen)
             break;
 
@@ -352,6 +375,12 @@ BOOLEAN ExtSearchDirectoryBufferForFile(PVOID DirectoryBuffer, ULONG DirectorySi
 
         if (!CurrentDirectoryEntry->Inode)
             goto NextDirectoryEntry;
+
+        if (FIELD_OFFSET(EXT_DIR_ENTRY, Name) + CurrentDirectoryEntry->NameLen > CurrentDirectoryEntry->EntryLen)
+        {
+            FileSystemError("The name of a directory entry extends past its end.");
+            return FALSE;
+        }
 
         TRACE("EXT Directory Entry:\n");
         TRACE("Inode = %d\n", CurrentDirectoryEntry->Inode);
@@ -368,7 +397,8 @@ BOOLEAN ExtSearchDirectoryBufferForFile(PVOID DirectoryBuffer, ULONG DirectorySi
         if ((FileNameLen == CurrentDirectoryEntry->NameLen) &&
             (_strnicmp(FileName, CurrentDirectoryEntry->Name, FileNameLen) == 0))
         {
-            RtlCopyMemory(DirectoryEntry, CurrentDirectoryEntry, sizeof(EXT_DIR_ENTRY));
+            RtlZeroMemory(DirectoryEntry, sizeof(EXT_DIR_ENTRY));
+            RtlCopyMemory(DirectoryEntry, CurrentDirectoryEntry, FIELD_OFFSET(EXT_DIR_ENTRY, Name) + FileNameLen);
             return TRUE;
         }
 
@@ -719,6 +749,13 @@ BOOLEAN ExtReadSuperBlock(PEXT_VOLUME_INFO Volume)
         return FALSE;
     }
 
+    // These are divisors and a shift count (blocks are 1 KB to 64 KB)
+    if (SuperBlock->BlocksPerGroup == 0 || SuperBlock->InodesPerGroup == 0 || SuperBlock->LogBlockSize > 6)
+    {
+        FileSystemError("The geometry of the file system is not valid.");
+        return FALSE;
+    }
+
     // Calculate the group count
     Volume->GroupCount = (SuperBlock->BlocksCountLo - SuperBlock->FirstDataBlock + SuperBlock->BlocksPerGroup - 1) / SuperBlock->BlocksPerGroup;
     TRACE("ExtGroupCount: %d\n", Volume->GroupCount);
@@ -757,6 +794,14 @@ BOOLEAN ExtReadSuperBlock(PEXT_VOLUME_INFO Volume)
     Volume->GroupDescSizeInBytes = EXT_GROUP_DESC_SIZE(SuperBlock);
     TRACE("GroupDescSizeInBytes: %d\n", Volume->GroupDescSizeInBytes);
 
+    // An inode and a group descriptor lie inside one block
+    if (Volume->InodeSizeInBytes < sizeof(EXT_INODE) || Volume->InodeSizeInBytes > Volume->BlockSizeInBytes ||
+        Volume->GroupDescSizeInBytes < sizeof(EXT_GROUP_DESC) || Volume->GroupDescSizeInBytes > Volume->BlockSizeInBytes)
+    {
+        FileSystemError("The inode or group descriptor size is not valid.");
+        return FALSE;
+    }
+
     // Calculate the number of inodes in one block
     Volume->InodesPerBlock = Volume->BlockSizeInBytes / Volume->InodeSizeInBytes;
     TRACE("ExtInodesPerBlock: %d\n", Volume->InodesPerBlock);
@@ -784,7 +829,13 @@ BOOLEAN ExtReadGroupDescriptors(PEXT_VOLUME_INFO Volume)
     }
 
     /* Now allocate the memory to hold the group descriptors */
-    GroupDescBlockCount = ROUND_UP(Volume->GroupCount, Volume->GroupDescPerBlock) / Volume->GroupDescPerBlock;
+    GroupDescBlockCount = Volume->GroupCount / Volume->GroupDescPerBlock +
+                          (Volume->GroupCount % Volume->GroupDescPerBlock != 0);
+    if (GroupDescBlockCount == 0 || GroupDescBlockCount > MAXULONG / Volume->BlockSizeInBytes)
+    {
+        FileSystemError("The number of block groups is not valid.");
+        return FALSE;
+    }
     Volume->GroupDescriptors = (PEXT_GROUP_DESC)FrLdrTempAlloc(GroupDescBlockCount * Volume->BlockSizeInBytes, TAG_EXT_GROUP_DESC);
     if (Volume->GroupDescriptors == NULL)
     {
@@ -908,6 +959,8 @@ BOOLEAN ExtReadPartialBlock(PEXT_VOLUME_INFO Volume, ULONG BlockNumber, ULONG St
     TRACE("ExtReadPartialBlock() BlockNumber = %d StartingOffset = %d Length = %d Buffer = 0x%x\n", BlockNumber, StartingOffset, Length, Buffer);
 
     TempBuffer = FrLdrTempAlloc(Volume->BlockSizeInBytes, TAG_EXT_BUFFER);
+    if (TempBuffer == NULL)
+        return FALSE;
 
     if (!ExtReadBlock(Volume, BlockNumber, TempBuffer))
     {
@@ -1017,6 +1070,12 @@ BOOLEAN ExtReadGroupDescriptor(PEXT_VOLUME_INFO Volume, ULONG Group, PEXT_GROUP_
 {
     TRACE("ExtReadGroupDescriptor()\n");
 
+    if (Group >= Volume->GroupCount)
+    {
+        FileSystemError("Block group out of range.");
+        return FALSE;
+    }
+
 #if 0
     if (!ExtReadBlock(Volume, ExtGetGroupDescBlockNumber(Volume, Group), (PVOID)FILESYSBUFFER))
     {
@@ -1055,8 +1114,14 @@ ULONG* ExtReadBlockPointerList(PEXT_VOLUME_INFO Volume, PEXT_INODE Inode)
     // it is much bigger.
     //BlockCount = Inode->i_blocks;
     FileSize = ExtGetInodeFileSize(Inode);
-    FileSize = ROUND_UP(FileSize, Volume->BlockSizeInBytes);
-    BlockCount = (ULONG)(FileSize / Volume->BlockSizeInBytes);
+    // The size of the block list must fit
+    if (FileSize / Volume->BlockSizeInBytes >= MAXULONG / sizeof(ULONG))
+    {
+        FileSystemError("The file is too large.");
+        return NULL;
+    }
+    // ROUND_UP works on 32 bits only
+    BlockCount = (ULONG)(FileSize / Volume->BlockSizeInBytes) + (FileSize % Volume->BlockSizeInBytes != 0);
 
     // Allocate the memory for the block list
     BlockList = FrLdrTempAlloc(BlockCount * sizeof(ULONG), TAG_EXT_BLOCK_LIST);
@@ -1073,7 +1138,7 @@ ULONG* ExtReadBlockPointerList(PEXT_VOLUME_INFO Volume, PEXT_INODE Inode)
     {
         CurrentBlockInList = 0;
 
-        if (!ExtCopyBlockPointersByExtents(Volume, BlockList, &CurrentBlockInList, BlockCount, &Inode->ExtentHeader))
+        if (!ExtCopyBlockPointersByExtents(Volume, BlockList, &CurrentBlockInList, BlockCount, &Inode->ExtentHeader, sizeof(Inode->SymLink)))
         {
             FrLdrTempFree(BlockList, TAG_EXT_BLOCK_LIST);
             return NULL;
@@ -1131,12 +1196,17 @@ ULONGLONG ExtGetInodeFileSize(PEXT_INODE Inode)
         return ((ULONGLONG)(Inode->Size) | ((ULONGLONG)(Inode->DirACL) << 32));
 }
 
-BOOLEAN ExtCopyBlockPointersByExtents(PEXT_VOLUME_INFO Volume, ULONG* BlockList, ULONG* CurrentBlockInList, ULONG BlockCount, PEXT4_EXTENT_HEADER ExtentHeader)
+BOOLEAN ExtCopyBlockPointersByExtents(PEXT_VOLUME_INFO Volume, ULONG* BlockList, ULONG* CurrentBlockInList, ULONG BlockCount, PEXT4_EXTENT_HEADER ExtentHeader, ULONG ExtentAreaSize)
 {
     TRACE("ExtCopyBlockPointersByExtents() BlockCount = 0x%p\n", BlockCount);
 
     if (ExtentHeader->Magic != EXT4_EXTENT_HEADER_MAGIC ||
         ExtentHeader->Depth > EXT4_EXTENT_MAX_LEVEL)
+        return FALSE;
+
+    // The entries follow the header, in the inode or in the block (both kinds have the same size)
+    C_ASSERT(sizeof(EXT4_EXTENT) == sizeof(EXT4_EXTENT_IDX));
+    if (ExtentHeader->Entries > (ExtentAreaSize - sizeof(*ExtentHeader)) / sizeof(EXT4_EXTENT))
         return FALSE;
 
     ULONG Level = ExtentHeader->Depth;
@@ -1181,8 +1251,10 @@ BOOLEAN ExtCopyBlockPointersByExtents(PEXT_VOLUME_INFO Volume, ULONG* BlockList,
         // Recursively copy the pointers to the block list
         while ((*CurrentBlockInList) < BlockCount && Entries--)
         {
+            // Each block is one level lower than the one that points to it
             if (!(ExtReadBlock(Volume, Extent->Leaf, BlockBuffer) &&
-                  ExtCopyBlockPointersByExtents(Volume, BlockList, CurrentBlockInList, BlockCount, BlockBuffer)))
+                  BlockBuffer->Depth == Level - 1 &&
+                  ExtCopyBlockPointersByExtents(Volume, BlockList, CurrentBlockInList, BlockCount, BlockBuffer, Volume->BlockSizeInBytes)))
             {
                 FrLdrTempFree(BlockBuffer, TAG_EXT_BUFFER);
                 return FALSE;

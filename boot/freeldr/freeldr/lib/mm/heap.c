@@ -330,6 +330,13 @@ FrLdrHeapAllocateEx(
     ULONGLONG Time = __rdtsc();
 #endif
 
+    /* Refuse a size that is too large before anything is added to it: the sum may wrap */
+    if (ByteSize > MAXUSHORT * sizeof(HEAP_BLOCK))
+    {
+        ERR("HEAP: Allocation of 0x%Ix bytes too large\n", ByteSize);
+        return NULL;
+    }
+
 #ifdef FREELDR_HEAP_VERIFIER
     /* Verify the heap */
     FrLdrHeapVerify(HeapHandle);
