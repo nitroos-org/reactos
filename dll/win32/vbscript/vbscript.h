@@ -236,6 +236,12 @@ struct vbcaller {
     IServiceProvider *caller;
 };
 
+/* A locked array that no variable holds anymore. It is destroyed with its last unlock. */
+typedef struct _detached_array_t {
+    SAFEARRAY *array;
+    struct _detached_array_t *next;
+} detached_array_t;
+
 struct _script_ctx_t {
     IActiveScriptSite *site;
     LCID lcid;      /* current, mutable via SetLocale */
@@ -256,6 +262,8 @@ struct _script_ctx_t {
     exec_ctx_t *current_exec;
     exec_ctx_t *caller_exec;
     unsigned call_depth;
+    detached_array_t *detached_arrays;
+    BOOL collecting_objects;
 
     EXCEPINFO ei;
     BSTR ei_identifier;
@@ -480,7 +488,12 @@ void clear_error(script_ctx_t*);
 HRESULT report_script_error(script_ctx_t*,vbscode_t*,unsigned,BOOL);
 void detach_global_objects(script_ctx_t*);
 HRESULT get_builtin_id(BuiltinDisp*,const WCHAR*,DISPID*);
-HRESULT array_access(SAFEARRAY *array, DISPPARAMS *dp, VARIANT **ret);
+HRESULT array_access(script_ctx_t *ctx, SAFEARRAY *array, DISPPARAMS *dp, VARIANT **ret);
+void unlock_array(script_ctx_t*,SAFEARRAY*);
+void release_array(script_ctx_t*,SAFEARRAY*);
+void release_value(script_ctx_t*,VARIANT*);
+void release_element_ref(script_ctx_t*,const VARIANT*);
+void store_variant(script_ctx_t*,VARIANT*,SAFEARRAY*,VARIANT*);
 
 void release_regexp_typelib(void);
 void release_c_locale(void);
@@ -516,7 +529,7 @@ BSTR string_replace(BSTR,BSTR,BSTR,int,int,int);
 
 void map_vbs_exception(EXCEPINFO *);
 
-HRESULT create_safearray_iter(SAFEARRAY *sa, BOOL owned, IEnumVARIANT **ev);
+HRESULT create_safearray_iter(script_ctx_t *ctx, SAFEARRAY *sa, BOOL owned, IEnumVARIANT **ev);
 
 #define FACILITY_VBS 0xa
 #define MAKE_VBSERROR(code) MAKE_HRESULT(SEVERITY_ERROR, FACILITY_VBS, code)

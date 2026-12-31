@@ -260,20 +260,33 @@ static HRESULT get_array_from_variant(VARIANT *v, SAFEARRAY **array)
     }
 }
 
-static HRESULT invoke_variant_prop(script_ctx_t *ctx, VARIANT *v, WORD flags, BOOL is_call, DISPPARAMS *dp, VARIANT *res)
+/* The callee has its own copy of the value before any script runs. */
+static void release_propput_ref(script_ctx_t *ctx, const DISPPARAMS *dp)
 {
+    unsigned i;
+
+    for(i=0; i < dp->cNamedArgs; i++) {
+        if(dp->rgdispidNamedArgs[i] == DISPID_PROPERTYPUT) {
+            release_element_ref(ctx, dp->rgvarg+i);
+            break;
+        }
+    }
+}
+
+static HRESULT invoke_variant_prop(script_ctx_t *ctx, VARIANT *v, WORD flags, BOOL extern_caller, BOOL is_call,
+        DISPPARAMS *dp, VARIANT *res)
+{
+    SAFEARRAY *array = NULL;
     HRESULT hres;
 
     switch(flags) {
     case DISPATCH_PROPERTYGET|DISPATCH_METHOD:
     case DISPATCH_PROPERTYGET:
         if(dp->cArgs) {
-            SAFEARRAY *array;
-
             if(FAILED(hres = get_array_from_variant(v, &array)))
                 return hres;
 
-            if(FAILED(hres = array_access(array, dp, &v))) {
+            if(FAILED(hres = array_access(ctx, array, dp, &v))) {
                 WARN("failed to access array element\n");
                 return hres;
             }
@@ -286,6 +299,8 @@ static HRESULT invoke_variant_prop(script_ctx_t *ctx, VARIANT *v, WORD flags, BO
         }
 
         hres = VariantCopyInd(res, v);
+        if(array)
+            unlock_array(ctx, array);
         break;
 
     case DISPATCH_PROPERTYPUT:
@@ -298,19 +313,27 @@ static HRESULT invoke_variant_prop(script_ctx_t *ctx, VARIANT *v, WORD flags, BO
         if(FAILED(hres))
             return hres;
 
-        if(arg_cnt(dp)) {
-            SAFEARRAY *array;
+        /* Script that runs from here on can release a borrowed value. */
+        if(!own_val) {
+            VARIANT copy;
 
-            if(FAILED(hres = get_array_from_variant(v, &array))) {
-                if(own_val)
-                    VariantClear(&put_val);
+            V_VT(&copy) = VT_EMPTY;
+            hres = VariantCopyInd(&copy, &put_val);
+            if(FAILED(hres))
                 return hres;
-            }
+            put_val = copy;
+        }
 
-            hres = array_access(array, dp, &v);
+        /* A host may still use the argument it passes on. */
+        if(!extern_caller)
+            release_propput_ref(ctx, dp);
+
+        if(arg_cnt(dp)) {
+            hres = get_array_from_variant(v, &array);
+            if(SUCCEEDED(hres))
+                hres = array_access(ctx, array, dp, &v);
             if(FAILED(hres)) {
-                if(own_val)
-                    VariantClear(&put_val);
+                VariantClear(&put_val);
                 return hres;
             }
         }
@@ -318,12 +341,7 @@ static HRESULT invoke_variant_prop(script_ctx_t *ctx, VARIANT *v, WORD flags, BO
         if(res)
             V_VT(res) = VT_EMPTY;
 
-        if(own_val) {
-            VariantClear(v);
-            *v = put_val;
-        } else {
-            hres = VariantCopyInd(v, &put_val);
-        }
+        store_variant(ctx, v, array, &put_val);
         break;
     }
 
@@ -369,6 +387,7 @@ static HRESULT invoke_vbdisp(vbdisp_t *This, DISPID id, DWORD flags, BOOL extern
         case DISPATCH_PROPERTYPUTREF:
         case DISPATCH_PROPERTYPUT|DISPATCH_PROPERTYPUTREF: {
             DISPPARAMS dp = {NULL, NULL, 1, 0};
+            script_ctx_t *ctx = This->desc->ctx;
             BOOL needs_release;
             VARIANT buf[6];
             HRESULT hres;
@@ -383,7 +402,7 @@ static HRESULT invoke_vbdisp(vbdisp_t *This, DISPID id, DWORD flags, BOOL extern
                 dp.rgvarg = buf;
             }
 
-            hres = get_propput_arg(This->desc->ctx, params, flags | DISPATCH_PROPERTYPUTREF, dp.rgvarg, &needs_release);
+            hres = get_propput_arg(ctx, params, flags | DISPATCH_PROPERTYPUTREF, dp.rgvarg, &needs_release);
             if(FAILED(hres)) {
                 if(dp.rgvarg != buf)
                     free(dp.rgvarg);
@@ -398,11 +417,14 @@ static HRESULT invoke_vbdisp(vbdisp_t *This, DISPID id, DWORD flags, BOOL extern
                 return DISP_E_MEMBERNOTFOUND;
             }
 
+            if(!extern_caller)
+                release_propput_ref(ctx, params);
+
             for(i=1; i < dp.cArgs; i++) {
                 dp.rgvarg[i]=params->rgvarg[params->cNamedArgs+i-1];
             }
 
-            hres = exec_script(This->desc->ctx, extern_caller, func, This, &dp, NULL);
+            hres = exec_script(ctx, extern_caller, func, This, &dp, NULL);
             if(needs_release)
                 VariantClear(dp.rgvarg);
             if(dp.rgvarg != buf)
@@ -419,14 +441,15 @@ static HRESULT invoke_vbdisp(vbdisp_t *This, DISPID id, DWORD flags, BOOL extern
         return DISP_E_MEMBERNOTFOUND;
 
     TRACE("%p->%s\n", This, debugstr_w(This->desc->props[id - This->desc->func_cnt].name));
-    return invoke_variant_prop(This->desc->ctx, This->props+(id-This->desc->func_cnt), flags, is_call, params, res);
+    return invoke_variant_prop(This->desc->ctx, This->props+(id-This->desc->func_cnt), flags,
+            extern_caller, is_call, params, res);
 }
 
 static BOOL run_terminator(vbdisp_t *This)
 {
     DISPPARAMS dp = {0};
 
-    if(This->terminator_ran)
+    if(This->terminator_ran || !This->desc)
         return TRUE;
     This->terminator_ran = TRUE;
 
@@ -439,22 +462,33 @@ static BOOL run_terminator(vbdisp_t *This)
     return !--This->ref;
 }
 
+/* Releasing a value can run script or close the engine, so nothing is left in the object that is released. */
 static void clean_props(vbdisp_t *This)
 {
-    unsigned i;
+    unsigned i, array_cnt, prop_cnt;
+    script_ctx_t *ctx;
 
     if(!This->desc)
         return;
 
-    for(i=0; i < This->desc->array_cnt; i++) {
-        if(This->arrays[i]) {
-            release_safearray(This->arrays[i]);
-            This->arrays[i] = NULL;
-        }
+    ctx = This->desc->ctx;
+    array_cnt = This->arrays ? This->desc->array_cnt : 0;
+    prop_cnt = This->desc->prop_cnt;
+
+    for(i=0; i < array_cnt; i++) {
+        SAFEARRAY *array = This->arrays[i];
+
+        This->arrays[i] = NULL;
+        if(array)
+            release_array(ctx, array);
     }
 
-    for(i=0; i < This->desc->prop_cnt; i++)
-        VariantClear(This->props+i);
+    for(i=0; i < prop_cnt; i++) {
+        VARIANT value = This->props[i];
+
+        V_VT(This->props+i) = VT_EMPTY;
+        release_value(ctx, &value);
+    }
 }
 
 static inline vbdisp_t *impl_from_IDispatchEx(IDispatchEx *iface)
@@ -503,8 +537,8 @@ static ULONG WINAPI DispatchEx_Release(IDispatchEx *iface)
     TRACE("(%p) ref=%ld\n", This, ref);
 
     if(!ref && run_terminator(This)) {
-        clean_props(This);
         list_remove(&This->entry);
+        clean_props(This);
         free(This->arrays);
         free(This);
     }
@@ -714,6 +748,7 @@ static HRESULT WINAPI DispatchEx_InvokeEx(IDispatchEx *iface, DISPID id, LCID lc
 {
     vbdisp_t *This = impl_from_IDispatchEx(iface);
     IServiceProvider *prev_caller;
+    struct vbcaller *vbcaller;
     HRESULT hres;
 
     TRACE("(%p)->(%lx %lx %x %p %p %p %p)\n", This, id, lcid, wFlags, pdp, pvarRes, pei, pspCaller);
@@ -724,16 +759,23 @@ static HRESULT WINAPI DispatchEx_InvokeEx(IDispatchEx *iface, DISPID id, LCID lc
     if(pvarRes)
         V_VT(pvarRes) = VT_EMPTY;
 
-    prev_caller = This->desc->ctx->vbcaller->caller;
-    This->desc->ctx->vbcaller->caller = pspCaller;
+    /* The call can release this object and close the engine. */
+    vbcaller = This->desc->ctx->vbcaller;
+    IServiceProvider_AddRef(&vbcaller->IServiceProvider_iface);
+    IDispatchEx_AddRef(iface);
+
+    prev_caller = vbcaller->caller;
+    vbcaller->caller = pspCaller;
     if(pspCaller)
         IServiceProvider_AddRef(pspCaller);
 
     hres = invoke_vbdisp(This, id, wFlags, TRUE, FALSE, pdp, pvarRes);
 
-    This->desc->ctx->vbcaller->caller = prev_caller;
+    vbcaller->caller = prev_caller;
     if(pspCaller)
         IServiceProvider_Release(pspCaller);
+    IDispatchEx_Release(iface);
+    IServiceProvider_Release(&vbcaller->IServiceProvider_iface);
     return hres;
 }
 
@@ -1862,6 +1904,7 @@ static HRESULT WINAPI ScriptDisp_InvokeEx(IDispatchEx *iface, DISPID id, LCID lc
 {
     ScriptDisp *This = ScriptDisp_from_IDispatchEx(iface);
     IServiceProvider *prev_caller;
+    struct vbcaller *vbcaller;
     HRESULT hres;
 
     TRACE("(%p)->(%lx %lx %x %p %p %p %p)\n", This, id, lcid, wFlags, pdp, pvarRes, pei, pspCaller);
@@ -1869,8 +1912,13 @@ static HRESULT WINAPI ScriptDisp_InvokeEx(IDispatchEx *iface, DISPID id, LCID lc
     if (!This->ctx)
         return E_UNEXPECTED;
 
-    prev_caller = This->ctx->vbcaller->caller;
-    This->ctx->vbcaller->caller = pspCaller;
+    /* The call can release this object and close the engine. */
+    vbcaller = This->ctx->vbcaller;
+    IServiceProvider_AddRef(&vbcaller->IServiceProvider_iface);
+    IDispatchEx_AddRef(iface);
+
+    prev_caller = vbcaller->caller;
+    vbcaller->caller = pspCaller;
     if(pspCaller)
         IServiceProvider_AddRef(pspCaller);
 
@@ -1908,12 +1956,14 @@ static HRESULT WINAPI ScriptDisp_InvokeEx(IDispatchEx *iface, DISPID id, LCID lc
         goto done;
     }
 
-    hres = invoke_variant_prop(This->ctx, &This->global_vars[id - 1]->v, wFlags, FALSE, pdp, pvarRes);
+    hres = invoke_variant_prop(This->ctx, &This->global_vars[id - 1]->v, wFlags, TRUE, FALSE, pdp, pvarRes);
 
 done:
-    This->ctx->vbcaller->caller = prev_caller;
+    vbcaller->caller = prev_caller;
     if(pspCaller)
         IServiceProvider_Release(pspCaller);
+    IDispatchEx_Release(iface);
+    IServiceProvider_Release(&vbcaller->IServiceProvider_iface);
     return hres;
 }
 
@@ -1998,10 +2048,28 @@ HRESULT create_script_disp(script_ctx_t *ctx, ScriptDisp **ret)
 
 void collect_objects(script_ctx_t *ctx)
 {
-    vbdisp_t *iter, *iter2;
+    struct list *entry;
+    vbdisp_t *iter, *next;
 
-    LIST_FOR_EACH_ENTRY_SAFE(iter, iter2, &ctx->objects, vbdisp_t, entry)
+    if(ctx->collecting_objects)
+        return;
+    ctx->collecting_objects = TRUE;
+
+    /* Class_Terminate can release any object, and so can the release of this one.
+       An object that is held stays in the list, so hold the next one before this one is released. */
+    entry = list_head(&ctx->objects);
+    iter = entry ? LIST_ENTRY(entry, vbdisp_t, entry) : NULL;
+    if(iter)
+        IDispatchEx_AddRef(&iter->IDispatchEx_iface);
+    while(iter) {
         run_terminator(iter);
+        entry = list_next(&ctx->objects, &iter->entry);
+        next = entry ? LIST_ENTRY(entry, vbdisp_t, entry) : NULL;
+        if(next)
+            IDispatchEx_AddRef(&next->IDispatchEx_iface);
+        IDispatchEx_Release(&iter->IDispatchEx_iface);
+        iter = next;
+    }
 
     while(!list_empty(&ctx->objects)) {
         iter = LIST_ENTRY(list_head(&ctx->objects), vbdisp_t, entry);
@@ -2013,6 +2081,8 @@ void collect_objects(script_ctx_t *ctx)
         list_init(&iter->entry);
         IDispatchEx_Release(&iter->IDispatchEx_iface);
     }
+
+    ctx->collecting_objects = FALSE;
 }
 
 HRESULT disp_get_id(IDispatch *disp, BSTR name, vbdisp_invoke_type_t invoke_type, BOOL search_private, DISPID *id)
@@ -2022,8 +2092,11 @@ HRESULT disp_get_id(IDispatch *disp, BSTR name, vbdisp_invoke_type_t invoke_type
     HRESULT hres;
 
     vbdisp = unsafe_impl_from_IDispatch(disp);
-    if(vbdisp)
+    if(vbdisp) {
+        if(!vbdisp->desc)
+            return E_UNEXPECTED;
         return vbdisp_get_id(vbdisp, name, invoke_type, search_private, id);
+    }
 
     hres = IDispatch_QueryInterface(disp, &IID_IDispatchEx, (void**)&dispex);
     if(FAILED(hres)) {
@@ -2152,9 +2225,15 @@ HRESULT disp_call(script_ctx_t *ctx, IDispatch *disp, DISPID id, BOOL is_call, D
 HRESULT get_disp_value(script_ctx_t *ctx, IDispatch *disp, VARIANT *v)
 {
     DISPPARAMS dp = {NULL};
+    HRESULT hres;
+
     if(!disp)
         return MAKE_VBSERROR(VBSE_OBJECT_VARIABLE_NOT_SET);
-    return disp_call(ctx, disp, DISPID_VALUE, TRUE, &dp, v);
+
+    IDispatch_AddRef(disp);
+    hres = disp_call(ctx, disp, DISPID_VALUE, TRUE, &dp, v);
+    IDispatch_Release(disp);
+    return hres;
 }
 
 HRESULT disp_propput(script_ctx_t *ctx, IDispatch *disp, DISPID id, WORD flags, DISPPARAMS *dp)

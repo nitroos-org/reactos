@@ -762,12 +762,17 @@ static ULONG WINAPI VBScript_Release(IActiveScript *iface)
 {
     VBScript *This = impl_from_IActiveScript(iface);
     LONG ref = InterlockedDecrement(&This->ref);
+    detached_array_t *detached;
 
     TRACE("(%p) ref=%ld\n", iface, ref);
 
     if(!ref) {
         decrease_state(This, SCRIPTSTATE_CLOSED);
         detach_global_objects(This->ctx);
+        while((detached = This->ctx->detached_arrays)) {
+            This->ctx->detached_arrays = detached->next;
+            free(detached);
+        }
         IServiceProvider_Release(&This->ctx->vbcaller->IServiceProvider_iface);
         free(This->ctx);
         free(This);

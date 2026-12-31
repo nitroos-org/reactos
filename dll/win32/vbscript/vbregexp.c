@@ -324,9 +324,16 @@ static HRESULT create_sub_matches(DWORD pos, match_state_t *result, SubMatches *
         ret->match[result->match_len] = 0;
 
         result->cp = NULL;
-        for(i=0; i<result->paren_count; i++)
-            if(result->parens[i].index != -1)
-                result->parens[i].index -= pos;
+        for(i=0; i<result->paren_count; i++) {
+            RECapture *paren = result->parens+i;
+
+            if(paren->index == -1)
+                continue;
+            paren->index -= pos;
+            /* A lookahead captures text behind the match, such a sub match is empty. */
+            if(paren->index < 0 || paren->index > result->match_len || paren->length > result->match_len - paren->index)
+                paren->index = paren->length = 0;
+        }
     }else {
         ret->match = NULL;
     }

@@ -51,6 +51,7 @@ const GUID GUID_CUSTOM_CONFIRMOBJECTSAFETY =
 #define BP_GET      1
 #define BP_GETPUT   2
 #define BP_BYREF    4
+#define BP_LATE     8 /* with min_args arguments, objects are converted to strings before variables are read */
 
 typedef struct {
     UINT16 len;
@@ -176,14 +177,109 @@ static HRESULT WINAPI Builtin_GetIDsOfNames(IDispatch *iface, REFIID riid, LPOLE
     return S_OK;
 }
 
+static HRESULT to_string(LCID,VARIANT*,BSTR*);
+
+static inline BOOL is_object_arg(const VARIANT *v)
+{
+    return (V_VT(v) & VT_TYPEMASK) == VT_DISPATCH || (V_VT(v) & VT_TYPEMASK) == VT_UNKNOWN;
+}
+
+/* Converting an object to a value runs its default property, which can change the variables that the
+   arguments were read from. The copies in owned keep all arguments of such a call alive. An array can have
+   objects as elements, it is locked while they are read, so only the arguments next to it are copied.
+   An argument that was copied does not hold the array it is an element of.
+   If late is set, objects are converted to strings first, from the last to the first argument, and the
+   variables of the other arguments are read after that. */
+static HRESULT hold_args(script_ctx_t *ctx, const DISPPARAMS *dp, VARIANT *args, unsigned argn, BOOL late,
+        VARIANT **owned)
+{
+    BOOL has_object = FALSE, has_array = FALSE;
+    HRESULT hres = S_OK;
+    unsigned i;
+
+    *owned = NULL;
+    for(i=0; i < argn; i++) {
+        if(is_object_arg(args+i))
+            has_object = TRUE;
+        else if(V_ISARRAY(args+i))
+            has_array = TRUE;
+        else if(V_VT(args+i) == VT_NULL)
+            late = FALSE;
+    }
+    if(!has_object && (!has_array || argn == 1))
+        return S_OK;
+
+    *owned = calloc(argn, sizeof(**owned));
+    if(!*owned)
+        return E_OUTOFMEMORY;
+
+    for(i=argn; late && has_object && i--;) {
+        const VARIANT *arg = dp->rgvarg+dp->cArgs-i-1;
+        VARIANT object;
+        BSTR str;
+
+        /* script that ran for a later argument may have changed the variable */
+        if(V_VT(arg) == (VT_BYREF|VT_VARIANT))
+            args[i] = *V_VARIANTREF(arg);
+        if(!is_object_arg(args+i))
+            continue;
+
+        V_VT(&object) = VT_EMPTY;
+        hres = VariantCopyInd(&object, args+i);
+        if(FAILED(hres))
+            return hres;
+        hres = to_string(ctx->lcid, &object, &str);
+        VariantClear(&object);
+        if(FAILED(hres))
+            return hres;
+        V_VT(*owned+i) = VT_BSTR;
+        V_BSTR(*owned+i) = str;
+    }
+
+    for(i=0; i < argn && SUCCEEDED(hres); i++) {
+        const VARIANT *arg = dp->rgvarg+dp->cArgs-i-1;
+
+        if(V_VT(*owned+i) == VT_BSTR) {
+            args[i] = (*owned)[i];
+            continue;
+        }
+        if(late && has_object && V_VT(arg) == (VT_BYREF|VT_VARIANT))
+            args[i] = *V_VARIANTREF(arg);
+        if(V_ISARRAY(args+i) && !has_object)
+            continue;
+        if(V_ISARRAY(args+i) && V_ISBYREF(args+i))
+            hres = VariantCopyInd(*owned+i, args+i);
+        else
+            hres = VariantCopy(*owned+i, args+i);
+        args[i] = (*owned)[i];
+    }
+
+    /* The last unlock of an array can run script, so all arguments are copied before that. */
+    for(i=0; i < argn && SUCCEEDED(hres); i++) {
+        if(!V_ISARRAY(args+i) || has_object)
+            release_element_ref(ctx, dp->rgvarg+dp->cArgs-i-1);
+    }
+    return hres;
+}
+
+static void release_args(VARIANT *owned, unsigned argn)
+{
+    if(!owned)
+        return;
+
+    while(argn)
+        VariantClear(owned + --argn);
+    free(owned);
+}
+
 static HRESULT WINAPI Builtin_Invoke(IDispatch *iface, DISPID id, REFIID riid, LCID lcid, WORD flags,
                                      DISPPARAMS *dp, VARIANT *res, EXCEPINFO *ei, UINT *err)
 {
     BuiltinDisp *This = impl_from_IDispatch(iface);
     const builtin_prop_t *prop;
-    VARIANT args_buf[8], *args;
+    VARIANT args_buf[8], *args, *owned = NULL;
     unsigned argn, i;
-    HRESULT hres;
+    HRESULT hres = S_OK;
 
     TRACE("(%p)->(%ld %s %ld %d %p %p %p %p)\n", This, id, debugstr_guid(riid), lcid, flags, dp, res, ei, err);
 
@@ -273,7 +369,11 @@ static HRESULT WINAPI Builtin_Invoke(IDispatch *iface, DISPID id, REFIID riid, L
             args[i] = dp->rgvarg[dp->cArgs-i-1];
     }
 
-    hres = prop->proc(This, args, dp->cArgs, res);
+    if(!(prop->flags & BP_BYREF))
+        hres = hold_args(This->ctx, dp, args, argn, (prop->flags & BP_LATE) && argn == prop->min_args, &owned);
+    if(SUCCEEDED(hres))
+        hres = prop->proc(This, args, dp->cArgs, res);
+    release_args(owned, argn);
     if(args != args_buf)
         free(args);
     return hres;
@@ -3407,6 +3507,7 @@ static HRESULT Global_Erase(BuiltinDisp *This, VARIANT *arg, unsigned args_cnt, 
 {
     SAFEARRAY *array;
     HRESULT hres = S_OK;
+    VARIANT var;
 
     TRACE("%s\n", debugstr_variant(arg));
 
@@ -3427,6 +3528,13 @@ static HRESULT Global_Erase(BuiltinDisp *This, VARIANT *arg, unsigned args_cnt, 
     if(!array)
         return S_OK;
 
+    if(!(array->fFeatures & FADF_FIXEDSIZE) && array->cLocks)
+        return MAKE_VBSERROR(VBSE_ARRAY_LOCKED);
+
+    /* The variable is empty while script can run because values are released. */
+    var = *arg;
+    V_VT(arg) = VT_EMPTY;
+
     if(array->fFeatures & FADF_FIXEDSIZE) {
         /* Fixed-size array: reinitialize all elements to default values. */
         unsigned i, element_cnt = 1;
@@ -3437,19 +3545,24 @@ static HRESULT Global_Erase(BuiltinDisp *This, VARIANT *arg, unsigned args_cnt, 
 
         hres = SafeArrayAccessData(array, (void**)&data);
         if(SUCCEEDED(hres)) {
-            for(i = 0; i < element_cnt; i++)
-                VariantClear(&data[i]);
+            for(i = 0; i < element_cnt; i++) {
+                VARIANT value;
+
+                V_VT(&value) = VT_EMPTY;
+                store_variant(This->ctx, &data[i], NULL, &value);
+            }
             SafeArrayUnaccessData(array);
         }
     }else {
         /* Dynamic array: deallocate it. */
-        SafeArrayDestroy(array);
-        if(V_ISBYREF(arg))
-            *V_ARRAYREF(arg) = NULL;
+        if(V_ISBYREF(&var))
+            *V_ARRAYREF(&var) = NULL;
         else
-            V_ARRAY(arg) = NULL;
+            V_ARRAY(&var) = NULL;
+        release_array(This->ctx, array);
     }
 
+    store_variant(This->ctx, arg, NULL, &var);
     return hres;
 }
 
@@ -3629,6 +3742,7 @@ static HRESULT Global_Join(BuiltinDisp *This, VARIANT *args, unsigned args_cnt, 
     unsigned int i;
     SAFEARRAY *sa;
     VARIANT *data;
+    BOOL copy_strings = FALSE;
     HRESULT hres;
 
     assert(1 <= args_cnt && args_cnt <= 2);
@@ -3686,8 +3800,11 @@ static HRESULT Global_Join(BuiltinDisp *This, VARIANT *args, unsigned args_cnt, 
         hres = E_OUTOFMEMORY;
         goto cleanup_access;
     }
+    /* Reading an object runs script that can change the elements, so a borrowed string is not enough then. */
+    for (i = 0; i < count && !copy_strings; i++)
+        copy_strings = V_ISBYREF(&data[i]) || is_object_arg(&data[i]);
     for (i = 0; i < count; i++) {
-        if (V_VT(&data[i]) != VT_BSTR) {
+        if (copy_strings || V_VT(&data[i]) != VT_BSTR) {
             hres = to_string(This->ctx->lcid, &data[i], &str);
             if (FAILED(hres))
                 goto cleanup_data;
@@ -3730,7 +3847,7 @@ static HRESULT Global_Join(BuiltinDisp *This, VARIANT *args, unsigned args_cnt, 
 
 cleanup_data:
     for (i = 0; i < count; i++) {
-        if (V_VT(&data[i]) != VT_BSTR)
+        if (copy_strings || V_VT(&data[i]) != VT_BSTR)
             SysFreeString(str_array[i]);
     }
 cleanup_access:
@@ -4921,7 +5038,7 @@ static const builtin_prop_t global_props[] = {
     {L"Hex",                       Global_Hex, 0, 1},
     {L"Hour",                      Global_Hour, 0, 1},
     {L"InputBox",                  Global_InputBox, 0, 1, 7},
-    {L"InStr",                     Global_InStr, 0, 2, 4},
+    {L"InStr",                     Global_InStr, BP_LATE, 2, 4},
     {L"InStrB",                    Global_InStrB, 0, 2, 4},
     {L"InStrRev",                  Global_InStrRev, 0, 2, 4},
     {L"Int",                       Global_Int, 0, 1},
@@ -4950,7 +5067,7 @@ static const builtin_prop_t global_props[] = {
     {L"Now",                       Global_Now, 0, 0},
     {L"Oct",                       Global_Oct, 0, 1},
     {L"Randomize",                 Global_Randomize, 0, 0, 1},
-    {L"Replace",                   Global_Replace, 0, 3, 6},
+    {L"Replace",                   Global_Replace, BP_LATE, 3, 6},
     {L"RGB",                       Global_RGB, 0, 3},
     {L"Right",                     Global_Right, 0, 2},
     {L"RightB",                    Global_RightB, 0, 2},
