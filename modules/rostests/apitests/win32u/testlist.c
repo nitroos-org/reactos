@@ -105,6 +105,7 @@ extern void func_NtUserSBGetParms(void);
 extern void func_NtUserScrollDC(void);
 extern void func_NtUserSelectPalette(void);
 extern void func_NtUserListCounts(void);
+extern void func_NtUserDeferPosLists(void);
 extern void func_NtUserSetTimer(void);
 extern void func_NtUserUmSimpleCall(void);
 extern void func_NtUserLogonProcess(void);
@@ -233,6 +234,7 @@ const struct test winetest_testlist[] =
     { "NtUserScrollDC", func_NtUserScrollDC },
     { "NtUserSelectPalette", func_NtUserSelectPalette },
     { "NtUserListCounts", func_NtUserListCounts },
+    { "NtUserDeferPosLists", func_NtUserDeferPosLists },
     { "NtUserSetTimer", func_NtUserSetTimer },
     { "NtUserUmSimpleCall", func_NtUserUmSimpleCall },
     { "NtUserLogonProcess", func_NtUserLogonProcess },

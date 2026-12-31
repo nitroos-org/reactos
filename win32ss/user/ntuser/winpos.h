@@ -19,14 +19,17 @@ typedef struct _CVR // Tag Ussw
 
 typedef struct _SMWP
 {
-  HEAD head;
+  PROCMARKHEAD head; /* belongs to the process that began it */
   UINT bShellNotify:1;
   UINT bHandle:1;
   UINT bEnding:1;
   INT  ccvr;
   INT  ccvrAlloc;
   PCVR acvr;
+  PPROCESSINFO ppiEnding; /* while bEnding: the process whose call walks the list. Only compared */
 } SMWP, *PSMWP;
+
+BOOLEAN UserDestroyDeferWindowPos(PVOID Object);
 
 FORCEINLINE BOOL IntPtInWindow(PWND pwnd, INT x, INT y)
 {

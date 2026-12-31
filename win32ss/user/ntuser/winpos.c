@@ -4564,6 +4564,35 @@ END:
     return retvalue;
 }
 
+/*
+ * A list of deferred window positions that its process did not end: called for every such list
+ * when the process goes (UserDestroyObjectsForOwner). The object carries two references from its
+ * creation to its end, the one of the handle and the one IntEndDeferWindowPosEx drops with the
+ * list; both go here.
+ *
+ * A list that a call is walking right now is left to that call, which frees it when its walk is
+ * over: window procedures run during the walk, so the process that owns the list can end
+ * meanwhile if the walk is done by another process. When the walk was done by the owner itself,
+ * that thread is gone with the process and nobody comes back to the list: it is freed here.
+ */
+BOOLEAN UserDestroyDeferWindowPos(PVOID Object)
+{
+    PSMWP pDWP = Object;
+
+    if (pDWP->bEnding && pDWP->ppiEnding != pDWP->head.ppi)
+        return TRUE;
+
+    if (pDWP->acvr != NULL)
+    {
+        ExFreePoolWithTag(pDWP->acvr, USERTAG_SWP);
+        pDWP->acvr = NULL;
+    }
+
+    UserDereferenceObject(pDWP);
+    UserDeleteObject(UserHMGetHandle(pDWP), TYPE_SETWINDOWPOS);
+    return TRUE;
+}
+
 BOOL FASTCALL IntEndDeferWindowPosEx(HDWP hdwp, BOOL bAsync)
 {
     PSMWP pDWP;
@@ -4586,6 +4615,7 @@ BOOL FASTCALL IntEndDeferWindowPosEx(HDWP hdwp, BOOL bAsync)
        return FALSE;
     }
     pDWP->bEnding = 1;
+    pDWP->ppiEnding = PsGetCurrentProcessWin32Process();
 
     for (i = 0, winpos = pDWP->acvr; res && i < pDWP->ccvr; i++, winpos++)
     {

@@ -100,6 +100,7 @@ list(APPEND SOURCE
     ntuser/NtUserScrollDC.c
     ntuser/NtUserSelectPalette.c
     ntuser/NtUserListCounts.c
+    ntuser/NtUserDeferPosLists.c
     ntuser/NtUserSetTimer.c
     ntuser/NtUserUmSimpleCall.c
     ntuser/NtUserLogonProcess.c
