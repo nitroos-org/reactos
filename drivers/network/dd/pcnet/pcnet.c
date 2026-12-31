@@ -230,7 +230,7 @@ static NDIS_STATUS
 MiQueryCard(
     IN PADAPTER Adapter)
 /*
- * FUNCTION: Detect the PCNET NIC in the configured slot and query its I/O address and interrupt vector
+ * FUNCTION: Detect the PCNET NIC in the configured slot and query its I/O address
  * ARGUMENTS:
  *     MiniportAdapterContext: context supplied to NdisMSetAttributes
  * RETURNS:
@@ -240,7 +240,6 @@ MiQueryCard(
  */
 {
   ULONG  buf32 = 0;
-  UCHAR  buf8  = 0;
   NDIS_STATUS Status;
 
   /* Detect the card in the configured slot */
@@ -284,19 +283,56 @@ MiQueryCard(
   DPRINT("detected io address 0x%x\n", buf32);
   Adapter->IoBaseAddress = buf32;
 
-  /* get interrupt vector */
-  Status = NdisReadPciSlotInformation(Adapter->MiniportAdapterHandle, 0, PCI_ILR, &buf8, 1);
-  if(Status != 1)
+  return NDIS_STATUS_SUCCESS;
+}
+
+static NDIS_STATUS
+MiQueryInterrupt(
+    IN PADAPTER Adapter,
+    IN NDIS_HANDLE WrapperConfigurationContext)
+/*
+ * FUNCTION: Get the interrupt that the system assigned to the NIC
+ * ARGUMENTS:
+ *     Adapter: pointer to the miniport's adapter struct
+ *     WrapperConfigurationContext: handle that was passed to MiniportInitialize
+ * RETURNS:
+ *     NDIS_STATUS_SUCCESS on success
+ *     NDIS_STATUS_RESOURCES if there is no memory or no interrupt
+ * NOTES:
+ *     The interrupt line register of the card can have another number: it is the one for the 8259
+ */
+{
+  PNDIS_RESOURCE_LIST ResourceList = NULL;
+  UINT Size = 0, i;
+  NDIS_STATUS Status;
+
+  NdisMQueryAdapterResources(&Status, WrapperConfigurationContext, ResourceList, &Size);
+  if(Status != NDIS_STATUS_RESOURCES)
+    return NDIS_STATUS_RESOURCES;
+
+  Status = NdisAllocateMemoryWithTag((PVOID *)&ResourceList, Size, PCNET_TAG);
+  if(Status != NDIS_STATUS_SUCCESS)
+    return NDIS_STATUS_RESOURCES;
+
+  NdisMQueryAdapterResources(&Status, WrapperConfigurationContext, ResourceList, &Size);
+  if(Status == NDIS_STATUS_SUCCESS)
     {
-      Status = NDIS_STATUS_FAILURE;
-      DPRINT1("NdisReadPciSlotInformation failed\n");
-      return Status;
+      Status = NDIS_STATUS_RESOURCES;
+      for(i = 0; i < ResourceList->Count; i++)
+        {
+          if(ResourceList->PartialDescriptors[i].Type != CmResourceTypeInterrupt)
+            continue;
+
+          Adapter->InterruptVector = ResourceList->PartialDescriptors[i].u.Interrupt.Vector;
+          Adapter->InterruptLevel = ResourceList->PartialDescriptors[i].u.Interrupt.Level;
+          DPRINT("interrupt: vector 0x%x level 0x%x\n", Adapter->InterruptVector, Adapter->InterruptLevel);
+          Status = NDIS_STATUS_SUCCESS;
+          break;
+        }
     }
 
-  DPRINT("interrupt: 0x%x\n", buf8);
-  Adapter->InterruptVector = buf8;
-
-  return NDIS_STATUS_SUCCESS;
+  NdisFreeMemory(ResourceList, Size, 0);
+  return Status;
 }
 
 static VOID
@@ -944,6 +980,13 @@ MiniportInitialize(
           break;
         }
 
+      Status = MiQueryInterrupt(Adapter, WrapperConfigurationContext);
+      if(Status != NDIS_STATUS_SUCCESS)
+        {
+          DPRINT1("MiQueryInterrupt failed: 0x%x\n", Status);
+          break;
+        }
+
       /* register an IO port range */
       Status = NdisMRegisterIoPortRange((PVOID*)&Adapter->PortOffset, Adapter->MiniportAdapterHandle,
           (UINT)Adapter->IoBaseAddress, NUMBER_OF_PORTS);
@@ -966,7 +1009,7 @@ MiniportInitialize(
 
       /* set up the interrupt */
       Status = NdisMRegisterInterrupt(&Adapter->InterruptObject, Adapter->MiniportAdapterHandle, Adapter->InterruptVector,
-          Adapter->InterruptVector, TRUE, TRUE, NdisInterruptLevelSensitive);
+          Adapter->InterruptLevel, TRUE, TRUE, NdisInterruptLevelSensitive);
       if(Status != NDIS_STATUS_SUCCESS)
         {
           DPRINT1("NdisMRegisterInterrupt failed: 0x%x\n", Status);

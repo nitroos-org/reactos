@@ -321,6 +321,10 @@ Bus_StartFdo (
         AcpiTerminate();
         return STATUS_UNSUCCESSFUL;
     }
+
+    /* Before the first device: some firmware describes devices by the interrupt controller in use */
+    AcpiPciLineInitialize();
+
 	status = ACPIEnumerateDevices(FdoData);
 
     return status;
