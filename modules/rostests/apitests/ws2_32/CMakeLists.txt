@@ -38,6 +38,7 @@ list(APPEND SOURCE
     updatecontexthandles.c
     connecterror.c
     connectstate.c
+    cleanuppendingapc.c
     GetAddrInfoEx.c
     gaiconcurrent.c
     getaddrinfo.c

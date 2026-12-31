@@ -35,6 +35,7 @@ extern void func_connectexthreadexit(void);
 extern void func_updatecontexthandles(void);
 extern void func_connecterror(void);
 extern void func_connectstate(void);
+extern void func_cleanuppendingapc(void);
 extern void func_GetAddrInfoEx(void);
 extern void func_gaiconcurrent(void);
 extern void func_getaddrinfo(void);
@@ -190,6 +191,7 @@ const struct test winetest_testlist[] =
     { "updatecontexthandles", func_updatecontexthandles },
     { "connecterror", func_connecterror },
     { "connectstate", func_connectstate },
+    { "cleanuppendingapc", func_cleanuppendingapc },
     { "GetAddrInfoEx", func_GetAddrInfoEx },
     { "gaiconcurrent", func_gaiconcurrent },
     { "getaddrinfo", func_getaddrinfo },

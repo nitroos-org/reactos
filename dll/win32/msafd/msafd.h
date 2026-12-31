@@ -581,6 +581,11 @@ SockCreateOrReferenceAsyncThread(
 	VOID
 );
 
+VOID
+MsafdStayLoaded(
+	VOID
+);
+
 BOOLEAN SockGetAsyncSelectHelperAfdHandle(
 	VOID
 );
