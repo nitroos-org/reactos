@@ -48,7 +48,12 @@ SampAddMemberToAlias(IN PSAM_DB_OBJECT AliasObject,
     TRACE("(%p %p)\n",
           AliasObject, MemberId);
 
-    ConvertSidToStringSidW(MemberId, &MemberIdString);
+    /* MemberId may be NULL in an array of members */
+    if (MemberId == NULL || !RtlValidSid(MemberId))
+        return STATUS_INVALID_PARAMETER;
+
+    if (!ConvertSidToStringSidW(MemberId, &MemberIdString))
+        return STATUS_INSUFFICIENT_RESOURCES;
     TRACE("Member SID: %S\n", MemberIdString);
 
     MemberIdLength = RtlLengthSid(MemberId);
@@ -133,7 +138,12 @@ SampRemoveMemberFromAlias(IN PSAM_DB_OBJECT AliasObject,
     TRACE("(%p %p)\n",
           AliasObject, MemberId);
 
-    ConvertSidToStringSidW(MemberId, &MemberIdString);
+    /* MemberId may be NULL in an array of members */
+    if (MemberId == NULL || !RtlValidSid(MemberId))
+        return STATUS_INVALID_PARAMETER;
+
+    if (!ConvertSidToStringSidW(MemberId, &MemberIdString))
+        return STATUS_INSUFFICIENT_RESOURCES;
     TRACE("Member SID: %S\n", MemberIdString);
 
     /*

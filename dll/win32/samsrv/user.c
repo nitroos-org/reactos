@@ -544,7 +544,11 @@ SampRemoveUserFromAllAliases(
         return Status;
     }
 
-    ConvertSidToStringSidW(UserSid, &UserSidString);
+    if (!ConvertSidToStringSidW(UserSid, &UserSidString))
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto done;
+    }
     TRACE("User SID: %S\n", UserSidString);
 
     Status = SampRegOpenKey(NULL, //SamKeyHandle,

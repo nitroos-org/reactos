@@ -298,7 +298,8 @@ SampRemoveMemberFromAllAliases(IN PSAM_DB_OBJECT DomainObject,
 
     TRACE("(%p %p)\n", DomainObject, MemberSid);
 
-    ConvertSidToStringSidW(MemberSid, &MemberSidString);
+    if (!ConvertSidToStringSidW(MemberSid, &MemberSidString))
+        return STATUS_INSUFFICIENT_RESOURCES;
     TRACE("Member SID: %S\n", MemberSidString);
 
     Status = SampRegOpenKey(DomainObject->KeyHandle,
