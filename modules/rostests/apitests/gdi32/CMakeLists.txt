@@ -131,6 +131,7 @@ list(APPEND SOURCE
     GetTextExtentExPoint.c
     TextClipped.c
     TextGlyphGap.c
+    TextOutPosition.c
     GetCharPlacementReorder.c
     GetTextExtentKerning.c
     GetTextExtentQuality.c
