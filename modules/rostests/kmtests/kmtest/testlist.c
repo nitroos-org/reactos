@@ -83,6 +83,7 @@ KMT_TESTFUNC Test_UsbDiskRead;
 KMT_TESTFUNC Test_WdfClassBind;
 KMT_TESTFUNC Test_WdfClassModule;
 KMT_TESTFUNC Test_WdfClassUnlink;
+KMT_TESTFUNC Test_WdfDeviceSecurity;
 
 /* tests with a leading '-' will not be listed */
 const KMT_TEST TestList[] =
@@ -161,6 +162,7 @@ const KMT_TEST TestList[] =
     { "WdfClassBind",                 Test_WdfClassBind },
     { "WdfClassModule",               Test_WdfClassModule },
     { "WdfClassUnlink",               Test_WdfClassUnlink },
+    { "WdfDeviceSecurity",            Test_WdfDeviceSecurity },
 #ifdef _M_AMD64
     { "RtlCaptureContextUM",          Test_RtlCaptureContext },
 #endif

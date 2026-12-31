@@ -37,3 +37,12 @@ foreach(_wdfunl wdfclassunlink_lib wdfclassunlink_drv wdfclassunlink_anchor)
     add_importlibs(${_wdfunl} wdfldr ntoskrnl hal)
     add_rostests_file(TARGET ${_wdfunl})
 endforeach()
+
+#
+# WdfDeviceSecurity: a KMDF driver with devices of different security
+#
+add_library(wdfdevicesecurity_drv MODULE WdfDeviceSecurity_drv.c)
+set_module_type(wdfdevicesecurity_drv kmdfdriver)
+target_link_libraries(wdfdevicesecurity_drv ntoskrnl_vista ${PSEH_LIB})
+add_importlibs(wdfdevicesecurity_drv ntoskrnl hal)
+add_rostests_file(TARGET wdfdevicesecurity_drv)
