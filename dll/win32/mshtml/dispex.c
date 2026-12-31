@@ -1290,7 +1290,10 @@ static HRESULT invoke_disp_value(DispatchEx *This, IDispatch *func_disp, LCID lc
         IDispatchEx_Release(dispex);
     }else {
         UINT err = 0;
+        /* the call may replace the property that holds the object */
+        IDispatch_AddRef(func_disp);
         hres = IDispatch_Invoke(func_disp, DISPID_VALUE, &IID_NULL, lcid, flags, &new_dp, res, ei, &err);
+        IDispatch_Release(func_disp);
     }
     if(SUCCEEDED(hres))
         TRACE("<<< %s\n", debugstr_variant(res));
@@ -1724,7 +1727,7 @@ static HRESULT invoke_builtin_function(DispatchEx *This, func_info_t *func, WORD
         if(FAILED(hres))
             return hres;
 
-        return VariantCopy(&entry->val, dp->rgvarg);
+        return store_variant_copy(&entry->val, dp->rgvarg);
     }
     default:
         FIXME("Unimplemented flags %x\n", flags);
@@ -1809,6 +1812,7 @@ HRESULT dispex_call_builtin(DispatchEx *dispex, DISPID id, DISPPARAMS *dp,
 static VARIANT_BOOL reset_builtin_func(DispatchEx *dispex, func_info_t *func)
 {
     func_obj_entry_t *entry;
+    VARIANT v;
 
     if(!dispex->dynamic_data || !dispex->dynamic_data->func_disps ||
        !dispex->dynamic_data->func_disps[func->func_disp_idx].func_obj)
@@ -1819,10 +1823,10 @@ static VARIANT_BOOL reset_builtin_func(DispatchEx *dispex, func_info_t *func)
        V_DISPATCH(&entry->val) == (IDispatch*)&entry->func_obj->dispex.IWineJSDispatchHost_iface)
         return VARIANT_FALSE;
 
-    VariantClear(&entry->val);
-    V_VT(&entry->val) = VT_DISPATCH;
-    V_DISPATCH(&entry->val) = (IDispatch*)&entry->func_obj->dispex.IWineJSDispatchHost_iface;
-    IDispatch_AddRef(V_DISPATCH(&entry->val));
+    V_VT(&v) = VT_DISPATCH;
+    V_DISPATCH(&v) = (IDispatch*)&entry->func_obj->dispex.IWineJSDispatchHost_iface;
+    IDispatch_AddRef(V_DISPATCH(&v));
+    replace_stored_variant(&entry->val, &v);
     return VARIANT_TRUE;
 }
 
@@ -1838,8 +1842,8 @@ HRESULT remove_attribute(DispatchEx *This, DISPID id, VARIANT_BOOL *success)
         dynamic_prop_t *prop;
 
         prop = This->dynamic_data->props+idx;
-        VariantClear(&prop->var);
         prop->flags |= DYNPROP_DELETED;
+        clear_stored_variant(&prop->var);
         *success = VARIANT_TRUE;
         return S_OK;
     }
@@ -2305,20 +2309,21 @@ HRESULT dispex_prop_put(DispatchEx *dispex, DISPID id, LCID lcid, VARIANT *v, EX
     case DISPEXPROP_DYNAMIC: {
         DWORD idx = id - DISPID_DYNPROP_0;
         dynamic_prop_t *prop;
+        VARIANT copy;
         HRESULT hres;
 
         if(!get_dynamic_data(dispex) || dispex->dynamic_data->prop_cnt <= idx)
             return DISP_E_MEMBERNOTFOUND;
 
-        prop = dispex->dynamic_data->props + idx;
-
         TRACE("put %s\n", debugstr_variant(v));
-        VariantClear(&prop->var);
-        hres = variant_copy(&prop->var, v);
+        V_VT(&copy) = VT_EMPTY;
+        hres = variant_copy(&copy, v);
         if(FAILED(hres))
             return hres;
 
+        prop = dispex->dynamic_data->props + idx;
         prop->flags &= ~DYNPROP_DELETED;
+        replace_stored_variant(&prop->var, &copy);
         return S_OK;
     }
 
@@ -2450,8 +2455,8 @@ static HRESULT dispex_prop_delete(DispatchEx *dispex, DISPID id)
             return S_OK;
 
         prop = dispex->dynamic_data->props + idx;
-        VariantClear(&prop->var);
         prop->flags |= DYNPROP_DELETED;
+        clear_stored_variant(&prop->var);
         return S_OK;
     }
     case DISPEXPROP_BUILTIN: {
@@ -3273,20 +3278,23 @@ static nsresult NSAPI dispex_traverse(void *ccp, void *p, nsCycleCollectionTrave
 
 void dispex_props_unlink(DispatchEx *This)
 {
-    dynamic_prop_t *prop;
+    func_obj_entry_t *func_disps, *iter;
+    unsigned i, cnt;
 
     if(!This->dynamic_data)
         return;
 
-    for(prop = This->dynamic_data->props; prop < This->dynamic_data->props + This->dynamic_data->prop_cnt; prop++) {
+    /* A release can run code that adds properties to this object, and that can move the array. */
+    for(i = 0, cnt = This->dynamic_data->prop_cnt; i < cnt; i++) {
+        dynamic_prop_t *prop = This->dynamic_data->props + i;
         prop->flags |= DYNPROP_DELETED;
         unlink_variant(&prop->var);
     }
 
-    if(This->dynamic_data->func_disps) {
-        func_obj_entry_t *iter = This->dynamic_data->func_disps, *end = iter + This->info->func_disp_cnt;
+    if((func_disps = This->dynamic_data->func_disps)) {
+        This->dynamic_data->func_disps = NULL;
 
-        for(iter = This->dynamic_data->func_disps; iter < end; iter++) {
+        for(iter = func_disps; iter < func_disps + This->info->func_disp_cnt; iter++) {
             if(!iter->func_obj)
                 continue;
             iter->func_obj->obj = NULL;
@@ -3294,8 +3302,7 @@ void dispex_props_unlink(DispatchEx *This)
             VariantClear(&iter->val);
         }
 
-        free(This->dynamic_data->func_disps);
-        This->dynamic_data->func_disps = NULL;
+        free(func_disps);
     }
 }
 

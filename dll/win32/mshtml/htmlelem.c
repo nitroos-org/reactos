@@ -4368,7 +4368,7 @@ static HRESULT WINAPI HTMLElement4_setAttributeNode(IHTMLElement4 *iface, IHTMLD
     hres = set_elem_attr_value_by_dispid(This, dispid, &attr->value);
     if(FAILED(hres))
         WARN("Could not set attribute value: %08lx\n", hres);
-    VariantClear(&attr->value);
+    clear_stored_variant(&attr->value);
 
     *ppretAttribute = replace ? &replace->IHTMLDOMAttribute_iface : NULL;
     return S_OK;
