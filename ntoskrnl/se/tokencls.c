@@ -2091,7 +2091,7 @@ NtSetInformationToken(
                                 {
                                     RtlMoveMemory(Token->DynamicPart,
                                                   Token->DefaultDacl,
-                                                  RtlLengthSid(Token->PrimaryGroup));
+                                                  AclSize);
                                     Token->DefaultDacl = (PACL)(Token->DynamicPart);
                                 }
 
