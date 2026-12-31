@@ -20,6 +20,8 @@
 
 #include "fbtusr.h"
 
+#include <wdmsec.h>
+
 
 // Globals
 GLOBALS Globals;
@@ -102,6 +104,51 @@ VOID NTAPI FreeBT_DriverUnload(IN PDRIVER_OBJECT DriverObject)
 
 }
 
+NTKERNELAPI
+NTSTATUS
+NTAPI
+ObSetSecurityObjectByPointer(
+    _In_ PVOID Object,
+    _In_ SECURITY_INFORMATION SecurityInformation,
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor);
+
+NTKERNELAPI
+NTSTATUS
+NTAPI
+ObGetObjectSecurity(
+    _In_ PVOID Object,
+    _Out_ PSECURITY_DESCRIPTOR *SecurityDescriptor,
+    _Out_ PBOOLEAN MemoryAllocated);
+
+NTKERNELAPI
+VOID
+NTAPI
+ObReleaseObjectSecurity(
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor,
+    _In_ BOOLEAN MemoryAllocated);
+
+/*
+ * An open of the device below ends at the top of the stack, here. It takes the descriptor of our own
+ * device object, too: the whole stack has the one IoCreateDeviceSecure() has set.
+ */
+static
+NTSTATUS
+FreeBT_ProtectDeviceStack(
+    _In_ PDEVICE_OBJECT DeviceObject)
+{
+    PSECURITY_DESCRIPTOR SecurityDescriptor = NULL;
+    BOOLEAN MemoryAllocated;
+    NTSTATUS Status;
+
+    Status = ObGetObjectSecurity(DeviceObject, &SecurityDescriptor, &MemoryAllocated);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = ObSetSecurityObjectByPointer(DeviceObject, DACL_SECURITY_INFORMATION, SecurityDescriptor);
+    ObReleaseObjectSecurity(SecurityDescriptor, MemoryAllocated);
+    return Status;
+}
+
 // AddDevice, called when an instance of our supported hardware is found
 // Returning anything other than NT_SUCCESS here causes the device to fail
 // to initialise
@@ -116,6 +163,7 @@ NTSTATUS NTAPI FreeBT_AddDevice(IN PDRIVER_OBJECT DriverObject, IN PDEVICE_OBJEC
     WCHAR               wszDeviceName[255]={0};
     UNICODE_STRING      uniDosDeviceName;
     LONG                instanceNumber=0;
+    DECLARE_CONST_UNICODE_STRING(SddlString, SDDL_DEVOBJ_SYS_ALL_ADM_ALL);
 
     FreeBT_DbgPrint(3, ("FBTUSB: FreeBT_AddDevice: Entered\n"));
 
@@ -129,13 +177,16 @@ NTSTATUS NTAPI FreeBT_AddDevice(IN PDRIVER_OBJECT DriverObject, IN PDEVICE_OBJEC
         _swprintf(wszDeviceName, L"\\Device\\FbtUsb%02d", instanceNumber);
         uniDeviceName.Length = wcslen(wszDeviceName) * sizeof(WCHAR);
         FreeBT_DbgPrint(1, ("FBTUSB: Attempting to create device %ws\n", wszDeviceName));
-        ntStatus = IoCreateDevice(
+        // A handle to this device has the whole traffic of the adapter: the system and administrators only
+        ntStatus = IoCreateDeviceSecure(
                         DriverObject,                   // our driver object
                         sizeof(DEVICE_EXTENSION),       // extension size for us
                         &uniDeviceName,                 // name for this device
                         FILE_DEVICE_UNKNOWN,
-                        0,                              // device characteristics
+                        FILE_DEVICE_SECURE_OPEN,        // device characteristics
                         FALSE,                          // Not exclusive
+                        &SddlString,                    // security descriptor
+                        NULL,                           // no class GUID
                         &deviceObject);                 // Our device object
 
         if (!NT_SUCCESS(ntStatus))
@@ -244,6 +295,21 @@ NTSTATUS NTAPI FreeBT_AddDevice(IN PDRIVER_OBJECT DriverObject, IN PDEVICE_OBJEC
         IoDeleteDevice(deviceObject);
         IoDeleteSymbolicLink(&uniDosDeviceName);
         return STATUS_NO_SUCH_DEVICE;
+
+    }
+
+    // The device interface leads to the device below: it takes the same descriptor
+    ntStatus = FreeBT_ProtectDeviceStack(deviceObject);
+    if (!NT_SUCCESS(ntStatus))
+    {
+        FreeBT_DbgPrint(1, ("FBTUSB: Failed to set the security of the device stack, status=0x%08x\n", ntStatus));
+#ifdef ENABLE_WMI
+        FreeBT_WmiDeRegistration(deviceExtension);
+#endif
+        IoDetachDevice(deviceExtension->TopOfStackDeviceObject);
+        IoDeleteDevice(deviceObject);
+        IoDeleteSymbolicLink(&uniDosDeviceName);
+        return ntStatus;
 
     }
 
