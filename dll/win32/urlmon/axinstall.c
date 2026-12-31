@@ -25,6 +25,9 @@
 
 #include "advpub.h"
 #include "fdi.h"
+#ifdef __REACTOS__
+#include <softpub.h>
+#endif
 
 #include "wine/debug.h"
 
@@ -41,6 +44,9 @@ typedef struct {
     IBindStatusCallback *callback;
     BOOL release_on_stop;
     BOOL cancel;
+#ifdef __REACTOS__
+    BOOL refused;
+#endif
     WCHAR *install_file;
     const WCHAR *cache_file;
     const WCHAR *tmp_dir;
@@ -556,17 +562,135 @@ static BOOL install_warning(install_ctx_t *ctx)
     return !ctx->cancel;
 }
 
+#ifdef __REACTOS__
+
+/* S_OK for a file with a valid signature of a publisher this machine trusts */
+static HRESULT verify_signature(const WCHAR *file_name, HANDLE file)
+{
+    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    WINTRUST_FILE_INFO info = { sizeof(info) };
+    WINTRUST_DATA data = { sizeof(data) };
+    LONG res;
+
+    info.pcwszFilePath = file_name;
+    info.hFile = file;
+
+    data.dwUIChoice = WTD_UI_NONE;
+    data.fdwRevocationChecks = WTD_REVOKE_NONE;
+    data.dwUnionChoice = WTD_CHOICE_FILE;
+    data.pFile = &info;
+    data.dwStateAction = WTD_STATEACTION_VERIFY;
+    data.dwUIContext = WTD_UICONTEXT_INSTALL;
+    res = WinVerifyTrust(INVALID_HANDLE_VALUE, &action, &data);
+
+    data.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust(INVALID_HANDLE_VALUE, &action, &data);
+
+    if(res == ERROR_SUCCESS)
+        return S_OK;
+    return FAILED(res) ? res : TRUST_E_NOSIGNATURE;
+}
+
+/* The security manager reports a policy it would have to ask the user about with an error, but gives the policy.
+ * An action without a policy is not allowed. */
+static BOOL is_allowed(DWORD policy)
+{
+    return GetUrlPolicyPermissions(policy) == URLPOLICY_ALLOW || GetUrlPolicyPermissions(policy) == URLPOLICY_QUERY;
+}
+
+/* What the zone of the address says about an action */
+static BOOL is_action_allowed(const WCHAR *url, DWORD action)
+{
+    DWORD policy = URLPOLICY_DISALLOW;
+    IInternetSecurityManager *manager;
+
+    if(FAILED(CoInternetCreateSecurityManager(NULL, &manager, 0)))
+        return FALSE;
+    IInternetSecurityManager_ProcessUrlAction(manager, url, action, (BYTE*)&policy, sizeof(policy), NULL, 0,
+            PUAF_NOUI, 0);
+    IInternetSecurityManager_Release(manager);
+    return is_allowed(policy);
+}
+
+/* What the page that asks for the control says about an action, when the callback belongs to a page */
+static BOOL is_action_allowed_by_host(IBindStatusCallback *callback, DWORD action)
+{
+    DWORD policy = URLPOLICY_DISALLOW;
+    IInternetHostSecurityManager *manager;
+    IServiceProvider *provider;
+    HRESULT hres;
+
+    if(!callback || FAILED(IBindStatusCallback_QueryInterface(callback, &IID_IServiceProvider, (void**)&provider)))
+        return TRUE;
+    hres = IServiceProvider_QueryService(provider, &SID_SInternetHostSecurityManager, &IID_IInternetHostSecurityManager,
+            (void**)&manager);
+    IServiceProvider_Release(provider);
+    if(FAILED(hres))
+        return TRUE;
+
+    IInternetHostSecurityManager_ProcessUrlAction(manager, action, (BYTE*)&policy, sizeof(policy), NULL, 0, PUAF_NOUI, 0);
+    IInternetHostSecurityManager_Release(manager);
+    return is_allowed(policy);
+}
+
+/* Whether the downloaded file may be offered to the user: the zone of the page and that of the file have to allow
+ * the download of controls that are signed, or not signed, as this one is */
+static HRESULT check_package(install_ctx_t *ctx, HANDLE file)
+{
+    HRESULT hres, trust;
+    BSTR display_uri;
+    DWORD action;
+    BOOL allowed;
+
+    hres = IUri_GetDisplayUri(ctx->uri, &display_uri);
+    if(FAILED(hres))
+        return hres;
+
+    trust = verify_signature(ctx->cache_file, file);
+    action = trust == S_OK ? URLACTION_DOWNLOAD_SIGNED_ACTIVEX : URLACTION_DOWNLOAD_UNSIGNED_ACTIVEX;
+    allowed = is_action_allowed(display_uri, action) && is_action_allowed_by_host(ctx->callback, action);
+    if(!allowed)
+        WARN("%s refused, signature %08lx\n", debugstr_w(display_uri), trust);
+    SysFreeString(display_uri);
+
+    if(allowed)
+        return S_OK;
+    return trust == S_OK ? E_ACCESSDENIED : trust;
+}
+
+#endif /* __REACTOS__ */
+
 static HRESULT install_file(install_ctx_t *ctx, const WCHAR *cache_file)
 {
     BSTR path;
     HRESULT hres;
+#ifdef __REACTOS__
+    HANDLE file;
+#endif
 
     TRACE("%s\n", debugstr_w(cache_file));
 
     ctx->cache_file = cache_file;
 
+#ifdef __REACTOS__
+    /* Nobody writes to the file between the check and the installation */
+    file = CreateFileW(cache_file, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if(file == INVALID_HANDLE_VALUE)
+        return HRESULT_FROM_WIN32(GetLastError());
+
+    hres = check_package(ctx, file);
+    if(FAILED(hres)) {
+        ctx->refused = TRUE;
+        CloseHandle(file);
+        return hres;
+    }
+#endif
+
     if(!install_warning(ctx)) {
         TRACE("Installation cancelled\n");
+#ifdef __REACTOS__
+        CloseHandle(file);
+#endif
         return S_OK;
     }
 
@@ -598,6 +722,9 @@ static HRESULT install_file(install_ctx_t *ctx, const WCHAR *cache_file)
         SysFreeString(path);
     }
 
+#ifdef __REACTOS__
+    CloseHandle(file);
+#endif
     return hres;
 }
 
@@ -618,7 +745,11 @@ static HRESULT distunit_on_stop(void *ctx, const WCHAR *cache_file, HRESULT hres
 
     if(hresult == S_OK) {
         hresult = install_file(install_ctx, cache_file);
+#ifdef __REACTOS__
+        if(FAILED(hresult) && !install_ctx->refused)
+#else
         if(FAILED(hresult))
+#endif
             failure_msgbox(ctx, hresult);
     }
 
