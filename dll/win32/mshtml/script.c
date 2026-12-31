@@ -2018,6 +2018,9 @@ static BOOL use_gecko_script(IUri *uri)
     DWORD zone;
     HRESULT hres;
 
+    if(!uri)
+        return FALSE;
+
     hres = IUri_GetDisplayUri(uri, &display_uri);
     if(FAILED(hres))
         return FALSE;
