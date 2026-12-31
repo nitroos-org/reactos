@@ -372,6 +372,7 @@ static void connect_destroy( struct object_header *hdr )
 
     TRACE("%p\n", connect);
 
+    if (connect->previous) release_object( &connect->previous->hdr );
     release_object( &connect->session->hdr );
 
     free( connect->hostname );
@@ -590,6 +591,36 @@ BOOL set_server_for_hostname( struct connect *connect, const WCHAR *server, INTE
     }
 end:
     return ret;
+}
+
+/* The connect object for a request that is redirected to another server. It belongs to the request alone: the other
+ * requests of the connection handle keep their server. The new object holds the old one, because other threads can
+ * still query options of the request through it. */
+struct connect *create_redirect_connect( struct connect *previous, const WCHAR *hostname, DWORD len, INTERNET_PORT port )
+{
+    struct connect *connect;
+
+    if (!(connect = calloc( 1, sizeof(*connect) ))) return NULL;
+    connect->hdr.type = WINHTTP_HANDLE_TYPE_CONNECT;
+    connect->hdr.handle = previous->hdr.handle; /* for WINHTTP_OPTION_PARENT_HANDLE; there are no callbacks */
+    connect->hdr.vtbl = &connect_vtbl;
+    connect->hdr.refs = 1;
+    connect->hdr.flags = previous->hdr.flags;
+
+    addref_object( &previous->session->hdr );
+    connect->session = previous->session;
+    addref_object( &previous->hdr );
+    connect->previous = previous;
+
+    if ((connect->hostname = malloc( (len + 1) * sizeof(WCHAR) )))
+    {
+        memcpy( connect->hostname, hostname, len * sizeof(WCHAR) );
+        connect->hostname[len] = 0;
+        connect->hostport = port;
+        if (set_server_for_hostname( connect, connect->hostname, port )) return connect;
+    }
+    release_object( &connect->hdr );
+    return NULL;
 }
 
 /***********************************************************************

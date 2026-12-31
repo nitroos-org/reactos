@@ -1412,6 +1412,7 @@ static BOOL do_authorization( struct request *request, DWORD target, DWORD schem
     ret = !process_header( request, auth_target, auth_reply, flags, TRUE );
     /* the new header is the last one */
     if (ret && target == WINHTTP_AUTH_TARGET_SERVER) request->headers[request->num_headers - 1].is_logon = TRUE;
+    if (ret && target == WINHTTP_AUTH_TARGET_PROXY) request->headers[request->num_headers - 1].is_proxy_logon = TRUE;
     free( auth_reply );
     return ret;
 }
@@ -2391,6 +2392,16 @@ static char *build_wire_path( struct request *request, DWORD *ret_len )
     return ret;
 }
 
+/* The proxy credentials are for the proxy: they do not go through a tunnel, and not to a server that is reached without
+ * a proxy. There a header of the application is sent as it is. */
+static BOOL is_wire_header( const struct request *request, const struct header *header )
+{
+    if (!header->is_request) return FALSE;
+    if (wcsicmp( header->field, L"Proxy-Authorization" )) return TRUE;
+    if (!wcsicmp( request->connect->hostname, request->connect->servername )) return !header->is_proxy_logon;
+    return !(request->hdr.flags & WINHTTP_FLAG_SECURE);
+}
+
 static char *build_wire_request( struct request *request, DWORD *len )
 {
     char *path, *ptr, *ret;
@@ -2404,7 +2415,7 @@ static char *build_wire_request( struct request *request, DWORD *len )
 
     for (i = 0; i < request->num_headers; i++)
     {
-        if (request->headers[i].is_request)
+        if (is_wire_header( request, &request->headers[i] ))
         {
             *len += str_to_wire( request->headers[i].field, -1, NULL, 0 ) + 2; /* ': ' */
             *len += str_to_wire( request->headers[i].value, -1, NULL, 0 ) + 2; /* '\r\n' */
@@ -2423,7 +2434,7 @@ static char *build_wire_request( struct request *request, DWORD *len )
 
         for (i = 0; i < request->num_headers; i++)
         {
-            if (request->headers[i].is_request)
+            if (is_wire_header( request, &request->headers[i] ))
             {
                 *ptr++ = '\r';
                 *ptr++ = '\n';
@@ -3158,7 +3169,7 @@ static DWORD handle_redirect( struct request *request, DWORD status )
     const WCHAR *fragment;
     struct connect *connect = request->connect;
     INTERNET_PORT port;
-    WCHAR *hostname = NULL, *location = NULL;
+    WCHAR *location = NULL;
 
     if ((ret = get_redirect_url( request, &location, &len_loc ))) return ret;
     if (!len_loc)
@@ -3243,32 +3254,23 @@ static DWORD handle_redirect( struct request *request, DWORD status )
 
         send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_REDIRECT, location, len_loc + 1 );
 
-        len = uc.dwHostNameLength;
-        if (!(hostname = malloc( (len + 1) * sizeof(WCHAR) )))
+        if (!same_server)
         {
-            ret = ERROR_OUTOFMEMORY;
-            goto end;
-        }
-        memcpy( hostname, uc.lpszHostName, len * sizeof(WCHAR) );
-        hostname[len] = 0;
+            struct connect *target = create_redirect_connect( connect, uc.lpszHostName, uc.dwHostNameLength, port );
 
-        if (wcsicmp( connect->hostname, hostname ) || connect->serverport != port)
-        {
-            free( connect->hostname );
-            connect->hostname = hostname;
-            connect->hostport = port;
-            if (!set_server_for_hostname( connect, hostname, port ))
+            if (!target)
             {
                 ret = ERROR_OUTOFMEMORY;
                 goto end;
             }
+            request->connect = target;
+            release_object( &connect->hdr ); /* the target still holds it */
 
             close_connection( request );
             request->content_length = request->content_read = 0;
             request->read_pos = request->read_size = 0;
             request->read_chunked = request->read_chunked_eof = FALSE;
         }
-        else free( hostname );
 
         if ((ret = add_host_header( request, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE ))) goto end;
 

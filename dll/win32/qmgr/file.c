@@ -313,6 +313,72 @@ static HRESULT hresult_from_http_response(DWORD code)
     }
 }
 
+static UINT target_from_index(UINT index)
+{
+    switch (index)
+    {
+    case 0: return WINHTTP_AUTH_TARGET_SERVER;
+    case 1: return WINHTTP_AUTH_TARGET_PROXY;
+    default:
+        ERR("unhandled index %u\n", index);
+        break;
+    }
+    return 0;
+}
+
+static UINT scheme_from_index(UINT index)
+{
+    switch (index)
+    {
+    case 0: return WINHTTP_AUTH_SCHEME_BASIC;
+    case 1: return WINHTTP_AUTH_SCHEME_NTLM;
+    case 2: return WINHTTP_AUTH_SCHEME_PASSPORT;
+    case 3: return WINHTTP_AUTH_SCHEME_DIGEST;
+    case 4: return WINHTTP_AUTH_SCHEME_NEGOTIATE;
+    default:
+        ERR("unhandled index %u\n", index);
+        break;
+    }
+    return 0;
+}
+
+static BOOL set_request_credentials(HINTERNET req, BackgroundCopyJobImpl *job)
+{
+    BOOL ret = TRUE;
+    UINT i, j;
+
+    EnterCriticalSection(&job->cs);
+    for (i = 0; ret && i < BG_AUTH_TARGET_PROXY; i++)
+    {
+        UINT target = target_from_index(i);
+        for (j = 0; ret && j < BG_AUTH_SCHEME_PASSPORT; j++)
+        {
+            UINT scheme = scheme_from_index(j);
+            const WCHAR *username = job->http_options.creds[i][j].Credentials.Basic.UserName;
+            const WCHAR *password = job->http_options.creds[i][j].Credentials.Basic.Password;
+
+            if (!username) continue;
+            ret = WinHttpSetCredentials(req, target, scheme, username, password, NULL);
+        }
+    }
+    LeaveCriticalSection(&job->cs);
+    return ret;
+}
+
+/* Is url on the server that the job names for the file? */
+static BOOL is_file_server(const BackgroundCopyFileImpl *file, const WCHAR *url)
+{
+    URL_COMPONENTSW from, to;
+
+    memset(&from, 0, sizeof(from));
+    from.dwStructSize = sizeof(from);
+    from.dwSchemeLength = from.dwHostNameLength = from.dwUrlPathLength = from.dwExtraInfoLength = ~0u;
+    to = from;
+    return WinHttpCrackUrl(file->info.RemoteName, 0, 0, &from) && WinHttpCrackUrl(url, 0, 0, &to) &&
+           from.nScheme == to.nScheme && from.nPort == to.nPort && from.dwHostNameLength == to.dwHostNameLength &&
+           !wcsnicmp(from.lpszHostName, to.lpszHostName, from.dwHostNameLength);
+}
+
 static void CALLBACK progress_callback_http(HINTERNET handle, DWORD_PTR context, DWORD status,
                                             LPVOID buf, DWORD buflen)
 {
@@ -323,6 +389,11 @@ static void CALLBACK progress_callback_http(HINTERNET handle, DWORD_PTR context,
 
     switch (status)
     {
+    case WINHTTP_CALLBACK_STATUS_REDIRECT:
+        /* the credentials of a request end at a redirect; those of the job are for its server, not for another one */
+        if (is_file_server(file, buf)) set_request_credentials(handle, job);
+        return;
+
     case WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE:
     {
         DWORD code, len, size;
@@ -411,55 +482,6 @@ static DWORD wait_for_completion(BackgroundCopyJobImpl *job)
     return error;
 }
 
-static UINT target_from_index(UINT index)
-{
-    switch (index)
-    {
-    case 0: return WINHTTP_AUTH_TARGET_SERVER;
-    case 1: return WINHTTP_AUTH_TARGET_PROXY;
-    default:
-        ERR("unhandled index %u\n", index);
-        break;
-    }
-    return 0;
-}
-
-static UINT scheme_from_index(UINT index)
-{
-    switch (index)
-    {
-    case 0: return WINHTTP_AUTH_SCHEME_BASIC;
-    case 1: return WINHTTP_AUTH_SCHEME_NTLM;
-    case 2: return WINHTTP_AUTH_SCHEME_PASSPORT;
-    case 3: return WINHTTP_AUTH_SCHEME_DIGEST;
-    case 4: return WINHTTP_AUTH_SCHEME_NEGOTIATE;
-    default:
-        ERR("unhandled index %u\n", index);
-        break;
-    }
-    return 0;
-}
-
-static BOOL set_request_credentials(HINTERNET req, BackgroundCopyJobImpl *job)
-{
-    UINT i, j;
-
-    for (i = 0; i < BG_AUTH_TARGET_PROXY; i++)
-    {
-        UINT target = target_from_index(i);
-        for (j = 0; j < BG_AUTH_SCHEME_PASSPORT; j++)
-        {
-            UINT scheme = scheme_from_index(j);
-            const WCHAR *username = job->http_options.creds[i][j].Credentials.Basic.UserName;
-            const WCHAR *password = job->http_options.creds[i][j].Credentials.Basic.Password;
-
-            if (!username) continue;
-            if (!WinHttpSetCredentials(req, target, scheme, username, password, NULL)) return FALSE;
-        }
-    }
-    return TRUE;
-}
-
 /* One response of a ranged file must be the part asked for: a server that does not do ranges
  * answers 200 with the whole file */
 static BOOL check_range_response(BackgroundCopyFileImpl *file, HINTERNET req)
@@ -520,7 +542,8 @@ static BOOL transfer_file_http(BackgroundCopyFileImpl *file, URL_COMPONENTSW *uc
 
     if (!(buf = malloc(READ_BUFFER_SIZE))) return FALSE;
     if (!(ses = WinHttpOpen(NULL, 0, NULL, NULL, WINHTTP_FLAG_ASYNC))) goto done;
-    WinHttpSetStatusCallback(ses, progress_callback_http, WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS, 0);
+    WinHttpSetStatusCallback(ses, progress_callback_http,
+                             WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_REDIRECT, 0);
     if (!WinHttpSetOption(ses, WINHTTP_OPTION_CONTEXT_VALUE, &file, sizeof(file))) goto done;
 
     if (!(con = WinHttpConnect(ses, uc->lpszHostName, uc->nPort, 0))) goto done;
