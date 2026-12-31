@@ -627,7 +627,7 @@ static void HTTP_FixURL(http_request_t *request)
 /* The headers of the application are for the server, those that the tunnel request to the proxy carries are few */
 static BOOL is_tunnel_header(const WCHAR *field)
 {
-    static const WCHAR * const names[] = { L"Host", L"User-Agent", L"Connection", L"Content-Length", L"Pragma", L"Cache-Control" };
+    static const WCHAR * const names[] = { L"Host", L"User-Agent", L"Connection", L"Content-Length", L"Pragma" };
     unsigned int i;
 
     if (!wcsnicmp(field, L"Proxy-", 6)) return TRUE;
@@ -674,7 +674,10 @@ static WCHAR* build_request_header(http_request_t *request, const WCHAR *verb,
             if (tunnel && !is_tunnel_header(request->custHeaders[i].lpszField))
                 continue;
 
-            req[n++] = request->custHeaders[i].lpszField;
+            if (tunnel && !wcsicmp(request->custHeaders[i].lpszField, L"Connection"))
+                req[n++] = L"Proxy-Connection";
+            else
+                req[n++] = request->custHeaders[i].lpszField;
             req[n++] = L": ";
             /* the tunnel request has no body, the length is that of the request in the tunnel */
             if (tunnel && !wcsicmp(request->custHeaders[i].lpszField, L"Content-Length"))

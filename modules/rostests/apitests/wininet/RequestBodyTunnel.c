@@ -79,7 +79,8 @@ static int AnswerTunnel(SOCKET Socket, LONG Number)
         return -1;
     }
     /* The headers of the application are for the server only */
-    Note(Number, strstr(Request, "\r\nX-Test:") ? "CONNECT with X-Test" : "CONNECT");
+    Note(Number, strstr(Request, "\r\nX-Test:") || strstr(Request, "\r\nConnection:") || strstr(Request, "\r\nCache-Control:")
+                 || !strstr(Request, "\r\nProxy-Connection: Keep-Alive\r\n") ? "CONNECT with other headers" : "CONNECT");
 
     Index = InterlockedIncrement(&g_Tunnels) - 1;
     Letter = g_Answers[min(Index, (LONG)strlen(g_Answers) - 1)];
