@@ -371,6 +371,36 @@ static void TestKeptTunnel(BOOL Async)
     winetest_pop_context();
 }
 
+/* HttpSendRequest: the redirection that answers the tunnel request is the result, the next send asks for the tunnel again */
+static void TestRedirection(BOOL Async)
+{
+    HINTERNET Session, Request;
+    DWORD Error, Status, Size;
+    int i;
+
+    if (!StartProxy("ro"))
+        return;
+    winetest_push_context("%s, HttpSendRequest, redirection", Async ? "asynchronous" : "synchronous");
+    Request = OpenRequest(&Session, Async ? "serverra.test" : "serverrs.test", Async);
+    for (i = 0; i < 2; i++)
+    {
+        g_Log[0] = 0;
+        ResetEvent(g_Done);
+        Error = Finish(HttpSendRequestA(Request, "X-Test: 1\r\n", 11, (void *)BODY, 10));
+        ok(Error == ERROR_SUCCESS, "%d: HttpSendRequest: %lu\n", i, Error);
+        Status = 0;
+        Size = sizeof(Status);
+        HttpQueryInfoA(Request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &Status, &Size, NULL);
+        ok(Status == (i ? 200 : 302), "%d: The status is %lu\n", i, Status);
+        Sleep(100);
+        ok(!strcmp(g_Log, i ? TUNNEL SERVED : TUNNEL), "%d: The proxy got '%s'\n", i, g_Log);
+    }
+    InternetCloseHandle(Request);
+    InternetCloseHandle(Session);
+    closesocket(g_Listener);
+    winetest_pop_context();
+}
+
 START_TEST(RequestBodyTunnel)
 {
     WSADATA Data;
@@ -391,5 +421,7 @@ START_TEST(RequestBodyTunnel)
     TestTunnel(TRUE);
     TestKeptTunnel(FALSE);
     TestKeptTunnel(TRUE);
+    TestRedirection(FALSE);
+    TestRedirection(TRUE);
     WSACleanup();
 }

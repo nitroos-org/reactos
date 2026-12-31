@@ -5493,8 +5493,8 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
             if(!request->contentLength && !secure_proxy_connect)
                 http_release_netconn(request, TRUE);
 
-            /* The proxy does not redirect a request whose body is still to come */
-            if (bEndRequest && !(request->hdr.dwFlags & INTERNET_FLAG_NO_AUTO_REDIRECT) && responseLen)
+            /* The answer of a proxy to the tunnel request does not redirect the request */
+            if (!secure_proxy_connect && !(request->hdr.dwFlags & INTERNET_FLAG_NO_AUTO_REDIRECT) && responseLen)
             {
                 WCHAR *new_url;
 
