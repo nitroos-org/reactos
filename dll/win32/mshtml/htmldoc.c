@@ -1562,20 +1562,183 @@ static BOOL cmdid_from_string(const WCHAR *str, OLECMDID *cmdid)
     return FALSE;
 }
 
+/* The names of commands, and whether they are enabled on a page that is not edited and has no selection */
+static const struct {
+    const WCHAR *name;
+    BOOL enabled;
+} known_commands[] = {
+    {L"2D-Position", FALSE},
+    {L"AbsolutePosition", FALSE},
+    {L"BackColor", FALSE},
+    {L"BackgroundImageCache", FALSE},
+    {L"BlockDirLTR", FALSE},
+    {L"BlockDirRTL", FALSE},
+    {L"Bold", FALSE},
+    {L"BrowseMode", TRUE},
+    {L"ClearAuthenticationCache", FALSE},
+    {L"Copy", FALSE},
+    {L"CreateBookmark", FALSE},
+    {L"CreateLink", FALSE},
+    {L"Cut", FALSE},
+    {L"Delete", FALSE},
+    {L"DirLTR", TRUE},
+    {L"DirRTL", TRUE},
+    {L"EditMode", TRUE},
+    {L"FontName", FALSE},
+    {L"FontSize", FALSE},
+    {L"ForeColor", FALSE},
+    {L"FormatBlock", FALSE},
+    {L"Indent", FALSE},
+    {L"InlineDirLTR", FALSE},
+    {L"InlineDirRTL", FALSE},
+    {L"InsertButton", FALSE},
+    {L"InsertFieldset", FALSE},
+    {L"InsertHorizontalRule", FALSE},
+    {L"InsertIFrame", FALSE},
+    {L"InsertImage", FALSE},
+    {L"InsertInputButton", FALSE},
+    {L"InsertInputCheckbox", FALSE},
+    {L"InsertInputFileUpload", FALSE},
+    {L"InsertInputHidden", FALSE},
+    {L"InsertInputImage", FALSE},
+    {L"InsertInputPassword", FALSE},
+    {L"InsertInputRadio", FALSE},
+    {L"InsertInputReset", FALSE},
+    {L"InsertInputSubmit", FALSE},
+    {L"InsertInputText", FALSE},
+    {L"InsertMarquee", FALSE},
+    {L"InsertOrderedList", FALSE},
+    {L"InsertParagraph", FALSE},
+    {L"InsertSelectDropdown", FALSE},
+    {L"InsertSelectListbox", FALSE},
+    {L"InsertTextArea", FALSE},
+    {L"InsertUnorderedList", FALSE},
+    {L"Italic", FALSE},
+    {L"JustifyCenter", FALSE},
+    {L"JustifyFull", FALSE},
+    {L"JustifyLeft", FALSE},
+    {L"JustifyNone", FALSE},
+    {L"JustifyRight", FALSE},
+    {L"LiveResize", FALSE},
+    {L"MultipleSelection", FALSE},
+    {L"Open", FALSE},
+    {L"Outdent", FALSE},
+    {L"OverWrite", FALSE},
+    {L"Paste", FALSE},
+    {L"PlayImage", FALSE},
+    {L"Print", FALSE},
+    {L"Redo", FALSE},
+    {L"Refresh", TRUE},
+    {L"RemoveFormat", FALSE},
+    {L"RemoveParaFormat", FALSE},
+    {L"RespectVisibilityInDesign", TRUE},
+    {L"SaveAs", TRUE},
+    {L"SelectAll", TRUE},
+    {L"SizeToControl", FALSE},
+    {L"SizeToControlHeight", FALSE},
+    {L"SizeToControlWidth", FALSE},
+    {L"Stop", TRUE},
+    {L"StopImage", FALSE},
+    {L"StrikeThrough", FALSE},
+    {L"Subscript", FALSE},
+    {L"Superscript", FALSE},
+    {L"UnBookmark", FALSE},
+    {L"Underline", FALSE},
+    {L"Undo", FALSE},
+    {L"Unlink", FALSE},
+    {L"Unselect", FALSE}
+};
+
+static int find_known_command(const WCHAR *name)
+{
+    int i;
+
+    for(i = 0; name && i < ARRAY_SIZE(known_commands); i++) {
+        if(!wcsicmp(known_commands[i].name, name))
+            return i;
+    }
+
+    WARN("Unknown command %s\n", debugstr_w(name));
+    return -1;
+}
+
+/* A page that is not edited, with nothing selected and the focus on no element of it */
+static BOOL is_only_shown(HTMLDocumentNode *doc)
+{
+    cpp_bool collapsed = FALSE, editable = TRUE;
+    nsISupports *active_id = NULL, *body_id = NULL;
+    nsIDOMHTMLElement *body = NULL;
+    nsISelection *selection = NULL;
+    nsIDOMElement *active = NULL;
+
+    if(!doc->browser || doc->browser->usermode == EDITMODE || !doc->window || !doc->html_document)
+        return FALSE;
+
+    nsIDOMWindow_GetSelection(doc->window->dom_window, &selection);
+    if(selection) {
+        nsISelection_GetIsCollapsed(selection, &collapsed);
+        nsISelection_Release(selection);
+    }
+    if(!collapsed)
+        return FALSE;
+
+    nsIDOMHTMLDocument_GetBody(doc->html_document, &body);
+    if(!body)
+        return FALSE;
+    nsIDOMHTMLElement_GetIsContentEditable(body, &editable);
+    nsIDOMHTMLElement_QueryInterface(body, &IID_nsISupports, (void**)&body_id);
+    nsIDOMHTMLElement_Release(body);
+    if(body_id)
+        nsISupports_Release(body_id);
+
+    nsIDOMDocument_GetActiveElement(doc->dom_document, &active);
+    if(active) {
+        nsIDOMElement_QueryInterface(active, &IID_nsISupports, (void**)&active_id);
+        nsIDOMElement_Release(active);
+        if(active_id)
+            nsISupports_Release(active_id);
+    }
+
+    return !editable && (!active || active_id == body_id);
+}
+
 static HRESULT WINAPI HTMLDocument_queryCommandSupported(IHTMLDocument2 *iface, BSTR cmdID,
         VARIANT_BOOL *pfRet)
 {
     HTMLDocumentNode *This = impl_from_IHTMLDocument2(iface);
-    FIXME("(%p)->(%s %p)\n", This, debugstr_w(cmdID), pfRet);
-    return E_NOTIMPL;
+
+    TRACE("(%p)->(%s %p)\n", This, debugstr_w(cmdID), pfRet);
+
+    if(!pfRet)
+        return E_INVALIDARG;
+
+    *pfRet = variant_bool(find_known_command(cmdID) >= 0);
+    return S_OK;
 }
 
 static HRESULT WINAPI HTMLDocument_queryCommandEnabled(IHTMLDocument2 *iface, BSTR cmdID,
         VARIANT_BOOL *pfRet)
 {
     HTMLDocumentNode *This = impl_from_IHTMLDocument2(iface);
-    FIXME("(%p)->(%s %p)\n", This, debugstr_w(cmdID), pfRet);
-    return E_NOTIMPL;
+    int i;
+
+    TRACE("(%p)->(%s %p)\n", This, debugstr_w(cmdID), pfRet);
+
+    if(!pfRet)
+        return E_INVALIDARG;
+
+    i = find_known_command(cmdID);
+    if(i < 0) {
+        *pfRet = VARIANT_FALSE;
+        return OLECMDERR_E_NOTSUPPORTED;
+    }
+    if(!is_only_shown(This)) {
+        FIXME("No answer for %s\n", debugstr_w(cmdID));
+        return E_NOTIMPL;
+    }
+
+    *pfRet = variant_bool(known_commands[i].enabled);
+    return S_OK;
 }
 
 static HRESULT WINAPI HTMLDocument_queryCommandState(IHTMLDocument2 *iface, BSTR cmdID,
