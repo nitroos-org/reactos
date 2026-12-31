@@ -9,6 +9,7 @@ extern void func_HtmlStream(void);
 extern void func_IexploreGecko(void);
 extern void func_InternetShortcut(void);
 extern void func_MRUList(void);
+extern void func_StyleSheetText(void);
 extern void func_WinList(void);
 
 const struct test winetest_testlist[] =
@@ -21,6 +22,7 @@ const struct test winetest_testlist[] =
     { "IexploreGecko", func_IexploreGecko },
     { "InternetShortcut", func_InternetShortcut },
     { "MRUList", func_MRUList },
+    { "StyleSheetText", func_StyleSheetText },
     { "WinList", func_WinList },
     { 0, 0 }
 };
