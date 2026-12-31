@@ -9148,11 +9148,13 @@ IntExtTextOutW(
         bPenOnLine = FALSE;
 
     /* Colour stripes only line up with an upright glyph, so rotated and mirrored text is smoothed in gray. A scale
-       without either, of a mapping mode or a world transform, only changes the size of the font: Windows draws
-       that in ClearType as it does a font of that size. */
+       without either, of a mapping mode or a world transform, keeps ClearType, except on the page of a printer
+       (a memory DC with data of gdi32 at pvLDC): there only unscaled text has it. */
     if (Cache.Hashed.Aspect.RenderMode == FT_RENDER_MODE_LCD &&
         !(Cache.Hashed.matTransform.xy == 0 && Cache.Hashed.matTransform.yx == 0 &&
-          Cache.Hashed.matTransform.xx > 0 && Cache.Hashed.matTransform.yy > 0))
+          Cache.Hashed.matTransform.xx > 0 && Cache.Hashed.matTransform.yy > 0 &&
+          (dc->dctype != DCTYPE_MEMORY || !pdcattr->pvLDC ||
+           (Cache.Hashed.matTransform.xx == (1 << 16) && Cache.Hashed.matTransform.yy == (1 << 16)))))
     {
         Cache.Hashed.Aspect.RenderMode = FT_RENDER_MODE_NORMAL;
     }
