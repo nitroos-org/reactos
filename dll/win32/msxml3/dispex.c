@@ -102,6 +102,7 @@ static tid_id_t tid_ids[] = {
     { &IID_IXMLDOMNodeList, LibXml2 },
     { &IID_IXMLDOMNotation, LibXml2 },
     { &IID_IXMLDOMParseError2, LibXml2 },
+    { &IID_IMXNamespacePrefixes, LibXml2 },
     { &IID_IXMLDOMProcessingInstruction, LibXml2 },
     { &IID_IXMLDOMSchemaCollection, LibXml2 },
     { &IID_IXMLDOMSchemaCollection2, LibXml2 },

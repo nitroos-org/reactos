@@ -3,6 +3,7 @@
 
 extern void func_AppContainerClient(void);
 extern void func_autolisten(void);
+extern void func_BindAgreement(void);
 extern void func_BindingCopy(void);
 extern void func_BindServerBounds(void);
 extern void func_CallAttributes(void);
@@ -11,6 +12,7 @@ extern void func_conn_reuse(void);
 extern void func_AnsiBindingNoEndpoint(void);
 extern void func_CorrelationCheck(void);
 extern void func_CredentialsNoMemory(void);
+extern void func_EpmNoObject(void);
 extern void func_EpmRegistrant(void);
 extern void func_EpmRegistrantEnds(void);
 extern void func_ExplicitCredentials(void);
@@ -48,6 +50,7 @@ const struct test winetest_testlist[] =
 {
     { "AppContainerClient", func_AppContainerClient },
     { "autolisten", func_autolisten },
+    { "BindAgreement", func_BindAgreement },
     { "BindingCopy", func_BindingCopy },
     { "BindServerBounds", func_BindServerBounds },
     { "CallAttributes", func_CallAttributes },
@@ -56,6 +59,7 @@ const struct test winetest_testlist[] =
     { "AnsiBindingNoEndpoint", func_AnsiBindingNoEndpoint },
     { "CorrelationCheck", func_CorrelationCheck },
     { "CredentialsNoMemory", func_CredentialsNoMemory },
+    { "EpmNoObject", func_EpmNoObject },
     { "EpmRegistrant", func_EpmRegistrant },
     { "EpmRegistrantEnds", func_EpmRegistrantEnds },
     { "ExplicitCredentials", func_ExplicitCredentials },

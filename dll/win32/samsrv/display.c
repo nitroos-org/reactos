@@ -137,7 +137,7 @@ SampReadDisplayList(
     {
         Status = SampRegEnumerateSubKey(ContainerKeyHandle,
                                         EnumIndex,
-                                        sizeof(KeyName),
+                                        ARRAYSIZE(KeyName),
                                         KeyName);
         if (!NT_SUCCESS(Status))
         {

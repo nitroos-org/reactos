@@ -8,116 +8,135 @@
 #include "precomp.h"
 #include "marshalling/printerdrivers.h"
 
-DWORD
-_RpcAddPrinterDriver(WINSPOOL_HANDLE pName, WINSPOOL_DRIVER_CONTAINER* pDriverContainer)
+/**
+ * @name _GetMultiString
+ *
+ * Takes a list of strings from a container. The Spooler reads it up to its double terminator, which therefore has to
+ * lie within the characters that RPC received.
+ *
+ * @param ppwszzOutput
+ * Receives the list, or NULL if it is absent or empty.
+ */
+static BOOL
+_GetMultiString(WCHAR* pwszzInput, DWORD cchInput, PWSTR* ppwszzOutput)
 {
-    DWORD dwErrorCode;
-    PBYTE pDriverInfo = NULL;
+    DWORD i;
 
-    switch ( pDriverContainer->Level )
+    *ppwszzOutput = NULL;
+    if (!pwszzInput || !cchInput || !*pwszzInput)
+        return TRUE;
+
+    for (i = 1; i < cchInput; i++)
+    {
+        if (!pwszzInput[i - 1] && !pwszzInput[i])
+        {
+            *ppwszzOutput = pwszzInput;
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+/**
+ * @name _GetDriverInfo
+ *
+ * Fills the driver information of the public API from a container. The strings remain those of the container.
+ *
+ * @param pOutput
+ * Receives the information. Every lower level is the beginning of level 8.
+ */
+static DWORD
+_GetDriverInfo(WINSPOOL_DRIVER_CONTAINER* pDriverContainer, PDRIVER_INFO_8W pOutput)
+{
+    ZeroMemory(pOutput, sizeof(DRIVER_INFO_8W));
+
+    // Level 1 has only a name and cannot be added.
+    if (pDriverContainer->Level != 2 && pDriverContainer->Level != 3 && pDriverContainer->Level != 4 &&
+        pDriverContainer->Level != 6 && pDriverContainer->Level != 8)
+    {
+        return ERROR_INVALID_LEVEL;
+    }
+
+    // DriverInfo is a union of pointers, so checking one of them checks the information of any level.
+    if (!pDriverContainer->DriverInfo.Level2)
+        return ERROR_INVALID_PARAMETER;
+
+    switch (pDriverContainer->Level)
     {
         case 8:
         {
-            WINSPOOL_DRIVER_INFO_8 *pdi = pDriverContainer->DriverInfo.Level8;
-            PDRIVER_INFO_8W pdi8w = DllAllocSplMem(sizeof(DRIVER_INFO_8W));
-            pDriverInfo = (PBYTE)pdi8w;
+            WINSPOOL_DRIVER_INFO_8* pdi = pDriverContainer->DriverInfo.Level8;
 
-            pdi8w->pszPrintProcessor           = pdi->pPrintProcessor;
-            pdi8w->pszVendorSetup              = pdi->pVendorSetup;
-            pdi8w->pszzColorProfiles           = pdi->pszzColorProfiles;
-            pdi8w->pszInfPath                  = pdi->pInfPath;
-            pdi8w->pszzCoreDriverDependencies  = pdi->pszzCoreDriverDependencies;
-            pdi8w->ftMinInboxDriverVerDate     = pdi->ftMinInboxDriverVerDate;
-            pdi8w->dwlMinInboxDriverVerVersion = pdi->dwlMinInboxDriverVerVersion;
+            if (!_GetMultiString(pdi->pszzColorProfiles, pdi->cchColorProfiles, &pOutput->pszzColorProfiles) ||
+                !_GetMultiString(pdi->pszzCoreDriverDependencies, pdi->cchCoreDependencies, &pOutput->pszzCoreDriverDependencies))
+            {
+                return ERROR_INVALID_PARAMETER;
+            }
+
+            pOutput->pszPrintProcessor           = pdi->pPrintProcessor;
+            pOutput->pszVendorSetup              = pdi->pVendorSetup;
+            pOutput->pszInfPath                  = pdi->pInfPath;
+            pOutput->ftMinInboxDriverVerDate     = pdi->ftMinInboxDriverVerDate;
+            pOutput->dwlMinInboxDriverVerVersion = pdi->dwlMinInboxDriverVerVersion;
         }
+        // Fall through
         case 6:
         {
-            WINSPOOL_DRIVER_INFO_6 *pdi = pDriverContainer->DriverInfo.Level6;
-            PDRIVER_INFO_6W pdi6w;
+            WINSPOOL_DRIVER_INFO_6* pdi = pDriverContainer->DriverInfo.Level6;
 
-            if ( pDriverInfo == NULL )
-            {
-                pdi6w = DllAllocSplMem(sizeof(DRIVER_INFO_6W));
-                pDriverInfo = (PBYTE)pdi6w;
-            }
-            else
-            {
-                pdi6w = (PDRIVER_INFO_6W)pDriverInfo;
-            }
-
-            pdi6w->pszMfgName       = pdi->pMfgName;
-            pdi6w->pszOEMUrl        = pdi->pOEMUrl;
-            pdi6w->pszHardwareID    = pdi->pHardwareID;
-            pdi6w->pszProvider      = pdi->pProvider;
-            pdi6w->ftDriverDate     = pdi->ftDriverDate;
-            pdi6w->dwlDriverVersion = pdi->dwlDriverVersion;
+            pOutput->pszMfgName       = pdi->pMfgName;
+            pOutput->pszOEMUrl        = pdi->pOEMUrl;
+            pOutput->pszHardwareID    = pdi->pHardwareID;
+            pOutput->pszProvider      = pdi->pProvider;
+            pOutput->ftDriverDate     = pdi->ftDriverDate;
+            pOutput->dwlDriverVersion = pdi->dwlDriverVersion;
         }
+        // Fall through
         case 4:
         {
-            WINSPOOL_DRIVER_INFO_4 *pdi = pDriverContainer->DriverInfo.Level4;
-            PDRIVER_INFO_4W pdi4w;
+            WINSPOOL_DRIVER_INFO_4* pdi = pDriverContainer->DriverInfo.Level4;
 
-            if ( pDriverInfo == NULL )
-            {
-                pdi4w = DllAllocSplMem(sizeof(DRIVER_INFO_4W));
-                pDriverInfo = (PBYTE)pdi4w;
-            }
-            else
-            {
-                pdi4w = (PDRIVER_INFO_4W)pDriverInfo;
-            }
-
-            pdi4w->pszzPreviousNames = pdi->pszzPreviousNames;
+            if (!_GetMultiString(pdi->pszzPreviousNames, pdi->cchPreviousNames, &pOutput->pszzPreviousNames))
+                return ERROR_INVALID_PARAMETER;
         }
+        // Fall through
         case 3:
         {
-            WINSPOOL_DRIVER_INFO_3 *pdi = pDriverContainer->DriverInfo.Level3;
-            PDRIVER_INFO_3W pdi3w;
+            WINSPOOL_DRIVER_INFO_3* pdi = pDriverContainer->DriverInfo.Level3;
 
-            if ( pDriverInfo == NULL )
-            {
-                pdi3w = DllAllocSplMem(sizeof(DRIVER_INFO_3W));
-                pDriverInfo = (PBYTE)pdi3w;
-            }
-            else
-            {
-                pdi3w = (PDRIVER_INFO_3W)pDriverInfo;
-            }
+            if (!_GetMultiString(pdi->pDependentFiles, pdi->cchDependentFiles, &pOutput->pDependentFiles))
+                return ERROR_INVALID_PARAMETER;
 
-            pdi3w->pHelpFile        = pdi->pHelpFile;
-            pdi3w->pDependentFiles  = pdi->pDependentFiles;
-            pdi3w->pMonitorName     = pdi->pMonitorName;
-            pdi3w->pDefaultDataType = pdi->pDefaultDataType;
-            pdi3w->pDependentFiles  = pdi->pDependentFiles;
+            pOutput->pHelpFile        = pdi->pHelpFile;
+            pOutput->pMonitorName     = pdi->pMonitorName;
+            pOutput->pDefaultDataType = pdi->pDefaultDataType;
         }
+        // Fall through
         case 2:
         {
-            WINSPOOL_DRIVER_INFO_2 *pdi = pDriverContainer->DriverInfo.Level2;
-            PDRIVER_INFO_2W pdi2w;
+            WINSPOOL_DRIVER_INFO_2* pdi = pDriverContainer->DriverInfo.Level2;
 
-            if ( pDriverInfo == NULL )
-            {
-                pdi2w = DllAllocSplMem(sizeof(DRIVER_INFO_2W));
-                pDriverInfo = (PBYTE)pdi2w;
-            }
-            else
-            {
-                pdi2w = (PDRIVER_INFO_2W)pDriverInfo;
-            }
-
-            pdi2w->pName        = pdi->pName;
-            pdi2w->pEnvironment = pdi->pEnvironment;
-            pdi2w->pDriverPath  = pdi->pDriverPath;
-            pdi2w->pDataFile    = pdi->pDataFile;
-            pdi2w->pConfigFile  = pdi->pConfigFile;
+            pOutput->pName        = pdi->pName;
+            pOutput->pEnvironment = pdi->pEnvironment;
+            pOutput->pDriverPath  = pdi->pDriverPath;
+            pOutput->pDataFile    = pdi->pDataFile;
+            pOutput->pConfigFile  = pdi->pConfigFile;
         }
-            break;
-        //
-        // At this point pDriverInfo is null.
-        //
-        default:
-            return ERROR_INVALID_LEVEL;
     }
+
+    return ERROR_SUCCESS;
+}
+
+DWORD
+_RpcAddPrinterDriver(WINSPOOL_HANDLE pName, WINSPOOL_DRIVER_CONTAINER* pDriverContainer)
+{
+    DRIVER_INFO_8W DriverInfo;
+    DWORD dwErrorCode;
+
+    dwErrorCode = _GetDriverInfo(pDriverContainer, &DriverInfo);
+    if (dwErrorCode != ERROR_SUCCESS)
+        return dwErrorCode;
 
     dwErrorCode = RpcImpersonateClient(NULL);
     if (dwErrorCode != ERROR_SUCCESS)
@@ -126,10 +145,8 @@ _RpcAddPrinterDriver(WINSPOOL_HANDLE pName, WINSPOOL_DRIVER_CONTAINER* pDriverCo
         return dwErrorCode;
     }
 
-    if (!AddPrinterDriverW( pName, pDriverContainer->Level, pDriverInfo ))
+    if (!AddPrinterDriverW( pName, pDriverContainer->Level, (PBYTE)&DriverInfo ))
         dwErrorCode = GetLastError();
-
-    if ( pDriverInfo ) DllFreeSplMem( pDriverInfo );
 
     RpcRevertToSelf();
     return dwErrorCode;
@@ -138,113 +155,12 @@ _RpcAddPrinterDriver(WINSPOOL_HANDLE pName, WINSPOOL_DRIVER_CONTAINER* pDriverCo
 DWORD
 _RpcAddPrinterDriverEx(WINSPOOL_HANDLE pName, WINSPOOL_DRIVER_CONTAINER* pDriverContainer, DWORD dwFileCopyFlags)
 {
+    DRIVER_INFO_8W DriverInfo;
     DWORD dwErrorCode;
-    PBYTE pDriverInfo = NULL;
 
-    switch ( pDriverContainer->Level )
-    {
-        case 8:
-        {
-            WINSPOOL_DRIVER_INFO_8 *pdi = pDriverContainer->DriverInfo.Level8;
-            PDRIVER_INFO_8W pdi8w = DllAllocSplMem(sizeof(DRIVER_INFO_8W));
-            pDriverInfo = (PBYTE)pdi8w;
-
-            pdi8w->pszPrintProcessor           = pdi->pPrintProcessor;
-            pdi8w->pszVendorSetup              = pdi->pVendorSetup;
-            pdi8w->pszzColorProfiles           = pdi->pszzColorProfiles;
-            pdi8w->pszInfPath                  = pdi->pInfPath;
-            pdi8w->pszzCoreDriverDependencies  = pdi->pszzCoreDriverDependencies;
-            pdi8w->ftMinInboxDriverVerDate     = pdi->ftMinInboxDriverVerDate;
-            pdi8w->dwlMinInboxDriverVerVersion = pdi->dwlMinInboxDriverVerVersion;
-        }
-        case 6:
-        {
-            WINSPOOL_DRIVER_INFO_6 *pdi = pDriverContainer->DriverInfo.Level6;
-            PDRIVER_INFO_6W pdi6w;
-
-            if ( pDriverInfo == NULL )
-            {
-                pdi6w = DllAllocSplMem(sizeof(DRIVER_INFO_6W));
-                pDriverInfo = (PBYTE)pdi6w;
-            }
-            else
-            {
-                pdi6w = (PDRIVER_INFO_6W)pDriverInfo;
-            }
-
-            pdi6w->pszMfgName       = pdi->pMfgName;
-            pdi6w->pszOEMUrl        = pdi->pOEMUrl;
-            pdi6w->pszHardwareID    = pdi->pHardwareID;
-            pdi6w->pszProvider      = pdi->pProvider;
-            pdi6w->ftDriverDate     = pdi->ftDriverDate;
-            pdi6w->dwlDriverVersion = pdi->dwlDriverVersion;
-        }
-        case 4:
-        {
-            WINSPOOL_DRIVER_INFO_4 *pdi = pDriverContainer->DriverInfo.Level4;
-            PDRIVER_INFO_4W pdi4w;
-
-            if ( pDriverInfo == NULL )
-            {
-                pdi4w = DllAllocSplMem(sizeof(DRIVER_INFO_4W));
-                pDriverInfo = (PBYTE)pdi4w;
-            }
-            else
-            {
-                pdi4w = (PDRIVER_INFO_4W)pDriverInfo;
-            }
-
-            pdi4w->pszzPreviousNames = pdi->pszzPreviousNames;
-        }
-        case 3:
-        {
-            WINSPOOL_DRIVER_INFO_3 *pdi = pDriverContainer->DriverInfo.Level3;
-            PDRIVER_INFO_3W pdi3w;
-
-            if ( pDriverInfo == NULL )
-            {
-                pdi3w = DllAllocSplMem(sizeof(DRIVER_INFO_3W));
-                pDriverInfo = (PBYTE)pdi3w;
-            }
-            else
-            {
-                pdi3w = (PDRIVER_INFO_3W)pDriverInfo;
-            }
-
-            pdi3w->pHelpFile        = pdi->pHelpFile;
-            pdi3w->pDependentFiles  = pdi->pDependentFiles;
-            pdi3w->pMonitorName     = pdi->pMonitorName;
-            pdi3w->pDefaultDataType = pdi->pDefaultDataType;
-            pdi3w->pDependentFiles  = pdi->pDependentFiles;
-        }
-        case 2:
-        {
-            WINSPOOL_DRIVER_INFO_2 *pdi = pDriverContainer->DriverInfo.Level2;
-            PDRIVER_INFO_2W pdi2w;
-
-            if ( pDriverInfo == NULL )
-            {
-                pdi2w = DllAllocSplMem(sizeof(DRIVER_INFO_2W));
-                pDriverInfo = (PBYTE)pdi2w;
-            }
-            else
-            {
-                pdi2w = (PDRIVER_INFO_2W)pDriverInfo;
-            }
-
-            pdi2w->pName        = pdi->pName;
-            pdi2w->pEnvironment = pdi->pEnvironment;
-            pdi2w->pDriverPath  = pdi->pDriverPath;
-            pdi2w->pDataFile    = pdi->pDataFile;
-            pdi2w->pConfigFile  = pdi->pConfigFile;
-        }
-            break;
-        //
-        // At this point pDriverInfo is null.
-        //
-        default:
-            return ERROR_INVALID_LEVEL;
-    }
+    dwErrorCode = _GetDriverInfo(pDriverContainer, &DriverInfo);
+    if (dwErrorCode != ERROR_SUCCESS)
+        return dwErrorCode;
 
     dwErrorCode = RpcImpersonateClient(NULL);
     if (dwErrorCode != ERROR_SUCCESS)
@@ -253,10 +169,8 @@ _RpcAddPrinterDriverEx(WINSPOOL_HANDLE pName, WINSPOOL_DRIVER_CONTAINER* pDriver
         return dwErrorCode;
     }
 
-    if (!AddPrinterDriverExW( pName, pDriverContainer->Level, pDriverInfo, dwFileCopyFlags ))
+    if (!AddPrinterDriverExW( pName, pDriverContainer->Level, (PBYTE)&DriverInfo, dwFileCopyFlags ))
         dwErrorCode = GetLastError();
-
-    if ( pDriverInfo ) DllFreeSplMem( pDriverInfo );
 
     RpcRevertToSelf();
     return dwErrorCode;

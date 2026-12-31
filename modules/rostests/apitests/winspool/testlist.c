@@ -9,6 +9,7 @@
 #include <apitest.h>
 
 extern void func_AbortPrinter(void);
+extern void func_CallerChecks(void);
 extern void func_ClientStructures(void);
 extern void func_ClosePrinter(void);
 extern void func_DeviceCapabilities(void);
@@ -40,6 +41,7 @@ extern void func_XcvDataInput(void);
 const struct test winetest_testlist[] =
 {
     { "AbortPrinter", func_AbortPrinter },
+    { "CallerChecks", func_CallerChecks },
     { "ClientStructures", func_ClientStructures },
     { "ClosePrinter", func_ClosePrinter },
     { "DeviceCapabilities", func_DeviceCapabilities },

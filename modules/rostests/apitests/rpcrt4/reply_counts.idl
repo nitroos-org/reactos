@@ -50,4 +50,36 @@ interface reply_counts
     void reply_items([in] handle_t h, [in] unsigned long count, [out, size_is(count)] REPLY_ITEM *items);
     /* 8: the array is allocated by the client stub */
     void reply_allocated([in] handle_t h, [out] unsigned long *count, [out, size_is(,*count)] byte **data);
+
+    /* unions whose arm the reply may change: one of them has a pointer */
+    typedef struct
+    {
+        long First;
+        long Second;
+    } REPLY_BLOCK;
+
+    typedef [switch_type(long)] union
+    {
+        [case(1)] long Value;
+        [case(2)] REPLY_BLOCK *Block;
+    } REPLY_ARM;
+
+    typedef struct
+    {
+        long Kind;
+        [switch_is(Kind)] REPLY_ARM Arm;
+    } REPLY_CHOICE;
+
+    typedef union switch (long Kind) Arm
+    {
+        case 1: long Value;
+        case 2: REPLY_BLOCK *Block;
+    } REPLY_TAGGED;
+
+    /* 9: the discriminant is a field beside the union */
+    void reply_choice([in] handle_t h, [in, out] REPLY_CHOICE *choice);
+    /* 10: it is a parameter that the reply changes before the union comes */
+    void reply_union([in] handle_t h, [in, out] long *kind, [in, out, switch_is(*kind)] REPLY_ARM *arm);
+    /* 11: it is part of the union */
+    void reply_tagged([in] handle_t h, [in, out] REPLY_TAGGED *tagged);
 }

@@ -184,6 +184,7 @@ _InitializeLocalSpooler(void)
     BOOL bReturnValue = FALSE;
     DWORD cbData;
     DWORD dwErrorCode;
+    DWORD dwType;
     HKEY hKey = NULL;
 
     // Without this nobody could be checked.
@@ -234,14 +235,21 @@ _InitializeLocalSpooler(void)
     CopyMemory(&wszSpoolDirectory[cchSpoolDirectory], wszSpoolPath, (cchSpoolPath + 1) * sizeof(WCHAR));
     cchSpoolDirectory += cchSpoolPath;
 
-    // Query the job directory.
-    cbData = sizeof(wszJobDirectory);
-    dwErrorCode = (DWORD)RegQueryValueExW(hPrintersKey, SPLREG_DEFAULT_SPOOL_DIRECTORY, NULL, NULL, (PBYTE)wszJobDirectory, &cbData);
+    // Query the job directory. It has to leave room for the names of the job files, else the default one is used.
+    // The array is zeroed and one character larger than what is read, so the string is terminated.
+    cbData = sizeof(wszJobDirectory) - sizeof(WCHAR);
+    dwErrorCode = (DWORD)RegQueryValueExW(hPrintersKey, SPLREG_DEFAULT_SPOOL_DIRECTORY, NULL, &dwType, (PBYTE)wszJobDirectory, &cbData);
     if (dwErrorCode == ERROR_SUCCESS)
+        cchJobDirectory = wcslen(wszJobDirectory);
+
+    if (dwErrorCode == ERROR_MORE_DATA ||
+        (dwErrorCode == ERROR_SUCCESS && (dwType != REG_SZ || !cchJobDirectory || cchJobDirectory >= MAX_SPOOL_DIRECTORY)))
     {
-        cchJobDirectory = cbData / sizeof(WCHAR) - 1;
+        ERR("The spool directory in the registry cannot be used, using the default one!\n");
+        dwErrorCode = ERROR_FILE_NOT_FOUND;
     }
-    else if (dwErrorCode == ERROR_FILE_NOT_FOUND)
+
+    if (dwErrorCode == ERROR_FILE_NOT_FOUND)
     {
         // Use the default "%SystemRoot%\system32\spool\PRINTERS".
         CopyMemory(wszJobDirectory, wszSpoolDirectory, cchSpoolDirectory * sizeof(WCHAR));
@@ -251,7 +259,7 @@ _InitializeLocalSpooler(void)
         // Save this for next time.
         RegSetValueExW(hPrintersKey, SPLREG_DEFAULT_SPOOL_DIRECTORY, 0, REG_SZ, (PBYTE)wszJobDirectory, (cchJobDirectory + 1) * sizeof(WCHAR));
     }
-    else
+    else if (dwErrorCode != ERROR_SUCCESS)
     {
         ERR("RegQueryValueExW failed for \"%S\" with error %lu!\n", SPLREG_DEFAULT_SPOOL_DIRECTORY, dwErrorCode);
         goto Cleanup;

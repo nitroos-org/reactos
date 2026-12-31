@@ -3050,7 +3050,7 @@ CM_Get_Class_Registry_PropertyA(
         *pulLength = WideCharToMultiByte(CP_ACP,
                                          0,
                                          BufferW,
-                                         ulLength,
+                                         ulLength / sizeof(WCHAR),
                                          Buffer,
                                          *pulLength,
                                          NULL,
@@ -3091,6 +3091,7 @@ CM_Get_Class_Registry_PropertyW(
     WCHAR szGuidString[PNP_MAX_GUID_STRING_LEN + 1];
     ULONG ulType = 0;
     ULONG ulTransferLength = 0;
+    BYTE NoData;
     CONFIGRET ret;
 
     TRACE("CM_Get_Class_Registry_PropertyW(%p %lu %p %p %p %lx %p)\n",
@@ -3122,6 +3123,10 @@ CM_Get_Class_Registry_PropertyW(
         if (!PnpGetLocalHandles(&BindingHandle, NULL))
             return CR_FAILURE;
     }
+
+    /* The interface wants a buffer even for the question about the size, which returns no data */
+    if (Buffer == NULL && *pulLength == 0)
+        Buffer = &NoData;
 
     ulTransferLength = *pulLength;
 

@@ -170,6 +170,7 @@ struct _LOCAL_JOB
     PWSTR pwszMachineName;                      /** Name of the machine that submitted the Job (prepended with two backslashes) */
     PDEVMODEW pDevMode;                         /** Associated Device Mode to this Job */
     HANDLE hToken;                              /** Optional; impersonation token of the submitter, for opening pwszOutputFile */
+    PTOKEN_USER pOwner;                         /** Optional; the submitter, who may change the Job. Unknown for a Job read from a shadow file. */
 };
 
 /**
@@ -293,6 +294,7 @@ extern const WCHAR wszDefaultDocumentName[];
 extern HKEY hPrintKey;
 extern HKEY hPrintersKey;
 extern PCWSTR wszPrintProviderInfo[3];
+#define MAX_SPOOL_DIRECTORY     (MAX_PATH - 32)     // Characters with the terminator: leaves room for "\<job ID>.SPL".
 extern WCHAR wszJobDirectory[MAX_PATH];
 extern DWORD cchJobDirectory;
 extern WCHAR wszSpoolDirectory[MAX_PATH];
@@ -386,8 +388,18 @@ BOOL WINAPI LocalEnumPrintProcessors(LPWSTR pName, LPWSTR pEnvironment, DWORD Le
 BOOL WINAPI LocalGetPrintProcessorDirectory(LPWSTR pName, LPWSTR pEnvironment, DWORD Level, LPBYTE pPrintProcessorInfo, DWORD cbBuf, LPDWORD pcbNeeded);
 
 // security.c
+typedef enum _JOB_CALLER
+{
+    JobCaller_Owner,                            /** The user who submitted the job. */
+    JobCaller_Administrator,                    /** Has SERVER_ACCESS_ADMINISTER. */
+    JobCaller_Spooler                           /** The spooler itself: the thread impersonates nobody. */
+}
+JOB_CALLER, *PJOB_CALLER;
+
 BOOL InitializeServerSecurity(void);
 DWORD CheckServerAccess(ACCESS_MASK DesiredAccess);
+DWORD CheckJobAccess(PLOCAL_JOB pJob, PJOB_CALLER pCaller);
+PTOKEN_USER GetCallerUser(void);
 
 // spoolfile.c
 BOOL WINAPI LocalGetSpoolFileInfo(HANDLE hPrinter,LPWSTR *pSpoolDir,LPHANDLE phFile,HANDLE hSpoolerProcess,HANDLE hAppProcess);

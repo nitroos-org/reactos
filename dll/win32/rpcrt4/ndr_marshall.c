@@ -1162,16 +1162,16 @@ static void client_forget_struct(struct _NDR_CORRELATION_INFO *info)
     HeapFree(GetProcessHeap(), 0, s);
 }
 
-/* the reply brings the elements of the array at memory up to end (their number, and the offset of the first): do they fit
- * in what the caller stated with size_is? base: the memory a field descriptor is relative to */
-static void client_check_extent(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING desc, unsigned char *memory,
-                                unsigned char *base, ULONGLONG end)
+/* what the caller stated before the call for the array or union at memory: a size, or (low_bits) a discriminant. base: the
+ * memory a field descriptor is relative to. FALSE when it is not known */
+static BOOL client_stated_value(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING desc, unsigned char *memory,
+                                unsigned char *base, BOOL low_bits, ULONG *value)
 {
     struct _NDR_CORRELATION_INFO *info = client_corr_info(pStubMsg);
-    ULONG i, size;
+    ULONG i;
 
     if (!info || !corr_checked_desc(pStubMsg, desc))
-        return;
+        return FALSE;
 
     switch (desc[0] & 0xf0)
     {
@@ -1189,11 +1189,21 @@ static void client_check_extent(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING desc
         if (info->entries[i].desc == desc && info->entries[i].base == memory)
             break;
     if (i < info->count)
-        size = info->entries[i].received;
-    else if (!corr_evaluate(pStubMsg, desc, base, FALSE, &size))
-        return;
+    {
+        *value = info->entries[i].received;
+        return TRUE;
+    }
+    return corr_evaluate(pStubMsg, desc, base, low_bits, value);
+}
 
-    if (end > size)
+/* the reply brings the elements of the array at memory up to end (their number, and the offset of the first): do they fit
+ * in what the caller stated with size_is? */
+static void client_check_extent(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING desc, unsigned char *memory,
+                                unsigned char *base, ULONGLONG end)
+{
+    ULONG size;
+
+    if (client_stated_value(pStubMsg, desc, memory, base, FALSE, &size) && end > size)
     {
         ERR("%I64u elements received for memory of %lu (descriptor %02x %02x)\n", end, size, desc[0], desc[1]);
         RpcRaiseException(RPC_X_BAD_STUB_DATA);
@@ -1204,7 +1214,7 @@ static void client_check_extent(PMIDL_STUB_MESSAGE pStubMsg, PFORMAT_STRING desc
  *           NdrpKeepCallerSizes [internal]
  *
  * Before the parameters of a reply are unmarshalled: computes the sizes that the caller stated for the arrays and strings
- * its parameters point to.
+ * its parameters point to, and the discriminants of the unions.
  */
 void NdrpKeepCallerSizes(PMIDL_STUB_MESSAGE pStubMsg, const NDR_PARAM_OIF *params, unsigned int count)
 {
@@ -1218,6 +1228,7 @@ void NdrpKeepCallerSizes(PMIDL_STUB_MESSAGE pStubMsg, const NDR_PARAM_OIF *param
     {
         PFORMAT_STRING format = &pStubMsg->StubDesc->pFormatTypes[params[i].u.type_offset], desc;
         unsigned char *memory;
+        BOOL is_union = FALSE;
         ULONG size;
 
         if (!params[i].attr.IsOut || params[i].attr.IsReturn || params[i].attr.IsBasetype || params[i].attr.IsByValue)
@@ -1241,13 +1252,17 @@ void NdrpKeepCallerSizes(PMIDL_STUB_MESSAGE pStubMsg, const NDR_PARAM_OIF *param
                 continue;
             desc = format + 2;
             break;
+        case FC_NON_ENCAPSULATED_UNION:
+            desc = format + 2;
+            is_union = TRUE;
+            break;
         default:
             continue;
         }
         if (!corr_checked_desc(pStubMsg, desc) || (desc[0] & 0xf0) != FC_TOP_LEVEL_CONFORMANCE)
             continue;
 
-        if (!corr_evaluate(pStubMsg, desc, NULL, FALSE, &size))
+        if (!corr_evaluate(pStubMsg, desc, NULL, is_union, &size))
             continue;
         /* a size that is only an [out] parameter was not stated by the caller */
         if (desc[1] == FC_DEREFERENCE)
@@ -6760,6 +6775,9 @@ unsigned char *  WINAPI NdrEncapsulatedUnionUnmarshall(PMIDL_STUB_MESSAGE pStubM
      * clearing the memory we pass in to the unmarshaller */
     if (fMustAlloc)
         memset(*ppMemory, 0, size);
+    /* the caller filled another arm: what is there are not the pointers of the arm that came */
+    else if (pStubMsg->IsClient && get_discriminant(switch_type, *ppMemory) != switch_value)
+        memset(*ppMemory, 0, size);
 
     NdrBaseTypeUnmarshall(pStubMsg, ppMemory, &switch_type, FALSE);
     pMemoryArm = *ppMemory + increment;
@@ -6926,7 +6944,7 @@ unsigned char *  WINAPI NdrNonEncapsulatedUnionUnmarshall(PMIDL_STUB_MESSAGE pSt
     unsigned short size;
     unsigned char switch_type;
     PFORMAT_STRING switch_desc;
-    ULONG mask;
+    ULONG mask, stated;
 
     TRACE("(%p, %p, %p, %d)\n", pStubMsg, ppMemory, pFormat, fMustAlloc);
     pFormat++;
@@ -6969,6 +6987,10 @@ unsigned char *  WINAPI NdrNonEncapsulatedUnionUnmarshall(PMIDL_STUB_MESSAGE pSt
      * are set to NULL, so we emulate that part of fMustAlloc=TRUE by
      * clearing the memory we pass in to the unmarshaller */
     if (fMustAlloc)
+        memset(*ppMemory, 0, size);
+    /* the caller filled another arm: what is there are not the pointers of the arm that came */
+    else if (client_stated_value(pStubMsg, switch_desc, *ppMemory, *ppMemory, TRUE, &stated) &&
+             ((stated ^ discriminant) & mask))
         memset(*ppMemory, 0, size);
 
     return union_arm_unmarshall(pStubMsg, ppMemory, discriminant, pFormat, FALSE);

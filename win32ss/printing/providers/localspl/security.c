@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS Local Spooler
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Access checks of the caller against the Print Server
+ * PURPOSE:     Access checks of the caller against the Print Server and against Print Jobs
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -94,4 +94,101 @@ CheckServerAccess(ACCESS_MASK DesiredAccess)
 
     CloseHandle(hToken);
     return bAccess ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
+}
+
+// Returns the user of a token in memory to be freed with DllFreeSplMem.
+static PTOKEN_USER
+_GetTokenUser(HANDLE hToken)
+{
+    DWORD cbUser = 0;
+    PTOKEN_USER pUser;
+
+    GetTokenInformation(hToken, TokenUser, NULL, 0, &cbUser);
+    if (!cbUser)
+        return NULL;
+
+    pUser = DllAllocSplMem(cbUser);
+    if (!pUser)
+        return NULL;
+
+    if (!GetTokenInformation(hToken, TokenUser, pUser, cbUser, &cbUser))
+    {
+        DllFreeSplMem(pUser);
+        return NULL;
+    }
+
+    return pUser;
+}
+
+/**
+ * @name GetCallerUser
+ *
+ * Returns the user that submits a job, to be freed with DllFreeSplMem. NULL if there is no memory or if it cannot be
+ * told: then only an administrator may change the job.
+ */
+PTOKEN_USER
+GetCallerUser(void)
+{
+    HANDLE hToken;
+    PTOKEN_USER pUser;
+
+    if (_OpenCallerToken(&hToken) != ERROR_SUCCESS)
+        return NULL;
+
+    if (!hToken && !OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &hToken))
+        return NULL;
+
+    pUser = _GetTokenUser(hToken);
+    CloseHandle(hToken);
+    return pUser;
+}
+
+/**
+ * @name CheckJobAccess
+ *
+ * Checks whether the caller may change a job: the user who submitted it, an administrator of the Print Server and the
+ * spooler itself may.
+ *
+ * @param pCaller
+ * Receives which of these the caller is.
+ *
+ * @return
+ * ERROR_SUCCESS or ERROR_ACCESS_DENIED.
+ */
+DWORD
+CheckJobAccess(PLOCAL_JOB pJob, PJOB_CALLER pCaller)
+{
+    BOOL bOwner = FALSE;
+    DWORD dwErrorCode;
+    HANDLE hToken;
+    PTOKEN_USER pUser;
+
+    dwErrorCode = _OpenCallerToken(&hToken);
+    if (dwErrorCode != ERROR_SUCCESS)
+        return dwErrorCode;
+
+    if (!hToken)
+    {
+        *pCaller = JobCaller_Spooler;
+        return ERROR_SUCCESS;
+    }
+
+    if (CheckServerAccess(SERVER_ACCESS_ADMINISTER) == ERROR_SUCCESS)
+    {
+        CloseHandle(hToken);
+        *pCaller = JobCaller_Administrator;
+        return ERROR_SUCCESS;
+    }
+
+    pUser = _GetTokenUser(hToken);
+    CloseHandle(hToken);
+
+    if (pUser && pJob->pOwner)
+        bOwner = EqualSid(pUser->User.Sid, pJob->pOwner->User.Sid);
+
+    if (pUser)
+        DllFreeSplMem(pUser);
+
+    *pCaller = JobCaller_Owner;
+    return bOwner ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
 }

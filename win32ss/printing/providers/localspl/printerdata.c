@@ -416,10 +416,29 @@ Cleanup:
     return dwErrorCode;
 }
 
+/* The names of the job files are appended to the spool directory in buffers of MAX_PATH characters. */
+static BOOL
+_IsValidSpoolDirectory(DWORD Type, PBYTE pData, DWORD cbData)
+{
+    const DWORD cch = cbData / sizeof(WCHAR);
+    const WCHAR* pwszDirectory = (const WCHAR*)pData;
+
+    return (Type == REG_SZ && pData && cbData % sizeof(WCHAR) == 0 && cch > 1 && cch <= MAX_SPOOL_DIRECTORY &&
+            wcsnlen(pwszDirectory, cch) == cch - 1);
+}
+
 static DWORD
 _LocalSetPrintServerHandleData(PCWSTR pValueName, DWORD Type, PBYTE pData, DWORD cbData)
 {
     DWORD dwErrorCode;
+
+    // The registry keys below are open as SYSTEM and do not check the caller.
+    dwErrorCode = CheckServerAccess(SERVER_ACCESS_ADMINISTER);
+    if (dwErrorCode != ERROR_SUCCESS)
+        return dwErrorCode;
+
+    if (_wcsicmp(pValueName, SPLREG_DEFAULT_SPOOL_DIRECTORY) == 0 && !_IsValidSpoolDirectory(Type, pData, cbData))
+        return ERROR_INVALID_PARAMETER;
 
     if (_wcsicmp(pValueName, SPLREG_DEFAULT_SPOOL_DIRECTORY) == 0 ||
         _wcsicmp(pValueName, SPLREG_PORT_THREAD_PRIORITY) == 0 ||

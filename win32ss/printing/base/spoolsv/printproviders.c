@@ -12,6 +12,9 @@ _RpcAddPrintProvidor(WINSPOOL_HANDLE pName, WINSPOOL_PROVIDOR_CONTAINER* pProvid
 {
     DWORD dwErrorCode;
 
+    if (!pProvidorContainer->ProvidorInfo.pProvidorInfo1)
+        return ERROR_INVALID_PARAMETER;
+
     dwErrorCode = RpcImpersonateClient(NULL);
     if (dwErrorCode != ERROR_SUCCESS)
     {

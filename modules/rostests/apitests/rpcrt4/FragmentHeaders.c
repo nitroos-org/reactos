@@ -243,7 +243,9 @@ static DWORD WINAPI AnswerThread(PVOID Param)
             send(Socket, (const char *)Reply, Length, 0);
             Length = BuildFragment(Reply, &Answer->Second, FLAG_LAST, FRAGMENT_DATA);
             send(Socket, (const char *)Reply, Length, 0);
-            /* until the client goes */
+            /* until the client goes; it may also keep the connection for a next call */
+            Timeout = 500;
+            setsockopt(Socket, SOL_SOCKET, SO_RCVTIMEO, (const char *)&Timeout, sizeof(Timeout));
             ReadPdu(Socket, Pdu, sizeof(Pdu));
         }
     }
