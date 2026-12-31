@@ -59,6 +59,21 @@ bool is_untrusted(DWORD safety_options)
     return !!(safety_options & (INTERFACESAFE_FOR_UNTRUSTED_CALLER | INTERFACESAFE_FOR_UNTRUSTED_DATA));
 }
 
+/* A program can have a scheme of its own, which has a name and no number. Without a host there is nothing to compare */
+static bool is_same_own_scheme(IUri *uri, IUri *origin_uri)
+{
+    BSTR name = NULL, origin_name = NULL, host = NULL;
+    bool ret;
+
+    ret = IUri_GetSchemeName(uri, &name) == S_OK && IUri_GetSchemeName(origin_uri, &origin_name) == S_OK
+            && !wcsicmp(name, origin_name) && IUri_GetHost(uri, &host) == S_OK && *host;
+    SysFreeString(name);
+    SysFreeString(origin_name);
+    SysFreeString(host);
+
+    return ret;
+}
+
 /* An object that a page uses loads only from the scheme and the host of that page, and nothing if the page is not known */
 HRESULT check_load_origin(const struct load_origin *origin, IUri *uri)
 {
@@ -80,7 +95,7 @@ HRESULT check_load_origin(const struct load_origin *origin, IUri *uri)
     if (FAILED(hr = IUri_GetScheme(origin->uri, &origin_scheme)))
         return hr;
 
-    if (scheme != origin_scheme || scheme == URL_SCHEME_UNKNOWN)
+    if (scheme != origin_scheme || (scheme == URL_SCHEME_UNKNOWN && !is_same_own_scheme(uri, origin->uri)))
     {
         WARN("Schemes don't match.\n");
         return E_ACCESSDENIED;
