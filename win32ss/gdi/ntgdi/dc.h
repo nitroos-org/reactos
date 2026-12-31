@@ -176,6 +176,7 @@ VOID NTAPI GreRedirMirrorDrawn(_In_ PDC pdc);
 BOOL NTAPI GreRedirSetDCOrg(_In_ HDC hdc, _In_ LONG x, _In_ LONG y, _In_opt_ PRECTL prcl);
 VOID NTAPI GreRedirSetScreenOrg(_In_ HDC hdc, _In_ LONG x, _In_ LONG y);
 ULONG NTAPI GreRedirBindDC(_In_ HDC hdc, _In_opt_ PVOID pvRedir, _In_opt_ struct _SURFACE *psurf, _Out_ PVOID *ppvOld);
+struct _SURFACE *NTAPI GreRedirAllocSurface(_In_ LONG cx, _In_ LONG cy, _In_ ULONG fjBitmap);
 struct _SURFACE *NTAPI GreRedirCreateSurface(_In_ LONG cx, _In_ LONG cy, _In_opt_ struct _SURFACE *psurfOld);
 VOID NTAPI GreRedirDeleteSurface(_In_ struct _SURFACE *psurf);
 BOOL NTAPI GreRedirPresent(_In_ struct _SURFACE *psurf, _In_ struct _REGION *prgnScreen, _In_ LONG xWnd, _In_ LONG yWnd);
