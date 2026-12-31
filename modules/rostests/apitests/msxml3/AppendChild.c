@@ -87,7 +87,7 @@ static void Test_Call(UINT Version, UINT Call)
 {
     IXMLDOMNode *Fragment = NULL, *Parent, *New, *Child, *Result = NULL;
     IXMLDOMDocument *Document = NULL;
-    IXMLDOMElement *Root = NULL;
+    IXMLDOMElement *Root = NULL, *Element;
     VARIANT_BOOL Loaded;
     HRESULT hr = E_FAIL;
     VARIANT Before;
@@ -123,7 +123,9 @@ static void Test_Call(UINT Version, UINT Call)
             break;
         case ROOT:
             /* That one has no result */
-            hr = IXMLDOMDocument_putref_documentElement(Document, (IXMLDOMElement *)New);
+            IXMLDOMNode_QueryInterface(New, &IID_IXMLDOMElement, (void **)&Element);
+            hr = IXMLDOMDocument_putref_documentElement(Document, Element);
+            IXMLDOMElement_Release(Element);
             Result = New;
             IXMLDOMNode_AddRef(Result);
             break;
@@ -148,6 +150,140 @@ static void Test_Call(UINT Version, UINT Call)
     ok(IXMLDOMDocument_Release(Document) == 0, "%u, %s: the document is still there\n", Version, s_Calls[Call].Name);
 }
 
+typedef enum { NEW, BELOW, OTHER, TWO } SOURCE;
+
+/* Another element for the root of <?p i?><r><a/></r><!--c-->: a new one, one from below the root, the root of
+   another document, or a fragment with two elements */
+static const struct
+{
+    PCSTR Name;
+    METHOD Method;
+    SOURCE Source;
+    BOOL Works;
+    PCWSTR Text, OldRoot, Other;
+} s_Roots[] =
+{
+    { "documentElement, new", ROOT, NEW, TRUE, L"<?p i?><n/><!--c-->", L"<r><a/></r>", L"<o><i/></o>" },
+    { "documentElement, from below", ROOT, BELOW, TRUE, L"<?p i?><a/><!--c-->", L"<r/>", L"<o><i/></o>" },
+    { "documentElement, from another document", ROOT, OTHER, TRUE, L"<?p i?><o><i/></o><!--c-->", L"<r><a/></r>", L"" },
+    { "replaceChild, new", REPLACE, NEW, TRUE, L"<?p i?><n/><!--c-->", L"<r><a/></r>", L"<o><i/></o>" },
+    { "replaceChild, from below", REPLACE, BELOW, TRUE, L"<?p i?><a/><!--c-->", L"<r/>", L"<o><i/></o>" },
+    { "replaceChild, two elements", REPLACE, TWO, FALSE, L"<?p i?><r><a/></r><!--c-->", L"<r><a/></r>", L"<o><i/></o>" },
+    { "appendChild, new", APPEND, NEW, FALSE, L"<?p i?><r><a/></r><!--c-->", L"<r><a/></r>", L"<o><i/></o>" },
+    { "insertBefore, new", INSERT, NEW, FALSE, L"<?p i?><r><a/></r><!--c-->", L"<r><a/></r>", L"<o><i/></o>" },
+};
+
+static IXMLDOMDocument *LoadDocument(UINT Version, PCWSTR Xml)
+{
+    IXMLDOMDocument *Document = NULL;
+    VARIANT_BOOL Loaded = VARIANT_FALSE;
+    BSTR Text;
+    HRESULT hr;
+
+    hr = CoCreateInstance(&s_Classes[Version], NULL, CLSCTX_INPROC_SERVER, &IID_IXMLDOMDocument, (void **)&Document);
+    ok(hr == S_OK, "CoCreateInstance gave 0x%lx\n", hr);
+    if (hr != S_OK)
+        return NULL;
+    Text = SysAllocString(Xml);
+    IXMLDOMDocument_loadXML(Document, Text, &Loaded);
+    SysFreeString(Text);
+    ok(Loaded == VARIANT_TRUE, "%S is not loaded\n", Xml);
+    return Document;
+}
+
+/* Without the ends of lines */
+static void CheckXml(UINT Version, UINT Call, PCSTR What, IXMLDOMNode *Node, PCWSTR Expected)
+{
+    BSTR Text = NULL;
+    UINT i, Length = 0;
+
+    IXMLDOMNode_get_xml(Node, &Text);
+    for (i = 0; i < SysStringLen(Text); i++)
+        if (Text[i] != L'\r' && Text[i] != L'\n')
+            Text[Length++] = Text[i];
+    if (Text)
+        Text[Length] = UNICODE_NULL;
+    ok(!lstrcmpW(Text ? Text : L"", Expected), "%u, %s: %s %S\n", Version, s_Roots[Call].Name, What, Text ? Text : L"");
+    SysFreeString(Text);
+}
+
+static void Test_Root(UINT Version, UINT Call)
+{
+    IXMLDOMDocument *Document = LoadDocument(Version, L"<?p i?><r><a/></r><!--c-->"), *Other = LoadDocument(Version, L"<o><i/></o>");
+    IXMLDOMNode *New = NULL, *Result = NULL, *Parent = NULL;
+    IXMLDOMElement *Root = NULL, *Element = NULL;
+    VARIANT Before;
+    HRESULT hr = E_FAIL;
+    BSTR Text;
+
+    if (!Document || !Other)
+        return;
+    IXMLDOMDocument_get_documentElement(Document, &Root);
+    switch (s_Roots[Call].Source)
+    {
+        case NEW:
+            Text = SysAllocString(L"n");
+            IXMLDOMDocument_createElement(Document, Text, &Element);
+            SysFreeString(Text);
+            break;
+        case BELOW:
+            IXMLDOMElement_get_firstChild(Root, &New);
+            IXMLDOMNode_QueryInterface(New, &IID_IXMLDOMElement, (void **)&Element);
+            IXMLDOMNode_Release(New);
+            break;
+        case OTHER:
+            IXMLDOMDocument_get_documentElement(Other, &Element);
+            break;
+        case TWO:
+            IXMLDOMDocument_createDocumentFragment(Document, (IXMLDOMDocumentFragment **)&New);
+            AddElement(Document, New, L"x");
+            AddElement(Document, New, L"y");
+            break;
+    }
+    if (Element)
+        IXMLDOMElement_QueryInterface(Element, &IID_IXMLDOMNode, (void **)&New);
+
+    switch (s_Roots[Call].Method)
+    {
+        case ROOT:
+            hr = IXMLDOMDocument_putref_documentElement(Document, Element);
+            break;
+        case REPLACE:
+            hr = IXMLDOMDocument_replaceChild(Document, New, (IXMLDOMNode *)Root, &Result);
+            break;
+        case APPEND:
+            hr = IXMLDOMDocument_appendChild(Document, New, &Result);
+            break;
+        case INSERT:
+            V_VT(&Before) = VT_DISPATCH;
+            V_DISPATCH(&Before) = (IDispatch *)Root;
+            hr = IXMLDOMDocument_insertBefore(Document, New, Before, &Result);
+            break;
+    }
+    ok(hr == (s_Roots[Call].Works ? S_OK : E_FAIL), "%u, %s: 0x%lx\n", Version, s_Roots[Call].Name, hr);
+    ok(!!Result == (s_Roots[Call].Works && s_Roots[Call].Method == REPLACE), "%u, %s: result %p\n", Version, s_Roots[Call].Name, Result);
+    if (Result)
+        IXMLDOMNode_Release(Result);
+
+    CheckXml(Version, Call, "document", (IXMLDOMNode *)Document, s_Roots[Call].Text);
+    CheckXml(Version, Call, "other document", (IXMLDOMNode *)Other, s_Roots[Call].Other);
+    /* An element that was read with children and has none now is written with an end tag */
+    todo_if(s_Roots[Call].Source == BELOW)
+        CheckXml(Version, Call, "old root", (IXMLDOMNode *)Root, s_Roots[Call].OldRoot);
+    hr = IXMLDOMElement_get_parentNode(Root, &Parent);
+    ok(hr == (s_Roots[Call].Works ? S_FALSE : S_OK) && (Parent == NULL) == s_Roots[Call].Works, "%u, %s: parent of the old root 0x%lx %p\n",
+       Version, s_Roots[Call].Name, hr, Parent);
+    if (Parent)
+        IXMLDOMNode_Release(Parent);
+
+    if (Element)
+        IXMLDOMElement_Release(Element);
+    IXMLDOMNode_Release(New);
+    IXMLDOMElement_Release(Root);
+    ok(IXMLDOMDocument_Release(Document) == 0, "%u, %s: the document is still there\n", Version, s_Roots[Call].Name);
+    ok(IXMLDOMDocument_Release(Other) == 0, "%u, %s: the other document is still there\n", Version, s_Roots[Call].Name);
+}
+
 START_TEST(AppendChild)
 {
     UINT Version, Call;
@@ -156,5 +292,8 @@ START_TEST(AppendChild)
     for (Version = 0; Version < _countof(s_Classes); Version++)
         for (Call = 0; Call < _countof(s_Calls); Call++)
             Test_Call(Version, Call);
+    for (Version = 0; Version < _countof(s_Classes); Version++)
+        for (Call = 0; Call < _countof(s_Roots); Call++)
+            Test_Root(Version, Call);
     CoUninitialize();
 }
