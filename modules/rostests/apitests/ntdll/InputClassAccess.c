@@ -4,9 +4,9 @@
  * PURPOSE:     Test for who may open the keyboard and mouse class devices
  * COPYRIGHT:   Copyright 2026 Tomas Srnka (tomas.srnka@gmail.com)
  *
- * Input is read by the system only: a standard user gets no handle to a class device, and none that can read or
- * write to a keyboard or mouse behind it (the device interfaces). Asking such a device for its attributes stays
- * possible. The test reads no input.
+ * Input is read by the system only: a standard user gets no handle to a class device, and none that can read
+ * a keyboard or mouse behind it (the device interfaces). Asking such a device for its attributes stays possible.
+ * Only a keyboard or mouse that is a HID collection opens for writing as well; nothing can be read with that handle.
  */
 
 #include "precomp.h"
@@ -102,6 +102,10 @@ START_TEST(InputClassAccess)
         GENERIC_ALL, WRITE_DAC, FILE_READ_ATTRIBUTES | SYNCHRONIZE
     };
     static NTSTATUS Statuses[RTL_NUMBER_OF(Devices)][RTL_NUMBER_OF(Accesses) + 1];
+    static NTSTATUS ReadStatuses[RTL_NUMBER_OF(Devices)];
+    IO_STATUS_BLOCK Iosb;
+    UCHAR Buffer[256];
+    BOOLEAN Hid;
     ULONG i, j, ClassCount;
     WCHAR Below[180];
     HANDLE Token, Handle;
@@ -118,13 +122,15 @@ START_TEST(InputClassAccess)
         return;
     }
 
-    /* The administrator still can */
+    /* The administrator still can, except for a HID collection: only the system reads that */
     for (i = 0; i < DeviceCount; i++)
     {
         Status = OpenDevice(Devices[i], FILE_READ_DATA | SYNCHRONIZE, &Handle);
         trace("%ls: 0x%lx\n", Devices[i], Status);
         if (i < ClassCount)
             ok(Status == STATUS_SUCCESS, "%ls: 0x%lx\n", Devices[i], Status);
+        else if (wcsstr(Devices[i], L"\\HID#"))
+            ok(Status == STATUS_ACCESS_DENIED, "%ls: 0x%lx\n", Devices[i], Status);
         else
             ok(Status != STATUS_ACCESS_DENIED, "%ls: 0x%lx\n", Devices[i], Status);
         if (NT_SUCCESS(Status))
@@ -145,8 +151,11 @@ START_TEST(InputClassAccess)
             for (j = 0; j < RTL_NUMBER_OF(Accesses); j++)
             {
                 Statuses[i][j] = OpenDevice(Devices[i], Accesses[j], &Handle);
-                if (NT_SUCCESS(Statuses[i][j]))
-                    NtClose(Handle);
+                if (!NT_SUCCESS(Statuses[i][j]))
+                    continue;
+                if (Accesses[j] == GENERIC_WRITE)
+                    ReadStatuses[i] = NtReadFile(Handle, NULL, NULL, NULL, &Iosb, Buffer, sizeof(Buffer), NULL, NULL);
+                NtClose(Handle);
             }
             _snwprintf(Below, RTL_NUMBER_OF(Below) - 1, L"%ls\\x", Devices[i]);
             Statuses[i][j] = OpenDevice(Below, GENERIC_READ | SYNCHRONIZE, &Handle);
@@ -156,15 +165,21 @@ START_TEST(InputClassAccess)
         RevertToSelf();
         for (i = 0; i < DeviceCount; i++)
         {
+            Hid = i >= ClassCount && wcsstr(Devices[i], L"\\HID#");
             for (j = 0; j < RTL_NUMBER_OF(Accesses); j++)
             {
-                if (i >= ClassCount && Accesses[j] == (FILE_READ_ATTRIBUTES | SYNCHRONIZE))
+                if (Hid && (Accesses[j] == GENERIC_WRITE || Accesses[j] == FILE_WRITE_DATA))
+                    ok(Statuses[i][j] == STATUS_SUCCESS, "%ls, access 0x%lx: 0x%lx\n",
+                       Devices[i], Accesses[j], Statuses[i][j]);
+                else if (i >= ClassCount && Accesses[j] == (FILE_READ_ATTRIBUTES | SYNCHRONIZE))
                     ok(Statuses[i][j] != STATUS_ACCESS_DENIED, "%ls, attributes: 0x%lx\n", Devices[i], Statuses[i][j]);
                 else
                     ok(Statuses[i][j] == STATUS_ACCESS_DENIED, "%ls, access 0x%lx: 0x%lx\n",
                        Devices[i], Accesses[j], Statuses[i][j]);
             }
             ok(Statuses[i][j] == STATUS_ACCESS_DENIED, "%ls\\x: 0x%lx\n", Devices[i], Statuses[i][j]);
+            if (Hid)
+                ok(ReadStatuses[i] == STATUS_ACCESS_DENIED, "%ls, read: 0x%lx\n", Devices[i], ReadStatuses[i]);
         }
     }
     CloseHandle(Token);
