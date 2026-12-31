@@ -333,6 +333,7 @@ list(APPEND SOURCE
     SysCommandHidden.c
     SysTimerDispatch.c
     SystemMenu.c
+    WindowSystemMenu.c
     SystemParametersDesktop.c
     SystemParametersInfo.c
     TaskButtonNotify.c

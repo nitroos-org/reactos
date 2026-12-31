@@ -367,6 +367,8 @@ extern void func_SysCommandHidden(void);
 extern void func_SysTimerDispatch(void);
 extern void func_SystemParametersInfo(void);
 extern void func_SystemMenu(void);
+extern void func_WindowSystemMenu(void);
+extern void func_WindowSystemMenuCallback(void);
 extern void func_SystemParametersDesktop(void);
 extern void func_TimerLifetime(void);
 extern void func_TimerPublishRace(void);
@@ -788,6 +790,8 @@ const struct test winetest_testlist[] =
     { "SysCommandHidden", func_SysCommandHidden },
     { "SysTimerDispatch", func_SysTimerDispatch },
     { "SystemMenu", func_SystemMenu },
+    { "WindowSystemMenu", func_WindowSystemMenu },
+    { "WindowSystemMenuCallback", func_WindowSystemMenuCallback },
     { "SystemParametersDesktop", func_SystemParametersDesktop },
     { "SystemParametersInfo", func_SystemParametersInfo },
     { "TimerLifetime", func_TimerLifetime },
