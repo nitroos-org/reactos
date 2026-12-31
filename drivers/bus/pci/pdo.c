@@ -1360,6 +1360,9 @@ PdoQueryResources(
             Descriptor->u.BusNumber.Length = 1;
             Descriptor->u.BusNumber.Reserved = 0;
         }
+
+        /* A bridge passes on the memory and I/O requests of the devices behind it only as a bus master */
+        DeviceExtension->PciDevice->EnableBusMaster = TRUE;
     }
     else if (PCI_CONFIGURATION_TYPE(&PciConfig) == PCI_CARDBUS_BRIDGE_TYPE)
     {

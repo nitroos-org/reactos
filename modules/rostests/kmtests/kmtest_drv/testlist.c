@@ -63,6 +63,7 @@ KMT_TESTFUNC Test_HalDmaSgWait;
 KMT_TESTFUNC Test_HalDmaSgWaitNoItem;
 KMT_TESTFUNC Test_HalDmaSgWaitFlaky;
 KMT_TESTFUNC Test_HalIoApic;
+KMT_TESTFUNC Test_HalPciBridge;
 KMT_TESTFUNC Test_HalPortIo;
 #endif
 KMT_TESTFUNC Test_HalSystemInfo;
@@ -278,6 +279,7 @@ const KMT_TEST TestList[] =
     { "HalDmaSgWait",                       Test_HalDmaSgWait },
     { "HalDmaSgWaitNoItem",                 Test_HalDmaSgWaitNoItem },
     { "HalDmaSgWaitFlaky",                  Test_HalDmaSgWaitFlaky },
+    { "HalPciBridge",                       Test_HalPciBridge },
     { "HalPortIo",                          Test_HalPortIo },
 #endif
     { "HalSystemInfo",                      Test_HalSystemInfo },
