@@ -523,7 +523,7 @@ MouHid_Create(
     {
          /* did the caller specify correct attributes */
          ASSERT(IoStack->Parameters.Create.SecurityContext);
-         if (IoStack->Parameters.Create.SecurityContext->DesiredAccess)
+         if (IoStack->Parameters.Create.SecurityContext->DesiredAccess & FILE_READ_DATA)
          {
              /* store file object */
              DeviceExtension->FileObject = IoStack->FileObject;
@@ -561,6 +561,13 @@ MouHid_Close(
     DeviceExtension = DeviceObject->DeviceExtension;
 
     DPRINT("[MOUHID] IRP_MJ_CLOSE ReadReportActive %x\n", DeviceExtension->ReadReportActive);
+
+    /* only the open that started the report cycle ends it */
+    if (IoGetCurrentIrpStackLocation(Irp)->FileObject != DeviceExtension->FileObject)
+    {
+        IoSkipCurrentIrpStackLocation(Irp);
+        return IoCallDriver(DeviceExtension->NextDeviceObject, Irp);
+    }
 
     if (DeviceExtension->ReadReportActive)
     {

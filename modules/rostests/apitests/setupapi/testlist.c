@@ -25,6 +25,7 @@ extern void func_CM_Get_DevNode_Property_Keys(void);
 extern void func_CM_Get_Device_Interface_Property(void);
 extern void func_CM_Get_Class_Property(void);
 extern void func_CM_Get_Device_Interface_List(void);
+extern void func_HidDeviceOpen(void);
 extern void func_RegisterDeviceNotification(void);
 extern void func_CM_Get_Device_ID_List(void);
 extern void func_CM_Device_ID_Length(void);
@@ -55,6 +56,7 @@ const struct test winetest_testlist[] =
     { "CM_Get_Device_Interface_Property", func_CM_Get_Device_Interface_Property },
     { "CM_Get_Class_Property", func_CM_Get_Class_Property },
     { "CM_Get_Device_Interface_List", func_CM_Get_Device_Interface_List },
+    { "HidDeviceOpen", func_HidDeviceOpen },
     { "RegisterDeviceNotification", func_RegisterDeviceNotification },
     { "CM_Get_Device_ID_List", func_CM_Get_Device_ID_List },
     { "CM_Device_ID_Length", func_CM_Device_ID_Length },
