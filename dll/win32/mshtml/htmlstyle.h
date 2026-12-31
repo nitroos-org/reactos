@@ -152,6 +152,7 @@ typedef enum {
     STYLEID_MAX_VALUE
 } styleid_t;
 
+HRESULT get_own_style_attribute(HTMLStyle*,BSTR,LONG,VARIANT*);
 HRESULT HTMLStyle_Create(HTMLElement*,HTMLStyle**);
 HRESULT create_computed_style(nsIDOMCSSStyleDeclaration*,DispatchEx*,IHTMLCSSStyleDeclaration**);
 void init_css_style(CSSStyle*,nsIDOMCSSStyleDeclaration*,dispex_static_data_t*,DispatchEx*);
