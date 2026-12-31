@@ -172,6 +172,74 @@ TestDeviceProperty(RPC_BINDING_HANDLE hBinding, ULONG Property, PCSTR Name)
     ok(Transfer == Need, "%s: %lu bytes returned\n", Name, Transfer);
     ok(Length == Need, "%s: size %lu, expected %lu\n", Name, Length, Need);
     ok(!memcmp(Buffer, Data, Need), "%s: the data differ\n", Name);
+
+    /* No room at all: the size comes back and no data */
+    memset(Buffer, FILL, sizeof(Buffer));
+    Transfer = 0;
+    Length = 0;
+    cr = PNP_GetDeviceRegProp(hBinding, DeviceId, Property, &Type, Buffer, &Transfer, &Length, 0);
+    ok(cr == CR_BUFFER_SMALL, "%s: %lx\n", Name, cr);
+    ok(Transfer == 0, "%s: %lu bytes returned\n", Name, Transfer);
+    ok(Length == Need, "%s: size %lu, expected %lu\n", Name, Length, Need);
+    ok(IsUntouched(Buffer, 0, sizeof(Buffer)), "%s: something was written\n", Name);
+}
+
+/* A value of the test among the parameters of a device */
+static
+void
+TestCustomProperty(RPC_BINDING_HANDLE hBinding)
+{
+    static const WCHAR Text[] = L"custom property";
+    WCHAR DeviceId[MAX_DEVICE_ID_LEN];
+    BYTE Buffer[128];
+    PNP_RPC_STRING_LEN Transfer, Length;
+    ULONG Type;
+    DEVINST DevInst;
+    WCHAR KeyName[MAX_DEVICE_ID_LEN + 64];
+    HKEY hKey;
+    DWORD cr, Disposition;
+
+    if (!FindDevice(CM_DRP_DRIVER, DeviceId, _countof(DeviceId), &DevInst))
+    {
+        skip("No device with a driver\n");
+        return;
+    }
+
+    wcscpy(KeyName, L"System\\CurrentControlSet\\Enum\\");
+    wcscat(KeyName, DeviceId);
+    wcscat(KeyName, L"\\Device Parameters");
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, KeyName, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_READ | KEY_WRITE, NULL,
+                        &hKey, &Disposition) != ERROR_SUCCESS)
+    {
+        skip("No access to the parameters of the device\n");
+        return;
+    }
+    ok_long(RegSetValueExW(hKey, L"PnpPropertyBuffer", 0, REG_SZ, (const BYTE *)Text, sizeof(Text)), ERROR_SUCCESS);
+
+    memset(Buffer, FILL, sizeof(Buffer));
+    Transfer = 0;
+    Length = sizeof(Text);
+    Type = 0;
+    cr = PNP_GetCustomDevProp(hBinding, DeviceId, (LPWSTR)L"PnpPropertyBuffer", &Type, Buffer, &Transfer, &Length, 0);
+    ok_long(cr, CR_SUCCESS);
+    ok_long(Transfer, sizeof(Text));
+    ok_long(Length, sizeof(Text));
+    ok_long(Type, REG_SZ);
+    ok(!memcmp(Buffer, Text, sizeof(Text)), "the data differ\n");
+
+    memset(Buffer, FILL, sizeof(Buffer));
+    Transfer = 0;
+    Length = 0;
+    cr = PNP_GetCustomDevProp(hBinding, DeviceId, (LPWSTR)L"PnpPropertyBuffer", &Type, Buffer, &Transfer, &Length, 0);
+    ok_long(cr, CR_BUFFER_SMALL);
+    ok_long(Transfer, 0);
+    ok_long(Length, sizeof(Text));
+    ok(IsUntouched(Buffer, 0, sizeof(Buffer)), "something was written\n");
+
+    RegDeleteValueW(hKey, L"PnpPropertyBuffer");
+    RegCloseKey(hKey);
+    if (Disposition == REG_CREATED_NEW_KEY)
+        RegDeleteKeyW(HKEY_LOCAL_MACHINE, KeyName);
 }
 
 static
@@ -216,6 +284,18 @@ TestClassProperty(RPC_BINDING_HANDLE hBinding)
             ok(!memcmp(Buffer, Data, sizeof(Data)), "%lu bytes: the data differ\n", Have);
         }
         ok(IsUntouched(Buffer, (i == 2) ? Have : sizeof(Data), sizeof(Buffer)), "%lu bytes: more was written\n", Have);
+    }
+
+    /* The question about the size, with and without a buffer */
+    for (i = 0; i < 2; i++)
+    {
+        memset(Buffer, FILL, sizeof(Buffer));
+        Size = 0;
+        cr = CM_Get_Class_Registry_PropertyW((LPGUID)&GUID_SCRATCH_CLASS, CM_CRP_SECURITY, NULL, i ? NULL : Buffer,
+                                             &Size, 0, NULL);
+        ok(cr == CR_BUFFER_SMALL, "%s buffer: %lx\n", i ? "no" : "a", cr);
+        ok(Size == sizeof(Data), "%s buffer: size %lu\n", i ? "no" : "a", Size);
+        ok(IsUntouched(Buffer, 0, sizeof(Buffer)), "%s buffer: something was written\n", i ? "no" : "a");
     }
 
     memset(Buffer, FILL, sizeof(Buffer));
@@ -316,6 +396,7 @@ START_TEST(PnpPropertyBuffer)
         /* From the registry and from the device node */
         TestDeviceProperty(hBinding, CM_DRP_DEVICEDESC, "DeviceDesc");
         TestDeviceProperty(hBinding, CM_DRP_ENUMERATOR_NAME, "EnumeratorName");
+        TestCustomProperty(hBinding);
         TestClassProperty(hBinding);
         TestClassInstance(hBinding);
         TestInterfaceList(hBinding);
