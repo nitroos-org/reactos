@@ -694,6 +694,8 @@ RPC_STATUS RPCRT4_default_secure_packet(RpcConnection *Connection,
     SecBufferDesc message;
     SecBuffer buffers[4];
     SECURITY_STATUS sec_status;
+    /* the protection is the one of the connection; the level in the verifier of a packet is a claim of its sender */
+    const ULONG level = Connection->AuthInfo->AuthnLevel;
 
     message.ulVersion = SECBUFFER_VERSION;
     message.cBuffers = ARRAY_SIZE(buffers);
@@ -714,7 +716,7 @@ RPC_STATUS RPCRT4_default_secure_packet(RpcConnection *Connection,
 
     if (dir == SECURE_PACKET_SEND)
     {
-        if ((auth_hdr->auth_level == RPC_C_AUTHN_LEVEL_PKT_PRIVACY) && packet_has_body(hdr))
+        if ((level == RPC_C_AUTHN_LEVEL_PKT_PRIVACY) && packet_has_body(hdr))
         {
             sec_status = EncryptMessage(&Connection->ctx, 0, &message, 0 /* FIXME */);
             if (sec_status != SEC_E_OK)
@@ -723,7 +725,7 @@ RPC_STATUS RPCRT4_default_secure_packet(RpcConnection *Connection,
                 return RPC_S_SEC_PKG_ERROR;
             }
         }
-        else if (auth_hdr->auth_level != RPC_C_AUTHN_LEVEL_NONE)
+        else if (level != RPC_C_AUTHN_LEVEL_NONE)
         {
             sec_status = MakeSignature(&Connection->ctx, 0, &message, 0 /* FIXME */);
             if (sec_status != SEC_E_OK)
@@ -735,7 +737,7 @@ RPC_STATUS RPCRT4_default_secure_packet(RpcConnection *Connection,
     }
     else if (dir == SECURE_PACKET_RECEIVE)
     {
-        if ((auth_hdr->auth_level == RPC_C_AUTHN_LEVEL_PKT_PRIVACY) && packet_has_body(hdr))
+        if ((level == RPC_C_AUTHN_LEVEL_PKT_PRIVACY) && packet_has_body(hdr))
         {
             sec_status = DecryptMessage(&Connection->ctx, &message, 0 /* FIXME */, 0);
             if (sec_status != SEC_E_OK)
@@ -744,7 +746,7 @@ RPC_STATUS RPCRT4_default_secure_packet(RpcConnection *Connection,
                 return RPC_S_SEC_PKG_ERROR;
             }
         }
-        else if (auth_hdr->auth_level != RPC_C_AUTHN_LEVEL_NONE)
+        else if (level != RPC_C_AUTHN_LEVEL_NONE)
         {
             sec_status = VerifySignature(&Connection->ctx, &message, 0 /* FIXME */, NULL);
             if (sec_status != SEC_E_OK)
@@ -779,6 +781,12 @@ RPC_STATUS RPCRT4_SendWithAuth(RpcConnection *Connection, RpcPktHdr *Header,
   buffer_pos = Buffer;
   /* The packet building functions save the packet header size, so we can use it. */
   hdr_size = Header->common.frag_len;
+  if (AuthLength > 0xffff)
+  {
+    WARN("a token of %u bytes does not fit in a packet\n", AuthLength);
+    RPCRT4_SetThreadCurrentConnection(NULL);
+    return RPC_S_PROTOCOL_ERROR;
+  }
   if (AuthLength)
     Header->common.auth_len = AuthLength;
   else if (Connection->AuthInfo && packet_has_auth_verifier(Header))
@@ -805,6 +813,15 @@ RPC_STATUS RPCRT4_SendWithAuth(RpcConnection *Connection, RpcPktHdr *Header,
      Header->common.frag_len = pkt_size;
     } else {
       auth_pad_len = 0;
+      /* a fragment holds the header, the verifier and some of the data: a header or a token that leaves no room for
+       * data (only the data is split) cannot be sent */
+      if (Connection->MaxTransmissionSize < hdr_size + alen + AUTH_ALIGNMENT)
+      {
+        WARN("header %lu and verifier %ld do not fit in fragments of %u\n", hdr_size, alen,
+             Connection->MaxTransmissionSize);
+        RPCRT4_SetThreadCurrentConnection(NULL);
+        return RPC_S_PROTOCOL_ERROR;
+      }
       /* make sure packet payload will be a multiple of 16 */
       Header->common.frag_len =
         ((Connection->MaxTransmissionSize - hdr_size - alen) & ~(AUTH_ALIGNMENT-1)) +
@@ -812,6 +829,11 @@ RPC_STATUS RPCRT4_SendWithAuth(RpcConnection *Connection, RpcPktHdr *Header,
     }
 
     pkt = calloc(1, Header->common.frag_len);
+    if (!pkt)
+    {
+      RPCRT4_SetThreadCurrentConnection(NULL);
+      return RPC_S_OUT_OF_RESOURCES;
+    }
 
     memcpy(pkt, Header, hdr_size);
 
@@ -1584,6 +1606,11 @@ static RPC_STATUS RPCRT4_default_receive_fragment(RpcConnection *Connection, Rpc
   }
 
   *Header = malloc(hdr_length);
+  if (!*Header)
+  {
+    status = RPC_S_OUT_OF_RESOURCES;
+    goto fail;
+  }
   memcpy(*Header, &common_hdr, sizeof(common_hdr));
 
   /* read the rest of packet header */
@@ -1633,6 +1660,35 @@ static RPC_STATUS RPCRT4_receive_fragment(RpcConnection *Connection, RpcPktHdr *
         return Connection->ops->receive_fragment(Connection, Header, Payload);
     else
         return RPCRT4_default_receive_fragment(Connection, Header, Payload);
+}
+
+/* Does a packet of this type have to come with a verifier on this connection? The requests and responses of a connection
+ * that a security package authenticated do, at every level that protects single packets. */
+static BOOL packet_needs_auth_verifier(RpcConnection *conn, unsigned char ptype)
+{
+  return (ptype == PKT_REQUEST || ptype == PKT_RESPONSE) && rpcrt4_conn_is_authorized(conn) &&
+         conn->AuthInfo->AuthnLevel > RPC_C_AUTHN_LEVEL_CONNECT;
+}
+
+/* A fault may come without a verifier: a server whose side of the authentication failed has nothing to sign it with. It
+ * is then not known who sent it. */
+static BOOL is_unprotected_fault(RpcConnection *conn, const RpcPktHdr *hdr)
+{
+  return hdr->common.ptype == PKT_FAULT && !hdr->common.auth_len && rpcrt4_conn_is_authorized(conn) &&
+         conn->AuthInfo->AuthnLevel > RPC_C_AUTHN_LEVEL_CONNECT;
+}
+
+/* Is the verifier of a received packet one of the authentication that was agreed for this connection? */
+static BOOL auth_verifier_matches(RpcConnection *conn, const RpcPktHdr *hdr, const RpcAuthVerifier *verifier)
+{
+  if (!rpcrt4_conn_is_authorized(conn))
+    return TRUE;
+  /* these name the authentication they ask for: the server compares it where it processes them */
+  if (hdr->common.ptype == PKT_BIND || hdr->common.ptype == PKT_ALTER_CONTEXT)
+    return TRUE;
+  return verifier->auth_type == rpcrt4_wire_authn_svc(conn) &&
+         verifier->auth_level == conn->AuthInfo->AuthnLevel &&
+         verifier->auth_context_id == conn->auth_context_id;
 }
 
 /***********************************************************************
@@ -1740,18 +1796,22 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
     }
 
     /* A request on a connection that is authenticated by a security package is accepted only when the exchange is
-     * complete, and with the verifier of its authentication level: a client that has not proved who it is (it
-     * stopped after the first message, or sends no signature) gets nothing served */
+     * complete: a client that has not proved who it is (it stopped after the first message) gets nothing served */
     if (Connection->server && CurrentHeader->common.ptype == PKT_REQUEST && Connection->AuthInfo &&
-        SecIsValidHandle(&Connection->AuthInfo->cred))
+        SecIsValidHandle(&Connection->AuthInfo->cred) && !Connection->auth_complete)
     {
-      if (!Connection->auth_complete ||
-          (Connection->AuthInfo->AuthnLevel >= RPC_C_AUTHN_LEVEL_PKT_INTEGRITY && !header_auth_len))
-      {
-        WARN("request without a finished authentication or the required verifier refused\n");
-        status = RPC_S_ACCESS_DENIED;
-        goto fail;
-      }
+      WARN("request without a finished authentication refused\n");
+      status = RPC_S_ACCESS_DENIED;
+      goto fail;
+    }
+
+    /* every fragment of a request or response comes with the verifier that the level of the connection needs */
+    if (!header_auth_len && (packet_needs_auth_verifier(Connection, (*Header)->common.ptype) ||
+                             packet_needs_auth_verifier(Connection, CurrentHeader->common.ptype)))
+    {
+      WARN("packet type %u without the required verifier refused\n", CurrentHeader->common.ptype);
+      status = RPC_S_ACCESS_DENIED;
+      goto fail;
     }
 
     data_length = CurrentHeader->common.frag_len - hdr_length - header_auth_len;
@@ -1779,6 +1839,15 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
        * DCE/RPC spec. for all other packet types that have authentication
        * verifier data then it is just duplicated in all the fragments */
       memcpy(auth_data, (unsigned char *)payload + data_length, header_auth_len);
+
+      if (!auth_verifier_matches(Connection, CurrentHeader, (RpcAuthVerifier *)auth_data))
+      {
+        WARN("packet type %u with the verifier of another authentication refused (service %u level %u context %u)\n",
+             CurrentHeader->common.ptype, ((RpcAuthVerifier *)auth_data)->auth_type,
+             ((RpcAuthVerifier *)auth_data)->auth_level, ((RpcAuthVerifier *)auth_data)->auth_context_id);
+        status = RPC_S_ACCESS_DENIED;
+        goto fail;
+      }
 
       /* these packets are handled specially, not by the generic SecurePacket
        * function */
@@ -1812,6 +1881,19 @@ RPC_STATUS RPCRT4_ReceiveWithAuth(RpcConnection *Connection, RpcPktHdr **Header,
       Connection->closed_before_header = FALSE;
 #endif
       if (status != RPC_S_OK) goto fail;
+
+      /* the fragments of one packet have its type, its call id and, all or none, the object UUID: their headers have
+       * one length then, which is the one the data is found with */
+      if (CurrentHeader->common.ptype != (*Header)->common.ptype ||
+          CurrentHeader->common.call_id != (*Header)->common.call_id ||
+          ((CurrentHeader->common.flags ^ (*Header)->common.flags) & RPC_FLG_OBJECT_UUID))
+      {
+        WARN("fragment of another packet (type %u call %u flags 0x%x after type %u call %u flags 0x%x)\n",
+             CurrentHeader->common.ptype, CurrentHeader->common.call_id, CurrentHeader->common.flags,
+             (*Header)->common.ptype, (*Header)->common.call_id, (*Header)->common.flags);
+        status = RPC_S_PROTOCOL_ERROR;
+        goto fail;
+      }
 
       first_flag = 0;
     } else {
@@ -2218,6 +2300,13 @@ RPC_STATUS WINAPI I_RpcReceive(PRPC_MESSAGE pMsg)
   case PKT_FAULT:
     ERR ("we got fault packet with status 0x%x\n", hdr->fault.status);
     status = NCA2RPC_STATUS(hdr->fault.status);
+    if (is_unprotected_fault(conn, hdr))
+    {
+      /* it ends the call, but not as a success, and the connection with it: the server's own answer to this call may
+       * still come, and must not be taken for the answer to the next one */
+      if (status == RPC_S_OK) status = RPC_S_CALL_FAILED;
+      goto fail;
+    }
     if (is_hard_error(status))
         goto fail;
     break;

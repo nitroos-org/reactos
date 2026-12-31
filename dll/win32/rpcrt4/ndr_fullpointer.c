@@ -27,26 +27,112 @@
 #include "rpcndr.h"
 
 #include "wine/debug.h"
+#include "wine/rbtree.h"
 
 WINE_DEFAULT_DEBUG_CHANNEL(rpc);
+
+/* The referent ids of a peer can be any numbers. The table indexed by the id keeps the size it was made with; every id
+ * beyond it has an entry of its own here, so that the memory goes with the number of pointers and not with their ids. */
+struct refid_entry
+{
+    struct rb_entry entry;
+    ULONG RefId;
+    void *Pointer;
+    unsigned char State;
+};
+
+struct xlat_tables
+{
+    FULL_PTR_XLAT_TABLES tables; /* what the stubs see */
+    struct rb_tree refids;
+};
+
+static int refid_compare(const void *key, const struct rb_entry *entry)
+{
+    ULONG RefId = *(const ULONG *)key;
+    const struct refid_entry *refid = RB_ENTRY_VALUE(entry, const struct refid_entry, entry);
+
+    return RefId < refid->RefId ? -1 : RefId > refid->RefId;
+}
+
+static void refid_free(struct rb_entry *entry, void *context)
+{
+    free(RB_ENTRY_VALUE(entry, struct refid_entry, entry));
+}
+
+static void *full_pointer_alloc(SIZE_T count, SIZE_T size)
+{
+    void *memory = calloc(count, size);
+
+    if (!memory)
+        RpcRaiseException(RPC_X_NO_MEMORY);
+    return memory;
+}
+
+/* the places where the pointer and the state of an id are kept; FALSE for an id that has none (create: it gets them) */
+static BOOL find_refid(PFULL_PTR_XLAT_TABLES pXlatTables, ULONG RefId, BOOL create, void ***pointer,
+                       unsigned char **state)
+{
+    struct xlat_tables *xlat = CONTAINING_RECORD(pXlatTables, struct xlat_tables, tables);
+    struct refid_entry *refid;
+    struct rb_entry *entry;
+
+    if (RefId < pXlatTables->RefIdToPointer.NumberOfEntries)
+    {
+        *pointer = &pXlatTables->RefIdToPointer.XlatTable[RefId];
+        *state = &pXlatTables->RefIdToPointer.StateTable[RefId];
+        return TRUE;
+    }
+
+    entry = rb_get(&xlat->refids, &RefId);
+    if (entry)
+        refid = RB_ENTRY_VALUE(entry, struct refid_entry, entry);
+    else
+    {
+        if (!create)
+            return FALSE;
+        refid = full_pointer_alloc(1, sizeof(*refid));
+        refid->RefId = RefId;
+        rb_put(&xlat->refids, &RefId, &refid->entry);
+    }
+    *pointer = &refid->Pointer;
+    *state = &refid->State;
+    return TRUE;
+}
+
+/* an id for a new pointer: the one after the highest so far. After the last number come those that no pointer has;
+ * 0 is the id of NULL. */
+static ULONG new_refid(PFULL_PTR_XLAT_TABLES pXlatTables)
+{
+    void **pointer;
+    unsigned char *state;
+
+    while (!pXlatTables->NextRefId ||
+           (find_refid(pXlatTables, pXlatTables->NextRefId, FALSE, &pointer, &state) && (*pointer || *state)))
+        pXlatTables->NextRefId++;
+    return pXlatTables->NextRefId++;
+}
 
 PFULL_PTR_XLAT_TABLES WINAPI NdrFullPointerXlatInit(ULONG NumberOfPointers,
                                                     XLAT_SIDE XlatSide)
 {
     ULONG NumberOfBuckets;
-    FULL_PTR_XLAT_TABLES *pXlatTables = malloc(sizeof(*pXlatTables));
+    struct xlat_tables *xlat = full_pointer_alloc(1, sizeof(*xlat));
+    FULL_PTR_XLAT_TABLES *pXlatTables = &xlat->tables;
 
     TRACE("(%ld, %d)\n", NumberOfPointers, XlatSide);
+
+    rb_init(&xlat->refids, refid_compare);
 
     if (!NumberOfPointers) NumberOfPointers = 512;
     NumberOfBuckets = ((NumberOfPointers + 3) & ~3) - 1;
 
-    pXlatTables->RefIdToPointer.XlatTable = calloc(NumberOfPointers, sizeof(void *));
-    pXlatTables->RefIdToPointer.StateTable = calloc(NumberOfPointers, sizeof(unsigned char));
+    pXlatTables->RefIdToPointer.XlatTable = full_pointer_alloc(NumberOfPointers, sizeof(void *));
+    pXlatTables->RefIdToPointer.StateTable = full_pointer_alloc(NumberOfPointers, sizeof(unsigned char));
     pXlatTables->RefIdToPointer.NumberOfEntries = NumberOfPointers;
 
     TRACE("NumberOfBuckets = %ld\n", NumberOfBuckets);
-    pXlatTables->PointerToRefId.XlatTable = calloc(NumberOfBuckets, sizeof(FULL_PTR_TO_REFID_ELEMENT *));
+    pXlatTables->PointerToRefId.XlatTable = full_pointer_alloc(NumberOfBuckets, sizeof(FULL_PTR_TO_REFID_ELEMENT *));
     pXlatTables->PointerToRefId.NumberOfBuckets = NumberOfBuckets;
     pXlatTables->PointerToRefId.HashMask = NumberOfBuckets - 1;
 
@@ -78,58 +164,9 @@ void WINAPI NdrFullPointerXlatFree(PFULL_PTR_XLAT_TABLES pXlatTables)
     free(pXlatTables->RefIdToPointer.XlatTable);
     free(pXlatTables->RefIdToPointer.StateTable);
     free(pXlatTables->PointerToRefId.XlatTable);
+    rb_destroy(&CONTAINING_RECORD(pXlatTables, struct xlat_tables, tables)->refids, refid_free, NULL);
 
-    free(pXlatTables);
-}
-
-static void expand_pointer_table_if_necessary(PFULL_PTR_XLAT_TABLES pXlatTables, ULONG RefId)
-{
-    if (RefId >= pXlatTables->RefIdToPointer.NumberOfEntries)
-    {
-#ifdef __REACTOS__
-        void* ptrNew;
-        ptrNew = realloc(pXlatTables->RefIdToPointer.XlatTable, sizeof(void *) * RefId * 2);
-        if (!ptrNew)
-        {
-            ERR("Couldn't reallocate RefIdToPointer.XlatTable from %lu to %lu entries\n",
-                pXlatTables->RefIdToPointer.NumberOfEntries, RefId * 2);
-            free(pXlatTables->RefIdToPointer.XlatTable);
-        }
-        pXlatTables->RefIdToPointer.XlatTable = ptrNew;
-        if (ptrNew)
-        {
-            ptrNew = realloc(pXlatTables->RefIdToPointer.StateTable, RefId * 2);
-            if (!ptrNew)
-            {
-                ERR("Couldn't reallocate RefIdToPointer.StateTable from %lu to %lu entries\n",
-                    pXlatTables->RefIdToPointer.NumberOfEntries, RefId * 2);
-                free(pXlatTables->RefIdToPointer.StateTable);
-            }
-            pXlatTables->RefIdToPointer.StateTable = ptrNew;
-        }
-#else
-        pXlatTables->RefIdToPointer.XlatTable =
-            realloc(pXlatTables->RefIdToPointer.XlatTable, sizeof(void *) * RefId * 2);
-        pXlatTables->RefIdToPointer.StateTable =
-            realloc(pXlatTables->RefIdToPointer.StateTable, RefId * 2);
-#endif
-        if (!pXlatTables->RefIdToPointer.XlatTable || !pXlatTables->RefIdToPointer.StateTable)
-        {
-#ifdef __REACTOS__
-            free(pXlatTables->RefIdToPointer.XlatTable);
-            free(pXlatTables->RefIdToPointer.StateTable);
-            pXlatTables->RefIdToPointer.XlatTable = NULL;
-            pXlatTables->RefIdToPointer.StateTable = NULL;
-#endif
-            pXlatTables->RefIdToPointer.NumberOfEntries = 0;
-            return;
-        }
-        memset(pXlatTables->RefIdToPointer.XlatTable + pXlatTables->RefIdToPointer.NumberOfEntries, 0,
-            (RefId * 2 - pXlatTables->RefIdToPointer.NumberOfEntries) * sizeof(void *));
-        memset(pXlatTables->RefIdToPointer.StateTable + pXlatTables->RefIdToPointer.NumberOfEntries, 0,
-            RefId * 2 - pXlatTables->RefIdToPointer.NumberOfEntries);
-        pXlatTables->RefIdToPointer.NumberOfEntries = RefId * 2;
-    }
+    free(CONTAINING_RECORD(pXlatTables, struct xlat_tables, tables));
 }
 
 int WINAPI NdrFullPointerQueryPointer(PFULL_PTR_XLAT_TABLES pXlatTables,
@@ -139,6 +176,8 @@ int WINAPI NdrFullPointerQueryPointer(PFULL_PTR_XLAT_TABLES pXlatTables,
     ULONG Hash = 0;
     unsigned int i;
     PFULL_PTR_TO_REFID_ELEMENT XlatTableEntry;
+    void **pointer;
+    unsigned char *state;
 
     TRACE("(%p, %p, %d, %p)\n", pXlatTables, pPointer, QueryType, pRefId);
 
@@ -163,20 +202,17 @@ int WINAPI NdrFullPointerQueryPointer(PFULL_PTR_XLAT_TABLES pXlatTables,
             return 0;
         }
 
-    XlatTableEntry = malloc(sizeof(*XlatTableEntry));
+    XlatTableEntry = full_pointer_alloc(1, sizeof(*XlatTableEntry));
     XlatTableEntry->Next = pXlatTables->PointerToRefId.XlatTable[Hash & pXlatTables->PointerToRefId.HashMask];
     XlatTableEntry->Pointer = pPointer;
-    XlatTableEntry->RefId = *pRefId = pXlatTables->NextRefId++;
+    XlatTableEntry->RefId = *pRefId = new_refid(pXlatTables);
     XlatTableEntry->State = QueryType;
     pXlatTables->PointerToRefId.XlatTable[Hash & pXlatTables->PointerToRefId.HashMask] = XlatTableEntry;
 
     /* insert pointer into mapping table */
-    expand_pointer_table_if_necessary(pXlatTables, XlatTableEntry->RefId);
-    if (pXlatTables->RefIdToPointer.NumberOfEntries > XlatTableEntry->RefId)
-    {
-        pXlatTables->RefIdToPointer.XlatTable[XlatTableEntry->RefId] = pPointer;
-        pXlatTables->RefIdToPointer.StateTable[XlatTableEntry->RefId] = QueryType;
-    }
+    find_refid(pXlatTables, XlatTableEntry->RefId, TRUE, &pointer, &state);
+    *pointer = pPointer;
+    *state = QueryType;
 
     return 0;
 }
@@ -185,29 +221,26 @@ int WINAPI NdrFullPointerQueryRefId(PFULL_PTR_XLAT_TABLES pXlatTables,
                                     ULONG RefId, unsigned char QueryType,
                                     void **ppPointer)
 {
+    void **pointer;
+    unsigned char *state;
+
     TRACE("(%p, 0x%lx, %d, %p)\n", pXlatTables, RefId, QueryType, ppPointer);
 
     if (!RefId)
         return 1;
 
-    expand_pointer_table_if_necessary(pXlatTables, RefId);
-
     pXlatTables->NextRefId = max(RefId + 1, pXlatTables->NextRefId);
 
-    if (pXlatTables->RefIdToPointer.NumberOfEntries > RefId)
+    /* a query without a type changes nothing */
+    if (!find_refid(pXlatTables, RefId, QueryType != 0, &pointer, &state))
     {
-        *ppPointer = pXlatTables->RefIdToPointer.XlatTable[RefId];
-        if (QueryType)
-        {
-            if (pXlatTables->RefIdToPointer.StateTable[RefId] & QueryType)
-                return 1;
-            pXlatTables->RefIdToPointer.StateTable[RefId] |= QueryType;
-            return 0;
-        }
-        else
-            return 0;
+        *ppPointer = NULL;
+        return 0;
     }
-    *ppPointer = NULL;
+    *ppPointer = *pointer;
+    if (*state & QueryType)
+        return 1;
+    *state |= QueryType;
     return 0;
 }
 
@@ -217,6 +250,8 @@ void WINAPI NdrFullPointerInsertRefId(PFULL_PTR_XLAT_TABLES pXlatTables,
     ULONG Hash = 0;
     unsigned int i;
     PFULL_PTR_TO_REFID_ELEMENT XlatTableEntry;
+    void **pointer;
+    unsigned char *state;
 
     TRACE("(%p, 0x%lx, %p)\n", pXlatTables, RefId, pPointer);
 
@@ -224,7 +259,7 @@ void WINAPI NdrFullPointerInsertRefId(PFULL_PTR_XLAT_TABLES pXlatTables,
     for (i = 0; i < sizeof(pPointer); i++)
         Hash = (Hash * 3) ^ ((unsigned char *)&pPointer)[i];
 
-    XlatTableEntry = malloc(sizeof(*XlatTableEntry));
+    XlatTableEntry = full_pointer_alloc(1, sizeof(*XlatTableEntry));
     XlatTableEntry->Next = pXlatTables->PointerToRefId.XlatTable[Hash & pXlatTables->PointerToRefId.HashMask];
     XlatTableEntry->Pointer = pPointer;
     XlatTableEntry->RefId = RefId;
@@ -232,9 +267,8 @@ void WINAPI NdrFullPointerInsertRefId(PFULL_PTR_XLAT_TABLES pXlatTables,
     pXlatTables->PointerToRefId.XlatTable[Hash & pXlatTables->PointerToRefId.HashMask] = XlatTableEntry;
 
     /* insert pointer into mapping table */
-    expand_pointer_table_if_necessary(pXlatTables, RefId);
-    if (pXlatTables->RefIdToPointer.NumberOfEntries > RefId)
-        pXlatTables->RefIdToPointer.XlatTable[XlatTableEntry->RefId] = pPointer;
+    find_refid(pXlatTables, RefId, TRUE, &pointer, &state);
+    *pointer = pPointer;
 }
 
 int WINAPI NdrFullPointerFree(PFULL_PTR_XLAT_TABLES pXlatTables, void *Pointer)
@@ -243,6 +277,8 @@ int WINAPI NdrFullPointerFree(PFULL_PTR_XLAT_TABLES pXlatTables, void *Pointer)
     unsigned int i;
     PFULL_PTR_TO_REFID_ELEMENT XlatTableEntry;
     ULONG RefId = 0;
+    void **pointer;
+    unsigned char *state;
 
     TRACE("(%p, %p)\n", pXlatTables, Pointer);
 
@@ -267,9 +303,9 @@ int WINAPI NdrFullPointerFree(PFULL_PTR_XLAT_TABLES pXlatTables, void *Pointer)
     if (!XlatTableEntry)
         return 0;
 
-    if (pXlatTables->RefIdToPointer.NumberOfEntries > RefId)
+    if (find_refid(pXlatTables, RefId, FALSE, &pointer, &state))
     {
-        pXlatTables->RefIdToPointer.StateTable[RefId] |= 0x20;
+        *state |= 0x20;
         return 1;
     }
 
