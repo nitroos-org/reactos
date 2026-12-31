@@ -228,9 +228,26 @@ struct domdoc_properties
 
     bool XPath;
     bool prohibit_dtd;
+    bool allow_xslt_script;
+    bool allow_document_function;
+    VARIANT_BOOL resolve_externals;
+    bool external_entities; /* in what a transform loads; without an answer of the program this is
+                               not always the value of resolve_externals */
     bool normalize_attribute_values;
     int max_element_depth;
     IUri *uri;
+
+    /* From IObjectSafety and IObjectWithSite. They belong to the document, whatever object it is reached with */
+    DWORD safety_options;
+    IUnknown *site;
+    IUri *site_uri;
+};
+
+/* What a template keeps from the time when it gets its stylesheet */
+struct xslt_permissions
+{
+    bool script;
+    bool document_function;
 };
 
 struct domnode
@@ -430,8 +447,9 @@ extern HRESULT node_select_nodes(struct domnode*,BSTR,IXMLDOMNodeList**);
 extern HRESULT node_select_singlenode(struct domnode *,BSTR,IXMLDOMNode**);
 extern HRESULT node_transform_node(struct domnode*,IXMLDOMNode*,BSTR*);
 extern HRESULT node_transform_node_to_object(struct domnode*,IXMLDOMNode*,const VARIANT*);
+extern HRESULT node_check_stylesheet(IXMLDOMNode*,struct xslt_permissions*);
 extern HRESULT node_transform_node_params(struct domnode*,IXMLDOMNode*,BSTR*,ISequentialStream*,
-    const struct xslprocessor_params*);
+    const struct xslprocessor_params*,const struct xslt_permissions*);
 extern HRESULT node_create_supporterrorinfo(const tid_t*,void**);
 extern HRESULT node_save(struct domnode *, ISequentialStream *);
 extern HRESULT node_get_elements_by_tagname(struct domnode *,BSTR,IXMLDOMNodeList**);
@@ -461,6 +479,8 @@ extern HRESULT dt_validate(XDR_DT dt, const WCHAR *content);
 extern HRESULT variant_get_int_property(const VARIANT *v, int *ret);
 
 #include <libxslt/documents.h>
+extern xmlCharEncodingHandlerPtr get_output_encoder(const char *encoding, BOOL text);
+
 extern xmlDocPtr xslt_doc_default_loader(const xmlChar *uri, xmlDictPtr dict, int options,
     void *_ctxt, xsltLoadType type);
 

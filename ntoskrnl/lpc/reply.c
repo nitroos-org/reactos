@@ -142,6 +142,9 @@ LpcpMoveMessage(IN PPORT_MESSAGE Destination,
                 IN ULONG MessageType,
                 IN PCLIENT_ID ClientId)
 {
+    /* The destination may be user memory that changes meanwhile: the length is never read back from there */
+    ULONG DataLength = (ULONG)Origin->u1.s1.DataLength;
+
     LPCTRACE((LPC_REPLY_DEBUG | LPC_SEND_DEBUG),
              "Destination/Origin: %p/%p. Data: %p. Length: %lx\n",
              Destination,
@@ -177,7 +180,7 @@ LpcpMoveMessage(IN PPORT_MESSAGE Destination,
     /* Copy the Message Data */
     RtlCopyMemory(Destination + 1,
                   Data,
-                  ALIGN_UP_BY(Destination->u1.s1.DataLength, sizeof(ULONG)));
+                  ALIGN_UP_BY(DataLength, sizeof(ULONG)));
 }
 
 /*

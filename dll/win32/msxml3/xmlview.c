@@ -30,6 +30,7 @@
 #include "mshtmhst.h"
 #include "perhist.h"
 #include "docobj.h"
+#include "objsafe.h"
 
 #include "wine/debug.h"
 
@@ -380,6 +381,24 @@ static void dom_document_use_xpath(IXMLDOMDocument3 *doc)
     VariantClear(&v);
 }
 
+/* The viewed document names its stylesheet, whose scripts may not create any object they like. The
+   scripts are given nodes of the viewed document, so both get the options */
+static HRESULT set_safety_options(IXMLDOMDocument3 *doc)
+{
+    const DWORD options = INTERFACESAFE_FOR_UNTRUSTED_CALLER | INTERFACESAFE_FOR_UNTRUSTED_DATA |
+            INTERFACE_USES_SECURITY_MANAGER;
+    IObjectSafety *safety;
+    HRESULT hres;
+
+    hres = IXMLDOMDocument3_QueryInterface(doc, &IID_IObjectSafety, (void **)&safety);
+    if(FAILED(hres))
+        return hres;
+
+    hres = IObjectSafety_SetInterfaceSafetyOptions(safety, &IID_IXMLDOMDocument3, options, options);
+    IObjectSafety_Release(safety);
+    return hres;
+}
+
 static inline HRESULT handle_xml_load(BindStatusCallback *This)
 {
     IXMLDOMDocument3 *xml = NULL, *xsl = NULL;
@@ -403,6 +422,12 @@ static inline HRESULT handle_xml_load(BindStatusCallback *This)
     if(FAILED(hres))
         return display_error_page(This);
     dom_document_use_xpath(xml);
+
+    hres = set_safety_options(xml);
+    if(FAILED(hres)) {
+        IXMLDOMDocument3_Release(xml);
+        return display_error_page(This);
+    }
 
     V_VT(&var) = VT_UNKNOWN;
     V_UNKNOWN(&var) = (IUnknown*)This->stream;
@@ -483,6 +508,14 @@ static inline HRESULT handle_xml_load(BindStatusCallback *This)
         return display_error_page(This);
     }
     dom_document_use_xpath(xsl);
+
+    hres = set_safety_options(xsl);
+    if(FAILED(hres)) {
+        VariantClear(&var);
+        IXMLDOMDocument3_Release(xsl);
+        IXMLDOMDocument3_Release(xml);
+        return display_error_page(This);
+    }
 
     /* TODO: do the binding asynchronously */
     hres = IXMLDOMDocument3_load(xsl, var, &succ);

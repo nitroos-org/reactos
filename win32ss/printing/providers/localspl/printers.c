@@ -163,6 +163,7 @@ InitializePrinterList(VOID)
             if (pPrinter->pwszPrinterName)
                 DllFreeSplStr(pPrinter->pwszPrinterName);
 
+            ReleasePort(pPrinter->pPort);
             DllFreeSplMem(pPrinter);
             pPrinter = NULL;
         }
@@ -214,7 +215,8 @@ InitializePrinterList(VOID)
             continue;
 
         // Try to find it in the Port List.
-        pPort = FindPort(pwszPort);
+        // The printer uses it until it is deleted.
+        pPort = AcquirePort(pwszPort);
         if (!pPort)
         {
             ERR("Invalid Port \"%S\" for Printer \"%S\"!\n", pwszPort, wszPrinterName);
@@ -225,6 +227,7 @@ InitializePrinterList(VOID)
         pPrinter = DllAllocSplMem(sizeof(LOCAL_PRINTER));
         if (!pPrinter)
         {
+            ReleasePort(pPort);
             dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
             ERR("DllAllocSplMem failed!\n");
             goto Cleanup;
@@ -340,6 +343,7 @@ Cleanup:
         if (pPrinter->pwszPrinterName)
             DllFreeSplStr(pPrinter->pwszPrinterName);
 
+        ReleasePort(pPrinter->pPort);
         DllFreeSplMem(pPrinter);
     }
 
@@ -910,7 +914,7 @@ LocalAddPrinter(PWSTR pName, DWORD Level, PBYTE pPrinter)
     HKEY hSubKey = NULL;
     PCWSTR pwszDatatype;
     PCWSTR pwszPrintProcessor;
-    PLOCAL_PORT pPort;
+    PLOCAL_PORT pPort = NULL;
     PLOCAL_PRINTER pPrinter2 = NULL;
     PLOCAL_PRINTER pExisting;
     DWORD dwExistingIndex = 0;
@@ -970,7 +974,8 @@ LocalAddPrinter(PWSTR pName, DWORD Level, PBYTE pPrinter)
     if (wcschr(pwszPort, L','))
         *wcschr(pwszPort, L',') = 0;
 
-    pPort = FindPort(pwszPort);
+    // The printer uses the port until it is deleted.
+    pPort = AcquirePort(pwszPort);
     if (!pPort)
     {
         dwErrorCode = ERROR_UNKNOWN_PORT;
@@ -1146,6 +1151,9 @@ Cleanup:
 
     if (!bInserted)
     {
+        if (pPort)
+            ReleasePort(pPort);
+
         if (pPrinter2)
         {
             if (pPrinter2->pwszPrinterName)
@@ -1222,6 +1230,9 @@ LocalDeletePrinter(HANDLE hPrinter)
             // From now on, the printer is neither enumerated nor opened, and accepts no jobs.
             // It stays in the printer list until the spooler restarts, because open handles still refer to it.
             pPrinter->dwStatus |= PRINTER_STATUS_PENDING_DELETION;
+
+            // Its port may be deleted now. The printer still refers to the port, so it keeps its reference.
+            EndPortUse(pPrinter->pPort);
         }
         else
         {
@@ -1417,6 +1428,32 @@ Cleanup:
     return (dwErrorCode == ERROR_SUCCESS);
 }
 
+// Closes what the Print Monitor returned for a port and ends the use of the port.
+static void
+_CloseMonitorPort(PLOCAL_PORT pPort, HANDLE hPort)
+{
+    PLOCAL_PRINT_MONITOR pPrintMonitor = pPort->pPrintMonitor;
+
+    if (pPrintMonitor->bIsLevel2)
+        ((PMONITOR2)pPrintMonitor->pMonitor)->pfnClosePort(hPort);
+    else
+        ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnClosePort(hPort);
+
+    ReleasePort(pPort);
+}
+
+// Closes the Xcv handle of a Print Monitor and gives back the reference to the monitor.
+static void
+_CloseMonitorXcv(PLOCAL_PRINT_MONITOR pPrintMonitor, HANDLE hXcv)
+{
+    if (pPrintMonitor->bIsLevel2)
+        ((PMONITOR2)pPrintMonitor->pMonitor)->pfnXcvClosePort(hXcv);
+    else
+        ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnXcvClosePort(hXcv);
+
+    ReleasePrintMonitor(pPrintMonitor);
+}
+
 static DWORD
 _LocalOpenPortHandle(PWSTR pwszPortName, PHANDLE phPrinter)
 {
@@ -1428,13 +1465,12 @@ _LocalOpenPortHandle(PWSTR pwszPortName, PHANDLE phPrinter)
     PLOCAL_PORT_HANDLE pPortHandle = NULL;
     PLOCAL_PRINT_MONITOR pPrintMonitor;
 
-    // Look for this port in our Print Monitor Port list.
-    pPort = FindPort(pwszPortName);
+    // Look for this port in our Print Monitor Port list. The handle uses it until it is closed.
+    pPort = AcquirePort(pwszPortName);
     if (!pPort)
     {
         // The supplied port is unknown to all our Print Monitors.
-        dwErrorCode = ERROR_INVALID_NAME;
-        goto Failure;
+        return ERROR_INVALID_NAME;
     }
 
     pPrintMonitor = pPort->pPrintMonitor;
@@ -1449,7 +1485,8 @@ _LocalOpenPortHandle(PWSTR pwszPortName, PHANDLE phPrinter)
     {
         // The OpenPort function failed. Return its last error.
         dwErrorCode = GetLastError();
-        goto Failure;
+        ReleasePort(pPort);
+        return dwErrorCode;
     }
 
     // Create a new generic handle.
@@ -1488,6 +1525,7 @@ Failure:
     if (pPortHandle)
         DllFreeSplMem(pPortHandle);
 
+    _CloseMonitorPort(pPort, hPort);
     return dwErrorCode;
 }
 
@@ -1669,8 +1707,9 @@ _LocalOpenPrintServerHandle(PHANDLE phPrinter, PPRINTER_DEFAULTSW pDefault)
 }
 
 static DWORD
-_LocalOpenXcvHandle(PWSTR pwszParameter, PHANDLE phPrinter)
+_LocalOpenXcvHandle(PWSTR pwszParameter, PHANDLE phPrinter, PPRINTER_DEFAULTSW pDefault)
 {
+    ACCESS_MASK GrantedAccess = SERVER_EXECUTE;
     BOOL bReturnValue;
     DWORD dwErrorCode;
     HANDLE hXcv;
@@ -1689,13 +1728,14 @@ _LocalOpenXcvHandle(PWSTR pwszParameter, PHANDLE phPrinter)
         pwszParameter += 8;
 
         // Look for this monitor in our Print Monitor list.
-        pPrintMonitor = FindPrintMonitor(pwszParameter);
+        // The handle keeps it loaded until it is closed.
+        pPrintMonitor = AcquirePrintMonitor(pwszParameter);
         if (!pPrintMonitor)
         {
             // The caller supplied a non-existing Monitor name.
             dwErrorCode = ERROR_INVALID_NAME;
             ERR("OpenXcvHandle failed on Monitor name! %lu\n", dwErrorCode);
-            goto Failure;
+            return dwErrorCode;
         }
     }
     else if (wcsncmp(pwszParameter, L"Port ", 5) == 0)
@@ -1704,36 +1744,54 @@ _LocalOpenXcvHandle(PWSTR pwszParameter, PHANDLE phPrinter)
         pwszParameter += 5;
 
         // Look for this port in our Print Monitor Port list.
-        pPort = FindPort(pwszParameter);
+        pPort = AcquirePort(pwszParameter);
         if (!pPort)
         {
             // The supplied port is unknown to all our Print Monitors.
             dwErrorCode = ERROR_INVALID_NAME;
             ERR("OpenXcvHandle failed on Port name! %lu\n", dwErrorCode);
-            goto Failure;
+            return dwErrorCode;
         }
 
+        // The handle only needs the monitor: the port may be deleted through it.
         pPrintMonitor = pPort->pPrintMonitor;
+        ReferencePrintMonitor(pPrintMonitor);
+        ReleasePort(pPort);
     }
     else
     {
         dwErrorCode = ERROR_INVALID_NAME;
         ERR("OpenXcvHandle failed on bad name! %lu\n", dwErrorCode);
-        goto Failure;
+        return dwErrorCode;
+    }
+
+    // The monitor changes something only for a handle with SERVER_ACCESS_ADMINISTER, and does so as the spooler.
+    // So a caller who asks for this right gets the handle only if it has the right.
+    if (pDefault && (pDefault->DesiredAccess & (SERVER_ACCESS_ADMINISTER | GENERIC_WRITE | GENERIC_ALL)))
+    {
+        dwErrorCode = CheckServerAccess(SERVER_ACCESS_ADMINISTER);
+        if (dwErrorCode != ERROR_SUCCESS)
+        {
+            ReleasePrintMonitor(pPrintMonitor);
+            return dwErrorCode;
+        }
+
+        GrantedAccess |= SERVER_ACCESS_ADMINISTER;
     }
 
     // Call the monitor's XcvOpenPort function.
     if (pPrintMonitor->bIsLevel2)
-        bReturnValue = ((PMONITOR2)pPrintMonitor->pMonitor)->pfnXcvOpenPort(pPrintMonitor->hMonitor, pwszParameter, SERVER_EXECUTE, &hXcv);
+        bReturnValue = ((PMONITOR2)pPrintMonitor->pMonitor)->pfnXcvOpenPort(pPrintMonitor->hMonitor, pwszParameter, GrantedAccess, &hXcv);
     else
-        bReturnValue = ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnXcvOpenPort(pwszParameter, SERVER_EXECUTE, &hXcv);
+        bReturnValue = ((LPMONITOREX)pPrintMonitor->pMonitor)->Monitor.pfnXcvOpenPort(pwszParameter, GrantedAccess, &hXcv);
 
     if (!bReturnValue)
     {
         // The XcvOpenPort function failed. Return its last error.
         dwErrorCode = GetLastError();
         ERR("XcvOpenPort function failed! %lu\n", dwErrorCode);
-        goto Failure;
+        ReleasePrintMonitor(pPrintMonitor);
+        return dwErrorCode;
     }
 
     // Create a new generic handle.
@@ -1756,6 +1814,7 @@ _LocalOpenXcvHandle(PWSTR pwszParameter, PHANDLE phPrinter)
 
     pXcvHandle->hXcv = hXcv;
     pXcvHandle->pPrintMonitor = pPrintMonitor;
+    pXcvHandle->GrantedAccess = GrantedAccess;
 
     // Make the generic handle a Xcv handle.
     pHandle->HandleType = HandleType_Xcv;
@@ -1773,6 +1832,7 @@ Failure:
     if (pXcvHandle)
         DllFreeSplMem(pXcvHandle);
 
+    _CloseMonitorXcv(pPrintMonitor, hXcv);
     return dwErrorCode;
 }
 
@@ -1905,7 +1965,8 @@ LocalOpenPrinter(PWSTR lpPrinterName, HANDLE* phPrinter, PPRINTER_DEFAULTSW pDef
         //    ", XcvPort LPT1:"
         //    "\\COMPUTERNAME\, XcvPort LPT1:"
         FIXME("OpenXcvHandle : %S\n",pwszSecondParameter);
-        dwErrorCode = _LocalOpenXcvHandle(pwszSecondParameter, phPrinter);
+        bServerHandleRequest = TRUE;
+        dwErrorCode = _LocalOpenXcvHandle(pwszSecondParameter, phPrinter, pDefault);
     }
     else
     {
@@ -1923,7 +1984,7 @@ Cleanup:
 
     SetLastError(dwErrorCode);
 
-    // A refused print server handle ends the routing: the other providers must not turn the
+    // A refused print server or Xcv handle ends the routing: the other providers must not turn the
     // access denied into "invalid printer name".
     if (bServerHandleRequest && dwErrorCode == ERROR_ACCESS_DENIED)
         return ROUTER_STOP_ROUTING;
@@ -2480,11 +2541,7 @@ static void
 _LocalClosePortHandle(PLOCAL_PORT_HANDLE pPortHandle)
 {
     FIXME("LocalClosePortHandle\n");
-    // Call the monitor's ClosePort function.
-    if (pPortHandle->pPort->pPrintMonitor->bIsLevel2)
-        ((PMONITOR2)pPortHandle->pPort->pPrintMonitor->pMonitor)->pfnClosePort(pPortHandle->hPort);
-    else
-        ((LPMONITOREX)pPortHandle->pPort->pPrintMonitor->pMonitor)->Monitor.pfnClosePort(pPortHandle->hPort);
+    _CloseMonitorPort(pPortHandle->pPort, pPortHandle->hPort);
 }
 
 static void
@@ -2522,11 +2579,7 @@ _LocalClosePrinterHandle(PLOCAL_PRINTER_HANDLE pPrinterHandle)
 static void
 _LocalCloseXcvHandle(PLOCAL_XCV_HANDLE pXcvHandle)
 {
-    // Call the monitor's XcvClosePort function.
-    if (pXcvHandle->pPrintMonitor->bIsLevel2)
-        ((PMONITOR2)pXcvHandle->pPrintMonitor->pMonitor)->pfnXcvClosePort(pXcvHandle->hXcv);
-    else
-        ((LPMONITOREX)pXcvHandle->pPrintMonitor->pMonitor)->Monitor.pfnXcvClosePort(pXcvHandle->hXcv);
+    _CloseMonitorXcv(pXcvHandle->pPrintMonitor, pXcvHandle->hXcv);
 }
 
 BOOL WINAPI

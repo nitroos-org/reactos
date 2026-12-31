@@ -10,10 +10,8 @@
 static DWORD
 _HandleAddPort(PLOCALMON_XCV pXcv, PBYTE pInputData, PDWORD pcbOutputNeeded)
 {
-    DWORD res, cbPortName;
-    HKEY hroot;
-    HKEY hToken = NULL;
-    PLOCALMON_PORT pPort;
+    DWORD res;
+    HANDLE hToken = NULL;
     PLOCALMON_HANDLE pLocalmon = pXcv->pLocalmon;
     PWSTR PortName = (PWSTR)pInputData;
 
@@ -41,39 +39,7 @@ _HandleAddPort(PLOCALMON_XCV pXcv, PBYTE pInputData, PDWORD pcbOutputNeeded)
         goto Cleanup;
     }
 
-    res = RegOpenKeyW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Ports", &hroot);
-    if (res == ERROR_SUCCESS)
-    {
-        if ( DoesPortExist( PortName ) )
-        {
-            RegCloseKey(hroot);
-            FIXME("=> %u\n", ERROR_ALREADY_EXISTS);
-            res = ERROR_ALREADY_EXISTS;
-            goto Cleanup;
-        }
-
-        cbPortName = (wcslen( PortName ) + 1) * sizeof(WCHAR);
-
-        // Create a new LOCALMON_PORT structure for it.
-        pPort = DllAllocSplMem(sizeof(LOCALMON_PORT) + cbPortName);
-        if (!pPort)
-        {
-            res = ERROR_NOT_ENOUGH_MEMORY;
-            RegCloseKey( hroot );
-            goto Cleanup;
-        }
-        memset( pPort, 0, sizeof(LOCALMON_PORT) + cbPortName );
-
-        pPort->hFile = INVALID_HANDLE_VALUE;
-        pPort->pLocalmon = pLocalmon;
-        pPort->pwszPortName = wcscpy( (PWSTR)(pPort+1), PortName );
-
-        // Insert it into the Registry list.
-        InsertTailList(&pLocalmon->RegistryPorts, &pPort->Entry);
-
-        res = RegSetValueExW(hroot, PortName, 0, REG_SZ, (const BYTE *) L"", sizeof(L""));
-        RegCloseKey(hroot);
-    }
+    res = AddRegistryPort( pLocalmon, PortName );
 
     FIXME("=> %u\n", res);
 
@@ -167,11 +133,8 @@ static DWORD
 _HandleDeletePort(PLOCALMON_XCV pXcv, PBYTE pInputData, PDWORD pcbOutputNeeded)
 {
     DWORD res;
-    HKEY hroot;
-    HKEY hToken = NULL;
+    HANDLE hToken = NULL;
     PLOCALMON_HANDLE pLocalmon = pXcv->pLocalmon;
-    PLOCALMON_PORT pPort = NULL;
-    PLIST_ENTRY pEntry;
     PWSTR pPortName = (PWSTR)pInputData;
 
     FIXME("LcmXcvDeletePort : %s\n", debugstr_w( pPortName ) );
@@ -198,42 +161,9 @@ _HandleDeletePort(PLOCALMON_XCV pXcv, PBYTE pInputData, PDWORD pcbOutputNeeded)
         goto Cleanup;
     }
 
-    res = RegOpenKeyW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Ports", &hroot);
-    if ( res == ERROR_SUCCESS )
-    {
-        res = RegDeleteValueW(hroot, pPortName );
+    res = RemoveRegistryPort( pLocalmon, pPortName );
 
-        RegCloseKey(hroot);
-
-        if ( res == ERROR_SUCCESS )
-        {
-            EnterCriticalSection(&pLocalmon->Section);
-
-            if (!IsListEmpty(&pLocalmon->RegistryPorts) )
-            {
-                for (pEntry = pLocalmon->RegistryPorts.Flink; pEntry != &pLocalmon->RegistryPorts; pEntry = pEntry->Flink)
-                {
-                    pPort = CONTAINING_RECORD(pEntry, LOCALMON_PORT, Entry);
-
-                    if (wcscmp(pPort->pwszPortName, pPortName) == 0)
-                        break;
-                }
-            }
-
-            LeaveCriticalSection(&pLocalmon->Section);
-
-            if ( pPort )
-            {
-                FIXME("LcmXcvDeletePort removed Port Entry\n");
-                EnterCriticalSection(&pPort->pLocalmon->Section);
-                RemoveEntryList(&pPort->Entry);
-                LeaveCriticalSection(&pPort->pLocalmon->Section);
-
-                DllFreeSplMem(pPort);
-            }
-        }
-        FIXME("LcmXcvDeletePort => %u with %u\n", res, GetLastError() );
-    }
+    FIXME("LcmXcvDeletePort => %u\n", res);
 
 Cleanup:
     if (hToken) ImpersonatePrinterClient(hToken);
@@ -600,7 +530,9 @@ LocalmonXcvOpenPort(HANDLE hMonitor, PCWSTR pwszObject, ACCESS_MASK GrantedAcces
         CopyMemory(pXcv->pwszObject, pwszObject, cbObject);
     }
 
+    EnterCriticalSection(&pLocalmon->Section);
     InsertTailList(&pLocalmon->XcvHandles, &pXcv->Entry);
+    LeaveCriticalSection(&pLocalmon->Section);
 
     // Return it as the Xcv handle.
     *phXcv = (HANDLE)pXcv;

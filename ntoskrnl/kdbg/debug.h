@@ -19,14 +19,28 @@
 /* Print stuff only on Debug Builds */
 #if DBG
 
+    /*
+     * KdbPrintf writes to the terminal directly, which is only safe inside the
+     * debugger, where the other processors are frozen. KDBG also has code that
+     * runs outside of it: a processor that enters the debugger would freeze
+     * that code while it holds the lock of the terminal, and then wait for
+     * the lock forever. DbgPrint enters the debugger first. A processor that
+     * runs sees KdEnteredDebugger set only when it is in the debugger itself.
+     */
+    #define KDB_DPRINT(fmt, ...) \
+        do { \
+            if (KdEnteredDebugger) \
+                KdbPrintf("(%s:%d) " fmt, __RELFILE__, __LINE__, ##__VA_ARGS__); \
+            else \
+                DbgPrint("(%s:%d) " fmt, __RELFILE__, __LINE__, ##__VA_ARGS__); \
+        } while (0)
+
     /* These are always printed */
-    #define DPRINT1(fmt, ...)   \
-        KdbPrintf("(%s:%d) " fmt, __RELFILE__, __LINE__, ##__VA_ARGS__)
+    #define DPRINT1(fmt, ...)   KDB_DPRINT(fmt, ##__VA_ARGS__)
 
     /* These are printed only if NDEBUG is NOT defined */
     #ifndef NDEBUG
-        #define DPRINT(fmt, ...) \
-            KdbPrintf("(%s:%d) " fmt, __RELFILE__, __LINE__, ##__VA_ARGS__)
+        #define DPRINT(fmt, ...)    KDB_DPRINT(fmt, ##__VA_ARGS__)
     #else
 #if defined(_MSC_VER)
         #define DPRINT  __noop

@@ -67,11 +67,13 @@ typedef struct _SHD_HEADER              SHD_HEADER, *PSHD_HEADER;
 // Structures
 /**
  * Describes a Print Monitor.
+ * The monitor list, every port of the monitor and every open Xcv handle hold a reference. The monitor is shut down,
+ * unloaded and freed with the last one (ReleasePrintMonitor).
  */
 struct _LOCAL_PRINT_MONITOR
 {
     LIST_ENTRY Entry;
-    DWORD refcount;
+    LONG lReferences;                           /** Changed under PortMonitorSection. */
     PWSTR pwszName;                             /** Name of the Print Monitor as read from the registry. */
     PWSTR pwszFileName;                         /** DLL File Name of the Print Monitor. */
     HMODULE hModule;
@@ -83,10 +85,15 @@ struct _LOCAL_PRINT_MONITOR
 
 /**
  * Describes a Port handled by a Print Monitor.
+ * The port list and everything that keeps a pointer to the port hold a reference; the port is freed with the last one.
+ * A port is only deleted while it has no users (printers, open handles, running jobs).
  */
 struct _LOCAL_PORT
 {
     LIST_ENTRY Entry;
+    LONG lReferences;                           /** Changed under PortMonitorSection, like the next two. */
+    LONG lUsers;                                /** Who needs the port to stay. A deleted printer only holds a reference. */
+    BOOL bDeleting;                             /** The Print Monitor is being asked to delete the port: nobody finds it. */
     PWSTR pwszName;                             /** The name of the port (including the trailing colon). */
     PLOCAL_PRINT_MONITOR pPrintMonitor;         /** The Print Monitor handling this port. */
     PLOCAL_JOB pNextJobToProcess;               /** The Print Job that will be processed by the next created Port handle. */
@@ -195,7 +202,8 @@ struct _LOCAL_PORT_HANDLE
 struct _LOCAL_XCV_HANDLE
 {
     HANDLE hXcv;                                /** Handle returned by pfnXcvOpenPort. */
-    PLOCAL_PRINT_MONITOR pPrintMonitor;         /** Print Monitor associated with this handle. */
+    PLOCAL_PRINT_MONITOR pPrintMonitor;         /** Print Monitor associated with this handle, which holds a reference to it. */
+    ACCESS_MASK GrantedAccess;                  /** The SERVER_* rights the caller asked for and has. */
 };
 
 /**
@@ -291,15 +299,25 @@ extern WCHAR wszSpoolDirectory[MAX_PATH];
 extern DWORD cchSpoolDirectory;
 
 // monitors.c
+extern CRITICAL_SECTION PortMonitorSection;
 extern LIST_ENTRY PrintMonitorList;
-PLOCAL_PRINT_MONITOR FindPrintMonitor(PCWSTR pwszName);
+PLOCAL_PRINT_MONITOR AcquirePrintMonitor(PCWSTR pwszName);
+void ReferencePrintMonitor(PLOCAL_PRINT_MONITOR pPrintMonitor);
+void ReleasePrintMonitor(PLOCAL_PRINT_MONITOR pPrintMonitor);
 BOOL InitializePrintMonitorList(void);
 BOOL WINAPI LocalEnumMonitors(PWSTR pName, DWORD Level, PBYTE pMonitors, DWORD cbBuf, PDWORD pcbNeeded, PDWORD pcReturned);
 BOOL WINAPI LocalAddMonitor(PWSTR pName, DWORD Level, PBYTE pMonitors);
 BOOL WINAPI LocalDeleteMonitor(PWSTR pName, PWSTR pEnvironment, PWSTR pMonitorName);
 
 // ports.c
-PLOCAL_PORT FindPort(PCWSTR pwszName);
+PLOCAL_PORT AcquirePort(PCWSTR pwszName);
+void AddPortUser(PLOCAL_PORT pPort);
+void EndPortUse(PLOCAL_PORT pPort);
+void ReleasePort(PLOCAL_PORT pPort);
+BOOL PortExists(PCWSTR pwszName);
+DWORD BeginDeletePort(PCWSTR pwszName, PLOCAL_PORT* ppPort);
+void EndDeletePort(PLOCAL_PORT pPort, BOOL bDeleted);
+BOOL RemoveMonitorPorts(PLOCAL_PRINT_MONITOR pPrintMonitor, BOOL bRemove);
 BOOL InitializePortList(void);
 BOOL WINAPI LocalEnumPorts(PWSTR pName, DWORD Level, PBYTE pPorts, DWORD cbBuf, PDWORD pcbNeeded, PDWORD pcReturned);
 BOOL WINAPI LocalAddPortEx(PWSTR pName, DWORD Level, PBYTE lpBuffer, PWSTR lpMonitorName);
@@ -366,6 +384,10 @@ BOOL InitializePrintProcessorList(void);
 BOOL WINAPI LocalEnumPrintProcessorDatatypes(LPWSTR pName, LPWSTR pPrintProcessorName, DWORD Level, LPBYTE pDatatypes, DWORD cbBuf, LPDWORD pcbNeeded, LPDWORD pcReturned);
 BOOL WINAPI LocalEnumPrintProcessors(LPWSTR pName, LPWSTR pEnvironment, DWORD Level, LPBYTE pPrintProcessorInfo, DWORD cbBuf, LPDWORD pcbNeeded, LPDWORD pcReturned);
 BOOL WINAPI LocalGetPrintProcessorDirectory(LPWSTR pName, LPWSTR pEnvironment, DWORD Level, LPBYTE pPrintProcessorInfo, DWORD cbBuf, LPDWORD pcbNeeded);
+
+// security.c
+BOOL InitializeServerSecurity(void);
+DWORD CheckServerAccess(ACCESS_MASK DesiredAccess);
 
 // spoolfile.c
 BOOL WINAPI LocalGetSpoolFileInfo(HANDLE hPrinter,LPWSTR *pSpoolDir,LPHANDLE phFile,HANDLE hSpoolerProcess,HANDLE hAppProcess);

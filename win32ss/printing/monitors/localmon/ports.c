@@ -369,6 +369,125 @@ _FindPort(PLOCALMON_HANDLE pLocalmon, PCWSTR pwszPortName)
     return NULL;
 }
 
+// Finds a port by the name of its registry value, which has no case. The caller holds the Section of the monitor.
+static PLOCALMON_PORT
+_FindRegistryPort(PLOCALMON_HANDLE pLocalmon, PCWSTR pwszPortName)
+{
+    PLIST_ENTRY pEntry;
+    PLOCALMON_PORT pPort;
+
+    for (pEntry = pLocalmon->RegistryPorts.Flink; pEntry != &pLocalmon->RegistryPorts; pEntry = pEntry->Flink)
+    {
+        pPort = CONTAINING_RECORD(pEntry, LOCALMON_PORT, Entry);
+
+        if (_wcsicmp(pPort->pwszPortName, pwszPortName) == 0)
+            return pPort;
+    }
+
+    return NULL;
+}
+
+/**
+ * @name AddRegistryPort
+ *
+ * Adds a port to the registry and then to the ports of this monitor.
+ *
+ * @return
+ * ERROR_SUCCESS, ERROR_ALREADY_EXISTS if any monitor has a port of this name, or another error code. Nothing is added
+ * if the function fails.
+ */
+DWORD
+AddRegistryPort(PLOCALMON_HANDLE pLocalmon, PCWSTR pwszPortName)
+{
+    DWORD cbPortName;
+    DWORD dwErrorCode;
+    HKEY hKey;
+    PLOCALMON_PORT pPort;
+
+    dwErrorCode = (DWORD)RegOpenKeyW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Ports", &hKey);
+    if (dwErrorCode != ERROR_SUCCESS)
+        return dwErrorCode;
+
+    // This asks all monitors, so it can't be done with our Section held.
+    if (DoesPortExist(pwszPortName))
+    {
+        RegCloseKey(hKey);
+        return ERROR_ALREADY_EXISTS;
+    }
+
+    // Create a new LOCALMON_PORT structure for it.
+    cbPortName = (wcslen(pwszPortName) + 1) * sizeof(WCHAR);
+    pPort = DllAllocSplMem(sizeof(LOCALMON_PORT) + cbPortName);
+    if (!pPort)
+    {
+        RegCloseKey(hKey);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    pPort->Sig = SIGLCMPORT;
+    pPort->hFile = INVALID_HANDLE_VALUE;
+    pPort->pLocalmon = pLocalmon;
+    pPort->pwszPortName = wcscpy((PWSTR)(pPort + 1), pwszPortName);
+
+    EnterCriticalSection(&pLocalmon->Section);
+
+    // Another caller may have added it meanwhile.
+    if (_FindRegistryPort(pLocalmon, pwszPortName))
+        dwErrorCode = ERROR_ALREADY_EXISTS;
+    else
+        dwErrorCode = (DWORD)RegSetValueExW(hKey, pwszPortName, 0, REG_SZ, (const BYTE*)L"", sizeof(L""));
+
+    if (dwErrorCode == ERROR_SUCCESS)
+        InsertTailList(&pLocalmon->RegistryPorts, &pPort->Entry);
+
+    LeaveCriticalSection(&pLocalmon->Section);
+
+    if (dwErrorCode != ERROR_SUCCESS)
+        DllFreeSplMem(pPort);
+
+    RegCloseKey(hKey);
+    return dwErrorCode;
+}
+
+/**
+ * @name RemoveRegistryPort
+ *
+ * Removes a port from the registry and then from the ports of this monitor.
+ *
+ * @return
+ * ERROR_SUCCESS, ERROR_BUSY while the port is open, or the error code of the registry. Nothing is removed if the function fails.
+ */
+DWORD
+RemoveRegistryPort(PLOCALMON_HANDLE pLocalmon, PCWSTR pwszPortName)
+{
+    DWORD dwErrorCode;
+    HKEY hKey;
+    PLOCALMON_PORT pPort;
+
+    dwErrorCode = (DWORD)RegOpenKeyW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Ports", &hKey);
+    if (dwErrorCode != ERROR_SUCCESS)
+        return dwErrorCode;
+
+    EnterCriticalSection(&pLocalmon->Section);
+
+    pPort = _FindRegistryPort(pLocalmon, pwszPortName);
+    if (pPort && pPort->lOpen)
+        dwErrorCode = ERROR_BUSY;
+    else
+        dwErrorCode = (DWORD)RegDeleteValueW(hKey, pwszPortName);
+
+    if (dwErrorCode == ERROR_SUCCESS && pPort)
+    {
+        RemoveEntryList(&pPort->Entry);
+        DllFreeSplMem(pPort);
+    }
+
+    LeaveCriticalSection(&pLocalmon->Section);
+
+    RegCloseKey(hKey);
+    return dwErrorCode;
+}
+
 static void
 _LocalmonGetPortLevel1(PLOCALMON_PORT pPort, PPORT_INFO_1W* ppPortInfo, PBYTE* ppPortInfoEnd, PDWORD pcbNeeded)
 {
@@ -483,6 +602,16 @@ LocalmonClosePort(HANDLE hPort)
         RemoveEntryList(&pPort->Entry);
         LeaveCriticalSection(&pPort->pLocalmon->Section);
         DllFreeSplMem(pPort);
+    }
+    else
+    {
+        // From now on, the port may be removed.
+        PLOCALMON_HANDLE pLocalmon = pPort->pLocalmon;
+
+        EnterCriticalSection(&pLocalmon->Section);
+        if (pPort->lOpen > 0)
+            pPort->lOpen--;
+        LeaveCriticalSection(&pLocalmon->Section);
     }
 
     SetLastError(ERROR_SUCCESS);
@@ -754,6 +883,8 @@ LocalmonOpenPort(HANDLE hMonitor, PWSTR pName, PHANDLE pHandle)
             // COM ports can't be redirected over the network, so this is a physical one.
             pPort->PortType = PortType_PhysicalCOM;
         }
+
+        pPort->lOpen++;
     }
 
     LeaveCriticalSection(&pLocalmon->Section);
@@ -1054,9 +1185,7 @@ BOOL WINAPI
 LocalmonAddPortEx( HANDLE hMonitor, LPWSTR pName, DWORD Level, LPBYTE lpBuffer, LPWSTR lpMonitorName )
 {
     PLOCALMON_HANDLE pLocalmon = (PLOCALMON_HANDLE)hMonitor;
-    PLOCALMON_PORT pPort;
-    HKEY hKey;
-    DWORD dwErrorCode, cbPortName;
+    DWORD dwErrorCode;
     PORT_INFO_1W * pi = (PORT_INFO_1W *) lpBuffer;
 
     FIXME("LocalmonAddPortEx(%p, %lu, %p, %s) => %s\n", hMonitor, Level, lpBuffer, debugstr_w(lpMonitorName), debugstr_w(pi ? pi->pName : NULL));
@@ -1085,39 +1214,7 @@ LocalmonAddPortEx( HANDLE hMonitor, LPWSTR pName, DWORD Level, LPBYTE lpBuffer, 
         return FALSE;
     }
 
-    dwErrorCode = RegOpenKeyW( HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Ports", &hKey );
-    if ( dwErrorCode == ERROR_SUCCESS )
-    {
-        if ( DoesPortExist( pi->pName ) )
-        {
-            RegCloseKey( hKey) ;
-            FIXME("Port Exist => FALSE with %u\n", ERROR_INVALID_PARAMETER);
-            SetLastError(ERROR_INVALID_PARAMETER);
-            return FALSE;
-        }
-
-        cbPortName = (wcslen( pi->pName ) + 1) * sizeof(WCHAR);
-
-        // Create a new LOCALMON_PORT structure for it.
-        pPort = DllAllocSplMem(sizeof(LOCALMON_PORT) + cbPortName);
-        if (!pPort)
-        {
-            dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
-            RegCloseKey( hKey );
-            goto Cleanup;
-        }
-
-        pPort->Sig = SIGLCMPORT;
-        pPort->hFile = INVALID_HANDLE_VALUE;
-        pPort->pLocalmon = pLocalmon;
-        pPort->pwszPortName = wcscpy( (PWSTR)(pPort+1), pi->pName );
-
-        // Insert it into the Registry list.
-        InsertTailList(&pLocalmon->RegistryPorts, &pPort->Entry);
-
-        dwErrorCode = RegSetValueExW( hKey, pi->pName, 0, REG_SZ, (const BYTE *) L"", sizeof(L"") );
-        RegCloseKey( hKey );
-    }
+    dwErrorCode = AddRegistryPort( pLocalmon, pi->pName );
 
 Cleanup:
     if (dwErrorCode != ERROR_SUCCESS) SetLastError(ERROR_INVALID_PARAMETER);
@@ -1136,51 +1233,16 @@ Cleanup:
 BOOL WINAPI
 LocalmonAddPort( HANDLE hMonitor, LPWSTR pName, HWND hWnd, LPWSTR pMonitorName )
 {
-    DWORD res, cbPortName;
-    HKEY hroot;
+    DWORD res;
     PLOCALMON_HANDLE pLocalmon = (PLOCALMON_HANDLE)hMonitor;
-    PLOCALMON_PORT pPort;
     WCHAR PortName[MAX_PATH] = {0}; // Need to use a Dialog to get name.
 
     FIXME("LocalmonAddPort : %s\n", debugstr_w( (LPWSTR) pMonitorName ) );
 
-    res = RegOpenKeyW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Ports", &hroot);
-    if (res == ERROR_SUCCESS)
-    {
-        if ( DoesPortExist( PortName ) )
-        {
-            RegCloseKey(hroot);
-            FIXME("=> %u\n", ERROR_ALREADY_EXISTS);
-            res = ERROR_ALREADY_EXISTS;
-            goto Cleanup;
-        }
-
-        cbPortName = (wcslen( PortName ) + 1) * sizeof(WCHAR);
-
-        // Create a new LOCALMON_PORT structure for it.
-        pPort = DllAllocSplMem(sizeof(LOCALMON_PORT) + cbPortName);
-        if (!pPort)
-        {
-            res = ERROR_NOT_ENOUGH_MEMORY;
-            RegCloseKey( hroot );
-            goto Cleanup;
-        }
-
-        pPort->Sig = SIGLCMPORT;
-        pPort->hFile = INVALID_HANDLE_VALUE;
-        pPort->pLocalmon = pLocalmon;
-        pPort->pwszPortName = wcscpy( (PWSTR)(pPort+1), PortName );
-
-        // Insert it into the Registry list.
-        InsertTailList(&pLocalmon->RegistryPorts, &pPort->Entry);
-
-        res = RegSetValueExW(hroot, PortName, 0, REG_SZ, (const BYTE *) L"", sizeof(L""));
-        RegCloseKey(hroot);
-    }
+    res = AddRegistryPort( pLocalmon, PortName );
 
     FIXME("=> %u\n", res);
 
-Cleanup:
     SetLastError(res);
     return (res == ERROR_SUCCESS);
 }
@@ -1197,31 +1259,13 @@ BOOL WINAPI
 LocalmonDeletePort( HANDLE hMonitor, LPWSTR pName, HWND hWnd, LPWSTR pPortName )
 {
     DWORD res;
-    HKEY hroot;
     PLOCALMON_HANDLE pLocalmon = (PLOCALMON_HANDLE)hMonitor;
-    PLOCALMON_PORT pPort;
 
     FIXME("LocalmonDeletePort : %s\n", debugstr_w( pPortName ) );
 
-    res = RegOpenKeyW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Ports", &hroot);
-    if ( res == ERROR_SUCCESS )
-    {
-        res = RegDeleteValueW(hroot, pPortName );
+    res = RemoveRegistryPort( pLocalmon, pPortName );
 
-        RegCloseKey(hroot);
-
-        pPort = _FindPort( pLocalmon, pPortName );
-        if ( pPort )
-        {
-            EnterCriticalSection(&pPort->pLocalmon->Section);
-            RemoveEntryList(&pPort->Entry);
-            LeaveCriticalSection(&pPort->pLocalmon->Section);
-
-            DllFreeSplMem(pPort);
-        }
-
-        FIXME("=> %u with %u\n", res, GetLastError() );
-    }
+    FIXME("=> %u\n", res);
 
     SetLastError(res);
     return (res == ERROR_SUCCESS);

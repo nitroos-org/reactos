@@ -8,17 +8,20 @@ list(APPEND SOURCE
     DeletedPrinter.c
     EnumPrinters.c
     EnumPrintProcessorDatatypes.c
+    Forms.c
     GetDefaultPrinter.c
     GetPrinter.c
     GetPrinterData.c
     GetPrintProcessorDirectory.c
     IsValidDevmode.c
     OpenPrinter.c
+    PortMonitorAccess.c
     PrinterDriverPackage.c
     PrinterDrivers.c
     PrinterPage.c
     PrintToFile.c
     ScheduleJob.c
+    SpoolerTest.c
     StartDocPrinter.c
     UploadPrinterDriverPackage.c
     XcvData.c

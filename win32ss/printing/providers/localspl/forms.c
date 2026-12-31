@@ -10,6 +10,7 @@
 #define FORMINFOSIG '.2'
 #define FORMMAXNAMESIZE CCHDEVICENAME-1
 
+// The strings belong to the entry: pName follows it in memory, the others are allocated with AllocSplStr.
 typedef struct _FORM_INFO_LIST
 {
     LIST_ENTRY List;
@@ -19,6 +20,7 @@ typedef struct _FORM_INFO_LIST
 } FORM_INFO_LIST, *PFORM_INFO_LIST;
 
 LIST_ENTRY FormList;
+static CRITICAL_SECTION _FormSection;           // Protects FormList, its entries and _dwLastForm.
 static DWORD _dwLastForm;
 
 // Local Constants
@@ -233,6 +235,10 @@ InitializeFormList(VOID)
 
     FIXME("InitializeFormList\n");
 
+    InitializeCriticalSection(&_FormSection);
+    InitializeListHead(&FormList);
+    _dwLastForm = 1;
+
     dwErrorCode = (DWORD)RegCreateKeyExW( HKEY_LOCAL_MACHINE,
                                          L"SYSTEM\\CurrentControlSet\\Control\\Print\\Forms",
                                           0,
@@ -256,10 +262,6 @@ InitializeFormList(VOID)
         ERR("RegOpenKeyExW failed for \"Forms\" with error %lu!\n", dwErrorCode);
         goto Cleanup;
     }
-
-    _dwLastForm = 1;
-
-    InitializeListHead(&FormList);
 
     {
         int i = 0, Size;
@@ -305,6 +307,54 @@ Cleanup:
     return TRUE;
 }
 
+static void
+_FreeFormStrings(PFORM_INFO_2W pForm)
+{
+    if (pForm->pKeyword)
+        DllFreeSplStr((PWSTR)pForm->pKeyword);
+
+    if (pForm->pMuiDll)
+        DllFreeSplStr((PWSTR)pForm->pMuiDll);
+
+    if (pForm->pDisplayName)
+        DllFreeSplStr((PWSTR)pForm->pDisplayName);
+}
+
+/**
+ * @name _CopyFormStrings
+ *
+ * Copies the optional strings of a level 2 form, because those of the caller are only valid during its call.
+ * Like everywhere in the Spooler, pKeyword is a Unicode string despite its type.
+ *
+ * @param pCopy
+ * Receives the copies. Its other fields are zeroed. Use _FreeFormStrings to free them.
+ */
+static BOOL
+_CopyFormStrings(const FORM_INFO_2W* pForm, PFORM_INFO_2W pCopy)
+{
+    ZeroMemory(pCopy, sizeof(FORM_INFO_2W));
+
+    if (pForm->pKeyword)
+        pCopy->pKeyword = (PVOID)AllocSplStr((PCWSTR)pForm->pKeyword);
+
+    if (pForm->pMuiDll)
+        pCopy->pMuiDll = AllocSplStr(pForm->pMuiDll);
+
+    if (pForm->pDisplayName)
+        pCopy->pDisplayName = AllocSplStr(pForm->pDisplayName);
+
+    if ((pForm->pKeyword && !pCopy->pKeyword) ||
+        (pForm->pMuiDll && !pCopy->pMuiDll) ||
+        (pForm->pDisplayName && !pCopy->pDisplayName))
+    {
+        _FreeFormStrings(pCopy);
+        return FALSE;
+    }
+
+    return TRUE;
+}
+
+// The caller holds _FormSection as long as it uses the returned form.
 PFORM_INFO_LIST
 FASTCALL
 FindForm( WCHAR * pFormName, WCHAR * pKeyword )
@@ -388,6 +438,7 @@ _LocalGetFormLevel2(PFORM_INFO_LIST pfil, PFORM_INFO_2W* ppFormInfo, PBYTE* ppFo
     (*ppFormInfo)->ImageableArea = pfil->ImageableArea;
     (*ppFormInfo)->StringType    = pfil->StringType; //// If caller is remote, set STRING_LANGPAIR always;
     (*ppFormInfo)->dwResourceId  = pfil->dwResourceId;
+    (*ppFormInfo)->wLangId       = pfil->wLangId;
 
     // Finally copy the structure and advance to the next one in the output buffer.
     *ppFormInfoEnd = PackStrings(pwszStrings, (PBYTE)(*ppFormInfo), dwFormInfo2Offsets, *ppFormInfoEnd);
@@ -408,14 +459,18 @@ static const PLocalGetFormLevelFunc pfnGetFormLevels[] = {
 BOOL WINAPI
 LocalAddForm(HANDLE hPrinter, DWORD Level, PBYTE pForm)
 {
-    DWORD dwErrorCode, Size, cbNeeded;
-    PFORM_INFO_LIST pfil;
+    BOOL bLocked = FALSE;
+    DWORD dwErrorCode, Size, cbNeeded = 0;
+    FORM_INFO_2W Strings;
+    PFORM_INFO_LIST pfil = NULL;
     PLOCAL_HANDLE pHandle;
     REGISTRYFORMINFO rfi;
     PFORM_INFO_1W pfi1w = (PFORM_INFO_1W)pForm;
     PFORM_INFO_2W pfi2w = (PFORM_INFO_2W)pForm;
 
     FIXME("AddForm(%p, %lu, %p)\n", hPrinter, Level, pForm);
+
+    ZeroMemory(&Strings, sizeof(Strings));
 
     // Check if this is a printer handle.
     pHandle = (PLOCAL_HANDLE)hPrinter;
@@ -425,6 +480,11 @@ LocalAddForm(HANDLE hPrinter, DWORD Level, PBYTE pForm)
         goto Cleanup;
     }
 
+    // The forms belong to the Print Server and are the same for all its users.
+    dwErrorCode = CheckServerAccess(SERVER_ACCESS_ADMINISTER);
+    if (dwErrorCode != ERROR_SUCCESS)
+        goto Cleanup;
+
     // Only support 1 & 2
     if (Level < 1 || Level > 2)
     {
@@ -433,8 +493,16 @@ LocalAddForm(HANDLE hPrinter, DWORD Level, PBYTE pForm)
         goto Cleanup;
     }
 
-    pfil = FindForm( pfi1w->pName, NULL );
-    if ( pfil )
+    if (!pfi1w || !pfi1w->pName)
+    {
+        dwErrorCode = ERROR_INVALID_PARAMETER;
+        goto Cleanup;
+    }
+
+    EnterCriticalSection(&_FormSection);
+    bLocked = TRUE;
+
+    if ( FindForm( pfi1w->pName, NULL ) )
     {
         dwErrorCode = ERROR_FILE_EXISTS;
         goto Cleanup;
@@ -453,6 +521,12 @@ LocalAddForm(HANDLE hPrinter, DWORD Level, PBYTE pForm)
         goto Cleanup;
     }
 
+    if ( Level > 1 && !_CopyFormStrings( pfi2w, &Strings ) )
+    {
+        dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+        goto Cleanup;
+    }
+
     Size = sizeof(FORM_INFO_LIST) + ((MAX_PATH + 1) * sizeof(WCHAR));
 
     pfil = DllAllocSplMem( Size );
@@ -463,7 +537,7 @@ LocalAddForm(HANDLE hPrinter, DWORD Level, PBYTE pForm)
     }
 
     pfil->Sig           = FORMINFOSIG;
-    pfil->Index         = _dwLastForm++;
+    pfil->Index         = _dwLastForm;
     pfil->pName         = wcscpy( (PWSTR)(pfil+1), pfi1w->pName );
     pfil->Flags         = pfi1w->Flags;
     pfil->Size          = pfi1w->Size;
@@ -472,11 +546,12 @@ LocalAddForm(HANDLE hPrinter, DWORD Level, PBYTE pForm)
 
     if ( Level > 1 )
     {
-        pfil->pKeyword     = pfi2w->pKeyword;
-        pfil->pMuiDll      = pfi2w->pMuiDll;
-        pfil->pDisplayName = pfi2w->pDisplayName;
+        pfil->pKeyword     = Strings.pKeyword;
+        pfil->pMuiDll      = Strings.pMuiDll;
+        pfil->pDisplayName = Strings.pDisplayName;
         pfil->StringType   = pfi2w->StringType;
         pfil->dwResourceId = pfi2w->dwResourceId;
+        pfil->wLangId      = pfi2w->wLangId;
     }
 
     rfi.Size          = pfil->Size;
@@ -485,12 +560,27 @@ LocalAddForm(HANDLE hPrinter, DWORD Level, PBYTE pForm)
     rfi.Flags         = pfil->Flags;
 
     dwErrorCode = RegSetValueExW( hFormsKey, pfil->pName, 0, REG_BINARY, (PBYTE)&rfi, sizeof( rfi ) );
+    if ( dwErrorCode != ERROR_SUCCESS )
+        goto Cleanup;
 
-    BroadcastChange(pHandle);
-
+    // The list owns the form and its strings now.
+    _dwLastForm++;
     InsertTailList( &FormList, &pfil->List );
+    pfil = NULL;
+    ZeroMemory(&Strings, sizeof(Strings));
 
 Cleanup:
+    if (bLocked)
+        LeaveCriticalSection(&_FormSection);
+
+    if (pfil)
+        DllFreeSplMem(pfil);
+
+    _FreeFormStrings(&Strings);
+
+    if (dwErrorCode == ERROR_SUCCESS)
+        BroadcastChange(pHandle);
+
     SetLastError(dwErrorCode);
     return (dwErrorCode == ERROR_SUCCESS);
 }
@@ -498,9 +588,10 @@ Cleanup:
 BOOL WINAPI
 LocalDeleteForm(HANDLE hPrinter, PWSTR pFormName)
 {
-    DWORD dwErrorCode, cbNeeded;
+    BOOL bLocked = FALSE;
+    DWORD dwErrorCode;
+    FORM_INFO_2W Strings;
     PFORM_INFO_LIST pfil;
-    REGISTRYFORMINFO rfi;
     PLOCAL_HANDLE pHandle;
 
     FIXME("DeleteForm(%p, %S)\n", hPrinter, pFormName);
@@ -513,16 +604,17 @@ LocalDeleteForm(HANDLE hPrinter, PWSTR pFormName)
         goto Cleanup;
     }
 
+    dwErrorCode = CheckServerAccess(SERVER_ACCESS_ADMINISTER);
+    if (dwErrorCode != ERROR_SUCCESS)
+        goto Cleanup;
+
+    EnterCriticalSection(&_FormSection);
+    bLocked = TRUE;
+
     pfil = FindForm( pFormName, NULL );
     if ( !pfil )
     {
         dwErrorCode = ERROR_INVALID_PARAMETER;
-        goto Cleanup;
-    }
-
-    dwErrorCode = RegQueryValueExW( hFormsKey, pFormName, NULL, NULL, (PBYTE)&rfi, &cbNeeded );
-    if ( dwErrorCode != ERROR_SUCCESS )
-    {
         goto Cleanup;
     }
 
@@ -534,13 +626,21 @@ LocalDeleteForm(HANDLE hPrinter, PWSTR pFormName)
 
     RemoveEntryList(&pfil->List);
 
+    ZeroMemory(&Strings, sizeof(Strings));
+    Strings.pKeyword     = pfil->pKeyword;
+    Strings.pMuiDll      = pfil->pMuiDll;
+    Strings.pDisplayName = pfil->pDisplayName;
+    _FreeFormStrings(&Strings);
+
     DllFreeSplMem(pfil);
 
-    BroadcastChange(pHandle);
-
-    dwErrorCode = ERROR_SUCCESS;
-
 Cleanup:
+    if (bLocked)
+        LeaveCriticalSection(&_FormSection);
+
+    if (dwErrorCode == ERROR_SUCCESS)
+        BroadcastChange(pHandle);
+
     SetLastError(dwErrorCode);
     return (dwErrorCode == ERROR_SUCCESS);
 }
@@ -548,6 +648,7 @@ Cleanup:
 BOOL WINAPI
 LocalEnumForms(HANDLE hPrinter, DWORD Level, PBYTE pForm, DWORD cbBuf, PDWORD pcbNeeded, PDWORD pcReturned)
 {
+    BOOL bLocked = FALSE;
     DWORD dwErrorCode;
     PFORM_INFO_LIST pfil = NULL;
     PBYTE pEnd = &pForm[cbBuf];
@@ -574,14 +675,18 @@ LocalEnumForms(HANDLE hPrinter, DWORD Level, PBYTE pForm, DWORD cbBuf, PDWORD pc
 
     // Count the required buffer size.
     *pcbNeeded = 0;
+    *pcReturned = 0;
 
-    ListEntry = FormList.Flink;
+    EnterCriticalSection(&_FormSection);
+    bLocked = TRUE;
 
-    if (IsListEmpty(ListEntry))
+    if (IsListEmpty(&FormList))
     {
         dwErrorCode = ERROR_INVALID_PARAMETER;
         goto Cleanup;
     }
+
+    ListEntry = FormList.Flink;
 
     while ( ListEntry != &FormList )
     {
@@ -616,6 +721,9 @@ LocalEnumForms(HANDLE hPrinter, DWORD Level, PBYTE pForm, DWORD cbBuf, PDWORD pc
     dwErrorCode = ERROR_SUCCESS;
 
 Cleanup:
+    if (bLocked)
+        LeaveCriticalSection(&_FormSection);
+
     SetLastError(dwErrorCode);
     return (dwErrorCode == ERROR_SUCCESS);
 }
@@ -623,6 +731,7 @@ Cleanup:
 BOOL WINAPI
 LocalGetForm(HANDLE hPrinter, PWSTR pFormName, DWORD Level, PBYTE pForm, DWORD cbBuf, PDWORD pcbNeeded)
 {
+    BOOL bLocked = FALSE;
     DWORD dwErrorCode;
     PFORM_INFO_LIST pfil;
     PBYTE pEnd = &pForm[cbBuf];
@@ -645,6 +754,9 @@ LocalGetForm(HANDLE hPrinter, PWSTR pFormName, DWORD Level, PBYTE pForm, DWORD c
         dwErrorCode = ERROR_INVALID_LEVEL;
         goto Cleanup;
     }
+
+    EnterCriticalSection(&_FormSection);
+    bLocked = TRUE;
 
     pfil = FindForm( pFormName, NULL );
     if ( !pfil )
@@ -674,6 +786,9 @@ LocalGetForm(HANDLE hPrinter, PWSTR pFormName, DWORD Level, PBYTE pForm, DWORD c
     dwErrorCode = ERROR_SUCCESS;
 
 Cleanup:
+    if (bLocked)
+        LeaveCriticalSection(&_FormSection);
+
     SetLastError(dwErrorCode);
     return (dwErrorCode == ERROR_SUCCESS);
 }
@@ -681,7 +796,10 @@ Cleanup:
 BOOL WINAPI
 LocalSetForm(HANDLE hPrinter, PWSTR pFormName, DWORD Level, PBYTE pForm)
 {
+    BOOL bLocked = FALSE;
     DWORD dwErrorCode, cbNeeded;
+    FORM_INFO_2W OldStrings;
+    FORM_INFO_2W Strings;
     PFORM_INFO_LIST pfil;
     REGISTRYFORMINFO rfi;
     PLOCAL_HANDLE pHandle;
@@ -689,6 +807,8 @@ LocalSetForm(HANDLE hPrinter, PWSTR pFormName, DWORD Level, PBYTE pForm)
     PFORM_INFO_2W pfi2w = (PFORM_INFO_2W)pForm;
 
     FIXME("SetFormW(%p, %S, %lu, %p)\n", hPrinter, pFormName, Level, pForm);
+
+    ZeroMemory(&Strings, sizeof(Strings));
 
     // Check if this is a printer handle.
     pHandle = (PLOCAL_HANDLE)hPrinter;
@@ -698,6 +818,10 @@ LocalSetForm(HANDLE hPrinter, PWSTR pFormName, DWORD Level, PBYTE pForm)
         goto Cleanup;
     }
 
+    dwErrorCode = CheckServerAccess(SERVER_ACCESS_ADMINISTER);
+    if (dwErrorCode != ERROR_SUCCESS)
+        goto Cleanup;
+
     // Only support 1 & 2
     if (Level < 1 || Level > 2)
     {
@@ -706,6 +830,15 @@ LocalSetForm(HANDLE hPrinter, PWSTR pFormName, DWORD Level, PBYTE pForm)
         goto Cleanup;
     }
 
+    if (!pfi1w)
+    {
+        dwErrorCode = ERROR_INVALID_PARAMETER;
+        goto Cleanup;
+    }
+
+    EnterCriticalSection(&_FormSection);
+    bLocked = TRUE;
+
     pfil = FindForm( pFormName, NULL );
     if ( !pfil )
     {
@@ -713,11 +846,27 @@ LocalSetForm(HANDLE hPrinter, PWSTR pFormName, DWORD Level, PBYTE pForm)
         goto Cleanup;
     }
 
+    cbNeeded = sizeof(rfi);
     dwErrorCode = RegQueryValueExW( hFormsKey, pFormName, NULL, NULL, (PBYTE)&rfi, &cbNeeded) ;
     if ( dwErrorCode != ERROR_SUCCESS )
     {
         goto Cleanup;
     }
+
+    if ( Level > 1 && !_CopyFormStrings( pfi2w, &Strings ) )
+    {
+        dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
+        goto Cleanup;
+    }
+
+    rfi.Size          = pfi1w->Size;
+    rfi.ImageableArea = pfi1w->ImageableArea;
+    rfi.Index         = pfil->Index;
+    rfi.Flags         = pfi1w->Flags;
+
+    dwErrorCode = RegSetValueExW( hFormsKey, pfil->pName, 0, REG_BINARY, (PBYTE)&rfi, sizeof( rfi ) );
+    if ( dwErrorCode != ERROR_SUCCESS )
+        goto Cleanup;
 
     pfil->Flags         = pfi1w->Flags;
     pfil->Size          = pfi1w->Size;
@@ -725,22 +874,31 @@ LocalSetForm(HANDLE hPrinter, PWSTR pFormName, DWORD Level, PBYTE pForm)
 
     if ( Level > 1 )
     {
-        pfil->pKeyword     = pfi2w->pKeyword;
-        pfil->pMuiDll      = pfi2w->pMuiDll;
-        pfil->pDisplayName = pfi2w->pDisplayName;
+        ZeroMemory(&OldStrings, sizeof(OldStrings));
+        OldStrings.pKeyword     = pfil->pKeyword;
+        OldStrings.pMuiDll      = pfil->pMuiDll;
+        OldStrings.pDisplayName = pfil->pDisplayName;
+
+        pfil->pKeyword     = Strings.pKeyword;
+        pfil->pMuiDll      = Strings.pMuiDll;
+        pfil->pDisplayName = Strings.pDisplayName;
         pfil->StringType   = pfi2w->StringType;
         pfil->dwResourceId = pfi2w->dwResourceId;
+        pfil->wLangId      = pfi2w->wLangId;
+
+        // The form owns the new strings now, the old ones are freed.
+        Strings = OldStrings;
     }
 
-    rfi.Size          = pfil->Size;
-    rfi.ImageableArea = pfil->ImageableArea;
-    rfi.Flags         = pfil->Flags;
-
-    dwErrorCode = RegSetValueExW( hFormsKey, pfil->pName, 0, REG_BINARY, (PBYTE)&rfi, sizeof( rfi ) );
-
-    BroadcastChange(pHandle);
-
 Cleanup:
+    if (bLocked)
+        LeaveCriticalSection(&_FormSection);
+
+    _FreeFormStrings(&Strings);
+
+    if (dwErrorCode == ERROR_SUCCESS)
+        BroadcastChange(pHandle);
+
     SetLastError(dwErrorCode);
     return (dwErrorCode == ERROR_SUCCESS);
 }
