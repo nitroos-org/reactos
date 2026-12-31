@@ -9,6 +9,7 @@ list(APPEND SOURCE
     SaxAttributes.c
     SchemaCache.c
     XPathFunc.c
+    XmlCatalog.c
     XsltPolicy.c
     testlist.c)
 
