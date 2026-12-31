@@ -538,6 +538,68 @@ IntGetMaximizeRect(PWND Window, LONG style, RECT *prc, INT *pxinc, INT *pyinc)
     *pyinc = -rc.top;
 }
 
+/* A window with a caption and a maximize box: it maximizes to the work area */
+static BOOL
+IntIsCaptionedMaximizable(LONG Style)
+{
+   return !(Style & WS_CHILD) && (Style & WS_CAPTION) == WS_CAPTION && (Style & WS_MAXIMIZEBOX);
+}
+
+/* The windows whose behaviour when moved or hidden while maximized is known: top-level ones with a caption and a
+   maximize box, and popups with neither */
+static BOOL
+IntHasKnownMaximize(PWND Wnd)
+{
+   LONG Style = Wnd->style;
+   BOOL bPopup = (Style & (WS_CHILD | WS_POPUP)) == WS_POPUP && (Style & WS_CAPTION) != WS_CAPTION &&
+                 !(Style & WS_MAXIMIZEBOX);
+
+   return (bPopup || IntIsCaptionedMaximizable(Style)) &&
+          Wnd->spwndParent && UserIsDesktopWindow(Wnd->spwndParent);
+}
+
+/* TRUE when the window covers the work area, as one does that is where maximizing put it */
+static BOOL
+IntCoversWorkArea(PWND Wnd)
+{
+   PMONITOR pmonitor = UserGetPrimaryMonitor();
+
+   return pmonitor && Wnd->rcWindow.left <= pmonitor->rcWork.left && Wnd->rcWindow.top <= pmonitor->rcWork.top &&
+          Wnd->rcWindow.right >= pmonitor->rcWork.right && Wnd->rcWindow.bottom >= pmonitor->rcWork.bottom;
+}
+
+/* TRUE when most of the window is on the primary monitor, or it is on none */
+static BOOL
+IntOnPrimaryMonitor(PWND Wnd)
+{
+   return UserMonitorFromRect((PRECTL)&Wnd->rcWindow, MONITOR_DEFAULTTOPRIMARY) == UserGetPrimaryMonitor();
+}
+
+/* SetWindowPos or MoveWindow has been called for Wnd, which was at Old and had OldStyle before */
+static VOID
+IntNoteMaximizedMove(PWND Wnd, const RECT *Old, LONG OldStyle)
+{
+   LONG Style = Wnd->style;
+
+   if ((Style & (WS_MAXIMIZE | WS_MINIMIZE)) != WS_MAXIMIZE ||
+       (OldStyle & (WS_MAXIMIZE | WS_MINIMIZE)) != WS_MAXIMIZE || !IntHasKnownMaximize(Wnd) ||
+       RtlEqualMemory(Old, &Wnd->rcWindow, sizeof(*Old)))
+   {
+      return;
+   }
+
+   /* Nothing is kept about a window that was moved to another monitor */
+   if (!IntOnPrimaryMonitor(Wnd))
+   {
+      Wnd->MaxMoved = Wnd->MaxMovedHidden = 0;
+      return;
+   }
+
+   Wnd->MaxMoved = 1;
+   if (!(Style & WS_VISIBLE))
+      Wnd->MaxMovedHidden = 1;
+}
+
 VOID FASTCALL
 WinPosInitInternalPos(PWND Wnd, RECTL *RestoreRect)
 {
@@ -575,7 +637,9 @@ WinPosInitInternalPos(PWND Wnd, RECTL *RestoreRect)
 
       if ( Wnd->spwndParent == Wnd->head.rpdesk->pDeskInfo->spwnd )
       {
-         if (Wnd->state & WNDS_MAXIMIZESTOMONITOR)
+         /* A window that SetWindowPos or MoveWindow moved away keeps that position, also one that covers its
+            monitor */
+         if ((Wnd->state & WNDS_MAXIMIZESTOMONITOR) && !Wnd->MaxMoved)
          {
             Wnd->InternalPos.flags &= ~WPF_MAXINIT;
             Wnd->InternalPos.MaxPos.x = Wnd->InternalPos.MaxPos.y = -1;
@@ -655,7 +719,7 @@ IntGetWindowPlacement(PWND Wnd, WINDOWPLACEMENT *lpwndpl)
       lpwndpl->ptMinPosition.x = lpwndpl->ptMinPosition.y = -1;
 
    if ( Wnd->InternalPos.flags & WPF_MAXINIT && // Return if set and not maximized to monitor!
-        !(Wnd->state & WNDS_MAXIMIZESTOMONITOR))
+        (!(Wnd->state & WNDS_MAXIMIZESTOMONITOR) || Wnd->MaxMoved))
    {
       lpwndpl->ptMaxPosition.x = Wnd->InternalPos.MaxPos.x;
       lpwndpl->ptMaxPosition.y = Wnd->InternalPos.MaxPos.y;
@@ -797,7 +861,12 @@ IntSetWindowPlacement(PWND Wnd, WINDOWPLACEMENT *wpl, UINT Flags)
    if ( Flags & PLACE_RECT) make_rect_onscreen( &wpl->rcNormalPosition );
 
    if ( Flags & PLACE_MIN ) Wnd->InternalPos.IconPos = wpl->ptMinPosition;
-   if ( Flags & PLACE_MAX ) Wnd->InternalPos.MaxPos = wpl->ptMaxPosition;
+   if ( Flags & PLACE_MAX )
+   {
+      Wnd->InternalPos.MaxPos = wpl->ptMaxPosition;
+      /* the caller's position now, not the one of an earlier move */
+      Wnd->MaxMoved = Wnd->MaxMovedHidden = 0;
+   }
    if ( Flags & PLACE_RECT) Wnd->InternalPos.NormalRect = wpl->rcNormalPosition;
 
    SWP_Flags = SWP_NOZORDER | SWP_NOACTIVATE | ((wpl->flags & WPF_ASYNCWINDOWPLACEMENT) ? SWP_ASYNCWINDOWPOS : 0);
@@ -2792,6 +2861,7 @@ co_WinPosSetWindowPosEx(
       if (!(Window->style & WS_VISIBLE))
          Window->head.pti->cVisWindows++;
       Window->style |= WS_VISIBLE; //IntSetStyle( Window, WS_VISIBLE, 0 );
+      Window->MaxMovedHidden = 0;
       Window->state2 &= ~WNDS2_HIDDENBYSWP;
 
       /* CS_SAVEBITS: keep what the screen shows under the window until it draws, to put it back when it is hidden */
@@ -3785,6 +3855,28 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
                else
                   co_WinPosGetMinMaxInfo(Wnd, &Size, &wpl.ptMaxPosition, NULL, NULL);
 
+               /* A window with a caption that was moved while hidden goes back to the default position, unless
+                  its WM_GETMINMAXINFO asks for another one than the move left */
+               if (Wnd->MaxMovedHidden && !(Wnd->style & WS_VISIBLE) && IntIsCaptionedMaximizable(Wnd->style) &&
+                   IntHasKnownMaximize(Wnd) && IntOnPrimaryMonitor(Wnd) &&
+                   wpl.ptMaxPosition.x == Wnd->InternalPos.MaxPos.x &&
+                   wpl.ptMaxPosition.y == Wnd->InternalPos.MaxPos.y)
+               {
+                  PMONITOR pmonitor = UserGetPrimaryMonitor();
+                  RECT rcMax;
+                  INT xinc, yinc;
+
+                  if (pmonitor)
+                  {
+                     IntGetMaximizeRect(Wnd, Wnd->style & ~WS_MINIMIZE, &rcMax, &xinc, &yinc);
+                     wpl.ptMaxPosition.x = pmonitor->rcWork.left - xinc;
+                     wpl.ptMaxPosition.y = pmonitor->rcWork.top - yinc;
+                     Wnd->InternalPos.MaxPos.x = Wnd->InternalPos.MaxPos.y = -1;
+                     Wnd->MaxMoved = 0;
+                  }
+               }
+               Wnd->MaxMovedHidden = 0;
+
                /*ERR("Maximize: %d,%d %dx%d\n",
                       wpl.ptMaxPosition.x, wpl.ptMaxPosition.y, Size.x, Size.y);
                 */
@@ -4029,7 +4121,13 @@ co_WinPosShowWindow(PWND Wnd, INT Cmd)
                   //ERR("co_WinPosShowWindow Exit Good 1\n");
                   return TRUE;
                }
-               Swp |= SWP_NOSIZE | SWP_NOMOVE;
+               /* A hidden maximized window is maximized again, as on Windows: one that still covers the work
+                  area, or that SetWindowPos or MoveWindow moved while it was hidden. Others stay where they are */
+               if (!(style & WS_MINIMIZE) && IntHasKnownMaximize(Wnd) &&
+                   (Wnd->MaxMovedHidden || (!Wnd->MaxMoved && IntCoversWorkArea(Wnd))))
+                  Swp |= co_WinPosMinMaximize(Wnd, SW_MAXIMIZE, &NewPos) | SWP_FRAMECHANGED;
+               else
+                  Swp |= SWP_NOSIZE | SWP_NOMOVE;
             }
             break;
          }
@@ -4154,6 +4252,14 @@ co_WinPosShowWindow(PWND Wnd, INT Cmd)
       /* if parent is not visible simply toggle WS_VISIBLE and return */
       if (ShowFlag) IntSetStyle( Wnd, WS_VISIBLE, 0 );
       else IntSetStyle( Wnd, 0, WS_VISIBLE );
+   }
+
+   /* A window with a caption that was moved while maximized forgets that position when it is restored */
+   if (WasVisible && (style & (WS_MAXIMIZE | WS_MINIMIZE)) == WS_MAXIMIZE &&
+       !(Wnd->style & (WS_MAXIMIZE | WS_MINIMIZE)) && Wnd->MaxMoved && IntIsCaptionedMaximizable(style))
+   {
+      Wnd->InternalPos.MaxPos.x = Wnd->InternalPos.MaxPos.y = -1;
+      Wnd->MaxMoved = 0;
    }
 
    if ( EventMsg ) IntNotifyWinEvent(EventMsg, Wnd, OBJID_WINDOW, CHILDID_SELF, WEF_SETBYWNDPTI);
@@ -4976,6 +5082,8 @@ IntUserSetWindowPos(
    PWND Window, pWndIA;
    BOOL ret = FALSE;
    USER_REFERENCE_ENTRY Ref;
+   RECT OldRect;
+   LONG OldStyle;
 
    TRACE("Enter NtUserSetWindowPos\n");
    UserEnterExclusive();
@@ -5034,7 +5142,12 @@ IntUserSetWindowPos(
    }
 
    UserRefObjectCo(Window, &Ref);
+   OldRect = Window->rcWindow;
+   OldStyle = Window->style;
    ret = co_WinPosSetWindowPos(Window, hWndInsertAfter, X, Y, cx, cy, (uFlags & ~SWP_GROUPNOTICE) | SWP_GROUPNOTICE);
+   /* SetWindowPos and MoveWindow */
+   if (ret && !(Window->state & WNDS_DESTROYED))
+      IntNoteMaximizedMove(Window, &OldRect, OldStyle);
    UserDerefObjectCo(Window);
 
 Exit:
