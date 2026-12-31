@@ -1085,6 +1085,106 @@ static void TestRequestGivenUp(REFCLSID Clsid, BOOL Version6)
     SysFreeString(Method);
 }
 
+/* A handler that opens the request again as soon as it hears that it is opened */
+static BOOL g_AbortFirst;
+static LONG g_Inside, g_Refused;
+
+static HRESULT WINAPI Opener_Invoke(IDispatch *This, DISPID Id, REFIID Iid, LCID Lcid, WORD Flags, DISPPARAMS *Params,
+                                    VARIANT *Result, EXCEPINFO *Exception, UINT *Error)
+{
+    IXMLHTTPRequest *Request = g_Request;
+    VARIANT Async, Empty;
+    WCHAR Url[MAX_PATH + 20];
+    BSTR Method, Str;
+    LONG State = -1;
+    HRESULT hr;
+
+    /* The limit is for a system that does not refuse it */
+    if (!Request || g_Inside > 3 || IXMLHTTPRequest_get_readyState(Request, &State) != S_OK || State != 1)
+        return S_OK;
+
+    g_Inside++;
+    if (g_AbortFirst)
+        IXMLHTTPRequest_abort(Request);
+    VariantInit(&Empty);
+    V_VT(&Async) = VT_BOOL;
+    V_BOOL(&Async) = VARIANT_TRUE;
+    MakeUrl(Url, L"P/data.xml");
+    Method = SysAllocString(L"GET");
+    Str = SysAllocString(Url);
+    hr = IXMLHTTPRequest_open(Request, Method, Str, Async, Empty, Empty);
+    if (hr == E_FAIL)
+        g_Refused++;
+    IXMLHTTPRequest_get_readyState(Request, &State);
+    ok(State == 0, "state %ld after open in the handler\n", State);
+    hr = IXMLHTTPRequest_send(Request, Empty);
+    ok(FAILED(hr), "send in the handler returned 0x%lx\n", hr);
+    SysFreeString(Method);
+    SysFreeString(Str);
+    return S_OK;
+}
+
+static const IDispatchVtbl g_OpenerVtbl =
+{
+    .QueryInterface = Handler_QueryInterface,
+    .AddRef = Handler_AddRef,
+    .Release = Handler_AddRef,
+    .Invoke = Opener_Invoke,
+};
+static IDispatch g_Opener = { (IDispatchVtbl *)&g_OpenerVtbl };
+
+static void TestOpenedByHandler(REFCLSID Clsid, BOOL Version6)
+{
+    IXMLHTTPRequest *Request;
+    VARIANT Async, Empty;
+    WCHAR Url[MAX_PATH + 20];
+    BSTR Method, Str, Text;
+    LONG State;
+    HRESULT hr;
+    UINT i;
+
+    VariantInit(&Empty);
+    V_VT(&Async) = VT_BOOL;
+    MakeUrl(Url, L"P/data.xml");
+    Method = SysAllocString(L"GET");
+    Str = SysAllocString(Url);
+    for (i = 0; i < 4; i++)
+    {
+        hr = CoCreateInstance(Clsid, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLHTTPRequest, (void **)&Request);
+        ok(hr == S_OK, "CoCreateInstance returned 0x%lx\n", hr);
+        if (hr != S_OK)
+            break;
+        g_Request = Request;
+        g_AbortFirst = i & 1;
+        g_Inside = g_Refused = 0;
+        V_BOOL(&Async) = (i & 2) ? VARIANT_TRUE : VARIANT_FALSE;
+        IXMLHTTPRequest_put_onreadystatechange(Request, &g_Opener);
+        hr = IXMLHTTPRequest_open(Request, Method, Str, Async, Empty, Empty);
+        ok(hr == S_OK, "%d, %u: open returned 0x%lx\n", Version6, i, hr);
+        ok(g_Inside == 1 && g_Refused == 1, "%d, %u: opened %ld times, %ld refused\n", Version6, i, g_Inside, g_Refused);
+        State = -1;
+        IXMLHTTPRequest_get_readyState(Request, &State);
+        ok(State == 0, "%d, %u: state %ld\n", Version6, i, State);
+        hr = IXMLHTTPRequest_send(Request, Empty);
+        ok(FAILED(hr), "%d, %u: send returned 0x%lx\n", Version6, i, hr);
+
+        /* The object can be used again when the handler lets it */
+        g_Request = NULL;
+        V_BOOL(&Async) = VARIANT_FALSE;
+        hr = IXMLHTTPRequest_open(Request, Method, Str, Async, Empty, Empty);
+        ok(hr == S_OK, "%d, %u: second open returned 0x%lx\n", Version6, i, hr);
+        hr = IXMLHTTPRequest_send(Request, Empty);
+        ok(hr == S_OK, "%d, %u: second send returned 0x%lx\n", Version6, i, hr);
+        Text = NULL;
+        hr = IXMLHTTPRequest_get_responseText(Request, &Text);
+        ok(hr == S_OK && Text && !wcscmp(Text, L"<d/>"), "%d, %u: text 0x%lx %S\n", Version6, i, hr, Text ? Text : L"(null)");
+        SysFreeString(Text);
+        ok(IXMLHTTPRequest_Release(Request) == 0, "%d, %u: still used\n", Version6, i);
+    }
+    SysFreeString(Method);
+    SysFreeString(Str);
+}
+
 /* A request that is refused after the caller has given it up says nothing any more */
 static void TestRefusedRequestGivenUp(SOCKET Listener)
 {
@@ -1384,6 +1484,8 @@ START_TEST(UntrustedLoad)
     TestRefusedRequestGivenUp(Listener);
     TestRequestGivenUp(&TEST_XMLHTTP30, FALSE);
     TestRequestGivenUp(&TEST_XMLHTTP60, TRUE);
+    TestOpenedByHandler(&TEST_XMLHTTP30, FALSE);
+    TestOpenedByHandler(&TEST_XMLHTTP60, TRUE);
     TestTransform(&TEST_DOMDocument30, FALSE);
     TestTransform(&TEST_DOMDocument60, TRUE);
 
