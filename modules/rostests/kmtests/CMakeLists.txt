@@ -119,6 +119,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/IoMdl.c
     ntos_io/IoNonFileName.c
     ntos_io/IoPartitionTable.c
+    ntos_io/IoQueryDirectory.c
     ntos_io/IoCreateDeviceSecure.c
     ntos_io/IoCreateSystemThread.c
     ntos_io/IoValidateDeviceIoControlAccess.c
