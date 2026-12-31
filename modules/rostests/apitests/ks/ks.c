@@ -311,6 +311,14 @@ START_TEST(wellformed)
         ok(Current.DataFormat.FormatSize == Returned, "Size %lu, %lu bytes\n", Current.DataFormat.FormatSize, Returned);
         ok(Current.WaveFormatEx.nSamplesPerSec == 44100, "%lu Hz\n", Current.WaveFormatEx.nSamplesPerSec);
 
+        /* a property the pin does not have: an unknown set, an unknown number of a known set */
+        Status = Property(Pin, &TypeAudio, 0, KSPROPERTY_TYPE_GET, &State, sizeof(State), NULL);
+        ok(!NT_SUCCESS(Status), "Status %lx\n", Status);
+        Status = Property(Pin, &ConnectionSet, 1000, KSPROPERTY_TYPE_GET, &State, sizeof(State), NULL);
+        ok(!NT_SUCCESS(Status), "Status %lx\n", Status);
+        Status = Property(Pin, &TypeAudio, 0, KSPROPERTY_TYPE_SET, &State, sizeof(State), NULL);
+        ok(!NT_SUCCESS(Status), "Status %lx\n", Status);
+
         /* the current format and another one */
         InitFormat(&Format, 44100);
         ok_ntstatus(Property(Pin, &ConnectionSet, KSPROPERTY_CONNECTION_DATAFORMAT, KSPROPERTY_TYPE_SET, &Format, sizeof(Format), NULL), STATUS_SUCCESS);
@@ -374,6 +382,97 @@ START_TEST(wellformed)
         Pins.Reserved = Index;
         ok_ntstatus(Request(Filter, IOCTL_KS_PROPERTY, &Pins, sizeof(Pins), &PinId, sizeof(PinId), &Returned), STATUS_SUCCESS);
         ok(PinId != 0, "Virtual device %lu has no pin\n", Index);
+    }
+    CloseHandle(Filter);
+}
+
+static volatile LONG StopThreads;
+
+static NTSTATUS SetRate(HANDLE Pin, ULONG Rate)
+{
+    KSDATAFORMAT_WAVEFORMATEX Format;
+
+    InitFormat(&Format, Rate);
+    return Property(Pin, &ConnectionSet, KSPROPERTY_CONNECTION_DATAFORMAT, KSPROPERTY_TYPE_SET, &Format, sizeof(Format), NULL);
+}
+
+static ULONG GetRate(HANDLE Pin)
+{
+    KSDATAFORMAT_WAVEFORMATEX Format;
+
+    ZeroMemory(&Format, sizeof(Format));
+    Property(Pin, &ConnectionSet, KSPROPERTY_CONNECTION_DATAFORMAT, KSPROPERTY_TYPE_GET, &Format, sizeof(Format), NULL);
+    return Format.WaveFormatEx.nSamplesPerSec;
+}
+
+static DWORD WINAPI FormatThread(PVOID Pin)
+{
+    ULONG Changes = 0;
+
+    while (!StopThreads)
+    {
+        Changes += NT_SUCCESS(SetRate(Pin, 48000)) != 0;
+        Changes += NT_SUCCESS(SetRate(Pin, 44100)) != 0;
+    }
+    return Changes;
+}
+
+/* The format and the state of one pin are set at the same time. The format of a running pin stays */
+START_TEST(concurrent)
+{
+    PIN_REQUEST PinRequest;
+    KSSTREAM_HEADER Header;
+    HANDLE Filter, Pin, Thread;
+    ULONG PinId, Rate, Index;
+    DWORD Changes = 0;
+    NTSTATUS Status;
+    PVOID Data;
+
+    Filter = OpenRenderFilter(&PinId);
+    if (!Filter)
+    {
+        skip("No filter with a render pin\n");
+        return;
+    }
+
+    InitPinRequest(&PinRequest, PinId);
+    Status = CreatePin(Filter, &PinRequest, sizeof(PinRequest), &Pin);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    if (NT_SUCCESS(Status))
+    {
+        ok_ntstatus(SetState(Pin, KSSTATE_ACQUIRE), STATUS_SUCCESS);
+        ok_ntstatus(SetState(Pin, KSSTATE_PAUSE), STATUS_SUCCESS);
+        ok_ntstatus(SetState(Pin, KSSTATE_RUN), STATUS_SUCCESS);
+        ok_ntstatus(SetRate(Pin, 48000), STATUS_UNSUCCESSFUL);
+        Rate = GetRate(Pin);
+        ok(Rate == 44100, "%lu Hz\n", Rate);
+
+        Data = VirtualAlloc(NULL, 0x4000, MEM_COMMIT, PAGE_READWRITE);
+        Thread = CreateThread(NULL, 0, FormatThread, Pin, 0, NULL);
+        for (Index = 0; Index < 200; Index++)
+        {
+            Status = SetState(Pin, KSSTATE_PAUSE);
+            ok(NT_SUCCESS(Status), "Pause %lu: %lx\n", Index, Status);
+            Sleep(Index % 4);
+            Status = SetState(Pin, KSSTATE_RUN);
+            ok(NT_SUCCESS(Status), "Run %lu: %lx\n", Index, Status);
+            Sleep(Index % 3);
+        }
+        StopThreads = TRUE;
+        WaitForSingleObject(Thread, INFINITE);
+        GetExitCodeThread(Thread, &Changes);
+        CloseHandle(Thread);
+        trace("%lu changes of the format\n", Changes);
+
+        /* the pin still plays */
+        InitHeader(&Header, Data, 0x4000);
+        ok_ntstatus(Request(Pin, IOCTL_KS_WRITE_STREAM, NULL, 0, &Header, sizeof(Header), NULL), STATUS_SUCCESS);
+        VirtualFree(Data, 0, MEM_RELEASE);
+        Rate = GetRate(Pin);
+        ok(Rate == 44100 || Rate == 48000, "%lu Hz\n", Rate);
+        ok_ntstatus(SetState(Pin, KSSTATE_PAUSE), STATUS_SUCCESS);
+        ok_ntstatus(SetState(Pin, KSSTATE_STOP), STATUS_SUCCESS);
+        NtClose(Pin);
     }
     CloseHandle(Filter);
 }

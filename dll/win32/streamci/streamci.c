@@ -52,6 +52,36 @@ PerformIO(IN HANDLE hDevice,
     return dwResult;
 }
 
+// The software bus installs an interface only for a caller with the privilege to load drivers.
+// Returns the token whose privilege was changed, NULL if there is nothing to change back.
+static
+HANDLE
+EnableLoadDriverPrivilege(OUT PTOKEN_PRIVILEGES OldState)
+{
+    HANDLE hToken;
+    TOKEN_PRIVILEGES NewState;
+    DWORD Length;
+
+    if (!OpenThreadToken(GetCurrentThread(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, TRUE, &hToken) &&
+        (GetLastError() != ERROR_NO_TOKEN ||
+         !OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &hToken)))
+    {
+        return NULL;
+    }
+
+    NewState.PrivilegeCount = 1;
+    NewState.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    if (!LookupPrivilegeValueW(NULL, L"SeLoadDriverPrivilege", &NewState.Privileges[0].Luid) ||
+        !AdjustTokenPrivileges(hToken, FALSE, &NewState, sizeof(*OldState), OldState, &Length) ||
+        GetLastError() == ERROR_NOT_ALL_ASSIGNED ||
+        OldState->PrivilegeCount == 0)
+    {
+        CloseHandle(hToken);
+        return NULL;
+    }
+    return hToken;
+}
+
 DWORD
 InstallSoftwareDeviceInterface(IN LPGUID DeviceId,
                                IN LPGUID InterfaceId,
@@ -63,6 +93,8 @@ InstallSoftwareDeviceInterface(IN LPGUID DeviceId,
     PSP_DEVICE_INTERFACE_DETAIL_DATA_W DeviceInterfaceDetailData;
     HANDLE hDevice;
     PSWENUM_INSTALL_INTERFACE InstallInterface;
+    TOKEN_PRIVILEGES OldState;
+    HANDLE hToken;
     DWORD dwResult;
 
     hDevInfo = SetupDiGetClassDevsW(&SWBusGuid, NULL, NULL,  DIGCF_DEVICEINTERFACE| DIGCF_PRESENT);
@@ -121,7 +153,13 @@ InstallSoftwareDeviceInterface(IN LPGUID DeviceId,
     InstallInterface->InterfaceId = *InterfaceId;
     wcscpy(InstallInterface->ReferenceString, ReferenceString);
 
+    hToken = EnableLoadDriverPrivilege(&OldState);
     PerformIO(hDevice, IOCTL_SWENUM_INSTALL_INTERFACE, InstallInterface, sizeof(SWENUM_INSTALL_INTERFACE) + wcslen(ReferenceString) * sizeof(WCHAR), NULL, 0, NULL);
+    if (hToken)
+    {
+        AdjustTokenPrivileges(hToken, FALSE, &OldState, 0, NULL, NULL);
+        CloseHandle(hToken);
+    }
     dwResult = HeapFree(GetProcessHeap(), 0, InstallInterface);
 
     CloseHandle(hDevice);

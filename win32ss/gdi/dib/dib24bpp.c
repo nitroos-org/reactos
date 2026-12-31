@@ -731,7 +731,8 @@ DIB_24BPP_AlphaBlend(SURFOBJ* Dest, SURFOBJ* Source, RECTL* DestRect,
                      RECTL* SourceRect, CLIPOBJ* ClipRegion,
                      XLATEOBJ* ColorTranslation, BLENDOBJ* BlendObj)
 {
-   INT Rows, Cols, SrcX, SrcY;
+   INT Rows, Cols;
+   DIB_SOURCE_STEP FirstX, StepX, StepY;
    register PUCHAR Dst;
    BLENDFUNCTION BlendFunc;
    register NICEPIXEL32 DstPixel, SrcPixel;
@@ -765,19 +766,29 @@ DIB_24BPP_AlphaBlend(SURFOBJ* Dest, SURFOBJ* Source, RECTL* DestRect,
       return FALSE;
    }
 
+   if (DestRect->left >= DestRect->right || DestRect->top >= DestRect->bottom)
+   {
+     /* Nothing to draw */
+     return TRUE;
+   }
+   if (!DIB_bInitSourceSteps(Source, SourceRect, DestRect, &FirstX, &StepY))
+   {
+     DPRINT1("The source rectangle is not inside the source\n");
+     return FALSE;
+   }
+
    Dst = (PUCHAR)((ULONG_PTR)Dest->pvScan0 + (DestRect->top * Dest->lDelta) +
                              (DestRect->left * 3));
    //SrcBpp = BitsPerFormat(Source->iBitmapFormat);
 
    Rows = 0;
-   SrcY = SourceRect->top;
    while (++Rows <= DestRect->bottom - DestRect->top)
   {
     Cols = 0;
-    SrcX = SourceRect->left;
+    StepX = FirstX;
     while (++Cols <= DestRect->right - DestRect->left)
     {
-      SrcPixel.ul = DIB_GetSource(Source, SrcX, SrcY, ColorTranslation);
+      SrcPixel.ul = DIB_GetSource(Source, StepX.lPos, StepY.lPos, ColorTranslation);
       SrcPixel.col.red = (SrcPixel.col.red * BlendFunc.SourceConstantAlpha) / 255;
       SrcPixel.col.green = (SrcPixel.col.green * BlendFunc.SourceConstantAlpha) / 255;
       SrcPixel.col.blue = (SrcPixel.col.blue * BlendFunc.SourceConstantAlpha) / 255;
@@ -796,11 +807,11 @@ DIB_24BPP_AlphaBlend(SURFOBJ* Dest, SURFOBJ* Source, RECTL* DestRect,
       *Dst++ = DstPixel.col.red;
       *Dst++ = DstPixel.col.green;
       *Dst++ = DstPixel.col.blue;
-      SrcX = SourceRect->left + (Cols*(SourceRect->right - SourceRect->left))/(DestRect->right - DestRect->left);
+      DIB_vNextStep(&StepX);
     }
     Dst = (PUCHAR)((ULONG_PTR)Dest->pvScan0 + ((DestRect->top + Rows) * Dest->lDelta) +
                 (DestRect->left*3));
-    SrcY = SourceRect->top + (Rows*(SourceRect->bottom - SourceRect->top))/(DestRect->bottom - DestRect->top);
+    DIB_vNextStep(&StepY);
   }
 
    return TRUE;

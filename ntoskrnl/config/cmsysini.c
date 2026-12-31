@@ -438,6 +438,7 @@ CmpQueryKeyName(IN PVOID ObjectBody,
     NTSTATUS Status = STATUS_SUCCESS;
     PCM_KEY_BODY KeyBody = (PCM_KEY_BODY)ObjectBody;
     PCM_KEY_CONTROL_BLOCK Kcb = KeyBody->KeyControlBlock;
+    PWCHAR NameBuffer = (PWCHAR)(ObjectNameInfo + 1);
 
     /* Acquire hive lock */
     CmpLockRegistry();
@@ -472,9 +473,8 @@ CmpQueryKeyName(IN PVOID ObjectBody,
     /* Calculate amount of bytes to copy into the buffer */
     BytesToCopy = KeyName->Length + sizeof(WCHAR);
 
-    /* Check if the provided buffer is too small to fit even anything */
-    if ((Length <= sizeof(OBJECT_NAME_INFORMATION)) ||
-        ((Length < *ReturnLength) && (BytesToCopy < sizeof(WCHAR))))
+    /* Check if the provided buffer is too small to fit even the terminator */
+    if (Length < sizeof(OBJECT_NAME_INFORMATION) + sizeof(WCHAR))
     {
         /* Free the buffer allocated by CmpConstructName */
         ExFreePoolWithTag(KeyName, TAG_CM);
@@ -499,18 +499,18 @@ CmpQueryKeyName(IN PVOID ObjectBody,
     /* Fill in the result */
     _SEH2_TRY
     {
-        /* Return data to user */
-        ObjectNameInfo->Name.Buffer = (PWCHAR)(ObjectNameInfo + 1);
+        /* Return data to user. The pointer in the caller's buffer is only output, never read back */
+        ObjectNameInfo->Name.Buffer = NameBuffer;
         ObjectNameInfo->Name.MaximumLength = KeyName->Length;
         ObjectNameInfo->Name.Length = KeyName->Length;
 
         /* Copy string content*/
-        RtlCopyMemory(ObjectNameInfo->Name.Buffer,
+        RtlCopyMemory(NameBuffer,
                       KeyName->Buffer,
                       BytesToCopy);
 
         /* Null terminate it */
-        ObjectNameInfo->Name.Buffer[BytesToCopy / sizeof(WCHAR)] = UNICODE_NULL;
+        NameBuffer[BytesToCopy / sizeof(WCHAR)] = UNICODE_NULL;
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {

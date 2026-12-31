@@ -461,6 +461,24 @@ RegOverridePredefKey(IN HKEY hKey,
 
             ASSERT(hNewHKey != NULL);
         }
+        else
+        {
+            HANDLE Duplicate;
+
+            /* Keep a handle of our own: the caller may close theirs after the call.
+               A value that cannot be duplicated is stored as it is */
+            if (NT_SUCCESS(NtDuplicateObject(NtCurrentProcess(), hNewHKey,
+                                             NtCurrentProcess(), &Duplicate,
+                                             0, 0, DUPLICATE_SAME_ACCESS)))
+            {
+                HKEY hOwnKey = (HKEY)Duplicate;
+
+                /* The mark of a key below HKEY_CLASSES_ROOT is not part of the object */
+                if (IsHKCRKey(hNewHKey))
+                    MakeHKCRKey(&hOwnKey);
+                hNewHKey = hOwnKey;
+            }
+        }
         RegInitialize(); /* HACK until delay-loading is implemented */
         RtlEnterCriticalSection(&HandleTableCS);
 

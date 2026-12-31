@@ -3,6 +3,7 @@ include_directories(${REACTOS_SOURCE_DIR}/drivers/storage/vcdrom)
 
 list(APPEND SOURCE
     DriverAccess.c
+    DvdKeyRequests.c
     IsoMount.c
     UdfRemoval.c
     testlist.c)

@@ -5,6 +5,7 @@ list(APPEND SOURCE
     AddFontMemResourceEx.c
     AddFontResource.c
     AddFontResourceEx.c
+    AlphaBlendWide.c
     ArcFullSweep.c
     AngleArcPixels.c
     AngleArcScaled.c

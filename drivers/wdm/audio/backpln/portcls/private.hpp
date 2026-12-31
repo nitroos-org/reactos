@@ -320,6 +320,23 @@ PcHandlePropertyWithTable(
     IN PKSPROPERTY_SET PropertySet,
     IN PSUBDEVICE_DESCRIPTOR Descriptor);
 
+// holds the control lock of a pin: its state and its format are changed by one request at a time
+class CPinControlLock
+{
+public:
+    CPinControlLock(PKMUTEX Mutex) : m_Mutex(Mutex)
+    {
+        KeWaitForSingleObject(m_Mutex, Executive, KernelMode, FALSE, NULL);
+    }
+    ~CPinControlLock()
+    {
+        KeReleaseMutex(m_Mutex, FALSE);
+    }
+
+private:
+    PKMUTEX m_Mutex;
+};
+
 // checks a data format in the captured buffer of a request against the length of the buffer
 FORCEINLINE
 BOOLEAN

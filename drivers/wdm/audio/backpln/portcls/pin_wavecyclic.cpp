@@ -105,6 +105,8 @@ protected:
     KSRESET m_ResetState;
 
     ULONG m_Delay;
+
+    KMUTEX m_ControlLock;
 };
 
 typedef struct
@@ -459,13 +461,15 @@ PinWaveCyclicState(
     // sanity check
     PC_ASSERT(Descriptor);
     PC_ASSERT(Descriptor->PortPin);
-    PC_ASSERT_IRQL(DISPATCH_LEVEL);
+    PC_ASSERT_IRQL(PASSIVE_LEVEL);
 
     // cast to pin impl
     Pin = (CPortPinWaveCyclic*)Descriptor->PortPin;
 
     //sanity check
     PC_ASSERT(Pin->m_Stream);
+
+    CPinControlLock Lock(&Pin->m_ControlLock);
 
     if (Request->Flags & KSPROPERTY_TYPE_SET)
     {
@@ -540,6 +544,9 @@ PinWaveCyclicDataFormat(
 
     //sanity check
     PC_ASSERT(Pin->m_Stream);
+
+    CPinControlLock Lock(&Pin->m_ControlLock);
+
     PC_ASSERT(Pin->m_Format);
 
     if (Request->Flags & KSPROPERTY_TYPE_SET)
@@ -583,6 +590,9 @@ PinWaveCyclicDataFormat(
 
         // copy new data format
         RtlMoveMemory(NewDataFormat, DataFormat, DataFormat->FormatSize);
+
+        // a service routine that has seen the pin running can still use the common buffer
+        KeFlushQueuedDpcs();
 
         // set new format
         Status = Pin->m_Stream->SetFormat(NewDataFormat);
@@ -919,8 +929,6 @@ CPortPinWaveCyclic::DeviceIoControl(
     IN PIRP Irp)
 {
     PIO_STACK_LOCATION IoStack;
-    PKSPROPERTY Property;
-    UNICODE_STRING GuidString;
     NTSTATUS Status = STATUS_NOT_SUPPORTED;
     ULONG Data = 0;
     KSRESET ResetValue;
@@ -935,11 +943,8 @@ CPortPinWaveCyclic::DeviceIoControl(
 
         if (Status == STATUS_NOT_FOUND)
         {
-            Property = (PKSPROPERTY)IoStack->Parameters.DeviceIoControl.Type3InputBuffer;
-
-            RtlStringFromGUID(Property->Set, &GuidString);
-            DPRINT("Unhandled property Set |%S| Id %u Flags %x\n", GuidString.Buffer, Property->Id, Property->Flags);
-            RtlFreeUnicodeString(&GuidString);
+            // the request stays with the caller, only the property handler has a copy of it
+            DPRINT("Unhandled property\n");
         }
     }
     else if (IoStack->Parameters.DeviceIoControl.IoControlCode == IOCTL_KS_ENABLE_EVENT)
@@ -1294,6 +1299,7 @@ CPortPinWaveCyclic::Init(
     /* initialize event management */
     InitializeListHead(&m_EventList);
     KeInitializeSpinLock(&m_EventListLock);
+    KeInitializeMutex(&m_ControlLock, 0);
 
     Status = PcCreateSubdeviceDescriptor(&m_Descriptor,
                                          SubDeviceDescriptor->InterfaceCount,
