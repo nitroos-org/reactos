@@ -1393,71 +1393,78 @@ UserServerHardError(
         return;
     }
 
-    /* Re-initialize the hard errors cache */
-    UserInitHardErrorsCache();
-
-    /* Format the message caption and text */
     RtlInitEmptyUnicodeString(&TextU, LocalTextBuffer, sizeof(LocalTextBuffer));
     RtlInitEmptyUnicodeString(&CaptionU, LocalCaptionBuffer, sizeof(LocalCaptionBuffer));
-    UserpFormatMessages(&TextU, &CaptionU, &dwType, &Timeout, Message);
 
-    /* Log the hard error message */
-    UserpLogHardError(&TextU, &CaptionU);
-
-    /* Display a hard error popup depending on the current ErrorMode */
-
-    /* Query the error mode value */
-    ErrorMode = GetRegInt(L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Windows",
-                          L"ErrorMode", 0);
-
-    if (Message->Status != STATUS_SERVICE_NOTIFICATION && ErrorMode != 0)
+    /* csrsrv handles an exception; this thread must be back on its own desktop then too */
+    _SEH2_TRY
     {
-        /* Returns OK for the hard error */
-        Message->Response = ResponseOk;
-        goto Quit;
-    }
+        /* Re-initialize the hard errors cache */
+        UserInitHardErrorsCache();
 
-    if (Message->ValidResponseOptions == OptionOkNoWait)
-    {
-        /* Display the balloon */
-        Message->Response = ResponseOk;
-        if (UserpShowInformationBalloon(&TextU,
-                                        &CaptionU,
-                                        dwType,
-                                        Message))
+        /* Format the message caption and text */
+        UserpFormatMessages(&TextU, &CaptionU, &dwType, &Timeout, Message);
+
+        /* Log the hard error message */
+        UserpLogHardError(&TextU, &CaptionU);
+
+        /* Display a hard error popup depending on the current ErrorMode */
+
+        /* Query the error mode value */
+        ErrorMode = GetRegInt(L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Windows",
+                              L"ErrorMode", 0);
+
+        if (Message->Status != STATUS_SERVICE_NOTIFICATION && ErrorMode != 0)
         {
+            /* Returns OK for the hard error */
             Message->Response = ResponseOk;
             goto Quit;
         }
-    }
 
-    /*
-     * Hand the message box to the popup thread, which answers the client
-     * when the box is answered. Without room for it, answer as when no box
-     * can be shown.
-     */
-    if (UserpQueueMessageBox(Message, &TextU, &CaptionU, dwType, Timeout))
+        if (Message->ValidResponseOptions == OptionOkNoWait)
+        {
+            /* Display the balloon */
+            Message->Response = ResponseOk;
+            if (UserpShowInformationBalloon(&TextU,
+                                            &CaptionU,
+                                            dwType,
+                                            Message))
+            {
+                Message->Response = ResponseOk;
+                goto Quit;
+            }
+        }
+
+        /*
+         * Hand the message box to the popup thread, which answers the client
+         * when the box is answered. Without room for it, answer as when no box
+         * can be shown.
+         */
+        if (UserpQueueMessageBox(Message, &TextU, &CaptionU, dwType, Timeout))
+        {
+            /* csrsrv sends no reply for this value */
+            Message->Response = 0xFFFFFFFF;
+            if (CsrThread)
+                CsrDereferenceThread(CsrThread);
+        }
+        else
+        {
+            Message->Response = ResponseNotHandled;
+        }
+
+Quit:   ;
+    }
+    _SEH2_FINALLY
     {
-        /* csrsrv sends no reply for this value */
-        Message->Response = 0xFFFFFFFF;
-        if (CsrThread)
-            CsrDereferenceThread(CsrThread);
+        /* Free the strings if they have been reallocated */
+        if (TextU.Buffer != LocalTextBuffer)
+            RtlFreeUnicodeString(&TextU);
+        if (CaptionU.Buffer != LocalCaptionBuffer)
+            RtlFreeUnicodeString(&CaptionU);
+
+        NtUserSetInformationThread(NtCurrentThread(), UserThreadRestoreDesktop, NULL, 0);
     }
-    else
-    {
-        Message->Response = ResponseNotHandled;
-    }
-
-Quit:
-    /* Free the strings if they have been reallocated */
-    if (TextU.Buffer != LocalTextBuffer)
-        RtlFreeUnicodeString(&TextU);
-    if (CaptionU.Buffer != LocalCaptionBuffer)
-        RtlFreeUnicodeString(&CaptionU);
-
-    NtUserSetInformationThread(NtCurrentThread(), UserThreadRestoreDesktop, NULL, 0);
-
-    return;
+    _SEH2_END;
 }
 
 VOID
