@@ -41,6 +41,23 @@ DBG_DEFAULT_CHANNEL(FILESYSTEM);
 
 #define NTFS_MAX_ATTRIBUTE_LIST_RECURSION 8
 
+/*
+ * The directories that were found last.  Without them every open of a file reads the index of each directory of its path
+ * from the start, 4 KB at a time, and the system directory alone has more than a hundred such blocks.
+ * What is kept is one answer of NtfsFindMftRecord: this name in this directory is that file record.  It stays true for as
+ * long as the volume is mounted, because the loader has no way to write to a disk and the journal shown over it is read
+ * once, at the mount.  The records themselves are not kept: they are read and checked again each time.
+ */
+#define NTFS_KNOWN_DIRECTORIES      8
+#define NTFS_KNOWN_DIRECTORY_NAME   32
+
+typedef struct _NTFS_KNOWN_DIRECTORY
+{
+    ULONGLONG Parent;                       /* file record of the directory that has the name */
+    ULONGLONG MftIndex;                     /* file record that the name stands for */
+    CHAR Name[NTFS_KNOWN_DIRECTORY_NAME];   /* empty: the entry is not in use */
+} NTFS_KNOWN_DIRECTORY, *PNTFS_KNOWN_DIRECTORY;
+
 typedef struct _NTFS_VOLUME_INFO
 {
     NTFS_BOOTSECTOR BootSector;
@@ -59,9 +76,9 @@ typedef struct _NTFS_VOLUME_INFO
     PUCHAR JnlMask;             /* valid 512-byte sectors of the copy */
     PUCHAR JnlPage;
     ULONG JnlLoaded;            /* index of the copy in JnlPage, or JnlCount */
+    NTFS_KNOWN_DIRECTORY Directories[NTFS_KNOWN_DIRECTORIES];
+    ULONG NextDirectory;        /* the entry that the next directory replaces */
 } NTFS_VOLUME_INFO;
-
-PNTFS_VOLUME_INFO NtfsVolumes[MAX_FDS];
 
 static ULONGLONG NtfsGetAttributeSize(PNTFS_ATTR_RECORD AttrRecord)
 {
@@ -1185,11 +1202,59 @@ NtfsFindMftRecord(
     return FALSE;
 }
 
+/* Two names are the same here when NtfsCompareFileName gives the same answer for both, whatever the entry is */
+static BOOLEAN
+NtfsGetKnownDirectory(
+    _In_ PNTFS_VOLUME_INFO Volume,
+    _In_ ULONGLONG Parent,
+    _In_ PCSTR Name,
+    _Out_ PULONGLONG MftIndex)
+{
+    ULONG i, n;
+
+    if (!*Name)
+        return FALSE;
+    for (i = 0; i < RTL_NUMBER_OF(Volume->Directories); i++)
+    {
+        PNTFS_KNOWN_DIRECTORY Known = &Volume->Directories[i];
+
+        if (Known->Parent != Parent)
+            continue;
+        for (n = 0; Name[n] && tolower(Known->Name[n]) == tolower(Name[n]); n++)
+            ;
+        if (!Name[n] && !Known->Name[n])
+        {
+            *MftIndex = Known->MftIndex;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* A name that does not fit is not kept. It is looked up on the disk each time */
+static VOID
+NtfsKeepDirectory(
+    _Inout_ PNTFS_VOLUME_INFO Volume,
+    _In_ ULONGLONG Parent,
+    _In_ PCSTR Name,
+    _In_ ULONGLONG MftIndex)
+{
+    PNTFS_KNOWN_DIRECTORY Known = &Volume->Directories[Volume->NextDirectory];
+    SIZE_T Length = strlen(Name);
+
+    if (Length >= sizeof(Known->Name))
+        return;
+    Known->Parent = Parent;
+    Known->MftIndex = MftIndex;
+    RtlCopyMemory(Known->Name, Name, Length + 1);
+    Volume->NextDirectory = (Volume->NextDirectory + 1) % RTL_NUMBER_OF(Volume->Directories);
+}
+
 static BOOLEAN NtfsLookupFile(PNTFS_VOLUME_INFO Volume, PCSTR FileName, PNTFS_MFT_RECORD MftRecord, PNTFS_FILE_HANDLE FileHandle)
 {
     ULONG NumberOfPathParts;
     ULONG i;
-    ULONGLONG CurrentMFTIndex;
+    ULONGLONG CurrentMFTIndex, ParentMFTIndex;
     ULONG FileAttributes;
     CHAR PathPart[261];
 
@@ -1213,12 +1278,21 @@ static BOOLEAN NtfsLookupFile(PNTFS_VOLUME_INFO Volume, PCSTR FileName, PNTFS_MF
         FileName++;
 
         TRACE("- Lookup: %s\n", PathPart);
-        if (!NtfsFindMftRecord(Volume, CurrentMFTIndex, PathPart, &CurrentMFTIndex, &FileAttributes))
+        /* Only directories on the way: the last part is always looked up, so the answer for the file is the disk's */
+        ParentMFTIndex = CurrentMFTIndex;
+        if (i + 1 < NumberOfPathParts &&
+            NtfsGetKnownDirectory(Volume, ParentMFTIndex, PathPart, &CurrentMFTIndex))
+        {
+            continue;
+        }
+        if (!NtfsFindMftRecord(Volume, ParentMFTIndex, PathPart, &CurrentMFTIndex, &FileAttributes))
         {
             TRACE("- Failed\n");
             return FALSE;
         }
         TRACE("- Lookup: %x\n", CurrentMFTIndex);
+        if (i + 1 < NumberOfPathParts)
+            NtfsKeepDirectory(Volume, ParentMFTIndex, PathPart, CurrentMFTIndex);
     }
 
     if (!NtfsReadMftRecord(Volume, CurrentMFTIndex, MftRecord))
@@ -1304,7 +1378,11 @@ ARC_STATUS NtfsOpen(CHAR* Path, OPENMODE OpenMode, ULONG* FileId)
     // Get underlying device
     //
     DeviceId = FsGetDeviceId(*FileId);
-    Volume = NtfsVolumes[DeviceId];
+    Volume = FsGetVolume(DeviceId);
+    if (!Volume)
+        return EIO;
+    /* The device may have another ID than at the last open; no file of the volume is open when it changes */
+    Volume->DeviceId = DeviceId;
 
     TRACE("NtfsOpen() FileName = %s\n", Path);
 
@@ -1383,7 +1461,7 @@ ULONGLONG
 NtfsGetVolumeSize(
     _In_ ULONG DeviceId)
 {
-    PNTFS_VOLUME_INFO Volume = NtfsVolumes[DeviceId];
+    PNTFS_VOLUME_INFO Volume = FsGetVolume(DeviceId);
     ASSERT(Volume);
     return Volume->BootSector.VolumeSectorCount * Volume->BootSector.BytesPerSector;
 }
@@ -1930,7 +2008,7 @@ const DEVVTBL* NtfsMount(ULONG DeviceId)
     //
     // Remember NTFS volume information
     //
-    NtfsVolumes[DeviceId] = Volume;
+    FsSetVolume(DeviceId, Volume);
 
     //
     // Return success

@@ -276,6 +276,8 @@ RamDiskInitialize(
     RamDiskImageLength = 0;
     RamDiskImageOffset = 0;
     RamDiskOffset = 0;
+    if (RamDiskDeviceRegistered)
+        FsForgetVolume("ramdisk(0)");
 
     if (InitRamDisk)
     {
