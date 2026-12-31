@@ -2086,6 +2086,12 @@ static void HTTPREQ_Destroy(object_header_t *hdr)
 /* The query of the security flags after the connection has gone */
 static void keep_last_flags(http_request_t *req)
 {
+    /* After a redirection that waits for the client the connection still is the one to the server before it */
+    if(req->netconn->server != req->server) {
+        req->last_flags = 0;
+        return;
+    }
+
     req->last_flags = req->netconn->security_flags & (_SECURITY_ERROR_FLAGS_MASK | SECURITY_FLAG_SECURE
         | SECURITY_FLAG_STRENGTH_WEAK | SECURITY_FLAG_STRENGTH_MEDIUM | SECURITY_FLAG_STRENGTH_STRONG);
 }
