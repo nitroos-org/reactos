@@ -730,6 +730,7 @@ STDMETHODIMP CThreadMgr::UnadviseSink(_In_ DWORD dwCookie)
     magic = get_Cookie_magic(dwCookie);
     if (magic != COOKIE_MAGIC_TMSINK &&
         magic != COOKIE_MAGIC_THREADFOCUSSINK &&
+        magic != COOKIE_MAGIC_ACTIVELANGSINK &&
         magic != COOKIE_MAGIC_KEYTRACESINK &&
         magic != COOKIE_MAGIC_UIELEMENTSINK &&
         magic != COOKIE_MAGIC_INPUTPROCESSORPROFILEACTIVATIONSINK)
