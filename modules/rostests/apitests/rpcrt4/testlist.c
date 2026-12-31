@@ -11,6 +11,7 @@ extern void func_conn_reuse(void);
 extern void func_AnsiBindingNoEndpoint(void);
 extern void func_CorrelationCheck(void);
 extern void func_CredentialsNoMemory(void);
+extern void func_EpmNoObject(void);
 extern void func_EpmRegistrant(void);
 extern void func_EpmRegistrantEnds(void);
 extern void func_ExplicitCredentials(void);
@@ -56,6 +57,7 @@ const struct test winetest_testlist[] =
     { "AnsiBindingNoEndpoint", func_AnsiBindingNoEndpoint },
     { "CorrelationCheck", func_CorrelationCheck },
     { "CredentialsNoMemory", func_CredentialsNoMemory },
+    { "EpmNoObject", func_EpmNoObject },
     { "EpmRegistrant", func_EpmRegistrant },
     { "EpmRegistrantEnds", func_EpmRegistrantEnds },
     { "ExplicitCredentials", func_ExplicitCredentials },

@@ -2,6 +2,8 @@
 include_directories(${CMAKE_CURRENT_BINARY_DIR})
 set(OLD_IDL_FLAGS ${IDL_FLAGS})
 set(IDL_FLAGS ${IDL_FLAGS} -Oif --prefix-client=)
+# the client side of the endpoint map, for the requests of EpmNoObject
+add_rpc_files(client ${REACTOS_SOURCE_DIR}/sdk/include/wine/epm.idl)
 add_rpc_files(client interface_access.idl)
 add_rpc_files(client ntlm_auth.idl)
 add_rpc_files(client primitive_handle.idl)
@@ -34,6 +36,7 @@ list(APPEND SOURCE
     corr_check_srv.c
     CorrelationCheck.c
     CredentialsNoMemory.c
+    EpmNoObject.c
     EpmRegistrant.c
     EpmRegistrantEnds.c
     ExplicitCredentials.c
@@ -78,6 +81,7 @@ list(APPEND SOURCE
     ${CMAKE_CURRENT_BINARY_DIR}/full_pointer_ids_s.c
     ${CMAKE_CURRENT_BINARY_DIR}/generic_handle_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/generic_handle_s.c
+    ${CMAKE_CURRENT_BINARY_DIR}/epm_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/interface_access_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/ntlm_auth_c.c
     ${CMAKE_CURRENT_BINARY_DIR}/primitive_handle_c.c

@@ -203,6 +203,15 @@ static struct registered_ept_entry *find_ept_entry(
     return NULL;
 }
 
+/* TowerExplode for the tower of a request, which may be absent: then it names no binding */
+static RPC_STATUS epm_explode_tower(const twr_t *tower, RPC_SYNTAX_IDENTIFIER *iface, RPC_SYNTAX_IDENTIFIER *syntax,
+                                    char **protseq, char **endpoint, char **address)
+{
+    if (!tower)
+        return EPT_S_NOT_REGISTERED;
+    return TowerExplode(tower, iface, syntax, protseq, endpoint, address);
+}
+
 void __RPC_USER ept_lookup_handle_t_rundown(ept_lookup_handle_t entry_handle)
 {
     WINE_FIXME("%p\n", entry_handle);
@@ -220,7 +229,8 @@ void __cdecl ept_insert(handle_t h,
     BOOL service;
     DWORD owner_length;
     HANDLE process;
-    struct registered_ept_entry *added;
+    struct list parsed = LIST_INIT(parsed);
+    struct registered_ept_entry *entry, *next;
 
     WINE_TRACE("(%p, %lu, %p, %lu, %p)\n", h, num_ents, entries, replace, status);
 
@@ -235,13 +245,10 @@ void __cdecl ept_insert(handle_t h,
     owner_length = GetLengthSid(owner);
     process = epm_open_caller_process(h);
 
-    EnterCriticalSection(&csEpm);
-
-    delete_ended_ept_entries();
-
+    /* The data of the caller is read before the map is locked. The entries before one that cannot be read are kept */
     for (i = 0; i < num_ents; i++)
     {
-        struct registered_ept_entry *entry = malloc(sizeof(*entry));
+        entry = malloc(sizeof(*entry));
         if (!entry)
         {
             /* FIXME: cleanup code to delete added entries */
@@ -264,9 +271,9 @@ void __cdecl ept_insert(handle_t h,
         entry->service = service;
         entry->fresh = TRUE;
         memcpy(entry->annotation, entries[i].annotation, sizeof(entries[i].annotation));
-        rpc_status = TowerExplode(entries[i].tower, &entry->iface, &entry->syntax,
-                                  &entry->protseq, &entry->endpoint,
-                                  &entry->address);
+        rpc_status = epm_explode_tower(entries[i].tower, &entry->iface, &entry->syntax,
+                                       &entry->protseq, &entry->endpoint,
+                                       &entry->address);
         if (rpc_status != RPC_S_OK)
         {
             WINE_WARN("TowerExplode failed %lu\n", rpc_status);
@@ -279,6 +286,16 @@ void __cdecl ept_insert(handle_t h,
         }
 
         entry->object = entries[i].object;
+        list_add_tail(&parsed, &entry->entry);
+    }
+
+    EnterCriticalSection(&csEpm);
+
+    delete_ended_ept_entries();
+
+    LIST_FOR_EACH_ENTRY_SAFE(entry, next, &parsed, struct registered_ept_entry, entry)
+    {
+        list_remove(&entry->entry);
 
         if (replace)
         {
@@ -299,8 +316,8 @@ void __cdecl ept_insert(handle_t h,
         add_ept_entry(entry);
     }
 
-    LIST_FOR_EACH_ENTRY(added, &registered_ept_entry_list, struct registered_ept_entry, entry)
-        added->fresh = FALSE;
+    LIST_FOR_EACH_ENTRY(entry, &registered_ept_entry_list, struct registered_ept_entry, entry)
+        entry->fresh = FALSE;
 
     LeaveCriticalSection(&csEpm);
 
@@ -329,42 +346,44 @@ void __cdecl ept_delete(handle_t h,
         return;
     }
 
-    EnterCriticalSection(&csEpm);
-
-    delete_ended_ept_entries();
-
     for (i = 0; i < num_ents; i++)
     {
         struct registered_ept_entry *entry;
         RPC_SYNTAX_IDENTIFIER iface, syntax;
+        GUID object = entries[i].object;
         char *protseq;
         char *endpoint;
         char *address;
-        rpc_status = TowerExplode(entries[i].tower, &iface, &syntax, &protseq,
-                                  &endpoint, &address);
+
+        /* The data of the caller is read before the map is locked */
+        rpc_status = epm_explode_tower(entries[i].tower, &iface, &syntax, &protseq,
+                                       &endpoint, &address);
         if (rpc_status != RPC_S_OK)
             break;
+
+        EnterCriticalSection(&csEpm);
+
+        delete_ended_ept_entries();
+
         /* Only the registrant's user removes an entry, and only the binding it names; the entry of another user is
          * refused, not removed */
-        entry = find_ept_entry(&iface, &syntax, protseq, endpoint, address, &entries[i].object, owner, TRUE);
-        if (!entry && find_ept_entry(&iface, &syntax, protseq, endpoint, address, &entries[i].object, NULL, TRUE))
+        entry = find_ept_entry(&iface, &syntax, protseq, endpoint, address, &object, owner, TRUE);
+        if (entry)
+            delete_registered_ept_entry(entry);
+        else if (find_ept_entry(&iface, &syntax, protseq, endpoint, address, &object, NULL, TRUE))
             *status = EPT_S_CANT_PERFORM_OP;
+        else
+            *status = EPT_S_NOT_REGISTERED;
+
+        LeaveCriticalSection(&csEpm);
 
         I_RpcFree(protseq);
         I_RpcFree(endpoint);
         I_RpcFree(address);
 
-        if (entry)
-            delete_registered_ept_entry(entry);
-        else
-        {
-            if (*status == RPC_S_OK)
-                *status = EPT_S_NOT_REGISTERED;
+        if (*status != RPC_S_OK)
             break;
-        }
     }
-
-    LeaveCriticalSection(&csEpm);
 
     free(owner);
 }
@@ -398,6 +417,7 @@ void __cdecl ept_map(handle_t h,
     RPC_SYNTAX_IDENTIFIER iface, syntax;
     char *protseq;
     struct registered_ept_entry *entry;
+    GUID no_object = nil_object;
 
     *status = RPC_S_OK;
     *num_towers = 0;
@@ -405,8 +425,12 @@ void __cdecl ept_map(handle_t h,
     WINE_TRACE("(%p, %p, %p, %p, %lu, %p, %p, %p)\n", h, object, map_tower,
           entry_handle, max_towers, num_towers, towers, status);
 
-    rpc_status = TowerExplode(map_tower, &iface, &syntax, &protseq,
-                              NULL, NULL);
+    /* The object and the tower are full pointers: both may be absent. No object means the nil object */
+    if (!object)
+        object = &no_object;
+
+    rpc_status = epm_explode_tower(map_tower, &iface, &syntax, &protseq,
+                                   NULL, NULL);
     if (rpc_status != RPC_S_OK)
     {
         *status = rpc_status;
@@ -424,7 +448,7 @@ void __cdecl ept_map(handle_t h,
             (entry->iface.SyntaxVersion.MinorVersion >= iface.SyntaxVersion.MinorVersion) &&
             !memcmp(&entry->syntax, &syntax, sizeof(syntax)) &&
             !strcmp(entry->protseq, protseq) &&
-            ((!object && IsEqualGUID(&entry->object, &nil_object)) || IsEqualGUID(object, &entry->object)))
+            IsEqualGUID(object, &entry->object))
         {
             /* Entries come in list order, so an entry that is already registered is returned before one added
              * by another user later. Count only the towers returned: a count above max_towers cannot be sent */
