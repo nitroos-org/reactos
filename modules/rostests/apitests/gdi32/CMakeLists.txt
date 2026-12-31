@@ -44,6 +44,7 @@ list(APPEND SOURCE
     CreateIconIndirect.c
     CreatePen.c
     CreateRectRgn.c
+    ResetDC.c
     DIBSectionReserveImage.c
     D3DKMTCheckOcclusion.c
     D3DKMTCreateDCFromMemory.c
