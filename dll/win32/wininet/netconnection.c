@@ -93,12 +93,11 @@ DWORD NETCON_answered_flags(server_t *server)
     return flags;
 }
 
-/* The certificate errors of a kept connection that a request with these flags has not accepted */
-DWORD NETCON_errors_left(netconn_t *netconn, DWORD flags)
+/* A kept connection with certificate errors is for other requests only after an answer for the server, not when the other
+ * request accepts the same errors: it makes a connection of its own then, as on Windows */
+BOOL NETCON_is_for_all(netconn_t *netconn)
 {
-    DWORD errors = netconn->ignored_errors & ~flags;
-
-    return errors ? errors & ~answered_flags_for(netconn->server, netconn->cert) : 0;
+    return !netconn->ignored_errors || !(netconn->ignored_errors & ~answered_flags_for(netconn->server, netconn->cert));
 }
 
 static DWORD netconn_verify_cert(netconn_t *conn, PCCERT_CONTEXT cert, HCERTSTORE store)
@@ -762,12 +761,10 @@ static DWORD netcon_secure_connect_setup(netconn_t *connection, BOOL compat_mode
         connection->security_flags |= SECURITY_FLAG_STRENGTH_WEAK;
 
     if(connection->mask_errors)
-    {
         connection->server->security_flags = connection->security_flags & _SECURITY_ERROR_FLAGS_MASK;
-        /* Errors that the client accepted without having been asked stay with its request */
-        if(connection->answer && connection->ignored_errors)
-            remember_answer(connection->server, connection->cert, connection->security_flags);
-    }
+    /* Errors that the client accepted without having been asked stay with its request */
+    if(connection->answer && connection->ignored_errors)
+        remember_answer(connection->server, connection->cert, connection->security_flags);
     return ERROR_SUCCESS;
 }
 

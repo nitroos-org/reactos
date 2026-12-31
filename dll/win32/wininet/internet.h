@@ -338,6 +338,8 @@ typedef struct
     DWORD security_flags;       /* what the client accepts for this request */
     DWORD last_flags;           /* security, strength and certificate errors of the last connection */
     BOOL cert_question;         /* the last handshake failed with a certificate error */
+    BOOL flags_used;            /* the accepted errors were for a TLS connection that has been made */
+    DWORD open_flags;           /* the certificate errors that INTERNET_FLAG_IGNORE_CERT_* accepts */
     LPWSTR version;
     DWORD status_code;
     LPWSTR statusText;
@@ -424,7 +426,7 @@ WCHAR *INTERNET_FindProxyForProtocol(LPCWSTR szProxy, LPCWSTR proto);
 
 DWORD create_netconn(server_t*,DWORD,BOOL,DWORD,netconn_t**);
 void free_netconn(netconn_t*);
-DWORD NETCON_errors_left(netconn_t*,DWORD);
+BOOL NETCON_is_for_all(netconn_t*);
 DWORD NETCON_answered_flags(server_t*);
 void NETCON_forget_answer(server_t*);
 void NETCON_unload(void);
@@ -474,6 +476,10 @@ typedef struct
 #define _SECURITY_FLAG_CERT_INVALID_CA    0x01000000
 #define _SECURITY_FLAG_CERT_INVALID_CN    0x02000000
 #define _SECURITY_FLAG_CERT_INVALID_DATE  0x04000000
+
+/* The certificate errors that a client can accept */
+#define CERT_IGNORE_FLAGS (SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_WRONG_USAGE \
+    | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID | SECURITY_FLAG_IGNORE_REVOCATION)
 
 #define _SECURITY_ERROR_FLAGS_MASK              \
     (_SECURITY_FLAG_CERT_REV_FAILED             \

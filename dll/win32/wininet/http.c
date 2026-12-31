@@ -3715,9 +3715,10 @@ static DWORD HTTP_HttpOpenRequestW(http_session_t *session,
     }
 
     if (dwFlags & INTERNET_FLAG_IGNORE_CERT_CN_INVALID)
-        request->security_flags |= SECURITY_FLAG_IGNORE_CERT_CN_INVALID;
+        request->open_flags |= SECURITY_FLAG_IGNORE_CERT_CN_INVALID;
     if (dwFlags & INTERNET_FLAG_IGNORE_CERT_DATE_INVALID)
-        request->security_flags |= SECURITY_FLAG_IGNORE_CERT_DATE_INVALID;
+        request->open_flags |= SECURITY_FLAG_IGNORE_CERT_DATE_INVALID;
+    request->security_flags = request->open_flags;
 
     if (lpszObjectName && *lpszObjectName) {
         HRESULT rc;
@@ -4505,6 +4506,7 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
                                  | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID
                                  | _SECURITY_ERROR_FLAGS_MASK | SECURITY_FLAG_SECURE);
     request->cert_question = FALSE;
+    request->open_flags = 0;
 
     if(urlComponents.dwHostNameLength) {
         BOOL same_server = is_redirect_to_same_server(request, &urlComponents);
@@ -5201,7 +5203,7 @@ static const char *connect_peer_addr_str(http_request_t *request)
 static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL fresh)
 {
     netconn_t *netconn = NULL, *iter, *next;
-    DWORD res;
+    DWORD res, flags;
 
     if (request->netconn)
     {
@@ -5231,7 +5233,7 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL f
     if(!fresh) {
         LIST_FOR_EACH_ENTRY_SAFE(iter, next, &request->server->conn_pool, netconn_t, pool_entry) {
             /* Certificate errors that another request accepted are not accepted by this one */
-            if(iter->request_id != request->id && NETCON_errors_left(iter, request->security_flags))
+            if(iter->request_id != request->id && !NETCON_is_for_all(iter))
                 continue;
 
             list_remove(&iter->pool_entry);
@@ -5266,7 +5268,11 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL f
     }
 
     request->last_flags &= _SECURITY_ERROR_FLAGS_MASK;
-    res = create_netconn(request->proxy ? request->proxy : request->server, request->security_flags | request->last_flags,
+    flags = request->security_flags | request->last_flags;
+    /* What the client accepted was for the connection before. It can accept the errors again when they are reported. */
+    if (request->flags_used)
+        flags = (flags & ~CERT_IGNORE_FLAGS) | request->open_flags;
+    res = create_netconn(request->proxy ? request->proxy : request->server, flags,
                          (request->hdr.ErrorMask & INTERNET_ERROR_MASK_COMBINED_SEC_CERT) != 0,
                          request->hdr.connect_timeout, &netconn);
     if(res != ERROR_SUCCESS) {
@@ -5298,6 +5304,7 @@ static DWORD secure_http_connection(http_request_t *request, DWORD flags)
     switch(res) {
     case ERROR_SUCCESS:
         request->cert_question = FALSE;
+        request->flags_used = TRUE;
         break;
     case ERROR_INTERNET_SEC_CERT_DATE_INVALID:
     case ERROR_INTERNET_SEC_CERT_CN_INVALID:
@@ -5306,6 +5313,12 @@ static DWORD secure_http_connection(http_request_t *request, DWORD flags)
     case ERROR_INTERNET_SEC_CERT_REV_FAILED:
     case ERROR_INTERNET_SEC_INVALID_CERT:
         request->cert_question = TRUE;
+        request->status_code = 0;     /* the status of an earlier answer is not the status of this send */
+        if(request->flags_used)
+        {
+            request->security_flags = (request->security_flags & ~CERT_IGNORE_FLAGS) | request->open_flags;
+            request->flags_used = FALSE;
+        }
         break;
     }
     return res;
