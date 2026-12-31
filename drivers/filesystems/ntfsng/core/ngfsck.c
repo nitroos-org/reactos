@@ -1020,6 +1020,15 @@ static bool ngf_record(struct ngf *f, u64 mft_no, struct mft_record *m)
 }
 
 static bool ngf_reach(struct ngf *f, struct index_entry *want, u32 want_ofs);
+
+/* ntfs_collate of the keys of two index entries; -EINVAL too when a name does not fit its key. */
+static int ngf_collate(struct ngf *f, __le32 cr, const struct index_entry *a, const struct index_entry *b)
+{
+	u32 al = le16_to_cpu(a->key_length), bl = le16_to_cpu(b->key_length);
+	if (!ngf_key_ok(cr, &a->key, al) || !ngf_key_ok(cr, &b->key, bl))
+		return -EINVAL;
+	return ntfs_collate(f->vol, cr, &a->key, al, &b->key, bl);
+}
 static bool ngf_ow_reach(struct ngf *f, u32 ofs);
 
 /* Records a stale name for NGC_FSCK_DROP_STALE (the entry was bounds-checked by the caller). */
@@ -1267,7 +1276,7 @@ static bool ngf_reach(struct ngf *f, struct index_entry *want, u32 want_ofs)
 {
 	struct ngf_dirv *dv = f->dv;
 	struct index_header *ih = dv->root;
-	u32 room = dv->root_room, klen = le16_to_cpu(want->key_length), depth;
+	u32 room = dv->root_room, depth;
 	s64 node = -1;
 	for (depth = 0; ih && depth < 32; depth++) {
 		u32 ofs = le32_to_cpu(ih->entries_offset), end = le32_to_cpu(ih->index_length);
@@ -1275,17 +1284,16 @@ static bool ngf_reach(struct ngf *f, struct index_entry *want, u32 want_ofs)
 		if (!ngf_ih_ok(ih, room))
 			return false;
 		for (;;) {
-			u32 len, kl;
+			u32 len;
 			struct index_entry *ie = ngf_ie_at(ih, ofs, end, &len);
 			int c;
 			if (!ie)
 				return false;
-			kl = le16_to_cpu(ie->key_length);
 			if (ie->flags & INDEX_ENTRY_END) {
 				next = ngf_child(f, ie, &node);
 				break;
 			}
-			c = ntfs_collate(f->vol, dv->cr, &want->key, klen, &ie->key, kl);
+			c = ngf_collate(f, dv->cr, want, ie);
 			if (c == -EINVAL)
 				return true;	/* cannot judge: taken as reachable */
 			if (c == 0)
@@ -1508,7 +1516,7 @@ static bool ngf_ow_badd(struct ngf *f, s64 node, u32 ofs)
 /* <0, 0, >0 as the core collates two entries' keys; 0x7fffffff when it cannot (not judged). */
 static int ngf_kcmp(struct ngf *f, __le32 cr, const struct index_entry *a, const struct index_entry *b)
 {
-	int c = ntfs_collate(f->vol, cr, &a->key, le16_to_cpu(a->key_length), &b->key, le16_to_cpu(b->key_length));
+	int c = ngf_collate(f, cr, a, b);
 	return c == -EINVAL ? 0x7fffffff : c;
 }
 
