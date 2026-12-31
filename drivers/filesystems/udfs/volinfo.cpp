@@ -305,6 +305,7 @@ UDFQueryFsVolumeInfo(
     )
 {
     ULONG BytesToCopy;
+    ULONG LabelLength;
     NTSTATUS Status;
 
     PAGED_CODE();
@@ -319,9 +320,12 @@ UDFQueryFsVolumeInfo(
 
     *Length -= FIELD_OFFSET( FILE_FS_VOLUME_INFORMATION, VolumeLabel[0] );
 
+    // The label is at most as long as the one in the VPB
+    LabelLength = min(Vcb->VolIdent.Length, UDF_VOL_LABEL_LEN*sizeof(WCHAR));
+
     //  Check if the buffer we're given is long enough
-    if (*Length >= (ULONG) Vcb->VolIdent.Length) {
-        BytesToCopy = Vcb->VolIdent.Length;
+    if (*Length >= LabelLength) {
+        BytesToCopy = LabelLength;
         Status = STATUS_SUCCESS;
     } else {
         BytesToCopy = *Length;

@@ -11,7 +11,9 @@ extern void func_ShellEject(void);
 extern void func_ShellEjectOwner(void);
 extern void func_ShellEjectOwnerSecond(void);
 extern void func_DriveRemoval(void);
+extern void func_UdfDescriptors(void);
 extern void func_UdfRemoval(void);
+extern void func_UdfVolumeLabel(void);
 extern void func_UdfRemount(void);
 extern void func_DriveSecurity(void);
 extern void func_DeviceChange(void);
@@ -29,7 +31,9 @@ const struct test winetest_testlist[] =
     { "ShellEjectOwner", func_ShellEjectOwner },
     { "ShellEjectOwnerSecond", func_ShellEjectOwnerSecond },
     { "DriveRemoval", func_DriveRemoval },
+    { "UdfDescriptors", func_UdfDescriptors },
     { "UdfRemoval", func_UdfRemoval },
+    { "UdfVolumeLabel", func_UdfVolumeLabel },
     { "UdfRemount", func_UdfRemount },
     { "DriveSecurity", func_DriveSecurity },
     { "DeviceChange", func_DeviceChange },
