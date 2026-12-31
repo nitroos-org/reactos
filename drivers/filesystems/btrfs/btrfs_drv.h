@@ -1020,6 +1020,33 @@ static __inline void* map_user_buffer(PIRP Irp, ULONG priority) {
     }
 }
 
+// Kernel copy of the mapped output buffer, for a request which reads back what it has written: the caller can change
+// the mapped buffer at any time. NULL if there is no buffer or no memory
+static __inline void* get_output_copy(PIRP Irp, ULONG* length) {
+    void *mapped, *copy;
+
+    *length = min(*length, 0x1000000);
+
+    if (*length == 0 || !Irp->MdlAddress)
+        return NULL;
+
+    mapped = MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority);
+    if (!mapped)
+        return NULL;
+
+    copy = ExAllocatePoolWithTag(PagedPool, *length, ALLOC_TAG);
+    if (copy)
+        RtlCopyMemory(copy, mapped, *length);
+
+    return copy;
+}
+
+static __inline void put_output_copy(PIRP Irp, void* copy, ULONG length) {
+    // mapped by get_output_copy already
+    RtlCopyMemory(MmGetSystemAddressForMdlSafe(Irp->MdlAddress, NormalPagePriority), copy, length);
+    ExFreePool(copy);
+}
+
 static __inline uint64_t unix_time_to_win(struct btrfs_timespec* t) {
     return (t->sec * 10000000) + (t->nsec / 100) + 116444736000000000;
 }

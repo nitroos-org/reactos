@@ -136,6 +136,7 @@ static NTSTATUS query_filesystems(void* data, ULONG length) {
                     goto end;
                 }
 
+                bfd->missing = false;
                 itemsize += bfd->name_length;
                 length -= bfd->name_length;
             } else {
@@ -228,9 +229,22 @@ static NTSTATUS control_ioctl(PIRP Irp) {
     NTSTATUS Status;
 
     switch (IrpSp->Parameters.DeviceIoControl.IoControlCode) {
-        case IOCTL_BTRFS_QUERY_FILESYSTEMS:
-            Status = query_filesystems(map_user_buffer(Irp, NormalPagePriority), IrpSp->Parameters.FileSystemControl.OutputBufferLength);
+        case IOCTL_BTRFS_QUERY_FILESYSTEMS: {
+            ULONG length = IrpSp->Parameters.FileSystemControl.OutputBufferLength;
+            void* data = get_output_copy(Irp, &length);
+
+            if (!data && length > 0) {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+                break;
+            }
+
+            Status = query_filesystems(data, length);
+
+            if (data)
+                put_output_copy(Irp, data, length);
+
             break;
+        }
 
         case IOCTL_BTRFS_PROBE_VOLUME:
             Status = probe_volume(Irp->AssociatedIrp.SystemBuffer, IrpSp->Parameters.FileSystemControl.InputBufferLength, Irp->RequestorMode);
