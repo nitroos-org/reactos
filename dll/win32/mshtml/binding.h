@@ -86,6 +86,7 @@ struct BSCallback {
     DWORD bindf;
     DWORD bindinfo_options;
     BOOL bindinfo_ready;
+    BOOL called_back;
     binding_bom_t bom;
 
     IMoniker *mon;
