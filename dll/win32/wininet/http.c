@@ -4544,13 +4544,16 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url, BOOL confi
         return ERROR_INTERNET_OPERATION_CANCELLED;
 
     /* The certificate errors that the client accepts end with every redirection, one to the same server too. It can
-       accept them again. SECURITY_FLAG_IGNORE_REVOCATION accepts no certificate by itself and stays. */
+       accept them again. SECURITY_FLAG_IGNORE_REVOCATION accepts no certificate by itself. It stays in the flags, but does
+       not count for the next connection either. */
     request->security_flags &= ~(SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_WRONG_USAGE
                                  | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID
                                  | _SECURITY_ERROR_FLAGS_MASK | SECURITY_FLAG_SECURE);
     set_cert_question(request, NULL);
     set_send_cert(request, NULL, 0);
     request->open_flags = 0;
+    /* What the client accepts before it sends the request again does not count, only an answer to the next error */
+    request->flags_used = TRUE;
 
     if(urlComponents.dwHostNameLength) {
         BOOL same_server = is_redirect_to_same_server(request, &urlComponents);
