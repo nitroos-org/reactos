@@ -336,7 +336,8 @@ ReadRegistryEntries(
         {
             DriverExtension->ConnectMultiplePorts = DefaultConnectMultiplePorts;
         }
-        if (DriverExtension->DataQueueSize == 0)
+        if (DriverExtension->DataQueueSize == 0
+            || DriverExtension->DataQueueSize > MAXLONG / sizeof(KEYBOARD_INPUT_DATA))
         {
             DriverExtension->DataQueueSize = DefaultDataQueueSize;
         }
@@ -407,7 +408,7 @@ CreateClassDeviceObject(
         /* Whoever opens this device reads the input of every user: the system and administrators only */
         Status = IoCreateDeviceSecure(
             DriverObject,
-            sizeof(CLASS_DEVICE_EXTENSION),
+            sizeof(CLASS_DEVICE_EXTENSION) + sizeof(READ_DATA) + DriverExtension->DataQueueSize * sizeof(KEYBOARD_INPUT_DATA),
             &DeviceNameU,
             FILE_DEVICE_KEYBOARD,
             FILE_DEVICE_SECURE_OPEN,
@@ -439,22 +440,15 @@ cleanup:
     DeviceExtension->DriverExtension = DriverExtension;
     InitializeListHead(&DeviceExtension->ListHead);
     KeInitializeSpinLock(&DeviceExtension->ListSpinLock);
-    DeviceExtension->ReadData = ExAllocatePoolZero(NonPagedPool, sizeof(READ_DATA), CLASS_TAG);
-    if (!DeviceExtension->ReadData)
-    {
-        ExFreePoolWithTag(DeviceNameU.Buffer, CLASS_TAG);
-        IoDeleteDevice(Fdo);
-        return STATUS_NO_MEMORY;
-    }
+
+    /*
+     * The input queue is part of the device object: whoever still has the device open after its deletion
+     * can use the queue until the last handle is closed
+     */
+    DeviceExtension->ReadData = (PREAD_DATA)(DeviceExtension + 1);
+    RtlZeroMemory(DeviceExtension->ReadData, sizeof(READ_DATA));
     KeInitializeSpinLock(&DeviceExtension->ReadData->SpinLock);
-    DeviceExtension->ReadData->PortData = ExAllocatePoolWithTag(NonPagedPool, DeviceExtension->DriverExtension->DataQueueSize * sizeof(KEYBOARD_INPUT_DATA), CLASS_TAG);
-    if (!DeviceExtension->ReadData->PortData)
-    {
-        ExFreePoolWithTag(DeviceNameU.Buffer, CLASS_TAG);
-        ExFreePoolWithTag(DeviceExtension->ReadData, CLASS_TAG);
-        IoDeleteDevice(Fdo);
-        return STATUS_NO_MEMORY;
-    }
+    DeviceExtension->ReadData->PortData = (PKEYBOARD_INPUT_DATA)(DeviceExtension->ReadData + 1);
     DeviceExtension->DeviceName = DeviceNameU.Buffer;
     Fdo->Flags |= DO_POWER_PAGABLE;
     Fdo->Flags |= DO_BUFFERED_IO; /* FIXME: Why is it needed for 1st stage setup? */
@@ -621,15 +615,13 @@ ConnectPortDriver(
     return IoStatus.Status;
 }
 
-/* Free what CreateClassDeviceObject made for one port */
+/* Delete what CreateClassDeviceObject made for one port; the input queue goes with the last handle to the device */
 static VOID
 DestroyClassDeviceObject(
     IN PDEVICE_OBJECT ClassDO)
 {
     PCLASS_DEVICE_EXTENSION DeviceExtension = ClassDO->DeviceExtension;
 
-    ExFreePoolWithTag(DeviceExtension->ReadData->PortData, CLASS_TAG);
-    ExFreePoolWithTag(DeviceExtension->ReadData, CLASS_TAG);
     ExFreePoolWithTag((PVOID)DeviceExtension->DeviceName, CLASS_TAG);
     IoDeleteDevice(ClassDO);
 }
