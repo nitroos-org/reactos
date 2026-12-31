@@ -89,6 +89,7 @@ typedef struct _basicAuthorizationData
     LPWSTR realm;
     LPSTR  authorization;
     UINT   authorizationLen;
+    BOOL   secure; /* sent over https: not for http requests */
 } basicAuthorizationData;
 
 typedef struct _authorizationData
@@ -390,6 +391,15 @@ static void remove_header( http_request_t *request, const WCHAR *str, BOOL from_
     EnterCriticalSection( &request->headers_section );
     index = HTTP_GetCustomHeaderIndex( request, str, 0, from_request );
     if (index != -1) HTTP_DeleteCustomHeader( request, index );
+    LeaveCriticalSection( &request->headers_section );
+}
+
+/* An application can add several headers of one name */
+static void remove_all_request_headers( http_request_t *request, const WCHAR *str )
+{
+    int index;
+    EnterCriticalSection( &request->headers_section );
+    while ((index = HTTP_GetCustomHeaderIndex( request, str, 0, TRUE )) != -1 && HTTP_DeleteCustomHeader( request, index ));
     LeaveCriticalSection( &request->headers_section );
 }
 
@@ -841,6 +851,9 @@ static UINT retrieve_cached_basic_authorization(http_request_t *req, const WCHAR
     EnterCriticalSection(&authcache_cs);
     LIST_FOR_EACH_ENTRY(ad, &basicAuthorizationCache, basicAuthorizationData, entry)
     {
+        if (ad->secure && !(req->hdr.dwFlags & INTERNET_FLAG_SECURE))
+            continue;
+
         if (!wcsicmp(host, ad->host) && (!realm || !wcscmp(realm, ad->realm)))
         {
             char *colon;
@@ -868,7 +881,7 @@ static UINT retrieve_cached_basic_authorization(http_request_t *req, const WCHAR
     return rc;
 }
 
-static void cache_basic_authorization(LPWSTR host, LPWSTR realm, LPSTR auth_data, UINT auth_data_len)
+static void cache_basic_authorization(LPWSTR host, LPWSTR realm, LPSTR auth_data, UINT auth_data_len, BOOL secure)
 {
     struct list *cursor;
     basicAuthorizationData* ad = NULL;
@@ -879,7 +892,7 @@ static void cache_basic_authorization(LPWSTR host, LPWSTR realm, LPSTR auth_data
     LIST_FOR_EACH(cursor, &basicAuthorizationCache)
     {
         basicAuthorizationData *check = LIST_ENTRY(cursor,basicAuthorizationData,entry);
-        if (!wcsicmp(host,check->host) && !wcscmp(realm,check->realm))
+        if (!wcsicmp(host,check->host) && !wcscmp(realm,check->realm) && check->secure == secure)
         {
             ad = check;
             break;
@@ -902,6 +915,7 @@ static void cache_basic_authorization(LPWSTR host, LPWSTR realm, LPSTR auth_data
         ad->authorization = malloc(auth_data_len);
         memcpy(ad->authorization, auth_data, auth_data_len);
         ad->authorizationLen = auth_data_len;
+        ad->secure = secure;
         list_add_head(&basicAuthorizationCache,&ad->entry);
         TRACE("authorization cached\n");
     }
@@ -1191,7 +1205,8 @@ static BOOL HTTP_DoAuthorization( http_request_t *request, LPCWSTR pszAuthValue,
             WideCharToMultiByte(CP_UTF8, 0, password, -1, &auth_data[userlen+1], passlen, NULL, NULL);
             auth_data_len = userlen + 1 + passlen;
             if (host && szRealm)
-                cache_basic_authorization(host, szRealm, auth_data, auth_data_len);
+                cache_basic_authorization(host, szRealm, auth_data, auth_data_len,
+                                          (request->hdr.dwFlags & INTERNET_FLAG_SECURE) != 0);
         }
 
         pAuthInfo->auth_data = auth_data;
@@ -4344,6 +4359,22 @@ static WCHAR *get_redirect_url(http_request_t *request)
 }
 
 
+/* The change from http to https on the default ports of a host is not a change of the server. */
+static BOOL is_redirect_to_same_server(http_request_t *request, const URL_COMPONENTSW *url)
+{
+    BOOL secure = (request->hdr.dwFlags & INTERNET_FLAG_SECURE) != 0;
+    server_t *server = request->server;
+
+    if(url->dwHostNameLength != lstrlenW(server->name) ||
+       wcsnicmp(server->name, url->lpszHostName, url->dwHostNameLength))
+        return FALSE;
+
+    if(secure == (url->nScheme == INTERNET_SCHEME_HTTPS))
+        return url->nPort == server->port;
+
+    return !secure && server->port == INTERNET_DEFAULT_HTTP_PORT && url->nPort == INTERNET_DEFAULT_HTTPS_PORT;
+}
+
 /***********************************************************************
  *           HTTP_HandleRedirect (internal)
  */
@@ -4375,8 +4406,23 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
                           url, (url_len + 1) * sizeof(WCHAR));
 
     if(urlComponents.dwHostNameLength) {
+        BOOL same_server = is_redirect_to_same_server(request, &urlComponents);
         BOOL custom_port = FALSE;
         substr_t host;
+
+        if(!same_server) {
+            /* The credentials and the application's cookies were given for the redirecting server */
+            TRACE("dropping the credentials\n");
+            destroy_authinfo(request->authInfo);
+            request->authInfo = NULL;
+            free(session->password);
+            session->password = NULL;
+
+            remove_all_request_headers(request, L"Cookie");
+            free(request->stored_cookies);
+            free(request->app_cookies);
+            request->stored_cookies = request->app_cookies = NULL;
+        }
 
         if(urlComponents.nScheme == INTERNET_SCHEME_HTTP) {
             if(request->hdr.dwFlags & INTERNET_FLAG_SECURE) {
@@ -4403,7 +4449,8 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
 
         free(session->userName);
         session->userName = NULL;
-        if (urlComponents.dwUserNameLength)
+        /* There is no password for a user name that another server gives */
+        if (same_server && urlComponents.dwUserNameLength)
             session->userName = strndupW(urlComponents.lpszUserName, urlComponents.dwUserNameLength);
 
         reset_data_stream(request);
@@ -4454,6 +4501,10 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
     /* Remove custom content-type/length headers on redirects.  */
     remove_header(request, L"Content-Type", TRUE);
     remove_header(request, L"Content-Length", TRUE);
+
+    /* The application's own header is for its request only. The credentials that the request
+     * authenticated with are in authInfo. */
+    remove_all_request_headers(request, L"Authorization");
 
     return ERROR_SUCCESS;
 }
