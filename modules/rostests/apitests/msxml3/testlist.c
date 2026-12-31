@@ -13,6 +13,7 @@ extern void func_BoundsCheck(void);
 extern void func_DOMDocument(void);
 extern void func_ExternalEntity(void);
 extern void func_NodeInterface(void);
+extern void func_NodeOfCaller(void);
 extern void func_PersistMoniker(void);
 extern void func_SaxAttributes(void);
 extern void func_SchemaCache(void);
@@ -25,6 +26,7 @@ const struct test winetest_testlist[] =
     { "DOMDocument", func_DOMDocument },
     { "ExternalEntity", func_ExternalEntity },
     { "NodeInterface", func_NodeInterface },
+    { "NodeOfCaller", func_NodeOfCaller },
     { "PersistMoniker", func_PersistMoniker },
     { "SaxAttributes", func_SaxAttributes },
     { "SchemaCache", func_SchemaCache },

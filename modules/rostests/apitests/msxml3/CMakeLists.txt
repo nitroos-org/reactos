@@ -5,6 +5,7 @@ list(APPEND SOURCE
     DOMDocument.c
     ExternalEntity.c
     NodeInterface.c
+    NodeOfCaller.c
     PersistMoniker.c
     SaxAttributes.c
     SchemaCache.c
