@@ -17,7 +17,8 @@
 static const char Basic[] = "Basic dXNlcjpwYXNzd29yZA==";
 
 /* The proxy of the session. It answers every request itself:
- * /logon and /ask want a logon, /logon and /go redirect, everything else is there. */
+ * /logon and /ask want a logon, /proxylogon wants one for the proxy, /logon, /proxylogon and /go redirect, a tunnel is
+ * refused, everything else is there. */
 static struct
 {
     SOCKET Listener;
@@ -25,27 +26,28 @@ static struct
     int Count;
     char Target[MAX_REQUESTS][128];
     char Logon[MAX_REQUESTS][128];
+    char ProxyLogon[MAX_REQUESTS][128];
+    char Cookie[MAX_REQUESTS][128];
 } Proxy;
 
-static void GetLogon(const char *Request, char *Logon, size_t Size)
+static void GetHeader(const char *Request, const char *Field, char *Value, size_t Size)
 {
-    static const char Field[] = "\r\nAuthorization: ";
     const char *Start = strstr(Request, Field), *End;
 
-    Logon[0] = 0;
+    Value[0] = 0;
     if (!Start)
         return;
-    Start += sizeof(Field) - 1;
+    Start += strlen(Field);
     End = strstr(Start, "\r\n");
     if (End && (size_t)(End - Start) < Size)
-        lstrcpynA(Logon, Start, (int)(End - Start) + 1);
+        lstrcpynA(Value, Start, (int)(End - Start) + 1);
 }
 
 static void Serve(SOCKET s)
 {
     char Request[4096], Reply[512];
     char *Start, *End;
-    const char *Logon;
+    const char *Logon, *ProxyLogon;
     int Length = 0, Got;
     DWORD Timeout = 5000;
 
@@ -62,7 +64,10 @@ static void Serve(SOCKET s)
     if (!strstr(Request, "\r\n\r\n") || Proxy.Count == MAX_REQUESTS)
         return;
     Logon = Proxy.Logon[Proxy.Count];
-    GetLogon(Request, Proxy.Logon[Proxy.Count], sizeof(Proxy.Logon[0]));
+    GetHeader(Request, "\r\nAuthorization: ", Proxy.Logon[Proxy.Count], sizeof(Proxy.Logon[0]));
+    ProxyLogon = Proxy.ProxyLogon[Proxy.Count];
+    GetHeader(Request, "\r\nProxy-Authorization: ", Proxy.ProxyLogon[Proxy.Count], sizeof(Proxy.ProxyLogon[0]));
+    GetHeader(Request, "\r\nCookie: ", Proxy.Cookie[Proxy.Count], sizeof(Proxy.Cookie[0]));
     Start = strchr(Request, ' ');
     End = Start ? strchr(Start + 1, ' ') : NULL;
     if (!End)
@@ -74,9 +79,13 @@ static void Serve(SOCKET s)
         memmove(End, End + 3, strlen(End + 3) + 1);
     lstrcpynA(Proxy.Target[Proxy.Count], Start + 1, sizeof(Proxy.Target[0]));
 
-    if ((strstr(Start, "/logon") || strstr(Start, "/ask")) && !Logon[0])
+    if (!strncmp(Request, "CONNECT ", 8))
+        strcpy(Reply, "HTTP/1.1 403 Forbidden\r\n");
+    else if (strstr(Start, "/proxylogon") && !ProxyLogon[0])
+        strcpy(Reply, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"proxy\"\r\n");
+    else if ((strstr(Start, "/logon") || strstr(Start, "/ask")) && !Logon[0])
         strcpy(Reply, "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"\r\n");
-    else if (strstr(Start, "/logon") || strstr(Start, "/go"))
+    else if (strstr(Start, "/logon") || strstr(Start, "/proxylogon") || strstr(Start, "/go"))
         sprintf(Reply, "HTTP/1.1 302 Found\r\nLocation: %s\r\n", Proxy.Location);
     else
         strcpy(Reply, "HTTP/1.1 200 OK\r\n");
@@ -168,7 +177,7 @@ static void CheckNoOptions(HINTERNET Request, const char *Name)
 /* the logon ends at a redirect on the same server too */
 static void TestSameServer(HINTERNET Session)
 {
-    static const char *Location[] = { "http://a.test/ask", "/ask", "http://a.test:80/ask" };
+    static const char *Location[] = { "http://a.test/ask", "/ask", "http://a.test:80/ask", "http://A.TEST/ask" };
     HINTERNET Connect, Request;
     unsigned int i;
 
@@ -290,6 +299,129 @@ static void TestLogon(HINTERNET Session)
     WinHttpCloseHandle(Connect);
 }
 
+/* a redirect does not change the server of the other requests of the connection handle */
+static void TestConnection(HINTERNET Session)
+{
+    HINTERNET Connect, First, Second, Parent;
+    WCHAR Url[64];
+    DWORD Size;
+
+    Proxy.Location = "http://other.test/ask";
+    Connect = WinHttpConnect(Session, L"a.test", 80, 0);
+    ok(Connect != NULL, "WinHttpConnect failed: %lu\n", GetLastError());
+    Second = Open(Connect, L"/logon", FALSE);
+    First = Open(Connect, L"/logon", FALSE);
+    SetOptions(First);
+    Send(First, "first", NULL, 401);
+    ok(Proxy.Count == 3, "%d requests\n", Proxy.Count);
+    CheckRequest("first", 0, "http://a.test/logon", "");
+    CheckRequest("first", 1, "http://a.test/logon", Basic);
+    CheckRequest("first", 2, "http://other.test/ask", "");
+
+    Size = sizeof(Url);
+    ok(WinHttpQueryOption(First, WINHTTP_OPTION_URL, Url, &Size), "error %lu\n", GetLastError());
+    ok(!lstrcmpW(Url, L"http://other.test/ask"), "URL %ls\n", Url);
+    Parent = NULL;
+    Size = sizeof(Parent);
+    ok(WinHttpQueryOption(First, WINHTTP_OPTION_PARENT_HANDLE, &Parent, &Size), "error %lu\n", GetLastError());
+    ok(Parent == Connect, "parent %p, expected %p\n", Parent, Connect);
+
+    /* a request that was open before the redirect */
+    ok(WinHttpSetCredentials(Second, WINHTTP_AUTH_TARGET_SERVER, WINHTTP_AUTH_SCHEME_BASIC, L"user", L"password", NULL),
+       "WinHttpSetCredentials failed: %lu\n", GetLastError());
+    Send(Second, "second", NULL, 401);
+    ok(Proxy.Count == 2, "%d requests\n", Proxy.Count);
+    CheckRequest("second", 0, "http://a.test/logon", Basic);
+    CheckRequest("second", 1, "http://other.test/ask", "");
+    WinHttpCloseHandle(Second);
+    WinHttpCloseHandle(First);
+
+    /* and one that is opened after it, without the user name of the first */
+    Second = Open(Connect, L"/ask", FALSE);
+    Send(Second, "third", NULL, 401);
+    ok(Proxy.Count == 1, "%d requests\n", Proxy.Count);
+    CheckRequest("third", 0, "http://a.test/ask", "");
+
+    /* the request keeps its server when the connection handle is closed first */
+    Proxy.Location = "http://other.test/end";
+    First = Open(Connect, L"/go", FALSE);
+    WinHttpCloseHandle(Connect);
+    Send(First, "connection closed", NULL, 200);
+    CheckRequest("connection closed", 0, "http://a.test/go", "");
+    CheckRequest("connection closed", 1, "http://other.test/end", "");
+    WinHttpCloseHandle(First);
+    WinHttpCloseHandle(Second);
+}
+
+/* the request for a tunnel is in clear text and has nothing that is for the server */
+static void TestTunnel(HINTERNET Session)
+{
+    HINTERNET Connect, Request;
+
+    Connect = WinHttpConnect(Session, L"a.test", 443, 0);
+    ok(Connect != NULL, "WinHttpConnect failed: %lu\n", GetLastError());
+    Request = WinHttpOpenRequest(Connect, L"GET", L"/end", NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                 WINHTTP_FLAG_SECURE);
+    ok(Request != NULL, "WinHttpOpenRequest failed: %lu\n", GetLastError());
+    ok(WinHttpSetCredentials(Request, WINHTTP_AUTH_TARGET_SERVER, WINHTTP_AUTH_SCHEME_BASIC, L"user", L"password", NULL),
+       "WinHttpSetCredentials failed: %lu\n", GetLastError());
+    Proxy.Count = 0;
+    WinHttpSendRequest(Request, L"Cookie: own=1\r\nProxy-Authorization: Test proxy\r\n", ~0u, NULL, 0, 0, 0);
+    CheckRequest("tunnel, credentials", 0, "a.test:443", "");
+    ok(!Proxy.Cookie[0][0], "cookie '%s'\n", Proxy.Cookie[0]);
+    ok(!strcmp(Proxy.ProxyLogon[0], "Test proxy"), "proxy logon '%s'\n", Proxy.ProxyLogon[0]);
+    WinHttpCloseHandle(Request);
+
+    Request = WinHttpOpenRequest(Connect, L"GET", L"/end", NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                 WINHTTP_FLAG_SECURE);
+    ok(Request != NULL, "WinHttpOpenRequest failed: %lu\n", GetLastError());
+    Proxy.Count = 0;
+    WinHttpSendRequest(Request, L"Authorization: Test abc\r\n", ~0u, NULL, 0, 0, 0);
+    CheckRequest("tunnel, own header", 0, "a.test:443", "");
+    WinHttpCloseHandle(Request);
+    WinHttpCloseHandle(Connect);
+}
+
+/* a server that is reached without the proxy does not get the credentials for the proxy */
+static void TestProxyLogon(const WCHAR *Name, USHORT Port)
+{
+    HINTERNET Session, Connect, Request;
+    char Location[64];
+
+    Session = WinHttpOpen(L"winhttp_apitest", WINHTTP_ACCESS_TYPE_NAMED_PROXY, Name, L"127.0.0.1", 0);
+    ok(Session != NULL, "WinHttpOpen failed: %lu\n", GetLastError());
+    WinHttpSetTimeouts(Session, 5000, 5000, 5000, 5000);
+    sprintf(Location, "http://127.0.0.1:%u/end", Port);
+    Proxy.Location = Location;
+
+    Connect = WinHttpConnect(Session, L"a.test", 80, 0);
+    ok(Connect != NULL, "WinHttpConnect failed: %lu\n", GetLastError());
+    Request = Open(Connect, L"/proxylogon", FALSE);
+    ok(WinHttpSetCredentials(Request, WINHTTP_AUTH_TARGET_PROXY, WINHTTP_AUTH_SCHEME_BASIC, L"user", L"password", NULL),
+       "WinHttpSetCredentials failed: %lu\n", GetLastError());
+    Send(Request, "proxy logon", NULL, 200);
+    ok(Proxy.Count == 3, "%d requests\n", Proxy.Count);
+    CheckRequest("proxy logon", 0, "http://a.test/proxylogon", "");
+    CheckRequest("proxy logon", 1, "http://a.test/proxylogon", "");
+    CheckRequest("proxy logon", 2, "/end", "");
+    ok(!Proxy.ProxyLogon[0][0], "proxy logon '%s'\n", Proxy.ProxyLogon[0]);
+    ok(!strcmp(Proxy.ProxyLogon[1], Basic), "proxy logon '%s'\n", Proxy.ProxyLogon[1]);
+    ok(!Proxy.ProxyLogon[2][0], "proxy logon '%s'\n", Proxy.ProxyLogon[2]);
+    WinHttpCloseHandle(Request);
+    WinHttpCloseHandle(Connect);
+
+    /* a header of the application is sent as it is */
+    Connect = WinHttpConnect(Session, L"127.0.0.1", Port, 0);
+    ok(Connect != NULL, "WinHttpConnect failed: %lu\n", GetLastError());
+    Request = Open(Connect, L"/end", FALSE);
+    Send(Request, "own proxy header", L"Proxy-Authorization: Test abc\r\n", 200);
+    CheckRequest("own proxy header", 0, "/end", "");
+    ok(!strcmp(Proxy.ProxyLogon[0], "Test abc"), "proxy logon '%s'\n", Proxy.ProxyLogon[0]);
+    WinHttpCloseHandle(Request);
+    WinHttpCloseHandle(Connect);
+    WinHttpCloseHandle(Session);
+}
+
 START_TEST(WinHttpRedirectLogon)
 {
     struct sockaddr_in Address;
@@ -328,6 +460,9 @@ START_TEST(WinHttpRedirectLogon)
         TestSameServer(Session);
         TestOnce(Session);
         TestLogon(Session);
+        TestConnection(Session);
+        TestTunnel(Session);
+        TestProxyLogon(Name, ntohs(Address.sin_port));
     }
     if (Session)
         WinHttpCloseHandle(Session);
