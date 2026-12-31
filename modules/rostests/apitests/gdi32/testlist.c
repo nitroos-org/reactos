@@ -55,6 +55,7 @@ extern void func_DPtoLP(void);
 extern void func_DrawNestedPrimitives(void);
 extern void func_EllipseFilled(void);
 extern void func_EllipseThin(void);
+extern void func_EmulatedBoldWidths(void);
 extern void func_EngAcquireSemaphore(void);
 extern void func_EngCreateSemaphore(void);
 extern void func_EngReleaseSemaphore(void);
@@ -68,6 +69,7 @@ extern void func_EmfRegionRecords(void);
 extern void func_EnumFontFamilies(void);
 extern void func_EnumFontFamiliesArial(void);
 extern void func_EnumFontFamiliesSize(void);
+extern void func_ExactWidths(void);
 extern void func_ExcludeClipRect(void);
 extern void func_ExtCreatePen(void);
 extern void func_ExtCreateRegion(void);
@@ -210,6 +212,7 @@ extern void func_WindowMemoryDC(void);
 extern void func_StretchBlt(void);
 extern void func_UniscribeForwarders(void);
 extern void func_UnknownFaceName(void);
+extern void func_TextOutPosition(void);
 extern void func_TextTransform(void);
 extern void func_ThreadContextGdi(void);
 extern void func_TransformPointsBadPointer(void);
@@ -274,6 +277,7 @@ const struct test winetest_testlist[] =
     { "DrawNestedPrimitives", func_DrawNestedPrimitives },
     { "EllipseFilled", func_EllipseFilled },
     { "EllipseThin", func_EllipseThin },
+    { "EmulatedBoldWidths", func_EmulatedBoldWidths },
     { "EngAcquireSemaphore", func_EngAcquireSemaphore },
     { "EngCreateSemaphore", func_EngCreateSemaphore },
     { "EngReleaseSemaphore", func_EngReleaseSemaphore },
@@ -287,6 +291,7 @@ const struct test winetest_testlist[] =
     { "EnumFontFamilies", func_EnumFontFamilies },
     { "EnumFontFamiliesArial", func_EnumFontFamiliesArial },
     { "EnumFontFamiliesSize", func_EnumFontFamiliesSize },
+    { "ExactWidths", func_ExactWidths },
     { "ExcludeClipRect", func_ExcludeClipRect },
     { "ExtCreatePen", func_ExtCreatePen },
     { "ExtCreateRegion", func_ExtCreateRegion },
@@ -429,6 +434,7 @@ const struct test winetest_testlist[] =
     { "StretchBlt", func_StretchBlt },
     { "UniscribeForwarders", func_UniscribeForwarders },
     { "UnknownFaceName", func_UnknownFaceName },
+    { "TextOutPosition", func_TextOutPosition },
     { "TextTransform", func_TextTransform },
     { "ThreadContextGdi", func_ThreadContextGdi },
     { "TransformPointsBadPointer", func_TransformPointsBadPointer },

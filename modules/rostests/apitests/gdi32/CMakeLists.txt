@@ -56,6 +56,7 @@ list(APPEND SOURCE
     DrawNestedPrimitives.c
     EllipseFilled.c
     EllipseThin.c
+    EmulatedBoldWidths.c
     EngAcquireSemaphore.c
     EngCreateSemaphore.c
     EngReleaseSemaphore.c
@@ -69,6 +70,7 @@ list(APPEND SOURCE
     EnumFontFamilies.c
     EnumFontFamiliesArial.c
     EnumFontFamiliesSize.c
+    ExactWidths.c
     ExcludeClipRect.c
     ExtCreatePen.c
     ExtCreateRegion.c
@@ -131,6 +133,7 @@ list(APPEND SOURCE
     GetTextExtentExPoint.c
     TextClipped.c
     TextGlyphGap.c
+    TextOutPosition.c
     GetCharPlacementReorder.c
     GetTextExtentKerning.c
     GetTextExtentQuality.c
