@@ -342,9 +342,16 @@ static void TestTunnel(BOOL Async)
     }
 }
 
-static HINTERNET OpenRequest(HINTERNET *Session, const char *Server, BOOL Async)
+static void Accept(HINTERNET Request)
 {
     DWORD Flags = ACCEPT_ALL;
+
+    ok(InternetSetOptionA(Request, INTERNET_OPTION_SECURITY_FLAGS, &Flags, sizeof(Flags)),
+       "InternetSetOption: %lu\n", GetLastError());
+}
+
+static HINTERNET OpenRequest(HINTERNET *Session, const char *Server, BOOL Async)
+{
     HINTERNET Connection, Request;
     char Name[40];
 
@@ -354,8 +361,6 @@ static HINTERNET OpenRequest(HINTERNET *Session, const char *Server, BOOL Async)
     Connection = InternetConnectA(*Session, Server, 443, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 1);
     Request = HttpOpenRequestA(Connection, "POST", "/up", NULL, NULL, NULL, REQUEST_FLAGS, 1);
     ok(Request != NULL, "HttpOpenRequest: %lu\n", GetLastError());
-    ok(InternetSetOptionA(Request, INTERNET_OPTION_SECURITY_FLAGS, &Flags, sizeof(Flags)),
-       "InternetSetOption: %lu\n", GetLastError());
     return Request;
 }
 
@@ -374,24 +379,28 @@ static void SendAtOnce(HINTERNET Request, DWORD ExpectedError, DWORD ExpectedSta
 }
 
 /* The proxy closes the connection of the first request while the tunnel of the second one to the same server is kept.
+   That tunnel is for other requests too, because its certificate is accepted after the error.
    The first request goes on in that tunnel as it is: no CONNECT request arrives there. */
 static void TestKeptTunnel(BOOL Async)
 {
-    static const SEND Other = { 0, 200, TUNNEL2 SERVED2 };
+    static const SEND Other = { 0, 200, "3 CONNECT|3 hello|3 tls POST /up, length 10, got 10|" };
     const char *Server = Async ? "serverka.test" : "serverks.test";
     HINTERNET Sessions[2], Requests[2];
 
-    if (!StartProxy("aoc"))
+    if (!StartProxy("aooc"))
         return;
     winetest_push_context("%s, kept tunnel", Async ? "asynchronous" : "synchronous");
     Requests[0] = OpenRequest(&Sessions[0], Server, Async);
+    Accept(Requests[0]);
     SendAtOnce(Requests[0], ERROR_SUCCESS, 407, TUNNEL);
     Requests[1] = OpenRequest(&Sessions[1], Server, Async);
+    SendAtOnce(Requests[1], ERROR_INTERNET_INVALID_CA, 0, TUNNEL2 "2 hello|");
+    Accept(Requests[1]);
     SendBody(Requests[1], &Other, FALSE);
     InternetCloseHandle(Requests[1]);
     InternetSetOptionA(Requests[0], INTERNET_OPTION_PROXY_USERNAME, "user", 4);
     InternetSetOptionA(Requests[0], INTERNET_OPTION_PROXY_PASSWORD, "word", 4);
-    SendAtOnce(Requests[0], ERROR_SUCCESS, 200, TUNNEL "2 tls POST /up, length 10, got 10|");
+    SendAtOnce(Requests[0], ERROR_SUCCESS, 200, TUNNEL "3 tls POST /up, length 10, got 10|");
     InternetCloseHandle(Requests[0]);
     InternetCloseHandle(Sessions[0]);
     InternetCloseHandle(Sessions[1]);
@@ -408,6 +417,7 @@ static void TestRedirection(BOOL Async)
         return;
     winetest_push_context("%s, HttpSendRequest, redirection", Async ? "asynchronous" : "synchronous");
     Request = OpenRequest(&Session, Async ? "serverra.test" : "serverrs.test", Async);
+    Accept(Request);
     SendAtOnce(Request, ERROR_HTTP_INVALID_SERVER_RESPONSE, 302, TUNNEL);
     SendAtOnce(Request, ERROR_SUCCESS, 200, TUNNEL SERVED);
     InternetCloseHandle(Request);

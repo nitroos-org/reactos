@@ -161,16 +161,26 @@ static DWORD Finish(BOOL Ret)
 static HINTERNET OpenRequest(HINTERNET Connection)
 {
     HINTERNET Request;
-    DWORD Flags = ACCEPT_ALL;
 
     Request = HttpOpenRequestA(Connection, g_Mode & POST ? "POST" : "GET", "/page", NULL, NULL, NULL,
                                (g_Mode & TLS ? INTERNET_FLAG_SECURE : 0) | INTERNET_FLAG_KEEP_CONNECTION | INTERNET_FLAG_NO_UI
                                | INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_COOKIES, 1);
     ok(Request != NULL, "HttpOpenRequest: %lu\n", GetLastError());
-    if (g_Mode & TLS)
-        ok(InternetSetOptionA(Request, INTERNET_OPTION_SECURITY_FLAGS, &Flags, sizeof(Flags)),
-           "InternetSetOption: %lu\n", GetLastError());
     return Request;
+}
+
+/* Errors that are accepted after a send has failed with them are accepted for the later connections too */
+static void AcceptCertificate(HINTERNET Request)
+{
+    DWORD Error, Flags = ACCEPT_ALL;
+
+    ResetEvent(g_Done);
+    Error = Finish(HttpSendRequestA(Request, NULL, 0, NULL, 0));
+    ok(Error == ERROR_INTERNET_INVALID_CA, "HttpSendRequest: %lu\n", Error);
+    ok(WaitForSingleObject(g_Closed, 10000) == WAIT_OBJECT_0, "The connection is not closed\n");
+    ok(!g_Requests && !g_Sent, "%ld requests, %ld sent\n", g_Requests, g_Sent);
+    g_Connections = 0;
+    ok(InternetSetOptionA(Request, INTERNET_OPTION_SECURITY_FLAGS, &Flags, sizeof(Flags)), "InternetSetOption: %lu\n", GetLastError());
 }
 
 static void WaitForClose(void)
@@ -251,6 +261,8 @@ static void TestClosed(BOOL Async)
         InternetSetStatusCallbackA(Session, StatusCallback);
         Connection = InternetConnectA(Session, "127.0.0.1", g_Port, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 1);
         Request = OpenRequest(Connection);
+        if (Tests[i].Mode & TLS)
+            AcceptCertificate(Request);
         winetest_push_context("first send");
         Send(Request, TRUE);
         winetest_pop_context();

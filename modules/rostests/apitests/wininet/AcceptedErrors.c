@@ -6,8 +6,10 @@
  *
  * A listener on 127.0.0.1 with TLS. The certificate is made for the run and goes into no store, so its issuer is not known.
  *
- * Measured on Windows 10 22H2 (build 19045, 2026-12-31), the same for 32 and 64 bit: TestHandles. A new handle does not have
- * the accepted errors and does not get the kept connection.
+ * Measured on Windows 10 22H2 (build 19045, 2026-12-31), the same for 32 and 64 bit: TestHandles and TestSteps.
+ * - Errors that are accepted before the first send count for the first connection of the handle. Accepting them again before
+ *   the next send does not help, accepting them after the error does.
+ * - After an error they are accepted for the server, so for new handles too.
  */
 
 #include <apitest.h>
@@ -31,6 +33,8 @@ static DWORD WINAPI ClientThread(void *Argument)
 {
     static const char Kept[] = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: keep-alive\r\n\r\nserved";
     static const char Closed[] = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nserved";
+    static const char Moved[] = "HTTP/1.1 302 Found\r\nLocation: /page\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n";
+    const char *Answer;
     SOCKET Socket = (SOCKET)Argument;
     TLS_CONNECTION *Tls;
     DWORD Timeout = 5000;
@@ -48,7 +52,8 @@ static DWORD WINAPI ClientThread(void *Argument)
             if (!strstr(Request, "\r\n\r\n"))
                 break;
             InterlockedIncrement(&g_Requests);
-            TlsWrite(Tls, g_Keep ? Kept : Closed, (int)strlen(g_Keep ? Kept : Closed));
+            Answer = strstr(Request, " /moved") ? Moved : g_Keep ? Kept : Closed;
+            TlsWrite(Tls, Answer, (int)strlen(Answer));
         } while (g_Keep);
         TlsClose(Tls);
     }
@@ -108,18 +113,23 @@ static void CloseSession(void)
     InternetCloseHandle(g_Session);
 }
 
-static HINTERNET OpenRequest(BOOL Mask)
+static HINTERNET OpenPath(const char *Path, BOOL Mask)
 {
     DWORD Value = INTERNET_ERROR_MASK_COMBINED_SEC_CERT;
     HINTERNET Request;
 
-    Request = HttpOpenRequestA(g_Connect, "GET", "/page", NULL, NULL, NULL,
+    Request = HttpOpenRequestA(g_Connect, "GET", Path, NULL, NULL, NULL,
                                INTERNET_FLAG_SECURE | INTERNET_FLAG_KEEP_CONNECTION | INTERNET_FLAG_NO_UI | INTERNET_FLAG_RELOAD
                                | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_COOKIES, 0);
     ok(Request != NULL, "HttpOpenRequest: %lu\n", GetLastError());
     if (Mask)
         ok(InternetSetOptionA(Request, INTERNET_OPTION_ERROR_MASK, &Value, sizeof(Value)), "InternetSetOption: %lu\n", GetLastError());
     return Request;
+}
+
+static HINTERNET OpenRequest(BOOL Mask)
+{
+    return OpenPath("/page", Mask);
 }
 
 static void Accept(HINTERNET Request, DWORD Flags)
@@ -133,6 +143,16 @@ static DWORD SecurityFlags(HINTERNET Request)
 
     ok(InternetQueryOptionA(Request, INTERNET_OPTION_SECURITY_FLAGS, &Flags, &Size), "InternetQueryOption: %lu\n", GetLastError());
     return Flags;
+}
+
+/* Of the last send, not of one before */
+static DWORD Status(HINTERNET Request)
+{
+    DWORD Status = 0xdeadbeef, Size = sizeof(Status);
+
+    ok(HttpQueryInfoA(Request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &Status, &Size, NULL),
+       "HttpQueryInfo: %lu\n", GetLastError());
+    return Status;
 }
 
 static DWORD Send(HINTERNET Request)
@@ -212,11 +232,10 @@ static void TestHandles(void)
         Error = Send(Request);
         Expected = Mask == 1 ? ERROR_INTERNET_SEC_CERT_ERRORS : ERROR_INTERNET_INVALID_CA;
         Flags = SecurityFlags(Request);
-        if (Second == SAME)
+        if (Second == SAME && Keep)
         {
-            /* A new connection of the same handle: Windows asks again */
-            ok(Error == ERROR_SUCCESS || broken(!Keep && Error == Expected), "The second request: %lu\n", Error);
-            ok(g_Requests == 2 || broken(!Keep && g_Requests == 1), "%ld requests\n", g_Requests);
+            ok(Error == ERROR_SUCCESS, "The second request: %lu\n", Error);
+            ok(g_Requests == 2, "%ld requests\n", g_Requests);
         }
         else
         {
@@ -227,6 +246,84 @@ static void TestHandles(void)
         ok(g_Connections == (Keep && Second == SAME ? 1 : 2), "%ld connections\n", g_Connections);
         if (First)
             InternetCloseHandle(First);
+        EndCase(Request);
+    }
+}
+
+/* a: accept the errors, 0: set the flags to 0, s: send, n: close the handle and open a new one */
+static void TestSteps(void)
+{
+    static const struct
+    {
+        const char *Steps, *Results;    /* of each send: + sent, - certificate error */
+        BOOL Keep;
+        LONG Connections, Requests;
+        const char *Path;
+    } Tests[] =
+    {
+        { "asasas", "+-+", FALSE, 3, 2, "/page" },
+        { "assasas", "+-++", FALSE, 4, 3, "/page" },
+        { "as0asas", "+-+", FALSE, 3, 2, "/page" },
+        { "asnasnas", "+++", FALSE, 3, 3, "/page" },
+        { "sassns", "-+++", FALSE, 4, 3, "/page" },
+        { "sassns", "-+++", TRUE, 2, 3, "/page" },
+        { "asnas", "++", TRUE, 2, 2, "/page" },
+        { "asas", "++", TRUE, 1, 3, "/moved" },
+    };
+    const DWORD Strength = SECURITY_FLAG_STRENGTH_WEAK | SECURITY_FLAG_STRENGTH_MEDIUM | SECURITY_FLAG_STRENGTH_STRONG;
+    DWORD Error, Expected, Flags, Failed;
+    const char *Step, *Result;
+    HINTERNET Request;
+    UINT i, Mask;
+
+    for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
+    for (Mask = 0; Mask < 2; Mask++)
+    {
+        if (!StartServer(Tests[i].Keep))
+            return;
+        winetest_push_context("%s, %s, %s, %s", Tests[i].Steps, Tests[i].Path, Tests[i].Keep ? "kept" : "not kept", Mask ? "mask" : "no mask");
+        OpenSession("127.0.0.1");
+        Request = OpenPath(Tests[i].Path, Mask);
+        Failed = 0;
+        Result = Tests[i].Results;
+        for (Step = Tests[i].Steps; *Step; Step++)
+        {
+            if (*Step == 'a')
+                Accept(Request, ACCEPT_ALL);
+            else if (*Step == '0')
+                Accept(Request, 0);
+            else if (*Step == 'n')
+            {
+                InternetCloseHandle(Request);
+                Request = OpenPath(Tests[i].Path, Mask);
+            }
+            else
+            {
+                winetest_push_context("send %u", (UINT)(Result - Tests[i].Results) + 1);
+                Error = Send(Request);
+                Flags = SecurityFlags(Request);
+                ok(Status(Request) == (*Result == '+' ? HTTP_STATUS_OK : 0), "The status is %lu\n", Status(Request));
+                if (*Result == '+')
+                {
+                    ok(Error == ERROR_SUCCESS, "%lu\n", Error);
+                    Expected = ACCEPT_ALL | SECURITY_FLAG_SECURE | Failed;
+                    ok((Flags & ~Strength) == Expected, "The flags are %lx\n", Flags);
+                }
+                else
+                {
+                    Expected = Mask ? ERROR_INTERNET_SEC_CERT_ERRORS : ERROR_INTERNET_INVALID_CA;
+                    ok(Error == Expected, "%lu\n", Error);
+                    Failed = Mask ? CERT_INVALID_CA : 0;
+                    ok(Flags == Failed, "The flags are %lx\n", Flags);
+                }
+                if (!Tests[i].Keep)
+                    WaitForClose();
+                Result++;
+                winetest_pop_context();
+            }
+        }
+        ok(g_Connections == Tests[i].Connections, "%ld connections\n", g_Connections);
+        ok(g_Requests == Tests[i].Requests, "%ld requests\n", g_Requests);
         EndCase(Request);
     }
 }
@@ -250,22 +347,33 @@ static DWORD WINAPI YesThread(void *Argument)
     return 0;
 }
 
-/* The request fails, then the errors are accepted. With the mask the answer holds for the server while it has that certificate. */
+static void ChangeCertificate(void)
+{
+    WaitForClose();
+    TlsServerStop();
+    ok(TlsServerStart(), "no new certificate\n");
+}
+
+/* The request fails, then the errors are accepted. The answer holds for the server while it has that certificate. */
 static void TestAnswer(void)
 {
     static const struct
     {
         const char *Name;
-        BOOL Keep, Mask, Dialog, NewCertificate;
+        BOOL Keep, Mask, Dialog;
+        enum { SAME_CERTIFICATE, NEW_AFTER, NEW_BEFORE } Certificate;   /* another one after or before the second send */
         DWORD Error;            /* of a new handle that accepts nothing */
     } Tests[] =
     {
-        { "kept, mask", TRUE, TRUE, FALSE, FALSE, ERROR_SUCCESS },
-        { "not kept, mask", FALSE, TRUE, FALSE, FALSE, ERROR_SUCCESS },
-        { "kept, no mask", TRUE, FALSE, FALSE, FALSE, ERROR_INTERNET_INVALID_CA },
-        { "not kept, no mask", FALSE, FALSE, FALSE, FALSE, ERROR_INTERNET_INVALID_CA },
-        { "not kept, mask, dialog", FALSE, TRUE, TRUE, FALSE, ERROR_SUCCESS },
-        { "not kept, mask, another certificate", FALSE, TRUE, FALSE, TRUE, ERROR_INTERNET_INVALID_CA },
+        { "kept, mask", TRUE, TRUE, FALSE, SAME_CERTIFICATE, ERROR_SUCCESS },
+        { "not kept, mask", FALSE, TRUE, FALSE, SAME_CERTIFICATE, ERROR_SUCCESS },
+        { "kept, no mask", TRUE, FALSE, FALSE, SAME_CERTIFICATE, ERROR_SUCCESS },
+        { "not kept, no mask", FALSE, FALSE, FALSE, SAME_CERTIFICATE, ERROR_SUCCESS },
+        { "not kept, mask, dialog", FALSE, TRUE, TRUE, SAME_CERTIFICATE, ERROR_SUCCESS },
+        { "not kept, mask, another certificate", FALSE, TRUE, FALSE, NEW_AFTER, ERROR_INTERNET_INVALID_CA },
+        { "not kept, no mask, another certificate", FALSE, FALSE, FALSE, NEW_AFTER, ERROR_INTERNET_INVALID_CA },
+        { "not kept, mask, not the certificate that was asked about", FALSE, TRUE, FALSE, NEW_BEFORE, ERROR_INTERNET_INVALID_CA },
+        { "not kept, no mask, not the certificate that was asked about", FALSE, FALSE, FALSE, NEW_BEFORE, ERROR_INTERNET_INVALID_CA },
     };
     HINTERNET Request;
     DWORD Error, Expected;
@@ -296,16 +404,14 @@ static void TestAnswer(void)
         }
         else
             Accept(Request, ACCEPT_ALL);
+        if (Tests[i].Certificate == NEW_BEFORE)
+            ChangeCertificate();
         Error = Send(Request);
         ok(Error == ERROR_SUCCESS, "The second send: %lu\n", Error);
         InternetCloseHandle(Request);
 
-        if (Tests[i].NewCertificate)
-        {
-            WaitForClose();
-            TlsServerStop();
-            ok(TlsServerStart(), "no new certificate\n");
-        }
+        if (Tests[i].Certificate == NEW_AFTER)
+            ChangeCertificate();
         for (j = 0; j < 2; j++)     /* the second one with the mask */
         {
             Request = OpenRequest(j);
@@ -320,7 +426,7 @@ static void TestAnswer(void)
     }
 }
 
-/* A kept connection is for a request that accepts the same errors: the unknown issuer and the wrong name */
+/* A kept connection with accepted errors, the unknown issuer and the wrong name, is not for another handle */
 static void TestSameErrors(void)
 {
     static const struct
@@ -355,7 +461,7 @@ static void TestSameErrors(void)
             Accept(Request, Tests[i].Flags);
         Error = Send(Request);
         ok(Error == Tests[i].Error, "The second request: %lu\n", Error);
-        ok(g_Connections == (Error ? 2 : 1), "%ld connections\n", g_Connections);
+        ok(g_Connections == 2, "%ld connections\n", g_Connections);
         ok(g_Requests == (Tests[i].Error ? 1 : 2), "%ld requests\n", g_Requests);
         EndCase(Request);
     }
@@ -371,6 +477,7 @@ START_TEST(AcceptedErrors)
         return;
     }
     TestHandles();
+    TestSteps();
     if (is_reactos())
     {
         TestAnswer();
