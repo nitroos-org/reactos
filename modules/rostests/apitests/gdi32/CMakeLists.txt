@@ -70,6 +70,7 @@ list(APPEND SOURCE
     EnumFontFamilies.c
     EnumFontFamiliesArial.c
     EnumFontFamiliesSize.c
+    ExactWidths.c
     ExcludeClipRect.c
     ExtCreatePen.c
     ExtCreateRegion.c

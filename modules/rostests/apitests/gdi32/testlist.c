@@ -69,6 +69,7 @@ extern void func_EmfRegionRecords(void);
 extern void func_EnumFontFamilies(void);
 extern void func_EnumFontFamiliesArial(void);
 extern void func_EnumFontFamiliesSize(void);
+extern void func_ExactWidths(void);
 extern void func_ExcludeClipRect(void);
 extern void func_ExtCreatePen(void);
 extern void func_ExtCreateRegion(void);
@@ -290,6 +291,7 @@ const struct test winetest_testlist[] =
     { "EnumFontFamilies", func_EnumFontFamilies },
     { "EnumFontFamiliesArial", func_EnumFontFamiliesArial },
     { "EnumFontFamiliesSize", func_EnumFontFamiliesSize },
+    { "ExactWidths", func_ExactWidths },
     { "ExcludeClipRect", func_ExcludeClipRect },
     { "ExtCreatePen", func_ExtCreatePen },
     { "ExtCreateRegion", func_ExtCreateRegion },
