@@ -5495,10 +5495,12 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
                                 sizeof(DWORD));
 
             http_process_keep_alive(request);
-            if (bEndRequest) /* the proxy sets no cookies for the server */
+            if (!secure_proxy_connect) /* the answer of a proxy to the tunnel request says nothing about the server */
+            {
                 HTTP_ProcessCookies(request);
-            HTTP_ProcessExpires(request);
-            HTTP_ProcessLastModified(request);
+                HTTP_ProcessExpires(request);
+                HTTP_ProcessLastModified(request);
+            }
 
             res = set_content_length(request);
             if(res != ERROR_SUCCESS)
