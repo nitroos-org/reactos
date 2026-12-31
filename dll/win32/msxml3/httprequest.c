@@ -197,6 +197,8 @@ struct BindStatusCallback
 
     /* request body data */
     HGLOBAL body;
+
+    HRESULT refused; /* why a redirection is not followed */
 };
 
 static inline BindStatusCallback *impl_from_IBindStatusCallback( IBindStatusCallback *iface )
@@ -330,10 +332,19 @@ static HRESULT WINAPI BindStatusCallback_OnLowResource(IBindStatusCallback *ifac
 static HRESULT WINAPI BindStatusCallback_OnProgress(IBindStatusCallback *iface, ULONG ulProgress,
         ULONG ulProgressMax, ULONG ulStatusCode, LPCWSTR szStatusText)
 {
+    BindStatusCallback *This = impl_from_IBindStatusCallback(iface);
+
     TRACE("%p, %lu, %lu, %lu, %s.\n", iface, ulProgress, ulProgressMax, ulStatusCode,
             debugstr_w(szStatusText));
 
-    return S_OK;
+    if (ulStatusCode == BINDSTATUS_REDIRECTING && This->request && SUCCEEDED(This->refused))
+    {
+        struct load_origin origin = { This->request->safeopt, This->request->base_uri };
+
+        This->refused = check_redirection(&origin, szStatusText);
+    }
+
+    return This->refused;
 }
 
 static HRESULT WINAPI BindStatusCallback_OnStopBinding(IBindStatusCallback *iface,
@@ -349,7 +360,7 @@ static HRESULT WINAPI BindStatusCallback_OnStopBinding(IBindStatusCallback *ifac
         This->binding = NULL;
     }
 
-    if (hr == S_OK)
+    if (hr == S_OK && SUCCEEDED(This->refused))
     {
         BindStatusCallback_Detach(This->request->bsc);
         This->request->bsc = This;
@@ -397,6 +408,9 @@ static HRESULT WINAPI BindStatusCallback_OnDataAvailable(IBindStatusCallback *if
     HRESULT hr;
 
     TRACE("%p, %#lx, %lu, %p, %p.\n", iface, flags, size, format, stgmed);
+
+    if (FAILED(This->refused))
+        return This->refused;
 
     do
     {
@@ -570,6 +584,9 @@ static HRESULT WINAPI BSCHttpNegotiate_OnResponse(IHttpNegotiate *iface, DWORD c
     TRACE("%p, %ld, %s, %s, %p.\n", iface, code, debugstr_w(resp_headers),
           debugstr_w(req_headers), add_reqheaders);
 
+    if (FAILED(This->refused))
+        return This->refused;
+
     This->request->status = code;
     /* store headers and status text */
     free_response_headers(This->request);
@@ -691,6 +708,7 @@ static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback *
     bsc->binding = NULL;
     bsc->stream = NULL;
     bsc->body = NULL;
+    bsc->refused = S_OK;
 
     TRACE("(%p)->(%p)\n", This, bsc);
 
@@ -805,6 +823,9 @@ static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback *
     if (pbc)
         IBindCtx_Release(pbc);
 
+    if (FAILED(bsc->refused))
+        hr = bsc->refused;
+
     if (FAILED(hr))
     {
         IBindStatusCallback_Release(&bsc->IBindStatusCallback_iface);
@@ -815,56 +836,10 @@ static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback *
     return hr;
 }
 
-static HRESULT verify_uri(httprequest *This, IUri *uri)
-{
-    DWORD scheme, base_scheme;
-    BSTR host, base_host;
-    HRESULT hr;
-
-    if(!(This->safeopt & INTERFACESAFE_FOR_UNTRUSTED_DATA))
-        return S_OK;
-
-    if(!This->base_uri)
-        return E_ACCESSDENIED;
-
-    hr = IUri_GetScheme(uri, &scheme);
-    if(FAILED(hr))
-        return hr;
-
-    hr = IUri_GetScheme(This->base_uri, &base_scheme);
-    if(FAILED(hr))
-        return hr;
-
-    if(scheme != base_scheme) {
-        WARN("Schemes don't match\n");
-        return E_ACCESSDENIED;
-    }
-
-    if(scheme == INTERNET_SCHEME_UNKNOWN) {
-        FIXME("Unknown scheme\n");
-        return E_ACCESSDENIED;
-    }
-
-    hr = IUri_GetHost(uri, &host);
-    if(FAILED(hr))
-        return hr;
-
-    hr = IUri_GetHost(This->base_uri, &base_host);
-    if(SUCCEEDED(hr)) {
-        if(wcsicmp(host, base_host)) {
-            WARN("Hosts don't match\n");
-            hr = E_ACCESSDENIED;
-        }
-        SysFreeString(base_host);
-    }
-
-    SysFreeString(host);
-    return hr;
-}
-
 static HRESULT httprequest_open(httprequest *This, BSTR method, BSTR url,
         VARIANT async, VARIANT user, VARIANT password)
 {
+    struct load_origin origin;
     VARIANT str, is_async;
     IUri *uri;
     HRESULT hr;
@@ -917,7 +892,9 @@ static HRESULT httprequest_open(httprequest *This, BSTR method, BSTR url,
         return hr;
     }
 
-    hr = verify_uri(This, uri);
+    origin.safety_options = This->safeopt;
+    origin.uri = This->base_uri;
+    hr = check_load_origin(&origin, uri);
     if(FAILED(hr)) {
         IUri_Release(uri);
         return hr;
@@ -1204,7 +1181,7 @@ static HRESULT httprequest_get_responseText(httprequest *This, BSTR *body)
 
 static HRESULT httprequest_get_responseXML(httprequest *This, IDispatch **body)
 {
-    IObjectSafety *safety;
+    struct load_origin origin = { This->safeopt, NULL };
     IXMLDOMDocument3 *doc;
     HRESULT hr;
     BSTR str;
@@ -1215,12 +1192,10 @@ static HRESULT httprequest_get_responseXML(httprequest *This, IDispatch **body)
     hr = dom_document_create(MSXML_DEFAULT, (void**)&doc);
     if (hr != S_OK) return hr;
 
-    /* The document is no freer than the request that it comes from */
-    if (SUCCEEDED(IXMLDOMDocument3_QueryInterface(doc, &IID_IObjectSafety, (void **)&safety)))
-    {
-        IObjectSafety_SetInterfaceSafetyOptions(safety, &IID_IXMLDOMDocument3, This->safeopt, This->safeopt);
-        IObjectSafety_Release(safety);
-    }
+    /* The document is no freer than the request that it comes from, and belongs to the same page */
+    if (is_untrusted(This->safeopt))
+        origin.uri = This->base_uri;
+    dom_document_set_origin(doc, &origin);
 
     hr = httprequest_get_responseText(This, &str);
     if (hr == S_OK)
@@ -1668,6 +1643,7 @@ static HRESULT WINAPI httprequest_ObjectWithSite_SetSite( IObjectWithSite *iface
         IUnknown_Release( This->site );
     if(This->base_uri)
         IUri_Release(This->base_uri);
+    This->base_uri = NULL;
 
     This->site = punk;
 

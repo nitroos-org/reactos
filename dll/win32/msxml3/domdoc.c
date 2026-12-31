@@ -1218,16 +1218,22 @@ static HRESULT domdoc_onDataAvailable(void *obj, char *ptr, DWORD len)
     return hr;
 }
 
-static HRESULT domdoc_load_moniker(domdoc *This, IMoniker *mon)
+static HRESULT domdoc_load_from_origin(domdoc *This, IMoniker *mon, const struct load_origin *origin)
 {
     bsc_t *bsc;
     HRESULT hr;
 
-    hr = bind_url(mon, domdoc_onDataAvailable, This, &bsc);
+    hr = bind_url(mon, origin, domdoc_onDataAvailable, This, &bsc);
     if(FAILED(hr))
         return hr;
 
     return detach_bsc(bsc);
+}
+
+/* The moniker comes from the host, not from a page */
+static HRESULT domdoc_load_moniker(domdoc *This, IMoniker *mon)
+{
+    return domdoc_load_from_origin(This, mon, NULL);
 }
 
 static HRESULT WINAPI PersistMoniker_QueryInterface(IPersistMoniker *iface, REFIID riid, void **obj)
@@ -1386,7 +1392,9 @@ static HRESULT WINAPI domdoc_load(IXMLDOMDocument3 *iface, VARIANT source, VARIA
     ISequentialStream *stream = NULL;
     LPWSTR filename = NULL;
     HRESULT hr = S_FALSE;
+    struct load_origin origin;
     struct domnode *node;
+    bool refused = false;
     IUnknown *unk;
 
     TRACE("%p, %s, %p.\n", iface, debugstr_variant(&source), result);
@@ -1509,12 +1517,21 @@ static HRESULT WINAPI domdoc_load(IXMLDOMDocument3 *iface, VARIANT source, VARIA
             doc->node->properties->uri = NULL;
         }
 
-        hr = create_uri(doc->node->properties->site_uri, filename, &uri);
+        origin.safety_options = doc->node->properties->safety_options;
+        origin.uri = doc->node->properties->site_uri;
+
+        /* A relative address is one on the server of the page, not a file in the current directory */
+        if (is_untrusted(origin.safety_options) && origin.uri && filename && PathIsRelativeW(filename))
+            hr = CoInternetCombineUrlEx(origin.uri, filename, 0, &uri, 0);
+        else
+            hr = create_uri(origin.uri, filename, &uri);
+        if (SUCCEEDED(hr))
+            hr = check_load_origin(&origin, uri);
         if (SUCCEEDED(hr))
             hr = CreateURLMonikerEx2(NULL, uri, &mon, 0);
         if (SUCCEEDED(hr))
         {
-            hr = domdoc_load_moniker(doc, mon);
+            hr = domdoc_load_from_origin(doc, mon, &origin);
             IMoniker_Release(mon);
         }
 
@@ -1528,7 +1545,8 @@ static HRESULT WINAPI domdoc_load(IXMLDOMDocument3 *iface, VARIANT source, VARIA
         {
             if (uri)
                 IUri_Release(uri);
-            doc->error = E_FAIL;
+            refused = hr == E_ACCESSDENIED && is_untrusted(origin.safety_options);
+            doc->error = refused ? E_ACCESSDENIED : E_FAIL;
         }
     }
 
@@ -1541,7 +1559,7 @@ static HRESULT WINAPI domdoc_load(IXMLDOMDocument3 *iface, VARIANT source, VARIA
             attach_doc_node(doc, node);
         }
         if (SUCCEEDED(hr))
-            hr = S_FALSE;
+            hr = refused ? E_ACCESSDENIED : S_FALSE;
     }
 
     TRACE("hr %#lx.\n", hr);
@@ -1724,6 +1742,13 @@ static HRESULT WINAPI domdoc_save(IXMLDOMDocument3 *iface, VARIANT dest)
         case VT_BSTR | VT_BYREF:
             {
                 const WCHAR *path;
+
+                /* A page does not write files */
+                if (is_untrusted(doc->node->properties->safety_options))
+                {
+                    WARN("Refused to save to a file.\n");
+                    return E_ACCESSDENIED;
+                }
 
                 path = V_VT(&dest) & VT_BYREF ? *V_BSTRREF(&dest) : V_BSTR(&dest);
 
@@ -2682,6 +2707,36 @@ HRESULT dom_document_create(MSXML_VERSION version, void **obj)
         domnode_destroy_tree(node);
 
     return hr;
+}
+
+/* For a document without a site: where it comes from, for what is loaded on its behalf */
+HRESULT dom_document_set_address(IXMLDOMDocument3 *iface, const WCHAR *url)
+{
+    struct domdoc_properties *properties = impl_from_IXMLDOMDocument3(iface)->node->properties;
+    IUri *uri;
+    HRESULT hr;
+
+    if (FAILED(hr = CreateUri(url, Uri_CREATE_ALLOW_IMPLICIT_FILE_SCHEME, 0, &uri)))
+        return hr;
+
+    if (properties->site_uri)
+        IUri_Release(properties->site_uri);
+    properties->site_uri = uri;
+
+    return S_OK;
+}
+
+/* For a document that an object with an origin gives out */
+void dom_document_set_origin(IXMLDOMDocument3 *iface, const struct load_origin *origin)
+{
+    struct domdoc_properties *properties = impl_from_IXMLDOMDocument3(iface)->node->properties;
+
+    if (origin->uri)
+        IUri_AddRef(origin->uri);
+    if (properties->site_uri)
+        IUri_Release(properties->site_uri);
+    properties->site_uri = origin->uri;
+    properties->safety_options = origin->safety_options;
 }
 
 HRESULT free_threaded_dom_document_create(MSXML_VERSION version, void **obj)

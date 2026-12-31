@@ -16,6 +16,7 @@ extern void func_NodeInterface(void);
 extern void func_PersistMoniker(void);
 extern void func_SaxAttributes(void);
 extern void func_SchemaCache(void);
+extern void func_UntrustedLoad(void);
 extern void func_XPathFunc(void);
 extern void func_XmlCatalog(void);
 extern void func_XsltPolicy(void);
@@ -30,6 +31,7 @@ const struct test winetest_testlist[] =
     { "PersistMoniker", func_PersistMoniker },
     { "SaxAttributes", func_SaxAttributes },
     { "SchemaCache", func_SchemaCache },
+    { "UntrustedLoad", func_UntrustedLoad },
     { "XPathFunc", func_XPathFunc },
     { "XmlCatalog", func_XmlCatalog },
     { "XsltPolicy", func_XsltPolicy },
