@@ -288,6 +288,7 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
 {
     size_t n = 0, nk = 0;
     const char *boot = NULL;      /* the first boot-critical file that refuses the release */
+    const char *dir = NULL;       /* the first file in a directory no release of this engine may change */
 
     memset(plan, 0, sizeof(*plan));
     if (offender)
@@ -309,10 +310,9 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
 
         if (nu_dest_dir_check(f->dest))                   /* first: files in a directory that would be refused are never read */
         {
-            if (offender)
-                *offender = f->dest;
-            nu_plan_free(plan);
-            return NU_E_DIR_REFUSED;
+            if (!dir)
+                dir = f->dest;
+            continue;
         }
         int hr = host->file_hash(host->ctx, f->dest, h, &exists);
         if (hr)
@@ -398,12 +398,13 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
         }
         plan->change[n++] = f;
     }
-    if (boot)
+    /* these two only after every file was asked: the answer then says that nothing else refuses the release (see nu_txn_engine_offer) */
+    if (dir || boot)
     {
         if (offender)
-            *offender = boot;
+            *offender = dir ? dir : boot;
         nu_plan_free(plan);
-        return NU_E_BOOT_CRITICAL;
+        return dir ? NU_E_DIR_REFUSED : NU_E_BOOT_CRITICAL;
     }
     plan->nchange = n;
     plan->nkept = nk;
