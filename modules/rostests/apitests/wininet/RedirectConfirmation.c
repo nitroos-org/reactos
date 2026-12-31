@@ -9,6 +9,7 @@
  * Measured on Windows 10 22H2 (build 19045, 2026-12-30), the same for 32 and 64 bit. A request that goes on with its
  * method ends with ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION, with or without data. The answer can still be read. When the
  * client sends the request again, it goes to the other server.
+ * An Authorization header of the application is for the first server only, also when the client agrees.
  */
 
 #include <apitest.h>
@@ -40,6 +41,7 @@ static char g_Data[] = "12345";
 static SOCKET g_Listener[2];
 static USHORT g_Port[2];
 static LONG g_Asked[2];
+static BOOL g_Authorization[2]; /* the last request had the header */
 static char g_Request[2][64];   /* method, path and data of the last request */
 
 static HANDLE g_Done;
@@ -73,6 +75,7 @@ static DWORD WINAPI Server(void *Argument)
         Method[0] = Path[0] = 0;
         sscanf(Request, "%15s %15s", Method, Path);
         _snprintf(g_Request[Which], sizeof(g_Request[Which]) - 1, "%s %s %s", Method, Path, Head ? Head + 4 : "");
+        g_Authorization[Which] = strstr(Request, "\r\nAuthorization:") != NULL;
         InterlockedIncrement(&g_Asked[Which]);
 
         if (Path[1] == '3')
@@ -175,6 +178,7 @@ static void TestRedirect(const REDIRECT_TEST *Test)
 
     g_Asked[0] = g_Asked[1] = 0;
     memset(g_Request, 0, sizeof(g_Request));
+    g_Authorization[0] = g_Authorization[1] = FALSE;
     g_Error = ERROR_IO_PENDING;
     g_Redirects = 0;
     sprintf(Name, "%s %lu%s%s%s%s", Test->Method, Test->Code, Test->Async ? "" : ", synchronous", Test->End ? ", HttpEndRequest" : "",
@@ -190,6 +194,8 @@ static void TestRedirect(const REDIRECT_TEST *Test)
                                Test->Flags | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_COOKIES, 2);
     ok(Request != NULL, "%s: HttpOpenRequest failed, %lu\n", Name, GetLastError());
     InternetSetStatusCallbackA(Request, StatusCallback);
+    ok(HttpAddRequestHeadersA(Request, "Authorization: Basic dGVzdDp0ZXN0\r\n", ~0u, HTTP_ADDREQ_FLAG_ADD),
+       "%s: HttpAddRequestHeaders failed, %lu\n", Name, GetLastError());
 
     Error = Send(Test, Request);
     ok(Error == Test->Error, "%s: the request ended with %lu\n", Name, Error);
@@ -199,6 +205,8 @@ static void TestRedirect(const REDIRECT_TEST *Test)
     sprintf(First, "%s %s %s", Test->Method, Path, Test->Data ? g_Data : "");
     ok(g_Asked[0] == 1, "%s: the first server was asked %ld times\n", Name, g_Asked[0]);
     ok(!strcmp(g_Request[0], First), "%s: the first server got '%s'\n", Name, g_Request[0]);
+    ok(g_Authorization[0], "%s: the first server got no Authorization header\n", Name);
+    ok(!g_Authorization[1], "%s: the second server got the Authorization header\n", Name);
     ok(g_Asked[1] == !!Test->Last, "%s: the second server was asked %ld times\n", Name, g_Asked[1]);
     ok(!strcmp(g_Request[1], Test->Last ? Test->Last : ""), "%s: the second server got '%s'\n", Name, g_Request[1]);
 
@@ -211,6 +219,7 @@ static void TestRedirect(const REDIRECT_TEST *Test)
         sprintf(First, "%s /end %s", Test->Method, Test->Data ? g_Data : "");
         ok(g_Asked[0] == 1, "%s: sent again, the first server was asked %ld times\n", Name, g_Asked[0]);
         ok(g_Asked[1] == 1, "%s: sent again, the second server was asked %ld times\n", Name, g_Asked[1]);
+        ok(!g_Authorization[1], "%s: sent again, the second server got the Authorization header\n", Name);
         ok(!strcmp(g_Request[1], First), "%s: sent again, the second server got '%s'\n", Name, g_Request[1]);
     }
 
