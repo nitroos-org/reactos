@@ -795,6 +795,8 @@ typedef struct inst
     int     present;
     int     stale;          /* there is a record, but of an earlier installation: it counts as none */
     int64_t seq;
+    int64_t eng;            /* not 0: the update program alone was installed since, from this release (see nu_txn_apply_engine) */
+    char    os[129];
     irec   *f;
     size_t  nf;
 } inst;
@@ -891,6 +893,18 @@ static int inst_load(const nu_txn_env *env, inst *in)
     qsort(in->f, in->nf, sizeof(irec), irec_cmp);
     in->seq = seq->num;
     in->present = 1;
+    {
+        const nu_jv *eng = nu_jget(j, "eng");
+        const char *os = nu_jstr(nu_jget(j, "os"));
+        size_t n;
+
+        if (eng && eng->type != NU_J_INT) goto bad;
+        in->eng = eng ? eng->num : 0;
+        for (n = 0; os && os[n] >= ' ' && os[n] <= '~' && os[n] != '"' && os[n] != '\\' && n < sizeof(in->os) - 1; n++)
+            ;
+        if (os && !os[n])
+            memcpy(in->os, os, n);
+    }
     if (nu_jget(j, "img"))
     {
         const char *h = nu_jstr(nu_jget(j, "img"));
@@ -931,6 +945,12 @@ int nu_txn_installed_seq(const nu_txn_env *env, int64_t *seq)
     *seq = rc ? 0 : in.seq;
     inst_free(&in);
     return rc;
+}
+
+/* The update program on the disk was installed alone from a release newer than rel: an install or a repair of rel leaves it. */
+static int engine_newer(const inst *in, const nu_release *rel)
+{
+    return in->present && in->eng > rel->seq && inst_find(in, NU_P_PROGRAM);
 }
 
 /* A file of the installed record that the release no longer has and that is not what a release put there: a kept driver, or a boot file somebody
@@ -986,6 +1006,8 @@ static int installed_json(const nu_txn_env *env, const nu_release *rel, const nu
         uint64_t sz;
         int ex = 0;
 
+        if (engine_newer(in, rel))
+            img = inst_find(in, NU_P_PROGRAM)->h;
         for (size_t i = 0; i < rel->nfiles && !img; i++)
             if (is_program(rel->files[i].dest))
                 img = rel->files[i].sha256;
@@ -999,6 +1021,10 @@ static int installed_json(const nu_txn_env *env, const nu_release *rel, const nu
                 img = disk;
         }
         sb_puts(b, ",\"img\":\""); if (img) sb_hex(b, img); sb_puts(b, "\"");
+        if (engine_newer(in, rel))
+        {
+            sb_puts(b, ",\"eng\":"); sb_num(b, in->eng);
+        }
     }
     sb_puts(b, ",\"files\":{");
     size_t nk = 0;
@@ -1014,6 +1040,8 @@ static int installed_json(const nu_txn_env *env, const nu_release *rel, const nu
         if (!boot && env->is_boot_critical)
             boot = env->is_boot_critical(env->boot_ctx, f->dest);
         nk += kept;
+        if (engine_newer(in, rel) && is_program(f->dest))
+            h = inst_find(in, f->dest)->h;
         if (boot || kept)                               /* never changed by an apply: the record says what is there, and nothing when it is not */
         {
             uint64_t sz;
@@ -1098,7 +1126,19 @@ static int plan_with(const nu_txn_env *env, const inst *in, const nu_release *re
     host.is_left_out = env->is_left_out ? h_left : NULL;
     host.recorded_hash = h_rec;
     host.ctx = &hc;
-    return nu_plan_delta(rel, &host, plan, offender);
+    {
+        int rc = nu_plan_delta(rel, &host, plan, offender);
+
+        for (size_t i = 0; !rc && engine_newer(in, rel) && i < plan->nchange; i++)
+            if (is_program(plan->change[i]->dest))
+            {
+                memmove(&plan->change[i], &plan->change[i + 1], (plan->nchange - i - 1) * sizeof(*plan->change));
+                plan->nchange--;
+                plan->nsame++;
+                break;
+            }
+        return rc;
+    }
 }
 
 static int cmp_rel_lc(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
@@ -2260,6 +2300,162 @@ out:
     return rc;
 }
 
+/* ---------------------------------------------------------------- the update program alone */
+/* *file is the release's update program when a plan answered NU_E_BOOT_CRITICAL for this release (so no other rule refuses it), the program on the disk
+ * is another one, and the release is newer than the one that program came from. NULL otherwise. The release must be a verified one. */
+static int engine_offer(const nu_txn_env *env, const inst *in, const nu_release *rel, int64_t image_seq, const nu_file **file)
+{
+    nu_plan plan;
+    const char *off = NULL;
+    rem *rm = NULL;
+    size_t nrm = 0;
+    char offb[200] = "";
+    uint8_t h[32];
+    int64_t floor = image_seq;
+    int ex = 0, rc, boot, hb;
+    size_t i;
+
+    *file = NULL;
+    if (rel->requires_reinstall)
+        return NU_OK;
+    rc = plan_with(env, in, rel, &plan, &off);
+    nu_plan_free(&plan);
+    boot = rc == NU_E_BOOT_CRITICAL;
+    if (rc && !boot)
+        return rc;
+    rc = removals(env, in, rel, &rm, &nrm, offb, sizeof(offb), NULL);
+    rem_free(rm, nrm);
+    if (rc == NU_E_BOOT_CRITICAL)
+        boot = 1;
+    else if (rc)
+        return rc;
+    for (i = 0; i < rel->nfiles && !is_program(rel->files[i].dest); i++)
+        ;
+    if (!boot || i == rel->nfiles || rel->files[i].is_config || rel->files[i].boot_critical)
+        return NU_OK;
+    hb = env->is_boot_critical ? env->is_boot_critical(env->boot_ctx, rel->files[i].dest) : 0;
+    if (in->present && in->seq > floor)
+        floor = in->seq;
+    if (in->present && in->eng > floor)
+        floor = in->eng;
+    if (hb || rel->seq <= floor)
+        return NU_OK;
+    rc = fs_hash(env, rel->files[i].dest, h, &ex, NULL);
+    if (rc)
+        return rc;
+    if (ex && memcmp(h, rel->files[i].sha256, 32))
+        *file = &rel->files[i];
+    return NU_OK;
+}
+
+int nu_txn_engine_offer(const nu_txn_env *env, const nu_release *rel, int64_t image_seq, const nu_file **file)
+{
+    inst in;
+    int rc = inst_load(env, &in);
+
+    *file = NULL;
+    if (!rc)
+        rc = engine_offer(env, &in, rel, image_seq, file);
+    inst_free(&in);
+    return rc;
+}
+
+/* the installed record with another update program: the same release number, the same entries, the mark and the program's own entry renewed */
+static void engine_record(const inst *in, int64_t seq, int64_t eng, const nu_file *f, sb *b)
+{
+    sb_puts(b, "{\"v\":"); sb_num(b, NU_TXN_FORMAT); sb_puts(b, ",\"seq\":"); sb_num(b, seq);
+    sb_puts(b, ",\"os\":\""); sb_puts(b, in->os); sb_puts(b, "\",\"img\":\""); sb_hex(b, f->sha256);
+    sb_puts(b, "\",\"eng\":"); sb_num(b, eng); sb_puts(b, ",\"files\":{");
+    for (size_t i = 0; in->present && i < in->nf; i++)
+    {
+        const irec *r = &in->f[i];
+        char c[2] = { r->cls, 0 };
+
+        if (is_program(r->lc))
+            continue;
+        sb_puts(b, "\""); sb_puts(b, r->lc); sb_puts(b, "\":{\"h\":\""); sb_hex(b, r->h); sb_puts(b, "\",\"c\":\""); sb_puts(b, c);
+        sb_puts(b, r->gone ? "\",\"g\":1}," : "\"},");
+    }
+    sb_puts(b, "\""); sb_puts(b, f->dest); sb_puts(b, "\":{\"h\":\""); sb_hex(b, f->sha256); sb_puts(b, "\",\"c\":\"u\"}}}");
+}
+
+int nu_txn_apply_engine(const nu_txn_env *env, const nu_release *rel, int64_t image_seq, const nu_txn_blobs *blobs, nu_txn_result *res)
+{
+    inst in;
+    mani m;
+    metaset meta;
+    blobsrc bs;
+    src sr;
+    sb ij = { 0 }, mj = { 0 };
+    const nu_file *f = NULL;
+    uint8_t *cur = NULL;
+    size_t cl = 0;
+    mf *e;
+    int64_t seq;
+    int rc, r, held = 0, ex = 0;
+    static const char none[] = "{\"v\":1,\"seq\":0,\"os\":\"\",\"files\":{}}";
+
+    memset(res, 0, sizeof(*res));
+    memset(&m, 0, sizeof(m));
+    memset(&meta, 0, sizeof(meta));
+    rc = nu_txn_recover(env, res);
+    if (rc) return rc;
+    memset(res, 0, sizeof(*res));
+    rc = hold_state(env, &held);
+    if (rc) return rc;
+    if (held) return NU_E_HELD;
+    rc = inst_load(env, &in);
+    if (rc) return rc;
+    rc = engine_offer(env, &in, rel, image_seq, &f);
+    if (!rc && !f) rc = NU_E_NOTHING;
+    if (rc) goto out;
+
+    seq = in.present ? in.seq : image_seq;
+    m.type = "apply";
+    m.from = m.to = seq;
+    m.f = calloc(1, sizeof(mf));
+    if (!m.f) { rc = NU_E_NOMEM; goto out; }
+    e = &m.f[0];
+    e->d = dupstr(f->dest);
+    if (!e->d) { rc = NU_E_NOMEM; goto out; }
+    m.nf = 1;
+    memcpy(e->n, f->sha256, 32);
+    e->has_n = 1;
+    e->cls = 'u';
+    e->size = f->size;
+    e->rf = f;
+    rc = fs_hash(env, f->dest, e->o, &ex, &e->osize);
+    if (rc) goto out;
+    e->has_o = ex;
+    rc = read_rights(env, e, res);
+    if (rc) goto out;
+    res->nchanged = 1;
+
+    engine_record(&in, seq, rel->seq, f, &ij);
+    if (ij.oom) { rc = NU_E_NOMEM; goto out; }
+    r = env->fs->read(env->fs->ctx, NU_P_INSTALLED, &cur, &cl, NU_TXN_MAX_META);
+    if (r && r != NU_FS_NOENT) { rc = fs2nu(r); goto out; }
+    rc = meta_set(&meta, 3, ij.p, ij.n);
+    if (!rc) rc = r || in.stale ? meta_set(&meta, 1, none, sizeof(none) - 1) : meta_set(&meta, 1, cur, cl);
+    if (!rc) rc = mark_take(env, &m);
+    if (rc) goto out;
+    mani_body(&mj, &m, NULL);
+    if (mj.oom) { rc = NU_E_NOMEM; goto out; }
+    rc = meta_set(&meta, 0, mj.p, mj.n);
+    if (rc) goto out;
+    bs.env = env; bs.blobs = blobs;
+    sr.get = src_blob; sr.ctx = &bs;
+    rc = run_txn(env, &m, &sr, 1, &meta, res);
+out:
+    free(cur);
+    free(ij.p);
+    free(mj.p);
+    metaset_free(&meta);
+    mani_free(&m);
+    inst_free(&in);
+    return rc;
+}
+
 /* ---------------------------------------------------------------- rollback */
 int nu_txn_rollback(const nu_txn_env *env, nu_txn_result *res)
 {
@@ -2293,6 +2489,17 @@ int nu_txn_rollback(const nu_txn_env *env, nu_txn_result *res)
     free(lb);
     if (rc) return NU_E_STORE;
     if (!env->fs->sd_valid || !rights_valid(env, &last)) { mani_free(&last); return NU_E_STORE; }
+    /* the update program installed alone is not taken back: that would be the older program again */
+    if (!strcmp(last.type, "apply") && last.nf == 1 && is_program(last.f[0].d))
+    {
+        inst in;
+
+        rc = inst_load(env, &in);
+        if (!rc && in.eng)
+            rc = NU_E_NOTHING;
+        inst_free(&in);
+        if (rc) { mani_free(&last); return rc; }
+    }
     {
         int here = 0;
 
@@ -2486,6 +2693,12 @@ int nu_txn_repair(const nu_txn_env *env, const nu_release *rel, const nu_txn_blo
         int ex = 0;
         uint64_t sz = 0;
 
+        if (engine_newer(&in, rel) && is_program(f->dest) && r)
+        {
+            rc = fs_hash(env, f->dest, h, &ex, NULL);
+            if (rc) goto out;
+            if (ex && !memcmp(h, r->h, 32)) continue;   /* newer than the release's: not put back */
+        }
         if (f->is_config)
         {
             rc = fs_hash(env, f->dest, h, &ex, NULL);
