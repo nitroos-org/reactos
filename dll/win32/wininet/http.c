@@ -2295,7 +2295,7 @@ static DWORD HTTPREQ_QueryOption(object_header_t *hdr, DWORD option, void *buffe
 
         *size = sizeof(DWORD);
         flags = is_valid_netconn(req->netconn) ? req->netconn->security_flags
-              : req->security_flags | req->last_flags | NETCON_answered_flags(req->server);
+              : req->security_flags | req->last_flags | NETCON_answered_flags(req->server, req->cert_question);
         *(DWORD *)buffer = flags;
 
         TRACE("INTERNET_OPTION_SECURITY_FLAGS %lx\n", flags);
@@ -5311,7 +5311,7 @@ static DWORD secure_http_connection(http_request_t *request, DWORD flags)
     switch(res) {
     case ERROR_SUCCESS:
         if(request->cert_question)
-            NETCON_remember_answer(request->netconn, request->cert_question);
+            NETCON_remember_answer(request->netconn, request->cert_question, request->unasked_flags);
         set_cert_question(request, NULL);
         request->flags_used = TRUE;
         break;
@@ -5321,6 +5321,8 @@ static DWORD secure_http_connection(http_request_t *request, DWORD flags)
     case ERROR_INTERNET_SEC_CERT_ERRORS:
     case ERROR_INTERNET_SEC_CERT_REV_FAILED:
     case ERROR_INTERNET_SEC_INVALID_CERT:
+        if(!NETCON_is_same_cert(request->cert_question, request->netconn->cert))
+            request->unasked_flags = NETCON_accepted_flags(request->netconn);
         set_cert_question(request, request->netconn->cert);
         request->status_code = 0;     /* the status of an earlier answer is not the status of this send */
         if(request->flags_used)

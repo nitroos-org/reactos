@@ -55,7 +55,7 @@ static CRITICAL_SECTION_DEBUG answers_debug =
 };
 static CRITICAL_SECTION answers_cs = { &answers_debug, -1, 0, 0, 0, 0 };
 
-static BOOL is_same_cert(const CERT_CONTEXT *a, const CERT_CONTEXT *b)
+BOOL NETCON_is_same_cert(const CERT_CONTEXT *a, const CERT_CONTEXT *b)
 {
     return a && b && a->cbCertEncoded == b->cbCertEncoded && !memcmp(a->pbCertEncoded, b->pbCertEncoded, a->cbCertEncoded);
 }
@@ -65,27 +65,28 @@ static DWORD answered_errors_for(server_t *server, const CERT_CONTEXT *cert)
     DWORD errors = 0;
 
     EnterCriticalSection(&answers_cs);
-    if(is_same_cert(cert, server->answered_cert))
+    if(NETCON_is_same_cert(cert, server->answered_cert))
         errors = server->answered_errors;
     LeaveCriticalSection(&answers_cs);
     return errors;
 }
 
 /* The request had failed with an error of the certificate asked, and now this connection is made */
-void NETCON_remember_answer(netconn_t *netconn, const CERT_CONTEXT *asked)
+void NETCON_remember_answer(netconn_t *netconn, const CERT_CONTEXT *asked, DWORD unasked_flags)
 {
     server_t *server = netconn->server;
+    DWORD errors = netconn->ignored_errors & ~unasked_flags;
 
     /* The client has not seen another certificate. Errors that it accepted without having been asked stay with its request. */
-    if(!netconn->ignored_errors || !is_same_cert(netconn->cert, asked))
+    if(!errors || !NETCON_is_same_cert(netconn->cert, asked))
         return;
 
     EnterCriticalSection(&answers_cs);
     if(server->answered_cert)
         CertFreeCertificateContext(server->answered_cert);
     server->answered_cert = CertDuplicateCertificateContext(asked);
-    server->answered_errors = netconn->ignored_errors;
-    server->answered_flags = netconn->security_flags;
+    server->answered_errors = errors;
+    server->answered_flags = netconn->security_flags & ~unasked_flags;
     LeaveCriticalSection(&answers_cs);
 }
 
@@ -95,13 +96,20 @@ void NETCON_forget_answer(server_t *server)
         CertFreeCertificateContext(server->answered_cert);
 }
 
-/* What a new request handle for the server shows */
-DWORD NETCON_answered_flags(server_t *server)
+/* What the request itself accepts for this connection, without the answers for the server */
+DWORD NETCON_accepted_flags(netconn_t *netconn)
 {
-    DWORD flags;
+    return netconn->security_flags & CERT_IGNORE_FLAGS & ~answered_errors_for(netconn->server, netconn->cert);
+}
+
+/* What a request handle for the server shows. The answer says nothing about another certificate that the request has seen. */
+DWORD NETCON_answered_flags(server_t *server, const CERT_CONTEXT *seen)
+{
+    DWORD flags = 0;
 
     EnterCriticalSection(&answers_cs);
-    flags = server->answered_flags;
+    if(!seen || NETCON_is_same_cert(seen, server->answered_cert))
+        flags = server->answered_flags;
     LeaveCriticalSection(&answers_cs);
     return flags;
 }
@@ -775,7 +783,7 @@ static DWORD netcon_secure_connect_setup(netconn_t *connection, BOOL compat_mode
 
     /* The connection shows all that the client accepted then, also what this certificate did not need */
     if(connection->ignored_errors & answered_errors_for(connection->server, connection->cert))
-        connection->security_flags |= NETCON_answered_flags(connection->server);
+        connection->security_flags |= NETCON_answered_flags(connection->server, connection->cert);
 
     if(connection->mask_errors)
         connection->server->security_flags = connection->security_flags & _SECURITY_ERROR_FLAGS_MASK;
