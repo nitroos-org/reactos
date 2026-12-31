@@ -4451,6 +4451,10 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
     INTERNET_SendCallback(&request->hdr, request->hdr.dwContext, INTERNET_STATUS_REDIRECT,
                           url, (url_len + 1) * sizeof(WCHAR));
 
+    /* a client refuses the redirection when it closes the request */
+    if(!request->hdr.valid_handle)
+        return ERROR_INTERNET_OPERATION_CANCELLED;
+
     if(urlComponents.dwHostNameLength) {
         BOOL same_server = is_redirect_to_same_server(request, &urlComponents);
         BOOL custom_port = FALSE;
