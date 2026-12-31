@@ -9,6 +9,7 @@
 /* INCLUDES *******************************************************************/
 
 #include "sacdrv.h"
+#include <wdmsec.h>
 
 /* FUNCTIONS ******************************************************************/
 
@@ -21,8 +22,10 @@ DriverEntry(IN PDRIVER_OBJECT DriverObject,
     SIZE_T InfoSize = sizeof(HeadlessInformation);
     NTSTATUS Status;
     UNICODE_STRING DriverName;
+    UNICODE_STRING Sddl = RTL_CONSTANT_STRING(SDDL_DEVOBJ_SYS_ALL_ADM_ALL);
     PDEVICE_OBJECT DeviceObject;
     PSAC_DEVICE_EXTENSION DeviceExtension;
+    ULONG i;
     PAGED_CODE();
     SAC_DBG(SAC_DBG_ENTRY_EXIT, "Entering.\n");
 
@@ -36,15 +39,17 @@ DriverEntry(IN PDRIVER_OBJECT DriverObject,
         ((HeadlessInformation.PortType != HeadlessSerialPort) ||
          (HeadlessInformation.Serial.TerminalAttached)))
     {
-        /* It is, so create the device */
+        /* It is, so create the device, for the system and administrators only */
         RtlInitUnicodeString(&DriverName, L"\\Device\\SAC");
-        Status = IoCreateDevice(DriverObject,
-                                sizeof(SAC_DEVICE_EXTENSION),
-                                &DriverName,
-                                FILE_DEVICE_UNKNOWN,
-                                FILE_DEVICE_SECURE_OPEN,
-                                FALSE,
-                                &DeviceObject);
+        Status = IoCreateDeviceSecure(DriverObject,
+                                      sizeof(SAC_DEVICE_EXTENSION),
+                                      &DriverName,
+                                      FILE_DEVICE_UNKNOWN,
+                                      FILE_DEVICE_SECURE_OPEN,
+                                      FALSE,
+                                      &Sddl,
+                                      NULL,
+                                      &DeviceObject);
         if (NT_SUCCESS(Status))
         {
             /* Setup the device extension */
@@ -52,9 +57,8 @@ DriverEntry(IN PDRIVER_OBJECT DriverObject,
             DeviceExtension->Initialized = FALSE;
 
             /* Initialize the driver object */
-            RtlFillMemoryUlong(DriverObject->MajorFunction,
-                               RTL_NUMBER_OF(DriverObject->MajorFunction),
-                               (ULONG_PTR)Dispatch);
+            for (i = 0; i < RTL_NUMBER_OF(DriverObject->MajorFunction); i++)
+                DriverObject->MajorFunction[i] = Dispatch;
             DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = DispatchDeviceControl;
             DriverObject->MajorFunction[IRP_MJ_SHUTDOWN] = DispatchShutdownControl;
             DriverObject->FastIoDispatch = NULL;

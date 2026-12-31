@@ -379,6 +379,7 @@ extern void func_RtlWow64GetProcessMachines(void);
 extern void func_ZwQuerySystemInformationEx(void);
 extern void func_ZeroedPageList(void);
 extern void func_RtlMapSecurityErrorToNtStatus(void);
+extern void func_SacDevice(void);
 
 const struct test winetest_testlist[] =
 {
@@ -765,5 +766,6 @@ const struct test winetest_testlist[] =
 #endif
 
     { "RtlMapSecurityErrorToNtStatus",  func_RtlMapSecurityErrorToNtStatus },
+    { "SacDevice",                      func_SacDevice },
     { 0, 0 }
 };

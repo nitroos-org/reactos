@@ -19,6 +19,7 @@ list(APPEND SOURCE
 add_library(sacdrv MODULE ${SOURCE} sacdrv.rc)
 add_pch(sacdrv sacdrv.h SOURCE)
 set_module_type(sacdrv kernelmodedriver)
+target_link_libraries(sacdrv wdmsec)
 add_importlibs(sacdrv ntoskrnl hal)
 add_dependencies(sacdrv sacmsg)
 add_message_rc_deps(sacdrv.rc sacmsg)
