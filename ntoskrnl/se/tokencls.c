@@ -1038,6 +1038,7 @@ NtQueryInformationToken(
             case TokenOwner:
             {
                 PTOKEN_OWNER to = (PTOKEN_OWNER)TokenInformation;
+                PSID OwnerSid = (PSID)(to + 1);
                 ULONG SidLen;
 
                 DPRINT("NtQueryInformationToken(TokenOwner)\n");
@@ -1048,9 +1049,10 @@ NtQueryInformationToken(
                 {
                     if (TokenInformationLength >= RequiredLength)
                     {
-                        to->Owner = (PSID)(to + 1);
+                        /* The pointer in the caller's buffer is only output, never read back */
+                        to->Owner = OwnerSid;
                         Status = RtlCopySid(SidLen,
-                                            to->Owner,
+                                            OwnerSid,
                                             Token->UserAndGroups[Token->DefaultOwnerIndex].Sid);
                     }
                     else
@@ -1072,6 +1074,7 @@ NtQueryInformationToken(
             case TokenPrimaryGroup:
             {
                 PTOKEN_PRIMARY_GROUP tpg = (PTOKEN_PRIMARY_GROUP)TokenInformation;
+                PSID GroupSid = (PSID)(tpg + 1);
                 ULONG SidLen;
 
                 DPRINT("NtQueryInformationToken(TokenPrimaryGroup)\n");
@@ -1082,9 +1085,10 @@ NtQueryInformationToken(
                 {
                     if (TokenInformationLength >= RequiredLength)
                     {
-                        tpg->PrimaryGroup = (PSID)(tpg + 1);
+                        /* The pointer in the caller's buffer is only output, never read back */
+                        tpg->PrimaryGroup = GroupSid;
                         Status = RtlCopySid(SidLen,
-                                            tpg->PrimaryGroup,
+                                            GroupSid,
                                             Token->PrimaryGroup);
                     }
                     else
@@ -1106,6 +1110,7 @@ NtQueryInformationToken(
             case TokenDefaultDacl:
             {
                 PTOKEN_DEFAULT_DACL tdd = (PTOKEN_DEFAULT_DACL)TokenInformation;
+                PACL Dacl = (PACL)(tdd + 1);
 
                 DPRINT("NtQueryInformationToken(TokenDefaultDacl)\n");
                 RequiredLength = sizeof(TOKEN_DEFAULT_DACL);
@@ -1119,8 +1124,9 @@ NtQueryInformationToken(
                     {
                         if (Token->DefaultDacl != NULL)
                         {
-                            tdd->DefaultDacl = (PACL)(tdd + 1);
-                            RtlCopyMemory(tdd->DefaultDacl,
+                            /* The pointer in the caller's buffer is only output, never read back */
+                            tdd->DefaultDacl = Dacl;
+                            RtlCopyMemory(Dacl,
                                           Token->DefaultDacl,
                                           Token->DefaultDacl->AclSize);
                         }
@@ -1323,6 +1329,8 @@ NtQueryInformationToken(
 
             case TokenGroupsAndPrivileges:
             {
+                PSID_AND_ATTRIBUTES Sids, RestrictedSids;
+                PLUID_AND_ATTRIBUTES Privileges;
                 PSID Sid, RestrictedSid;
                 ULONG SidLen, RestrictedSidLen;
                 ULONG UserGroupLength, RestrictedSidLength, PrivilegeLength;
@@ -1336,20 +1344,28 @@ NtQueryInformationToken(
                 RequiredLength = sizeof(TOKEN_GROUPS_AND_PRIVILEGES) +
                                  UserGroupLength + RestrictedSidLength + PrivilegeLength;
 
+                /*
+                 * The three arrays follow the structure. Their addresses are kept here: the pointers
+                 * in the caller's buffer are only output, the caller can change them at any time.
+                 */
+                Sids = (PSID_AND_ATTRIBUTES)(GroupsAndPrivs + 1);
+                RestrictedSids = (PSID_AND_ATTRIBUTES)((ULONG_PTR)Sids + UserGroupLength);
+                Privileges = (PLUID_AND_ATTRIBUTES)((ULONG_PTR)RestrictedSids + RestrictedSidLength);
+
                 _SEH2_TRY
                 {
                     if (TokenInformationLength >= RequiredLength)
                     {
                         GroupsAndPrivs->SidCount = Token->UserAndGroupCount;
                         GroupsAndPrivs->SidLength = UserGroupLength;
-                        GroupsAndPrivs->Sids = (PSID_AND_ATTRIBUTES)(GroupsAndPrivs + 1);
+                        GroupsAndPrivs->Sids = Sids;
 
-                        Sid = (PSID)((ULONG_PTR)GroupsAndPrivs->Sids + (Token->UserAndGroupCount * sizeof(SID_AND_ATTRIBUTES)));
+                        Sid = (PSID)((ULONG_PTR)Sids + (Token->UserAndGroupCount * sizeof(SID_AND_ATTRIBUTES)));
                         SidLen = UserGroupLength - (Token->UserAndGroupCount * sizeof(SID_AND_ATTRIBUTES));
                         Status = RtlCopySidAndAttributesArray(Token->UserAndGroupCount,
                                                               Token->UserAndGroups,
                                                               SidLen,
-                                                              GroupsAndPrivs->Sids,
+                                                              Sids,
                                                               Sid,
                                                               &Unused.PSid,
                                                               &Unused.Ulong);
@@ -1360,14 +1376,14 @@ NtQueryInformationToken(
                         GroupsAndPrivs->RestrictedSids = NULL;
                         if (SeTokenIsRestricted(Token))
                         {
-                            GroupsAndPrivs->RestrictedSids = (PSID_AND_ATTRIBUTES)((ULONG_PTR)GroupsAndPrivs->Sids + UserGroupLength);
+                            GroupsAndPrivs->RestrictedSids = RestrictedSids;
 
-                            RestrictedSid = (PSID)((ULONG_PTR)GroupsAndPrivs->RestrictedSids + (Token->RestrictedSidCount * sizeof(SID_AND_ATTRIBUTES)));
+                            RestrictedSid = (PSID)((ULONG_PTR)RestrictedSids + (Token->RestrictedSidCount * sizeof(SID_AND_ATTRIBUTES)));
                             RestrictedSidLen = RestrictedSidLength - (Token->RestrictedSidCount * sizeof(SID_AND_ATTRIBUTES));
                             Status = RtlCopySidAndAttributesArray(Token->RestrictedSidCount,
                                                                   Token->RestrictedSids,
                                                                   RestrictedSidLen,
-                                                                  GroupsAndPrivs->RestrictedSids,
+                                                                  RestrictedSids,
                                                                   RestrictedSid,
                                                                   &Unused.PSid,
                                                                   &Unused.Ulong);
@@ -1376,11 +1392,10 @@ NtQueryInformationToken(
 
                         GroupsAndPrivs->PrivilegeCount = Token->PrivilegeCount;
                         GroupsAndPrivs->PrivilegeLength = PrivilegeLength;
-                        GroupsAndPrivs->Privileges = (PLUID_AND_ATTRIBUTES)((ULONG_PTR)(GroupsAndPrivs + 1) +
-                                                     UserGroupLength + RestrictedSidLength);
+                        GroupsAndPrivs->Privileges = Privileges;
                         RtlCopyLuidAndAttributesArray(Token->PrivilegeCount,
                                                       Token->Privileges,
-                                                      GroupsAndPrivs->Privileges);
+                                                      Privileges);
 
                         GroupsAndPrivs->AuthenticationId = Token->AuthenticationId;
                     }

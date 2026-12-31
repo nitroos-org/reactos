@@ -1573,18 +1573,21 @@ NtQueryInformationProcess(
                 _SEH2_TRY
                 {
                     PUNICODE_STRING ImageName = (PUNICODE_STRING)ProcessInformation;
+                    PWSTR NameBuffer = (PWSTR)(ImageName + 1);
+
+                    /* The pointer in the caller's buffer is only output, never read back */
                     ImageName->Length = ObjectNameInformation->Name.Length;
                     ImageName->MaximumLength = ObjectNameInformation->Name.MaximumLength;
                     if (ObjectNameInformation->Name.MaximumLength)
                     {
-                        ImageName->Buffer = (PWSTR)(ImageName + 1);
-                        RtlCopyMemory(ImageName->Buffer,
+                        ImageName->Buffer = NameBuffer;
+                        RtlCopyMemory(NameBuffer,
                                       ObjectNameInformation->Name.Buffer,
                                       ObjectNameInformation->Name.MaximumLength);
                     }
                     else
                     {
-                        ASSERT(ImageName->Length == 0);
+                        ASSERT(ObjectNameInformation->Name.Length == 0);
                         ImageName->Buffer = NULL;
                     }
                 }
@@ -4910,12 +4913,15 @@ NtQueryInformationThread(
             {
                 PTHREAD_NAME_INFORMATION NameInfo =
                     (PTHREAD_NAME_INFORMATION)ThreadInformation;
+                PWCH NameBuffer = (PWCH)(&NameInfo->ThreadName + 1);
+
+                /* The pointer in the caller's buffer is only output, never read back */
                 if (ThreadName && (ThreadName->Length > 0))
                 {
                     NameInfo->ThreadName.Length =
                     NameInfo->ThreadName.MaximumLength = ThreadName->Length;
-                    NameInfo->ThreadName.Buffer = (PWCH)(&NameInfo->ThreadName + 1);
-                    RtlCopyMemory(NameInfo->ThreadName.Buffer,
+                    NameInfo->ThreadName.Buffer = NameBuffer;
+                    RtlCopyMemory(NameBuffer,
                                   ThreadName->Buffer,
                                   ThreadName->Length);
                 }

@@ -66,6 +66,7 @@ list(APPEND SOURCE
     NtRemoveIoCompletionTerminate.c
     NtQueryObjectHandleFlags.c
     NtQueryObjectLongName.c
+    NtQueryOutputPointers.c
     RtlWin10Helpers.c
     RtlConvertDeviceFamilyInfo.c
     ZeroBits.c
