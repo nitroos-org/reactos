@@ -47,6 +47,34 @@ BuildLink(BYTE *Link, DWORD TotalSize, DWORD VolumeOfs, DWORD VolumeSize)
     return HEADER_SIZE + LINKINFO_SIZE + sizeof(DWORD); /* and the end of the data blocks */
 }
 
+#define IDLIST_SIZE     18                      /* two items of eight bytes and the end */
+
+/* A link with an id list of two items and a special folder block that names an offset in the list */
+static DWORD
+BuildFolderLink(BYTE *Link, DWORD Offset)
+{
+    BYTE *p = Link + HEADER_SIZE;
+
+    ZeroMemory(Link, HEADER_SIZE + sizeof(WORD) + IDLIST_SIZE + 5 * sizeof(DWORD));
+    PutDword(Link, HEADER_SIZE);
+    CopyMemory(Link + 4, &CLSID_ShellLink, sizeof(GUID));
+    PutDword(Link + 20, SLDF_HAS_ID_LIST);
+
+    p[0] = IDLIST_SIZE;
+    p[2] = 8;
+    CopyMemory(p + 4, "AAAAAA", 6);
+    p[10] = 8;
+    CopyMemory(p + 12, "BBBBBB", 6);
+    p += sizeof(WORD) + IDLIST_SIZE;
+
+    PutDword(p, 16);                            /* block size */
+    PutDword(p + 4, EXP_SPECIAL_FOLDER_SIG);
+    PutDword(p + 8, CSIDL_WINDOWS);
+    PutDword(p + 12, Offset);
+
+    return HEADER_SIZE + sizeof(WORD) + IDLIST_SIZE + 5 * sizeof(DWORD);
+}
+
 static BOOL
 FindBytes(const BYTE *Data, DWORD Size, const char *Text)
 {
