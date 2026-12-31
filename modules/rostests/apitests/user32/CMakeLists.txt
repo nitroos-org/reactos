@@ -194,6 +194,7 @@ list(APPEND SOURCE
     IsWindowArranged.c
     JobUIRestrictions.c
     KbdLayout.c
+    KbdLayoutReplace.c
     KernelProcNullParam.c
     ForegroundQuantumShare.c
     keybd_event.c
