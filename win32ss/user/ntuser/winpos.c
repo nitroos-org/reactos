@@ -2381,6 +2381,20 @@ static VOID FASTCALL IntImeWindowPosChanged(VOID)
     IntFreeHwndList(pWL);
 }
 
+/*
+ * The redirected top-level window over the child window Wnd into whose surface Wnd draws, or NULL. The surface holds
+ * also what other top-level windows cover, so a move of Wnd has to copy or repaint those parts of it as well.
+ */
+static PWND
+WinPosSurfaceRoot(PWND Wnd)
+{
+   PWND Root = UserRedirRootFor(Wnd);
+
+   if (Root == NULL || Root == Wnd || !UserRedirHasSurface(Root) || !UserRedirMayReach(Root))
+      return NULL;
+   return Root;
+}
+
 /* x and y are always screen relative */
 BOOLEAN FASTCALL
 co_WinPosSetWindowPos(
@@ -2434,6 +2448,7 @@ co_WinPosSetWindowPosEx(
    PREGION VisBeforeJustClient = NULL;
    PREGION VisAfter = NULL;
    BOOL bRedirKeep = FALSE;
+   PWND SurfaceRoot = NULL;
    BOOL bNewRgn = FALSE;
    BOOL bInSurface = FALSE;
    LONG ClientDx, ClientDy;
@@ -2570,8 +2585,10 @@ co_WinPosSetWindowPosEx(
                              SWP_HIDEWINDOW | SWP_FRAMECHANGED)) !=
             (SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER))
       {
-         VisBefore = UserHoldRegionCo(VIS_ComputeVisibleRegion(Window, FALSE, FALSE,
-                                                            (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE),
+         SurfaceRoot = WinPosSurfaceRoot(Window);
+         VisBefore = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, FALSE, FALSE,
+                                                              (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE,
+                                                              SurfaceRoot),
                                    &HeldVisBefore);
 
          if ( VisBefore != NULL &&
@@ -2591,8 +2608,8 @@ co_WinPosSetWindowPosEx(
          /* Calculate the non client area for resizes, as this is used in the copy region */
          if ((WinPos.flags & (SWP_NOSIZE | SWP_FRAMECHANGED)) != SWP_NOSIZE)
          {
-             VisBeforeJustClient = UserHoldRegionCo(VIS_ComputeVisibleRegion(Window, TRUE, FALSE,
-                                                     (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE),
+             VisBeforeJustClient = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, TRUE, FALSE,
+                                                       (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE, SurfaceRoot),
                                                  &HeldVisBeforeJustClient);
 
              if ( VisBeforeJustClient != NULL &&
@@ -2853,8 +2870,11 @@ co_WinPosSetWindowPosEx(
        ((WinPos.flags & SWP_NOZORDER) && (WinPos.flags & SWP_NOOWNERZORDER)))
    {
       /* Determine the new visible region */
-      VisAfter = UserHoldRegionCo(VIS_ComputeVisibleRegion(Window, FALSE, FALSE,
-                                                        (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE),
+      /* The same kind of region as before the move (asked again: a window that is shown had none) */
+      SurfaceRoot = WinPosSurfaceRoot(Window);
+      VisAfter = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, FALSE, FALSE,
+                                                          (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE,
+                                                          SurfaceRoot),
                                &HeldVisAfter);
 
       if ( VisAfter != NULL &&
