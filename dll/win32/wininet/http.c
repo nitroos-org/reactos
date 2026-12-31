@@ -5187,7 +5187,8 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL f
 
     if (request->netconn)
     {
-        if (NETCON_is_alive(request->netconn) && drain_content(request, TRUE) == ERROR_SUCCESS)
+        /* The end of the connection comes after the rest of the last answer */
+        if (drain_content(request, TRUE) == ERROR_SUCCESS && NETCON_is_alive(request->netconn))
         {
             reset_data_stream(request);
             *reusing = TRUE;
