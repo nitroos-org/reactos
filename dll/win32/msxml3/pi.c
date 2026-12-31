@@ -39,6 +39,7 @@ typedef struct _dom_pi
 {
     DispatchEx dispex;
     IXMLDOMProcessingInstruction IXMLDOMProcessingInstruction_iface;
+    struct node_unknown unknown;
     LONG refcount;
     struct domnode *node;
 } dom_pi;
@@ -65,11 +66,13 @@ static HRESULT WINAPI dom_pi_QueryInterface(IXMLDOMProcessingInstruction *iface,
 
     if (IsEqualGUID(riid, &IID_IXMLDOMProcessingInstruction) ||
         IsEqualGUID(riid, &IID_IXMLDOMNode) ||
-        IsEqualGUID(riid, &IID_IDispatch) ||
-        IsEqualGUID(riid, &IID_IUnknown) ||
-        node_is_msxml6_interface(pi->node, riid))
+        IsEqualGUID(riid, &IID_IDispatch))
     {
         *obj = iface;
+    }
+    else if (IsEqualGUID(riid, &IID_IUnknown) || node_is_msxml6_interface(pi->node, riid))
+    {
+        *obj = &pi->unknown.IUnknown_iface;
     }
     else if (dispex_query_interface(&pi->dispex, riid, obj))
     {
@@ -644,6 +647,7 @@ HRESULT create_pi(struct domnode *node, IUnknown **obj)
         return E_OUTOFMEMORY;
 
     object->IXMLDOMProcessingInstruction_iface.lpVtbl = &dom_pi_vtbl;
+    node_init_unknown(&object->unknown, &object->IXMLDOMProcessingInstruction_iface);
     object->refcount = 1;
     object->node = domnode_addref(node);
 

@@ -38,6 +38,7 @@ typedef struct _domattr
 {
     DispatchEx dispex;
     IXMLDOMAttribute IXMLDOMAttribute_iface;
+    struct node_unknown unknown;
     LONG refcount;
     struct domnode *node;
 } domattr;
@@ -62,11 +63,13 @@ static HRESULT WINAPI domattr_QueryInterface(IXMLDOMAttribute *iface, REFIID rii
 
     if (IsEqualGUID(riid, &IID_IXMLDOMAttribute) ||
         IsEqualGUID(riid, &IID_IXMLDOMNode) ||
-        IsEqualGUID(riid, &IID_IDispatch) ||
-        IsEqualGUID(riid, &IID_IUnknown) ||
-        node_is_msxml6_interface(attr->node, riid))
+        IsEqualGUID(riid, &IID_IDispatch))
     {
         *obj = iface;
+    }
+    else if (IsEqualGUID(riid, &IID_IUnknown) || node_is_msxml6_interface(attr->node, riid))
+    {
+        *obj = &attr->unknown.IUnknown_iface;
     }
     else if (dispex_query_interface(&attr->dispex, riid, obj))
     {
@@ -587,6 +590,7 @@ HRESULT create_attribute(struct domnode *node, IUnknown **obj)
         return E_OUTOFMEMORY;
 
     object->IXMLDOMAttribute_iface.lpVtbl = &domattr_vtbl;
+    node_init_unknown(&object->unknown, &object->IXMLDOMAttribute_iface);
     object->refcount = 1;
     object->node = domnode_addref(node);
 
