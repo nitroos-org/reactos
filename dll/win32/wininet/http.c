@@ -613,8 +613,10 @@ static void HTTP_FixURL(http_request_t *request)
     }
 }
 
+/* 'tunnel' is TRUE for the CONNECT request to a proxy. It is sent in plain text and is not for the
+ * server, so the headers with the cookies and the credentials for the server are left out of it. */
 static WCHAR* build_request_header(http_request_t *request, const WCHAR *verb,
-        const WCHAR *path, const WCHAR *version, BOOL use_cr)
+        const WCHAR *path, const WCHAR *version, BOOL use_cr, BOOL tunnel)
 {
     LPWSTR requestString;
     DWORD len, n;
@@ -647,6 +649,10 @@ static WCHAR* build_request_header(http_request_t *request, const WCHAR *verb,
     {
         if (request->custHeaders[i].wFlags & HDR_ISREQUEST)
         {
+            if (tunnel && (!wcsicmp(request->custHeaders[i].lpszField, L"Cookie") ||
+                           !wcsicmp(request->custHeaders[i].lpszField, L"Authorization")))
+                continue;
+
             req[n++] = request->custHeaders[i].lpszField;
             req[n++] = L": ";
             req[n++] = request->custHeaders[i].lpszValue;
@@ -1975,6 +1981,8 @@ static void HTTPREQ_Destroy(object_header_t *hdr)
     }
     destroy_data_stream(request->data_stream);
     free(request->custHeaders);
+    free(request->stored_cookies);
+    free(request->app_cookies);
 }
 
 static void http_release_netconn(http_request_t *req, BOOL reuse)
@@ -3820,7 +3828,7 @@ static DWORD HTTP_HttpQueryInfoW(http_request_t *request, DWORD dwInfoLevel,
             DWORD res = ERROR_INVALID_PARAMETER;
 
             if (request_only)
-                headers = build_request_header(request, request->verb, request->path, request->version, TRUE);
+                headers = build_request_header(request, request->verb, request->path, request->version, TRUE, FALSE);
             else
                 headers = build_response_header(request, TRUE);
             if (!headers)
@@ -3853,7 +3861,7 @@ static DWORD HTTP_HttpQueryInfoW(http_request_t *request, DWORD dwInfoLevel,
             DWORD len;
 
             if (request_only)
-                headers = build_request_header(request, request->verb, request->path, request->version, FALSE);
+                headers = build_request_header(request, request->verb, request->path, request->version, FALSE, FALSE);
             else
                 headers = build_response_header(request, FALSE);
 
@@ -4475,16 +4483,44 @@ static LPWSTR HTTP_build_req( LPCWSTR *list, int len )
 
 static void HTTP_InsertCookies(http_request_t *request)
 {
+    HTTPHEADERW *header;
     WCHAR *cookies;
     DWORD res;
 
-    res = get_cookie_header(request->server->name, request->path, &cookies);
-    if(res != ERROR_SUCCESS || !cookies)
-        return;
+    EnterCriticalSection(&request->headers_section);
 
-    HTTP_HttpAddRequestHeadersW(request, cookies, lstrlenW(cookies),
-                                HTTP_ADDREQ_FLAG_REPLACE | HTTP_ADDREQ_FLAG_ADD);
-    free(cookies);
+    /* The cookies of the previous request may not be valid for this one (it may go to another host,
+     * path or scheme): put the application's own header back before they are chosen again. */
+    if(request->stored_cookies) {
+        header = HTTP_GetHeader(request, L"Cookie");
+        if(header && !wcscmp(header->lpszValue, request->stored_cookies)) {
+            remove_header(request, L"Cookie", TRUE);
+            if(request->app_cookies)
+                HTTP_ProcessHeader(request, L"Cookie", request->app_cookies,
+                                   HTTP_ADDREQ_FLAG_ADD | HTTP_ADDHDR_FLAG_REQ);
+        }
+        free(request->stored_cookies);
+        free(request->app_cookies);
+        request->stored_cookies = request->app_cookies = NULL;
+    }
+
+    res = get_cookie_header(request->server->name, request->path,
+                            (request->hdr.dwFlags & INTERNET_FLAG_SECURE) != 0, &cookies);
+    if(res == ERROR_SUCCESS && cookies) {
+        header = HTTP_GetHeader(request, L"Cookie");
+        if(header)
+            request->app_cookies = wcsdup(header->lpszValue);
+
+        HTTP_HttpAddRequestHeadersW(request, cookies, lstrlenW(cookies),
+                                    HTTP_ADDREQ_FLAG_REPLACE | HTTP_ADDREQ_FLAG_ADD);
+        free(cookies);
+
+        header = HTTP_GetHeader(request, L"Cookie");
+        if(header)
+            request->stored_cookies = wcsdup(header->lpszValue);
+    }
+
+    LeaveCriticalSection(&request->headers_section);
 }
 
 static WORD HTTP_ParseWkday(LPCWSTR day)
@@ -5241,12 +5277,12 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
                 set_content_length_header(request, 0, HTTP_ADDREQ_FLAG_REPLACE);
 
             /* The tunnel request is HTTP/1.0, as Windows sends it (the proxy's answer may be either) */
-            request_header = build_request_header(request, L"CONNECT", target, L"HTTP/1.0", TRUE);
+            request_header = build_request_header(request, L"CONNECT", target, L"HTTP/1.0", TRUE, TRUE);
         }
         else if (request->proxy && !(request->hdr.dwFlags & INTERNET_FLAG_SECURE))
         {
             WCHAR *url = build_proxy_path_url(request);
-            request_header = build_request_header(request, request->verb, url, request->version, TRUE);
+            request_header = build_request_header(request, request->verb, url, request->version, TRUE, FALSE);
             free(url);
         }
         else
@@ -5254,7 +5290,7 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
             if (request->proxy && HTTP_GetCustomHeaderIndex(request, L"Content-Length", 0, TRUE) >= 0)
                 set_content_length_header(request, dwContentLength, HTTP_ADDREQ_FLAG_REPLACE);
 
-            request_header = build_request_header(request, request->verb, request->path, request->version, TRUE);
+            request_header = build_request_header(request, request->verb, request->path, request->version, TRUE, FALSE);
         }
 
         TRACE("Request header -> %s\n", debugstr_w(request_header) );
