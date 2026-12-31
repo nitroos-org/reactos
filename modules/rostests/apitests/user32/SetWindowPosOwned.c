@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1+ (https://spdx.org/licenses/LGPL-2.1+)
- * PURPOSE:     Tests SetWindowPos with SWP_NOOWNERZORDER on a window that owns popups
+ * PURPOSE:     Tests SetWindowPos on a window that owns popups
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -49,6 +49,136 @@ static void DestroyOwnerAndPopups(HWND hwndOwner, HWND hwndPopup1, HWND hwndPopu
         DestroyWindow(hwndPopup1);
     if (hwndOwner)
         DestroyWindow(hwndOwner);
+}
+
+/* Without SWP_NOOWNERZORDER the popups go along: the owner is topmost, and a window that is not topmost stays below it */
+static void TestTopmostWithPopups(void)
+{
+    HWND hwndOwner, hwndPopup1, hwndPopup2, hwndPlain, hwndTopmost;
+    HINSTANCE hInst = GetModuleHandleW(NULL);
+
+    hwndTopmost = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"SetWindowPosOwnedTest", L"topmost", WS_POPUP | WS_VISIBLE,
+                                  300, 10, 50, 50, NULL, NULL, hInst, NULL);
+    hwndPlain = CreateWindowExW(WS_EX_TOOLWINDOW, L"SetWindowPosOwnedTest", L"plain", WS_POPUP | WS_VISIBLE,
+                                300, 70, 50, 50, NULL, NULL, hInst, NULL);
+    if (CreateOwnerAndPopups(FALSE, &hwndOwner, &hwndPopup1, &hwndPopup2) && hwndTopmost && hwndPlain)
+    {
+        ok(SetWindowPos(hwndOwner, HWND_TOPMOST, 0, 0, 0, 0, FLAGS & ~SWP_NOOWNERZORDER), "SetWindowPos failed\n");
+        ok(IsTopmost(hwndOwner), "owner with popups is not topmost after HWND_TOPMOST\n");
+        ok(ZPos(hwndOwner) < ZPos(hwndTopmost), "owner is not above the other topmost window\n");
+
+        ok(SetWindowPos(hwndPlain, HWND_TOP, 0, 0, 0, 0, FLAGS), "SetWindowPos failed\n");
+        ok(!IsTopmost(hwndPlain), "HWND_TOP made the window topmost\n");
+        ok(ZPos(hwndPlain) > ZPos(hwndTopmost), "HWND_TOP put the window above a topmost one\n");
+        ok(ZPos(hwndPlain) > ZPos(hwndOwner), "HWND_TOP put the window above the owner\n");
+
+        ok(SetWindowPos(hwndOwner, HWND_NOTOPMOST, 0, 0, 0, 0, FLAGS & ~SWP_NOOWNERZORDER), "SetWindowPos failed\n");
+        ok(!IsTopmost(hwndOwner), "owner is still topmost after HWND_NOTOPMOST\n");
+        ok(ZPos(hwndOwner) > ZPos(hwndTopmost), "owner is still above the topmost window\n");
+    }
+    else
+    {
+        skip("CreateWindowExW failed\n");
+    }
+    DestroyOwnerAndPopups(hwndOwner, hwndPopup1, hwndPopup2);
+    if (hwndPlain)
+        DestroyWindow(hwndPlain);
+    if (hwndTopmost)
+        DestroyWindow(hwndTopmost);
+}
+
+/* HWND_TOPMOST and HWND_NOTOPMOST for a window with one, two and three popups, and with a popup of a popup: all of them get and lose the state */
+static void TestTopmostOnOff(BOOL bOtherTopmost, UINT cPopups, BOOL bNested)
+{
+    HWND hwnd[4] = { NULL }, hwndTopmost = NULL;
+    HINSTANCE hInst = GetModuleHandleW(NULL);
+    UINT i, Round;
+
+    if (bOtherTopmost)
+        hwndTopmost = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"SetWindowPosOwnedTest", L"topmost", WS_POPUP | WS_VISIBLE,
+                                      300, 10, 50, 50, NULL, NULL, hInst, NULL);
+    /* hwnd[0] owns the others, or each one the next */
+    for (i = 0; i <= cPopups; i++)
+    {
+        hwnd[i] = CreateWindowExW(WS_EX_TOOLWINDOW, L"SetWindowPosOwnedTest", L"group", WS_POPUP | WS_VISIBLE, 10 + 10 * i, 10 + 10 * i, 100, 40,
+                                  i == 0 ? NULL : bNested ? hwnd[i - 1] : hwnd[0], NULL, hInst, NULL);
+    }
+
+    for (Round = 0; Round < 2; Round++)
+    {
+        ok(SetWindowPos(hwnd[0], HWND_TOPMOST, 0, 0, 0, 0, FLAGS & ~SWP_NOOWNERZORDER), "SetWindowPos failed\n");
+        for (i = 0; i <= cPopups; i++)
+        {
+            ok(IsTopmost(hwnd[i]), "%u popups, nested %d: window %u is not topmost after HWND_TOPMOST\n", cPopups, bNested, i);
+            if (i > 0)
+                ok(ZPos(hwnd[i]) < ZPos(hwnd[i - 1]), "%u popups, nested %d: window %u is not above window %u\n", cPopups, bNested, i, i - 1);
+        }
+
+        ok(SetWindowPos(hwnd[0], HWND_NOTOPMOST, 0, 0, 0, 0, FLAGS & ~SWP_NOOWNERZORDER), "SetWindowPos failed\n");
+        for (i = 0; i <= cPopups; i++)
+        {
+            ok(!IsTopmost(hwnd[i]), "%u popups, nested %d: window %u is topmost after HWND_NOTOPMOST\n", cPopups, bNested, i);
+            if (i > 0)
+                ok(ZPos(hwnd[i]) < ZPos(hwnd[i - 1]), "%u popups, nested %d: window %u is below window %u\n", cPopups, bNested, i, i - 1);
+            if (hwndTopmost)
+                ok(ZPos(hwnd[i]) > ZPos(hwndTopmost), "%u popups, nested %d: window %u is above the topmost window\n", cPopups, bNested, i);
+        }
+    }
+
+    for (i = cPopups + 1; i-- > 0;)
+        DestroyWindow(hwnd[i]);
+    if (hwndTopmost)
+        DestroyWindow(hwndTopmost);
+}
+
+typedef struct
+{
+    const char *Name;
+    UINT iWindow;     /* Owner, Popup, Second, Nested */
+    UINT iAfter;      /* 0: HWND_NOTOPMOST, 1: HWND_BOTTOM, 2: behind a window that is not topmost */
+    BOOL bPopupOnly;  /* Popup was made topmost and not Owner */
+} OFF_CASE;
+
+/* Owner owns Popup and Second, Popup owns Nested */
+static void TestGroupLosesTopmost(void)
+{
+    static const OFF_CASE Cases[] =
+    {
+        { "Owner, HWND_NOTOPMOST",                   0, 0, FALSE },
+        { "Popup, HWND_NOTOPMOST",                   1, 0, FALSE },
+        { "Nested, HWND_NOTOPMOST",                  3, 0, FALSE },
+        { "Owner is not topmost, HWND_NOTOPMOST",    0, 0, TRUE },
+        { "Popup only, HWND_NOTOPMOST",              1, 0, TRUE },
+        { "Nested, Popup only, HWND_NOTOPMOST",      3, 0, TRUE },
+        { "Popup only, HWND_BOTTOM",                 1, 1, TRUE },
+        { "Popup only, behind Second",               1, 2, TRUE },
+    };
+    HINSTANCE hInst = GetModuleHandleW(NULL);
+    HWND hwnd[4], hwndAfter;
+    UINT i, k;
+    CHAR sz[5] = "";
+
+    for (k = 0; k < _countof(Cases); k++)
+    {
+        for (i = 0; i < 4; i++)
+        {
+            hwnd[i] = CreateWindowExW(WS_EX_TOOLWINDOW, L"SetWindowPosOwnedTest", L"group", WS_POPUP | WS_VISIBLE, 10 + 10 * i, 10 + 10 * i, 100, 40,
+                                      i == 0 ? NULL : i == 3 ? hwnd[1] : hwnd[0], NULL, hInst, NULL);
+        }
+        SetWindowPos(hwnd[Cases[k].bPopupOnly ? 1 : 0], HWND_TOPMOST, 0, 0, 0, 0, FLAGS & ~SWP_NOOWNERZORDER);
+        for (i = 0; i < 4; i++)
+            sz[i] = IsTopmost(hwnd[i]) ? '1' : '0';
+        ok(!strcmp(sz, Cases[k].bPopupOnly ? "0101" : "1111"), "%s: topmost before: %s\n", Cases[k].Name, sz);
+
+        hwndAfter = Cases[k].iAfter == 0 ? HWND_NOTOPMOST : Cases[k].iAfter == 1 ? HWND_BOTTOM : hwnd[2];
+        SetWindowPos(hwnd[Cases[k].iWindow], hwndAfter, 0, 0, 0, 0, FLAGS & ~SWP_NOOWNERZORDER);
+        for (i = 0; i < 4; i++)
+            sz[i] = IsTopmost(hwnd[i]) ? '1' : '0';
+        ok(!strcmp(sz, "0000"), "%s: topmost after: %s\n", Cases[k].Name, sz);
+
+        for (i = 4; i-- > 0;)
+            DestroyWindow(hwnd[i]);
+    }
 }
 
 START_TEST(SetWindowPosOwned)
@@ -111,6 +241,14 @@ START_TEST(SetWindowPosOwned)
         skip("CreateWindowExW failed\n");
     }
     DestroyOwnerAndPopups(hwndOwner, hwndPopup1, hwndPopup2);
+
+    TestTopmostWithPopups();
+    TestTopmostOnOff(TRUE, 1, FALSE);
+    TestTopmostOnOff(TRUE, 2, FALSE);
+    TestTopmostOnOff(TRUE, 3, FALSE);
+    TestTopmostOnOff(TRUE, 2, TRUE);
+    TestTopmostOnOff(FALSE, 3, FALSE);
+    TestGroupLosesTopmost();
 
     UnregisterClassW(wc.lpszClassName, hInst);
 }

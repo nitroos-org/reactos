@@ -2028,6 +2028,61 @@ done:
    return hWndInsertAfter;
 }
 
+/* A window became topmost after its popups: the windows it owns (or their popups) that stand above it are topmost too, not only the first one */
+static
+VOID FASTCALL
+WinPosPopupsTopmost(PWND Window)
+{
+   PWND Wnd, Owner;
+
+   for (Wnd = Window->spwndPrev; Wnd && !(Wnd->ExStyle & WS_EX_TOPMOST); Wnd = Wnd->spwndPrev)
+   {
+      for (Owner = Wnd->spwndOwner; Owner && Owner != Window; Owner = Owner->spwndOwner);
+      if (Owner)
+         Wnd->ExStyle |= WS_EX_TOPMOST;
+   }
+}
+
+/*
+ * A window is not topmost, or no longer: the popups it owns do not stay topmost either. They go above it, the lowest one first, so that they keep their order.
+ * This is done when the window has its new place, since a popup above a topmost owner is topmost.
+ */
+static
+VOID FASTCALL
+co_WinPosPopupsNotTopmost(PWND Window)
+{
+   HWND *List, hWindow = UserHMGetHandle(Window);
+   USER_HELD_POOL_ENTRY HeldList;
+   int i;
+
+   List = IntWinListChildren(co_GetDesktopWindow(Window));
+   if (!List)
+      return;
+
+   /* The SetWindowPos calls send messages: held, the list goes if the thread ends there */
+   UserHoldPoolCo(List, USERTAG_WINDOWLIST, &HeldList);
+   for (i = 0; List[i]; i++);
+   while (i-- > 0)
+   {
+      PWND Wnd;
+      USER_REFERENCE_ENTRY Ref;
+
+      /* The window can be gone, or topmost again */
+      if (!IntIsWindow(hWindow) || (Window->ExStyle & WS_EX_TOPMOST))
+         break;
+
+      Wnd = ValidateHwndNoErr(List[i]);
+      if (!Wnd || Wnd->spwndOwner != Window || !(Wnd->ExStyle & WS_EX_TOPMOST))
+         continue;
+
+      UserRefObjectCo(Wnd, &Ref);
+      co_WinPosSetWindowPos(Wnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_DEFERERASE);
+      UserDerefObjectCo(Wnd);
+   }
+   UserFreePoolCo(&HeldList);
+}
+
 /*
  * co_WinPosNotifyOwnerGroup
  *
@@ -2448,7 +2503,7 @@ co_WinPosSetWindowPosEx(
    RECTL OldWindowRect, OldClientRect;
    POINT ParentOffset;
    SIZE Extent;
-   BOOL GroupNotice;
+   BOOL GroupNotice, MakeTopmost = FALSE, MakeNotTopmost = FALSE, WasTopmost = FALSE;
    int RgnType;
    HDC Dc;
    RECTL CopyRect;
@@ -2523,6 +2578,14 @@ co_WinPosSetWindowPosEx(
       return FALSE;
    }
 
+   /* Read before the flags are fixed up: a window that is not topmost keeps its place then, but its popups can be topmost */
+   Ancestor = UserGetAncestor(Window, GA_PARENT);
+   if (!(WinPos.flags & (SWP_NOZORDER | SWP_NOOWNERZORDER)) && UserIsDesktopWindow(Ancestor))
+   {
+      MakeNotTopmost = WinPos.hwndInsertAfter == HWND_NOTOPMOST || WinPos.hwndInsertAfter == (HWND)0xfffe;
+      WasTopmost = (Window->ExStyle & WS_EX_TOPMOST) != 0;
+   }
+
    /* Fix up the flags. */
    if (!WinPosFixupFlags(&WinPos, Window))
    {
@@ -2530,7 +2593,6 @@ co_WinPosSetWindowPosEx(
       return TRUE;
    }
 
-   Ancestor = UserGetAncestor(Window, GA_PARENT);
    if ( (WinPos.flags & (SWP_NOZORDER | SWP_HIDEWINDOW | SWP_SHOWWINDOW)) != SWP_NOZORDER &&
          UserIsDesktopWindow(Ancestor) ) /* top-level on its own desktop */
    {
@@ -2551,6 +2613,7 @@ co_WinPosSetWindowPosEx(
                return FALSE;
             }
          }
+         MakeTopmost = !(WinPos.flags & SWP_NOZORDER) && WinPos.hwndInsertAfter == HWND_TOPMOST;
          WinPos.hwndInsertAfter = WinPosDoOwnedPopups(Window, WinPos.hwndInsertAfter);
          /* The owned popups were moved with messages to their threads, and this thread answers the
             messages sent to it while it waits: the window can be gone */
@@ -2651,6 +2714,17 @@ co_WinPosSetWindowPosEx(
    if (!(WinPos.flags & SWP_NOZORDER) && WinPos.hwnd != UserGetShellWindow())
    {
       IntLinkHwnd(Window, WinPos.hwndInsertAfter);
+      /* The window was linked behind its popups, but it is asked to be topmost, or not to be, all the same */
+      if (MakeTopmost)
+      {
+         Window->ExStyle |= WS_EX_TOPMOST;
+         WinPosPopupsTopmost(Window);
+      }
+      /* Above a topmost owner it stays topmost */
+      else if (MakeNotTopmost && !(Window->spwndNext && (Window->spwndNext->ExStyle & WS_EX_TOPMOST)))
+      {
+         Window->ExStyle &= ~WS_EX_TOPMOST;
+      }
    }
 
    OldWindowRect = Window->rcWindow;
@@ -3482,6 +3556,30 @@ co_WinPosSetWindowPosEx(
       msg.pt = gpsi->ptCursor;
       /* A move the system makes up: no low-level hook sees it (it is not input) */
       co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
+   }
+
+   if ((MakeNotTopmost || WasTopmost) && IntIsWindow(WinPos.hwnd))
+   {
+      PWND Owner = NULL;
+
+      /* A popup that an application takes out of the topmost windows takes its topmost owners, and all they own, along */
+      if (MakeNotTopmost && GroupNotice)
+      {
+         for (Owner = Window; Owner->spwndOwner && (Owner->spwndOwner->ExStyle & WS_EX_TOPMOST); Owner = Owner->spwndOwner);
+      }
+      if (Owner && Owner != Window)
+      {
+         USER_REFERENCE_ENTRY Ref;
+
+         UserRefObjectCo(Owner, &Ref);
+         co_WinPosSetWindowPos(Owner, HWND_NOTOPMOST, 0, 0, 0, 0,
+                               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_DEFERERASE);
+         UserDerefObjectCo(Owner);
+      }
+      else if (!(Window->ExStyle & WS_EX_TOPMOST))
+      {
+         co_WinPosPopupsNotTopmost(Window);
+      }
    }
 
    return TRUE;
