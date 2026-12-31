@@ -77,6 +77,7 @@ list(APPEND SOURCE
     eventlog.c
     eventlog_full.c
     EventLogSecurityAccess.c
+    EventLogBackupRecords.c
     EventLogCallerAccess.c
     EventLogCountedNames.c
     EventLogErrorPort.c

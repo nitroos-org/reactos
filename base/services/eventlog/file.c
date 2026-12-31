@@ -568,6 +568,62 @@ Quit:
 }
 
 
+/* The size of a Unicode string of a record in the ANSI code page, both with the terminator. *String moves behind it. */
+static ULONG
+AnsiStringSize(IN OUT PWSTR* String)
+{
+    ULONG AnsiSize = 0;
+    ULONG Size = (ULONG)(wcslen(*String) + 1) * sizeof(WCHAR);
+
+    RtlUnicodeToMultiByteSize(&AnsiSize, *String, Size);
+    *String = (PWSTR)((ULONG_PTR)*String + Size);
+    return max(AnsiSize, 1);
+}
+
+/* Writes that string in the ANSI code page: AnsiStringSize bytes and no more. Both pointers move behind it. */
+static VOID
+CopyStringAsAnsi(IN OUT PCHAR* Destination,
+                 IN OUT PWSTR* String)
+{
+    PWSTR Source = *String;
+    ULONG AnsiSize = AnsiStringSize(String);
+    ULONG Written = 0;
+
+    RtlUnicodeToMultiByteN(*Destination, AnsiSize, &Written, Source,
+                           (ULONG)((ULONG_PTR)*String - (ULONG_PTR)Source));
+    *Destination += AnsiSize;
+    (*Destination)[-1] = ANSI_NULL;
+}
+
+/* The size of a record (checked by ElfReadRecord) once ReadRecord has converted its strings to ANSI */
+static ULONG
+AnsiRecordSize(IN PEVENTLOGRECORD Record)
+{
+    ULONG Size = sizeof(EVENTLOGRECORD);
+    PWSTR String;
+    ULONG i;
+
+    /* The two names, and the padding before the user SID */
+    String = (PWSTR)(Record + 1);
+    Size += AnsiStringSize(&String);
+    Size += AnsiStringSize(&String);
+    Size += sizeof(ULONG) - (Size % sizeof(ULONG));
+
+    Size += Record->UserSidLength;
+
+    String = (PWSTR)((ULONG_PTR)Record + Record->StringOffset);
+    for (i = 0; i < Record->NumStrings; i++)
+        Size += AnsiStringSize(&String);
+
+    /* The data, the padding behind it and the trailing length */
+    Size += Record->DataLength;
+    Size += sizeof(ULONG) - (Size % sizeof(ULONG));
+    return Size + sizeof(ULONG);
+}
+
+/* A larger record does not fit any read request (MAX_BATCH_BUFF of the RPC interface) */
+#define MAX_READ_BUFFER 0x0007FFFF
+
 static NTSTATUS
 ReadRecord(IN  PEVTLOGFILE LogFile,
            IN  ULONG RecordNumber,
@@ -580,9 +636,9 @@ ReadRecord(IN  PEVTLOGFILE LogFile,
     NTSTATUS Status;
     PEVENTLOGRECORD UnicodeBuffer = NULL;
     PEVENTLOGRECORD Src, Dst;
-    ANSI_STRING StringA;
-    UNICODE_STRING StringW;
-    PVOID SrcPtr, DstPtr;
+    SIZE_T UnicodeSize, AnsiSize;
+    PWSTR String;
+    PCHAR DstPtr;
     DWORD i;
     DWORD dwPadding;
     DWORD dwRecordLength;
@@ -604,7 +660,24 @@ ReadRecord(IN  PEVTLOGFILE LogFile,
     if (BytesNeeded)
         *BytesNeeded = 0;
 
-    UnicodeBuffer = LogfpAlloc(BufSize, HEAP_ZERO_MEMORY, TAG_ELF_BUF);
+    /* The size of the record in the file (no record fits an empty buffer) */
+    Status = ElfReadRecord(LogFile,
+                           RecordNumber,
+                           NULL,
+                           0,
+                           NULL,
+                           &UnicodeSize);
+    if (Status != STATUS_BUFFER_TOO_SMALL)
+        return NT_SUCCESS(Status) ? STATUS_EVENTLOG_FILE_CORRUPT : Status;
+
+    if (UnicodeSize > MAX_READ_BUFFER)
+    {
+        if (BytesNeeded)
+            *BytesNeeded = UnicodeSize;
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+
+    UnicodeBuffer = LogfpAlloc(UnicodeSize, HEAP_ZERO_MEMORY, TAG_ELF_BUF);
     if (UnicodeBuffer == NULL)
     {
         DPRINT1("Alloc failed!\n");
@@ -614,11 +687,29 @@ ReadRecord(IN  PEVTLOGFILE LogFile,
     Status = ElfReadRecord(LogFile,
                            RecordNumber,
                            UnicodeBuffer,
-                           BufSize,
-                           BytesRead,
-                           BytesNeeded);
+                           UnicodeSize,
+                           NULL,
+                           NULL);
     if (!NT_SUCCESS(Status))
+    {
+        /* The size of the record is another one now */
+        if (Status == STATUS_BUFFER_TOO_SMALL)
+            Status = STATUS_EVENTLOG_FILE_CORRUPT;
         goto Quit;
+    }
+
+    /*
+     * The converted record may be larger than the one of the file (padding, code pages with
+     * more than two bytes for a character). The caller is asked for room for either.
+     */
+    AnsiSize = AnsiRecordSize(UnicodeBuffer);
+    if (BufSize < max(UnicodeSize, AnsiSize))
+    {
+        if (BytesNeeded)
+            *BytesNeeded = max(UnicodeSize, AnsiSize);
+        Status = STATUS_BUFFER_TOO_SMALL;
+        goto Quit;
+    }
 
     Src = UnicodeBuffer;
     Dst = Record;
@@ -633,82 +724,35 @@ ReadRecord(IN  PEVTLOGFILE LogFile,
     Dst->NumStrings    = Src->NumStrings;
     Dst->UserSidLength = Src->UserSidLength;
     Dst->DataLength    = Src->DataLength;
+    Dst->ReservedFlags = Src->ReservedFlags;
+    Dst->ClosingRecordNumber = Src->ClosingRecordNumber;
 
-    SrcPtr = (PVOID)((ULONG_PTR)Src + sizeof(EVENTLOGRECORD));
-    DstPtr = (PVOID)((ULONG_PTR)Dst + sizeof(EVENTLOGRECORD));
+    String = (PWSTR)(Src + 1);
+    DstPtr = (PCHAR)(Dst + 1);
 
-    /* Convert the module name */
-    RtlInitUnicodeString(&StringW, SrcPtr);
-    Status = RtlUnicodeStringToAnsiString(&StringA, &StringW, TRUE);
-    if (NT_SUCCESS(Status))
-    {
-        RtlCopyMemory(DstPtr, StringA.Buffer, StringA.MaximumLength);
-        DstPtr = (PVOID)((ULONG_PTR)DstPtr + StringA.MaximumLength);
-
-        RtlFreeAnsiString(&StringA);
-    }
-    else
-    {
-        RtlZeroMemory(DstPtr, StringW.MaximumLength / sizeof(WCHAR));
-        DstPtr = (PVOID)((ULONG_PTR)DstPtr + StringW.MaximumLength / sizeof(WCHAR));
-    }
-    SrcPtr = (PVOID)((ULONG_PTR)SrcPtr + StringW.MaximumLength);
-
-    /* Convert the computer name */
-    RtlInitUnicodeString(&StringW, SrcPtr);
-    Status = RtlUnicodeStringToAnsiString(&StringA, &StringW, TRUE);
-    if (NT_SUCCESS(Status))
-    {
-        RtlCopyMemory(DstPtr, StringA.Buffer, StringA.MaximumLength);
-        DstPtr = (PVOID)((ULONG_PTR)DstPtr + StringA.MaximumLength);
-
-        RtlFreeAnsiString(&StringA);
-    }
-    else
-    {
-        RtlZeroMemory(DstPtr, StringW.MaximumLength / sizeof(WCHAR));
-        DstPtr = (PVOID)((ULONG_PTR)DstPtr + StringW.MaximumLength / sizeof(WCHAR));
-    }
+    /* Convert the module name and the computer name */
+    CopyStringAsAnsi(&DstPtr, &String);
+    CopyStringAsAnsi(&DstPtr, &String);
 
     /* Add the padding and the User SID */
     dwPadding = sizeof(ULONG) - (((ULONG_PTR)DstPtr - (ULONG_PTR)Dst) % sizeof(ULONG));
     RtlZeroMemory(DstPtr, dwPadding);
-
-    SrcPtr = (PVOID)((ULONG_PTR)Src + Src->UserSidOffset);
-    DstPtr = (PVOID)((ULONG_PTR)DstPtr + dwPadding);
+    DstPtr += dwPadding;
 
     Dst->UserSidOffset = (DWORD)((ULONG_PTR)DstPtr - (ULONG_PTR)Dst);
-    RtlCopyMemory(DstPtr, SrcPtr, Src->UserSidLength);
+    RtlCopyMemory(DstPtr, (PVOID)((ULONG_PTR)Src + Src->UserSidOffset), Src->UserSidLength);
+    DstPtr += Src->UserSidLength;
 
     /* Convert the strings */
-    SrcPtr = (PVOID)((ULONG_PTR)Src + Src->StringOffset);
-    DstPtr = (PVOID)((ULONG_PTR)DstPtr + Src->UserSidLength);
     Dst->StringOffset = (DWORD)((ULONG_PTR)DstPtr - (ULONG_PTR)Dst);
-
-    for (i = 0; i < Dst->NumStrings; i++)
-    {
-        RtlInitUnicodeString(&StringW, SrcPtr);
-        Status = RtlUnicodeStringToAnsiString(&StringA, &StringW, TRUE);
-        if (NT_SUCCESS(Status))
-        {
-            RtlCopyMemory(DstPtr, StringA.Buffer, StringA.MaximumLength);
-            DstPtr = (PVOID)((ULONG_PTR)DstPtr + StringA.MaximumLength);
-
-            RtlFreeAnsiString(&StringA);
-        }
-        else
-        {
-            RtlZeroMemory(DstPtr, StringW.MaximumLength / sizeof(WCHAR));
-            DstPtr = (PVOID)((ULONG_PTR)DstPtr + StringW.MaximumLength / sizeof(WCHAR));
-        }
-        SrcPtr = (PVOID)((ULONG_PTR)SrcPtr + StringW.MaximumLength);
-    }
+    String = (PWSTR)((ULONG_PTR)Src + Src->StringOffset);
+    for (i = 0; i < Src->NumStrings; i++)
+        CopyStringAsAnsi(&DstPtr, &String);
 
     /* Copy the binary data */
-    SrcPtr = (PVOID)((ULONG_PTR)Src + Src->DataOffset);
-    Dst->DataOffset = (ULONG_PTR)DstPtr - (ULONG_PTR)Dst;
-    RtlCopyMemory(DstPtr, SrcPtr, Src->DataLength);
-    DstPtr = (PVOID)((ULONG_PTR)DstPtr + Src->DataLength);
+    Dst->DataOffset = (DWORD)((ULONG_PTR)DstPtr - (ULONG_PTR)Dst);
+    RtlCopyMemory(DstPtr, (PVOID)((ULONG_PTR)Src + Src->DataOffset), Src->DataLength);
+    DstPtr += Src->DataLength;
 
     /* Add the padding */
     dwPadding = sizeof(ULONG) - (((ULONG_PTR)DstPtr - (ULONG_PTR)Dst) % sizeof(ULONG));
@@ -841,6 +885,10 @@ LogfReadEvents(PLOGFILE LogFile,
         if (!NT_SUCCESS(Status))
         {
             DPRINT1("ElfReadRecord failed (Status 0x%08lx)\n", Status);
+
+            /* The records before it are good: the read that starts at this one fails */
+            if (Status == STATUS_EVENTLOG_FILE_CORRUPT && BufferUsage != 0)
+                break;
             goto Quit;
         }
 

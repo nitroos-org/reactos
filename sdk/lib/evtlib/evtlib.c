@@ -194,6 +194,117 @@ WriteLogBuffer(
 }
 
 
+/* The smallest record: the fixed part, two empty names and the trailing length */
+#define ELF_MIN_RECORD_SIZE \
+    ROUND_UP(sizeof(EVENTLOGRECORD) + 2 * sizeof(UNICODE_NULL) + sizeof(ULONG), sizeof(ULONG))
+
+/* Moves *Offset behind the terminated string that starts there; FALSE if it does not end before End */
+static BOOLEAN
+ElfpSkipRecordString(
+    IN PEVENTLOGRECORD Record,
+    IN ULONG End,
+    IN OUT PULONG Offset)
+{
+    ULONG Position = *Offset;
+    WCHAR Char;
+
+    while (Position < End && End - Position >= sizeof(WCHAR))
+    {
+        Char = *(UNALIGNED WCHAR*)((ULONG_PTR)Record + Position);
+        Position += sizeof(WCHAR);
+        if (Char == UNICODE_NULL)
+        {
+            *Offset = Position;
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/*
+ * Whether the record in a buffer of Size bytes describes only itself: its length is the one of the buffer (at both
+ * ends), and the two names, the user SID, the strings and the data all lie between the fixed part and the trailing
+ * length, every string terminated there. The file may belong to anybody: the readers use these fields as they are.
+ */
+static BOOLEAN
+ElfpIsRecordValid(
+    IN PEVENTLOGRECORD Record,
+    IN ULONG Size)
+{
+    ULONG End, Offset, i;
+
+    if (Size < ELF_MIN_RECORD_SIZE || (Size % sizeof(ULONG)) != 0)
+        return FALSE;
+
+    /* The part before the trailing length */
+    End = Size - sizeof(ULONG);
+
+    if (Record->Length != Size ||
+        *(PULONG)((ULONG_PTR)Record + End) != Size ||
+        Record->Reserved != LOGFILE_SIGNATURE)
+    {
+        return FALSE;
+    }
+
+    /* The names of the source and of the computer */
+    Offset = sizeof(EVENTLOGRECORD);
+    if (!ElfpSkipRecordString(Record, End, &Offset) ||
+        !ElfpSkipRecordString(Record, End, &Offset))
+    {
+        return FALSE;
+    }
+
+    /* The SID, whose own count tells its length */
+    if (Record->UserSidOffset > End || Record->UserSidLength > End - Record->UserSidOffset)
+        return FALSE;
+    if (Record->UserSidLength != 0)
+    {
+        if (Record->UserSidOffset < sizeof(EVENTLOGRECORD) ||
+            Record->UserSidLength < FIELD_OFFSET(SID, SubAuthority) ||
+            Record->UserSidLength < FIELD_OFFSET(SID, SubAuthority) +
+                ((PISID)((ULONG_PTR)Record + Record->UserSidOffset))->SubAuthorityCount * sizeof(ULONG))
+        {
+            return FALSE;
+        }
+    }
+
+    /* The strings */
+    if (Record->StringOffset > End)
+        return FALSE;
+    if (Record->NumStrings != 0)
+    {
+        if (Record->StringOffset < sizeof(EVENTLOGRECORD))
+            return FALSE;
+
+        Offset = Record->StringOffset;
+        for (i = 0; i < Record->NumStrings; i++)
+        {
+            if (!ElfpSkipRecordString(Record, End, &Offset))
+                return FALSE;
+        }
+    }
+
+    /* The data */
+    if (Record->DataOffset > End || Record->DataLength > End - Record->DataOffset)
+        return FALSE;
+    if (Record->DataLength != 0 && Record->DataOffset < sizeof(EVENTLOGRECORD))
+        return FALSE;
+
+    return TRUE;
+}
+
+/* Whether a record of Length bytes, as the file says, can be in this file at all */
+static BOOLEAN
+ElfpIsRecordSizeValid(
+    IN PEVTLOGFILE LogFile,
+    IN ULONG Length)
+{
+    return (Length >= sizeof(EVENTLOGRECORD) + sizeof(ULONG) &&
+            LogFile->CurrentSize >= sizeof(EVENTLOGHEADER) &&
+            Length <= LogFile->CurrentSize - sizeof(EVENTLOGHEADER));
+}
+
+
 /* Returns 0 if nothing is found */
 static ULONG
 ElfpOffsetByNumber(
@@ -495,6 +606,8 @@ ElfpInitExistingFile(
     PEVENTLOGRECORD pRecBuf;
     BOOLEAN Wrapping = FALSE;
     BOOLEAN IsLogDirty = FALSE;
+    BOOLEAN Corrupted = FALSE;
+    ULONG RecordsSize = 0;
 
     /* Read the log header */
     FileOffset.QuadPart = 0LL;
@@ -508,7 +621,7 @@ ElfpInitExistingFile(
         EVTLTRACE1("FileRead() failed (Status 0x%08lx)\n", Status);
         return STATUS_EVENTLOG_FILE_CORRUPT; // return Status;
     }
-    if (ReadLength != sizeof(EVENTLOGHEADER))
+    if (ReadLength != sizeof(EVENTLOGHEADER) || FileSize < sizeof(EVENTLOGHEADER))
     {
         EVTLTRACE("Invalid file `%wZ'.\n", &LogFile->FileName);
         return STATUS_EVENTLOG_FILE_CORRUPT;
@@ -742,14 +855,16 @@ ElfpInitExistingFile(
 
     /* Verify Start/End offsets boundaries */
 
-    if ((LogFile->Header.StartOffset >= LogFile->CurrentSize) ||
+    if ((LogFile->Header.StartOffset < sizeof(EVENTLOGHEADER)) ||
+        (LogFile->Header.StartOffset >= LogFile->CurrentSize) ||
         (LogFile->Header.StartOffset & 3) != 0) // StartOffset % sizeof(ULONG) != 0
     {
         EVTLTRACE("Invalid start offset 0x%x in `%wZ'.\n",
                LogFile->Header.StartOffset, &LogFile->FileName);
         return STATUS_EVENTLOG_FILE_CORRUPT;
     }
-    if ((LogFile->Header.EndOffset >= LogFile->CurrentSize) ||
+    if ((LogFile->Header.EndOffset < sizeof(EVENTLOGHEADER)) ||
+        (LogFile->Header.EndOffset >= LogFile->CurrentSize) ||
         (LogFile->Header.EndOffset & 3) != 0) // EndOffset % sizeof(ULONG) != 0
     {
         EVTLTRACE("Invalid EOF offset 0x%x in `%wZ'.\n",
@@ -847,11 +962,17 @@ Continue:
             LogFile->Header.StartOffset, LogFile->Header.EndOffset);
 #endif
 
+    /*
+     * The records of a log that is written go on being read as far as they are
+     * sound: what follows is given up, as before. A read-only log is a file
+     * that somebody hands over: with any unsound record it is corrupted.
+     */
     while (FileOffset.QuadPart != LogFile->Header.EndOffset)
     {
         if (Wrapping && FileOffset.QuadPart >= RecOffset)
         {
             /* We have finished enumerating all the event records */
+            Corrupted = TRUE; /* The EOF record was not met */
             break;
         }
 
@@ -869,15 +990,20 @@ Continue:
         if (ReadLength != sizeof(RecBuf))
         {
             DPRINT1("Length != sizeof(RecBuf)\n");
+            Corrupted = TRUE;
             break;
         }
 
+        /* All the records together cannot be larger than the file (they would be read again and again) */
         if (RecBuf.Reserved != LOGFILE_SIGNATURE ||
-            RecBuf.Length < sizeof(EVENTLOGRECORD))
+            !ElfpIsRecordSizeValid(LogFile, RecBuf.Length) ||
+            RecBuf.Length > LogFile->CurrentSize - sizeof(EVENTLOGHEADER) - RecordsSize)
         {
             DPRINT1("RecBuf problem\n");
+            Corrupted = TRUE;
             break;
         }
+        RecordsSize += RecBuf.Length;
 
         /* Allocate a full EVENTLOGRECORD (header + data) */
         pRecBuf = LogFile->Allocate(RecBuf.Length, 0, TAG_ELF_BUF);
@@ -904,6 +1030,7 @@ Continue:
         {
             DPRINT1("Oh oh!!\n");
             LogFile->Free(pRecBuf, 0, TAG_ELF_BUF);
+            Corrupted = TRUE;
             break;
         }
 
@@ -921,6 +1048,16 @@ Continue:
             EVTLTRACE1("Invalid RecordSizeEnd of record %d (0x%x) in `%wZ'\n",
                     RecordNumber, *pRecSize2, &LogFile->FileName);
             LogFile->Free(pRecBuf, 0, TAG_ELF_BUF);
+            Corrupted = TRUE;
+            break;
+        }
+
+        /* In a log that is written, only the reading of such a record fails (ElfReadRecord) */
+        if (LogFile->ReadOnly && !ElfpIsRecordValid(pRecBuf, RecBuf.Length))
+        {
+            EVTLTRACE1("Invalid record %d in `%wZ'\n", RecordNumber, &LogFile->FileName);
+            LogFile->Free(pRecBuf, 0, TAG_ELF_BUF);
+            Corrupted = TRUE;
             break;
         }
 
@@ -971,6 +1108,9 @@ Continue:
         /* Move the current offset */
         FileOffset = NextOffset;
     }
+
+    if (Corrupted && LogFile->ReadOnly)
+        return STATUS_EVENTLOG_FILE_CORRUPT;
 
     /* If the event log was empty, it will now contain one record */
     if (RecordNumber != 0 && LogFile->Header.OldestRecordNumber == 0)
@@ -1169,13 +1309,17 @@ ElfBackupFile(
             goto Quit;
         }
 
-        // if (ReadLength != sizeof(RecBuf))
-            // break;
+        if (ReadLength != sizeof(RecBuf) || !ElfpIsRecordSizeValid(LogFile, RecBuf.Length))
+        {
+            Status = STATUS_EVENTLOG_FILE_CORRUPT;
+            goto Quit;
+        }
 
         Buffer = LogFile->Allocate(RecBuf.Length, 0, TAG_ELF_BUF);
         if (Buffer == NULL)
         {
             EVTLTRACE1("Allocate() failed!\n");
+            Status = STATUS_NO_MEMORY;
             goto Quit;
         }
 
@@ -1191,6 +1335,13 @@ ElfBackupFile(
             EVTLTRACE1("ReadLogBuffer failed (Status 0x%08lx)\n", Status);
             LogFile->Free(Buffer, 0, TAG_ELF_BUF);
             // Status = STATUS_EVENTLOG_FILE_CORRUPT;
+            goto Quit;
+        }
+        if (ReadLength != RecBuf.Length)
+        {
+            /* The rest of the buffer was never read: it does not go into the backup */
+            LogFile->Free(Buffer, 0, TAG_ELF_BUF);
+            Status = STATUS_EVENTLOG_FILE_CORRUPT;
             goto Quit;
         }
 
@@ -1353,6 +1504,11 @@ ElfReadRecord(
         // Status = STATUS_EVENTLOG_FILE_CORRUPT;
         return Status;
     }
+    if (ReadLength != sizeof(RecSize) || !ElfpIsRecordSizeValid(LogFile, RecSize))
+    {
+        EVTLTRACE1("Invalid size 0x%lx of record %lu\n", RecSize, RecordNumber);
+        return STATUS_EVENTLOG_FILE_CORRUPT;
+    }
 
     /* Check whether the buffer is big enough to hold the event record */
     if (BufSize < RecSize)
@@ -1375,6 +1531,17 @@ ElfReadRecord(
     {
         EVTLTRACE1("ReadLogBuffer failed (Status 0x%08lx)\n", Status);
         // Status = STATUS_EVENTLOG_FILE_CORRUPT;
+        return Status;
+    }
+
+    /*
+     * What was read is what the caller gets: it is checked here, for each read, and not only
+     * when the log is opened (whoever owns the file may have changed it since).
+     */
+    if (ReadLength != RecSize || !ElfpIsRecordValid(Record, RecSize))
+    {
+        EVTLTRACE1("Invalid record %lu\n", RecordNumber);
+        return STATUS_EVENTLOG_FILE_CORRUPT;
     }
 
     if (BytesRead)
