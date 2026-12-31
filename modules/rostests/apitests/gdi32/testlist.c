@@ -122,6 +122,7 @@ extern void func_GetFontResourceInfoW(void);
 extern void func_GetGlyphIndices(void);
 extern void func_GetGlyphOutline(void);
 extern void func_GetGlyphOutlineAdvance(void);
+extern void func_GetGlyphOutlineEnlarged(void);
 extern void func_GetObject(void);
 extern void func_GetPathMapping(void);
 extern void func_GetPixel(void);
@@ -340,6 +341,7 @@ const struct test winetest_testlist[] =
     { "GetGlyphIndices", func_GetGlyphIndices },
     { "GetGlyphOutline", func_GetGlyphOutline },
     { "GetGlyphOutlineAdvance", func_GetGlyphOutlineAdvance },
+    { "GetGlyphOutlineEnlarged", func_GetGlyphOutlineEnlarged },
     { "GetPixel", func_GetPixel },
     { "GetObject", func_GetObject },
     { "GetPathMapping", func_GetPathMapping },
