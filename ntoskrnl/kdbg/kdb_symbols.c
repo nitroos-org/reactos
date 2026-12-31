@@ -16,10 +16,6 @@
 #define NDEBUG
 #include "debug.h"
 
-/* The loader thread runs outside the debugger, where KdbPrintf does not freeze the other processors */
-#define LOADER_DPRINT1(fmt, ...) \
-    DbgPrint("(%s:%d) " fmt, __RELFILE__, __LINE__, ##__VA_ARGS__)
-
 /* GLOBALS ******************************************************************/
 
 typedef struct _IMAGE_SYMBOL_INFO_CACHE
@@ -254,7 +250,7 @@ LoadSymbolsPass(
             Status = KeWaitForSingleObject(&SymbolsToLoadEvent, WrKernel, KernelMode, FALSE, &Interval);
             if (!NT_SUCCESS(Status))
             {
-                LOADER_DPRINT1("KeWaitForSingleObject failed?! 0x%08x\n", Status);
+                DPRINT1("KeWaitForSingleObject failed?! 0x%08x\n", Status);
                 LoadSymbols = FALSE;
                 return;
             }
@@ -294,7 +290,7 @@ LoadSymbolsPass(
             OBJECT_ATTRIBUTES Attrib;
             IO_STATUS_BLOCK Iosb;
             InitializeObjectAttributes(&Attrib, &LdrEntry->FullDllName, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-            LOADER_DPRINT1("Trying %wZ\n", &LdrEntry->FullDllName);
+            DPRINT1("Trying %wZ\n", &LdrEntry->FullDllName);
             Status = ZwOpenFile(&FileHandle,
                                 FILE_READ_ACCESS | SYNCHRONIZE,
                                 &Attrib,
@@ -311,7 +307,7 @@ LoadSymbolsPass(
                 RtlCopyUnicodeString(&ImagePath, &System32Dir);
                 RtlAppendUnicodeStringToString(&ImagePath, &LdrEntry->BaseDllName);
                 InitializeObjectAttributes(&Attrib, &ImagePath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-                LOADER_DPRINT1("Trying %wZ\n", &ImagePath);
+                DPRINT1("Trying %wZ\n", &ImagePath);
                 Status = ZwOpenFile(&FileHandle,
                                     FILE_READ_ACCESS | SYNCHRONIZE,
                                     &Attrib,
@@ -326,7 +322,7 @@ LoadSymbolsPass(
                     RtlCopyUnicodeString(&ImagePath, &DriversDir);
                     RtlAppendUnicodeStringToString(&ImagePath, &LdrEntry->BaseDllName);
                     InitializeObjectAttributes(&Attrib, &ImagePath, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE, NULL, NULL);
-                    LOADER_DPRINT1("Trying %wZ\n", &ImagePath);
+                    DPRINT1("Trying %wZ\n", &ImagePath);
                     Status = ZwOpenFile(&FileHandle,
                                         FILE_READ_ACCESS | SYNCHRONIZE,
                                         &Attrib,
@@ -338,7 +334,7 @@ LoadSymbolsPass(
 
             if (!NT_SUCCESS(Status))
             {
-                LOADER_DPRINT1("Failed opening file %wZ (%wZ) for reading symbols (0x%08x)\n", &LdrEntry->FullDllName, &LdrEntry->BaseDllName, Status);
+                DPRINT1("Failed opening file %wZ (%wZ) for reading symbols (0x%08x)\n", &LdrEntry->FullDllName, &LdrEntry->BaseDllName, Status);
                 /* We took a ref previously */
                 MmUnloadSystemImage(LdrEntry);
                 continue;

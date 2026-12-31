@@ -4281,8 +4281,7 @@ KdbpCliInit(VOID)
     /* Open the file */
     Status = ZwOpenFile(&hFile, FILE_READ_DATA | SYNCHRONIZE,
                         &ObjectAttributes, &Iosb, 0,
-                        FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT |
-                        FILE_NO_INTERMEDIATE_BUFFERING);
+                        FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT);
     if (!NT_SUCCESS(Status))
     {
         DPRINT("Could not open %wZ (Status 0x%lx)\n", &FileName, Status);
