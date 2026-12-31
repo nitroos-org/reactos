@@ -2468,7 +2468,7 @@ static HRESULT WINAPI HTMLWindow7_put_performance(IHTMLWindow7 *iface, VARIANT v
         This->performance_initialized = TRUE;
     }
 
-    return VariantCopy(&This->performance, &v);
+    return store_variant_copy(&This->performance, &v);
 }
 
 static HRESULT WINAPI HTMLWindow7_get_performance(IHTMLWindow7 *iface, VARIANT *p)

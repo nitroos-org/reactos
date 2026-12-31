@@ -141,6 +141,8 @@ HidClass_Create(
     PHIDCLASS_COMMON_DEVICE_EXTENSION CommonDeviceExtension;
     PHIDCLASS_PDO_DEVICE_EXTENSION PDODeviceExtension;
     PHIDCLASS_FILEOP_CONTEXT Context;
+    BOOLEAN SystemOpen;
+    ACCESS_MASK Access;
 
     //
     // get device extension
@@ -177,12 +179,37 @@ HidClass_Create(
     DPRINT("ShareAccess %x\n", IoStack->Parameters.Create.ShareAccess);
     DPRINT("Options %x\n", IoStack->Parameters.Create.Options);
     DPRINT("DesiredAccess %x\n", IoStack->Parameters.Create.SecurityContext->DesiredAccess);
-    if (PDODeviceExtension->BlockOpenCount ||
-        (PDODeviceExtension->OpenCount && (IoStack->Parameters.Create.ShareAccess == 0)) ||
-        (PDODeviceExtension->BlockReadCount && (IoStack->Parameters.Create.ShareAccess & FILE_READ_DATA)) ||
-        (PDODeviceExtension->BlockWriteCount && (IoStack->Parameters.Create.ShareAccess & FILE_WRITE_DATA)) ||
-        (PDODeviceExtension->OpenReadCount && !(IoStack->Parameters.Create.ShareAccess & FILE_SHARE_READ)) ||
-        (PDODeviceExtension->OpenWriteCount && !(IoStack->Parameters.Create.ShareAccess & FILE_SHARE_WRITE)))
+
+    //
+    // The input of keyboards and mice belongs to the system: no program can open them for reading, whatever its
+    // rights are. The opens of the system itself are shared apart from those of programs, so that neither side can
+    // lock out the other.
+    // DesiredAccess has only the rights that are still to be granted. The access check of the device has granted those
+    // of a program before the request came here.
+    //
+    SystemOpen = FALSE;
+    if (PDODeviceExtension->IsKeyboardOrMouse)
+    {
+        SystemOpen = Irp->RequestorMode == KernelMode && !(IoStack->Flags & SL_FORCE_ACCESS_CHECK);
+        Access = IoStack->Parameters.Create.SecurityContext->DesiredAccess |
+                 IoStack->Parameters.Create.SecurityContext->AccessState->PreviouslyGrantedAccess;
+        if (!SystemOpen && (Access & FILE_READ_DATA))
+        {
+            Irp->IoStatus.Status = STATUS_ACCESS_DENIED;
+            IoCompleteRequest(Irp, IO_NO_INCREMENT);
+            return STATUS_ACCESS_DENIED;
+        }
+    }
+
+    if (SystemOpen
+            ? (PDODeviceExtension->SystemBlockOpenCount ||
+               (PDODeviceExtension->SystemOpenCount && (IoStack->Parameters.Create.ShareAccess == 0)))
+            : (PDODeviceExtension->BlockOpenCount ||
+               (PDODeviceExtension->OpenCount && (IoStack->Parameters.Create.ShareAccess == 0)) ||
+               (PDODeviceExtension->BlockReadCount && (IoStack->Parameters.Create.ShareAccess & FILE_READ_DATA)) ||
+               (PDODeviceExtension->BlockWriteCount && (IoStack->Parameters.Create.ShareAccess & FILE_WRITE_DATA)) ||
+               (PDODeviceExtension->OpenReadCount && !(IoStack->Parameters.Create.ShareAccess & FILE_SHARE_READ)) ||
+               (PDODeviceExtension->OpenWriteCount && !(IoStack->Parameters.Create.ShareAccess & FILE_SHARE_WRITE))))
     {
         DPRINT("[HIDCLASS] Failing opening due to sharing violation\n");
         Irp->IoStatus.Status = STATUS_SHARING_VIOLATION;
@@ -215,17 +242,27 @@ HidClass_Create(
     KeInitializeEvent(&Context->IrpReadComplete, NotificationEvent, FALSE);
     Context->DesiredAccess = IoStack->Parameters.Create.SecurityContext->DesiredAccess;
     Context->ShareAccess = IoStack->Parameters.Create.ShareAccess;
-    Context->DeviceExtension->OpenCount++;
-    if (Context->ShareAccess == 0)
-        PDODeviceExtension->BlockOpenCount++;
-    if (!(Context->ShareAccess & FILE_SHARE_READ))
-        PDODeviceExtension->BlockReadCount++;
-    if (!(Context->ShareAccess & FILE_SHARE_WRITE))
-        PDODeviceExtension->BlockWriteCount++;
-    if (Context->DesiredAccess & FILE_READ_DATA)
-        PDODeviceExtension->OpenReadCount++;
-    if (Context->DesiredAccess & FILE_WRITE_DATA)
-        PDODeviceExtension->OpenWriteCount++;
+    Context->SystemOpen = SystemOpen;
+    if (SystemOpen)
+    {
+        PDODeviceExtension->SystemOpenCount++;
+        if (Context->ShareAccess == 0)
+            PDODeviceExtension->SystemBlockOpenCount++;
+    }
+    else
+    {
+        PDODeviceExtension->OpenCount++;
+        if (Context->ShareAccess == 0)
+            PDODeviceExtension->BlockOpenCount++;
+        if (!(Context->ShareAccess & FILE_SHARE_READ))
+            PDODeviceExtension->BlockReadCount++;
+        if (!(Context->ShareAccess & FILE_SHARE_WRITE))
+            PDODeviceExtension->BlockWriteCount++;
+        if (Context->DesiredAccess & FILE_READ_DATA)
+            PDODeviceExtension->OpenReadCount++;
+        if (Context->DesiredAccess & FILE_WRITE_DATA)
+            PDODeviceExtension->OpenWriteCount++;
+    }
 
     //
     // store context
@@ -311,17 +348,26 @@ HidClass_Close(
     //
     // decrease open counts
     //
-    IrpContext->DeviceExtension->OpenCount--;
-    if (IrpContext->ShareAccess == 0)
-        IrpContext->DeviceExtension->BlockOpenCount--;
-    if (!(IrpContext->ShareAccess & FILE_SHARE_READ))
-        IrpContext->DeviceExtension->BlockReadCount--;
-    if (!(IrpContext->ShareAccess & FILE_SHARE_WRITE))
-        IrpContext->DeviceExtension->BlockWriteCount--;
-    if (IrpContext->DesiredAccess & FILE_READ_DATA)
-        IrpContext->DeviceExtension->OpenReadCount--;
-    if (IrpContext->DesiredAccess & FILE_WRITE_DATA)
-        IrpContext->DeviceExtension->OpenWriteCount--;
+    if (IrpContext->SystemOpen)
+    {
+        IrpContext->DeviceExtension->SystemOpenCount--;
+        if (IrpContext->ShareAccess == 0)
+            IrpContext->DeviceExtension->SystemBlockOpenCount--;
+    }
+    else
+    {
+        IrpContext->DeviceExtension->OpenCount--;
+        if (IrpContext->ShareAccess == 0)
+            IrpContext->DeviceExtension->BlockOpenCount--;
+        if (!(IrpContext->ShareAccess & FILE_SHARE_READ))
+            IrpContext->DeviceExtension->BlockReadCount--;
+        if (!(IrpContext->ShareAccess & FILE_SHARE_WRITE))
+            IrpContext->DeviceExtension->BlockWriteCount--;
+        if (IrpContext->DesiredAccess & FILE_READ_DATA)
+            IrpContext->DeviceExtension->OpenReadCount--;
+        if (IrpContext->DesiredAccess & FILE_WRITE_DATA)
+            IrpContext->DeviceExtension->OpenWriteCount--;
+    }
 
     //
     // release lock
@@ -788,6 +834,17 @@ HidClass_Read(
     //
     Context = IoStack->FileObject->FsContext;
     ASSERT(Context);
+
+    //
+    // only the system reads a keyboard or mouse
+    //
+    if (Context->DeviceExtension->IsKeyboardOrMouse && !Context->SystemOpen)
+    {
+        Irp->IoStatus.Status = STATUS_ACCESS_DENIED;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_ACCESS_DENIED;
+    }
 
     //
     // FIXME support polled devices

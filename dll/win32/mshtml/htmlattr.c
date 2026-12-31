@@ -72,7 +72,7 @@ static HRESULT WINAPI HTMLDOMAttribute_put_nodeValue(IHTMLDOMAttribute *iface, V
         return IHTMLDOMNode_put_nodeValue(&This->node.IHTMLDOMNode_iface, v);
 
     if(!This->elem)
-        return VariantCopy(&This->value, &v);
+        return store_variant_copy(&This->value, &v);
 
     memset(&ei, 0, sizeof(ei));
     return dispex_prop_put(&This->elem->node.event_target.dispex, This->dispid, LOCALE_SYSTEM_DEFAULT, &v, &ei, NULL);

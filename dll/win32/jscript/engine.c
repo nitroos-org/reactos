@@ -329,8 +329,16 @@ static HRESULT exprval_propput(script_ctx_t *ctx, exprval_t *ref, jsval_t v)
     switch(ref->type) {
     case EXPRVAL_STACK_REF: {
         jsval_t *r = ctx->stack + ref->u.off;
-        jsval_release(*r);
-        return jsval_copy(v, r);
+        jsval_t copy, old = *r;
+        HRESULT hres;
+
+        hres = jsval_copy(v, &copy);
+        if(FAILED(hres))
+            return hres;
+
+        *r = copy;
+        jsval_release(old);
+        return S_OK;
     }
     case EXPRVAL_IDREF:
         return disp_propput(ctx, ref->u.idref.disp, ref->u.idref.id, v);
@@ -469,8 +477,10 @@ static inline jsval_t steal_ret(call_frame_t *frame)
 
 static inline void clear_acc(script_ctx_t *ctx)
 {
-    jsval_release(ctx->acc);
+    jsval_t acc = ctx->acc;
+
     ctx->acc = jsval_undefined();
+    jsval_release(acc);
 }
 
 static inline scope_chain_t *scope_from_dispex(jsdisp_t *dispex)
@@ -516,7 +526,7 @@ static HRESULT scope_prop_get(jsdisp_t *dispex, unsigned idx, jsval_t *r)
 static HRESULT scope_prop_put(jsdisp_t *dispex, unsigned idx, jsval_t val)
 {
     scope_chain_t *scope = scope_from_dispex(dispex);
-    jsval_t copy, *ref;
+    jsval_t copy, old, *ref;
     HRESULT hres;
 
     hres = jsval_copy(val, &copy);
@@ -524,8 +534,9 @@ static HRESULT scope_prop_put(jsdisp_t *dispex, unsigned idx, jsval_t val)
         return hres;
 
     ref = &scope->detached_vars->var[idx];
-    jsval_release(*ref);
+    old = *ref;
     *ref = copy;
+    jsval_release(old);
     return S_OK;
 }
 
@@ -1144,9 +1155,12 @@ static HRESULT scope_init_locals(script_ctx_t *ctx)
         }
         else
         {
+            jsval_t old;
+
             off = local_off(frame, ref);
-            jsval_release(ctx->stack[off]);
+            old = ctx->stack[off];
             ctx->stack[off] = val;
+            jsval_release(old);
         }
     }
     return S_OK;
@@ -1191,11 +1205,9 @@ static HRESULT interp_push_block_scope(script_ctx_t *ctx)
     return scope_init_locals(ctx);
 }
 
-/* ECMA-262 3rd Edition    12.10 */
-static HRESULT interp_pop_scope(script_ctx_t *ctx)
+/* Leaves the innermost scope of the current frame. Variables that a closure still uses move from the stack to the scope. */
+static void leave_scope(script_ctx_t *ctx)
 {
-    TRACE("\n");
-
     if(ctx->call_ctx->scope->dispex.ref > 1) {
         HRESULT hres = detach_variable_object(ctx, ctx->call_ctx, FALSE);
         if(FAILED(hres))
@@ -1203,6 +1215,14 @@ static HRESULT interp_pop_scope(script_ctx_t *ctx)
     }
 
     scope_pop(&ctx->call_ctx->scope);
+}
+
+/* ECMA-262 3rd Edition    12.10 */
+static HRESULT interp_pop_scope(script_ctx_t *ctx)
+{
+    TRACE("\n");
+
+    leave_scope(ctx);
     return S_OK;
 }
 
@@ -3134,6 +3154,7 @@ OP_LIST
 static void pop_call_frame(script_ctx_t *ctx)
 {
     call_frame_t *frame = ctx->call_ctx;
+    unsigned n;
 
     frame->stack_base -= frame->pop_locals + frame->pop_variables;
 
@@ -3146,16 +3167,17 @@ static void pop_call_frame(script_ctx_t *ctx)
             ERR("Failed to detach variable object: %08lx\n", hres);
     }
 
+    /* Script that runs while the parts of the frame are released must not find it any more. */
+    ctx->call_ctx = frame->prev_frame;
+
     if(frame->arguments_obj)
         detach_arguments_object(frame);
     if(frame->scope)
         scope_release(frame->scope);
 
-    if(frame->pop_variables)
-        stack_popn(ctx, frame->pop_variables);
-    stack_popn(ctx, frame->pop_locals);
-
-    ctx->call_ctx = frame->prev_frame;
+    /* not stack_popn, which is for the values of the current frame */
+    for(n = frame->pop_variables + frame->pop_locals; n; n--)
+        jsval_release(ctx->stack[--ctx->stack_top]);
 
     if(frame->function_instance)
         jsdisp_release(frame->function_instance);
@@ -3239,7 +3261,7 @@ static HRESULT unwind_exception(script_ctx_t *ctx, HRESULT exception_hres)
         DWORD flags;
 
         while(frame->scope != frame->base_scope)
-            scope_pop(&frame->scope);
+            leave_scope(ctx);
 
         stack_popn(ctx, ctx->stack_top-frame->stack_base);
 
@@ -3257,7 +3279,7 @@ static HRESULT unwind_exception(script_ctx_t *ctx, HRESULT exception_hres)
     stack_popn(ctx, ctx->stack_top - except_frame->stack_top);
 
     while(except_frame->scope != frame->scope)
-        scope_pop(&frame->scope);
+        leave_scope(ctx);
 
     frame->ip = catch_off ? catch_off : except_frame->finally_off;
     assert(!catch_off || frame->bytecode->instrs[frame->ip].op == OP_enter_catch);
@@ -3312,7 +3334,7 @@ static HRESULT enter_bytecode(script_ctx_t *ctx, jsval_t *r)
             assert(frame->scope == frame->base_scope);
 
             if(return_to_interp) {
-                jsval_release(ctx->acc);
+                clear_acc(ctx);
                 ctx->acc = steal_ret(frame);
             }else if(r) {
                 *r = steal_ret(frame);

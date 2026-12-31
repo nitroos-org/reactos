@@ -28,6 +28,9 @@ lang.js 40 "lang.js"
 /* @makedep: regexp.js */
 regexp.js 40 "regexp.js"
 
+/* @makedep: release.js */
+release.js 40 "release.js"
+
 /* @makedep: sunspider-regexp-dna.js */
 dna.js 40 "sunspider-regexp-dna.js"
 

@@ -17,6 +17,7 @@ list(APPEND SOURCE
     CM_Get_Device_Interface_List.c
     CM_Get_Device_ID_List.c
     CM_Device_ID_Length.c
+    HidDeviceOpen.c
     RegisterDeviceNotification.c
     devclass.c
     HdaFunctionDevice.c
@@ -41,4 +42,5 @@ set_module_type(setupapi_apitest win32cui)
 target_link_libraries(setupapi_apitest ${PSEH_LIB})
 add_importlibs(setupapi_apitest advapi32 comctl32 netapi32 rpcrt4 setupapi shlwapi user32 msvcrt kernel32 ntdll)
 add_dependencies(setupapi_apitest fakemps fakebus)
+add_importlibs(setupapi_apitest hid)
 add_rostests_file(TARGET setupapi_apitest)

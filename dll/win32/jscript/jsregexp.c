@@ -47,9 +47,11 @@ static inline RegExpInstance *regexp_this(jsval_t vthis)
 
 static void set_last_index(RegExpInstance *This, DWORD last_index)
 {
+    jsval_t old = This->last_index_val;
+
     This->last_index = last_index;
-    jsval_release(This->last_index_val);
     This->last_index_val = jsval_number(last_index);
+    jsval_release(old);
 }
 
 /* The captures of a match as the numbered properties show them */
@@ -287,16 +289,19 @@ static HRESULT RegExp_get_lastIndex(script_ctx_t *ctx, jsdisp_t *jsthis, jsval_t
 static HRESULT RegExp_set_lastIndex(script_ctx_t *ctx, jsdisp_t *jsthis, jsval_t value)
 {
     RegExpInstance *regexp = regexp_from_jsdisp(jsthis);
+    jsval_t val, old;
     HRESULT hres;
 
     TRACE("\n");
 
-    jsval_release(regexp->last_index_val);
-    hres = jsval_copy(value, &regexp->last_index_val);
+    hres = jsval_copy(value, &val);
     if(FAILED(hres))
         return hres;
 
+    old = regexp->last_index_val;
+    regexp->last_index_val = val;
     regexp->last_index = index_from_val(ctx, value);
+    jsval_release(old);
     return S_OK;
 }
 

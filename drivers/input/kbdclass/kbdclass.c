@@ -336,7 +336,8 @@ ReadRegistryEntries(
         {
             DriverExtension->ConnectMultiplePorts = DefaultConnectMultiplePorts;
         }
-        if (DriverExtension->DataQueueSize == 0)
+        if (DriverExtension->DataQueueSize == 0
+            || DriverExtension->DataQueueSize > MAXLONG / sizeof(KEYBOARD_INPUT_DATA))
         {
             DriverExtension->DataQueueSize = DefaultDataQueueSize;
         }
@@ -407,7 +408,7 @@ CreateClassDeviceObject(
         /* Whoever opens this device reads the input of every user: the system and administrators only */
         Status = IoCreateDeviceSecure(
             DriverObject,
-            sizeof(CLASS_DEVICE_EXTENSION),
+            sizeof(CLASS_DEVICE_EXTENSION) + sizeof(READ_DATA) + DriverExtension->DataQueueSize * sizeof(KEYBOARD_INPUT_DATA),
             &DeviceNameU,
             FILE_DEVICE_KEYBOARD,
             FILE_DEVICE_SECURE_OPEN,
@@ -439,20 +440,15 @@ cleanup:
     DeviceExtension->DriverExtension = DriverExtension;
     InitializeListHead(&DeviceExtension->ListHead);
     KeInitializeSpinLock(&DeviceExtension->ListSpinLock);
-    DeviceExtension->ReadData = ExAllocatePoolZero(NonPagedPool, sizeof(READ_DATA), CLASS_TAG);
-    if (!DeviceExtension->ReadData)
-    {
-        ExFreePoolWithTag(DeviceNameU.Buffer, CLASS_TAG);
-        return STATUS_NO_MEMORY;
-    }
+
+    /*
+     * The input queue is part of the device object: whoever still has the device open after its deletion
+     * can use the queue until the last handle is closed
+     */
+    DeviceExtension->ReadData = (PREAD_DATA)(DeviceExtension + 1);
+    RtlZeroMemory(DeviceExtension->ReadData, sizeof(READ_DATA));
     KeInitializeSpinLock(&DeviceExtension->ReadData->SpinLock);
-    DeviceExtension->ReadData->PortData = ExAllocatePoolWithTag(NonPagedPool, DeviceExtension->DriverExtension->DataQueueSize * sizeof(KEYBOARD_INPUT_DATA), CLASS_TAG);
-    if (!DeviceExtension->ReadData->PortData)
-    {
-        ExFreePoolWithTag(DeviceNameU.Buffer, CLASS_TAG);
-        ExFreePoolWithTag(DeviceExtension->ReadData, CLASS_TAG);
-        return STATUS_NO_MEMORY;
-    }
+    DeviceExtension->ReadData->PortData = (PKEYBOARD_INPUT_DATA)(DeviceExtension->ReadData + 1);
     DeviceExtension->DeviceName = DeviceNameU.Buffer;
     Fdo->Flags |= DO_POWER_PAGABLE;
     Fdo->Flags |= DO_BUFFERED_IO; /* FIXME: Why is it needed for 1st stage setup? */
@@ -619,6 +615,17 @@ ConnectPortDriver(
     return IoStatus.Status;
 }
 
+/* Delete what CreateClassDeviceObject made for one port; the input queue goes with the last handle to the device */
+static VOID
+DestroyClassDeviceObject(
+    IN PDEVICE_OBJECT ClassDO)
+{
+    PCLASS_DEVICE_EXTENSION DeviceExtension = ClassDO->DeviceExtension;
+
+    ExFreePoolWithTag((PVOID)DeviceExtension->DeviceName, CLASS_TAG);
+    IoDeleteDevice(ClassDO);
+}
+
 /* Send IOCTL_INTERNAL_*_DISCONNECT to port + destroy the Port DO */
 static VOID
 DestroyPortDriver(
@@ -670,30 +677,44 @@ DestroyPortDriver(
     ObDereferenceObject(PortDO);
 
     if (!DriverExtension->ConnectMultiplePorts && DeviceExtension->ClassDO)
-    {
-        ExFreePoolWithTag(ClassDeviceExtension->ReadData->PortData, CLASS_TAG);
-        ExFreePoolWithTag(ClassDeviceExtension->ReadData, CLASS_TAG);
-        ExFreePoolWithTag((PVOID)ClassDeviceExtension->DeviceName, CLASS_TAG);
-        IoDeleteDevice(DeviceExtension->ClassDO);
-    }
+        DestroyClassDeviceObject(DeviceExtension->ClassDO);
 
     IoDeleteDevice(PortDO);
+}
+
+/* Is the keyboard a collection of a HID device? Its enumerator tells */
+static BOOLEAN
+IsHidCollection(
+    IN PDEVICE_OBJECT Pdo)
+{
+    WCHAR Enumerator[sizeof("HID")];
+    ULONG Length;
+    NTSTATUS Status;
+
+    /* A longer name does not fit and is another enumerator */
+    Status = IoGetDeviceProperty(Pdo, DevicePropertyEnumeratorName, sizeof(Enumerator), Enumerator, &Length);
+    return NT_SUCCESS(Status) && Length == sizeof(Enumerator) && !_wcsicmp(Enumerator, L"HID");
 }
 
 /*
  * An open of the keyboard's own device (its interfaces lead there) ends at the device object attached here,
  * and a read of that one returns the input of the class device. The descriptor of every device object
  * of the stack is set: full access for the system and administrators; everybody else may only ask for
- * the attributes of the device.
+ * the attributes of the device, and open a HID collection for writing, too.
  */
 static NTSTATUS
 ProtectPortDevice(
-    IN PDEVICE_OBJECT PortDO)
+    IN PDEVICE_OBJECT PortDO,
+    IN PDEVICE_OBJECT Pdo)
 {
+    ACCESS_MASK WorldAccess = FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE;
     SECURITY_DESCRIPTOR SecurityDescriptor;
     PACL Dacl;
     ULONG Length;
     NTSTATUS Status;
+
+    if (IsHidCollection(Pdo))
+        WorldAccess |= FILE_GENERIC_WRITE;
 
     Length = sizeof(ACL) + 3 * FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) +
              RtlLengthSid(SeExports->SeLocalSystemSid) +
@@ -710,7 +731,7 @@ ProtectPortDevice(
         Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, FILE_ALL_ACCESS, SeExports->SeAliasAdminsSid);
     if (NT_SUCCESS(Status))
         Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION,
-                                        FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+                                        WorldAccess,
                                         SeExports->SeWorldSid);
     if (NT_SUCCESS(Status))
         Status = RtlCreateSecurityDescriptor(&SecurityDescriptor, SECURITY_DESCRIPTOR_REVISION);
@@ -768,7 +789,7 @@ ClassAddDevice(
         WARN_(CLASS_NAME, "IoAttachDeviceToDeviceStackSafe() failed with status 0x%08lx\n", Status);
         goto cleanup;
     }
-    Status = ProtectPortDevice(Fdo);
+    Status = ProtectPortDevice(Fdo, Pdo);
     if (!NT_SUCCESS(Status))
     {
         WARN_(CLASS_NAME, "ProtectPortDevice() failed with status 0x%08lx\n", Status);
@@ -817,7 +838,20 @@ ClassAddDevice(
 
 cleanup:
     if (Fdo)
-        DestroyPortDriver(Fdo);
+    {
+        /* The port was never connected: it is in no list and nobody holds a reference to it */
+        if (!DriverExtension->ConnectMultiplePorts && DeviceExtension->ClassDO)
+        {
+            RtlDeleteRegistryValue(
+                RTL_REGISTRY_DEVICEMAP,
+                DriverExtension->DeviceBaseName.Buffer,
+                ((PCLASS_DEVICE_EXTENSION)DeviceExtension->ClassDO->DeviceExtension)->DeviceName);
+            DestroyClassDeviceObject(DeviceExtension->ClassDO);
+        }
+        if (DeviceExtension->LowerDevice)
+            IoDetachDevice(DeviceExtension->LowerDevice);
+        IoDeleteDevice(Fdo);
+    }
     return Status;
 }
 
