@@ -104,8 +104,7 @@ ElfCreateEventLogHandle(PLOGHANDLE* LogHandle,
 {
     NTSTATUS Status = STATUS_SUCCESS;
     PLOGHANDLE pLogHandle;
-    PLOGFILE currentLogFile = NULL;
-    DWORD i, LogsActive;
+    DWORD i;
     PEVENTSOURCE pEventSource;
 
     DPRINT("ElfCreateEventLogHandle(%wZ)\n", LogName);
@@ -127,10 +126,7 @@ ElfCreateEventLogHandle(PLOGHANDLE* LogHandle,
         RtlCopyMemory(pLogHandle->szName, LogName->Buffer, LogName->Length);
 
     /* Get the number of Log Files the EventLog service found */
-    // NOTE: We could just as well loop only once within the list of logs
-    // and retrieve what the code below that calls LogfListItemByIndex, does!!
-    LogsActive = LogfListItemCount();
-    if (LogsActive == 0)
+    if (LogfListItemCount() == 0)
     {
         DPRINT1("EventLog service reports no log files!\n");
         Status = STATUS_UNSUCCESSFUL;
@@ -157,18 +153,8 @@ ElfCreateEventLogHandle(PLOGHANDLE* LogHandle,
     }
     else
     {
-        pLogHandle->LogFile = NULL;
-
-        for (i = 1; i <= LogsActive; i++)
-        {
-            currentLogFile = LogfListItemByIndex(i);
-
-            if (_wcsicmp(pLogHandle->szName, currentLogFile->LogName) == 0)
-            {
-                pLogHandle->LogFile = currentLogFile;
-                break;
-            }
-        }
+        /* Only the logs of the service have a name to be found by; an empty one is unknown, too */
+        pLogHandle->LogFile = LogfListItemByName(pLogHandle->szName);
 
         /* Use the application log if the desired log does not exist */
         if (pLogHandle->LogFile == NULL)
@@ -192,6 +178,9 @@ ElfCreateEventLogHandle(PLOGHANDLE* LogHandle,
 Done:
     if (NT_SUCCESS(Status))
     {
+        /* The handle uses the log until it is deleted (ElfDeleteEventLogHandle) */
+        LogfReference(pLogHandle->LogFile);
+
         /* Append log handle */
         EnterCriticalSection(&LogHandleListCs);
         InsertTailList(&LogHandleListHead, &pLogHandle->LogHandleListEntry);

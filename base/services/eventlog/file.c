@@ -89,32 +89,6 @@ DWORD LogfListItemIndexByName(LPCWSTR Name)
 }
 #endif
 
-/* Index starting from 1 */
-PLOGFILE LogfListItemByIndex(DWORD Index)
-{
-    PLIST_ENTRY CurrentEntry;
-    PLOGFILE Result = NULL;
-    DWORD i = 1;
-
-    EnterCriticalSection(&LogFileListCs);
-
-    CurrentEntry = LogFileListHead.Flink;
-    while (CurrentEntry != &LogFileListHead)
-    {
-        if (i == Index)
-        {
-            Result = CONTAINING_RECORD(CurrentEntry, LOGFILE, ListEntry);
-            break;
-        }
-
-        CurrentEntry = CurrentEntry->Flink;
-        i++;
-    }
-
-    LeaveCriticalSection(&LogFileListCs);
-    return Result;
-}
-
 DWORD LogfListItemCount(VOID)
 {
     PLIST_ENTRY CurrentEntry;
@@ -410,10 +384,14 @@ LogfCreate(PLOGFILE* LogFile,
         goto Quit;
 
     pLogFile->Permanent = Permanent;
+    pLogFile->Listed = !Backup;
+    pLogFile->RefCount = 1;
 
     RtlInitializeResource(&pLogFile->Lock);
 
-    LogfListAddItem(pLogFile);
+    /* A backup log has no name and belongs to the handle it is opened for: nobody finds it in the list */
+    if (pLogFile->Listed)
+        LogfListAddItem(pLogFile);
 
 Quit:
     if (!NT_SUCCESS(Status))
@@ -434,6 +412,14 @@ Quit:
     return Status;
 }
 
+/* One more user of the log: each has to call LogfClose. LogfCreate counts the first one. */
+VOID
+LogfReference(PLOGFILE LogFile)
+{
+    InterlockedIncrement(&LogFile->RefCount);
+}
+
+/* Ends one use of the log; the last one closes it. The use of LogfCreate is never given back for a permanent log. */
 VOID
 LogfClose(PLOGFILE LogFile,
           BOOLEAN  ForceClose)
@@ -441,12 +427,13 @@ LogfClose(PLOGFILE LogFile,
     if (LogFile == NULL)
         return;
 
-    if (!ForceClose && LogFile->Permanent)
+    if (InterlockedDecrement(&LogFile->RefCount) != 0 && !ForceClose)
         return;
 
     RtlAcquireResourceExclusive(&LogFile->Lock, TRUE);
 
-    LogfListRemoveItem(LogFile);
+    if (LogFile->Listed)
+        LogfListRemoveItem(LogFile);
 
     ElfCloseFile(&LogFile->LogFile);
     NtClose(LogFile->FileHandle);

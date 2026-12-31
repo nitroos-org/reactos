@@ -38,6 +38,8 @@ typedef struct _LOGFILE
     WCHAR *LogName;
     RTL_RESOURCE Lock;
     BOOL Permanent;
+    BOOL Listed;    /* In the list of the logs with a name (a backup log is not) */
+    LONG RefCount;  /* The handles on the log, and one of LogfCreate for a permanent log */
     LIST_ENTRY ListEntry;
 } LOGFILE, *PLOGFILE;
 
@@ -83,7 +85,6 @@ GetEventSourceByName(LPCWSTR Name);
 /* file.c */
 VOID LogfListInitialize(VOID);
 DWORD LogfListItemCount(VOID);
-PLOGFILE LogfListItemByIndex(DWORD Index);
 PLOGFILE LogfListItemByName(LPCWSTR Name);
 // DWORD LogfListItemIndexByName(WCHAR * Name);
 
@@ -95,6 +96,9 @@ LogfCreate(PLOGFILE* LogFile,
            ULONG     Retention,
            BOOLEAN   Permanent,
            BOOLEAN   Backup);
+
+VOID
+LogfReference(PLOGFILE LogFile);
 
 VOID
 LogfClose(PLOGFILE LogFile,

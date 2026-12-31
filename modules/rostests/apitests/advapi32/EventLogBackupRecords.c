@@ -1,16 +1,18 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     The records of a backup event log are checked when it is opened
+ * PURPOSE:     The records of a backup event log are checked when it is opened, and a backup log belongs to its handle
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The test writes a backup log of two records of its own. As it is written, it opens and both ReadEventLogW and
  * ReadEventLogA return its records; the same file with one field of its second record (or of its header) out of range
- * is refused with ERROR_EVENTLOG_FILE_CORRUPT.
+ * is refused with ERROR_EVENTLOG_FILE_CORRUPT. Then, with the backup log open, a log opened by an empty name is not
+ * that backup log, and closing either handle leaves the other one working.
  */
 
 #include "precomp.h"
 #include <evtlib.h>
+#include "EventLogNamesRpc.h"
 
 /* Far from the numbers of a log that is in use, to tell the backup log from any other */
 #define FIRST_RECORD 0x70000001
@@ -252,6 +254,61 @@ TestBadFiles(PCWSTR Path)
     }
 }
 
+/* The number of records and the oldest one of a log, and whether the call was answered */
+static BOOL
+Records(HANDLE hLog, PDWORD Oldest)
+{
+    DWORD Count;
+
+    *Oldest = 0;
+    return GetNumberOfEventLogRecords(hLog, &Count) && GetOldestEventLogRecord(hLog, Oldest);
+}
+
+static void
+TestOwnLogs(PCWSTR Path)
+{
+    HANDLE hBackup, hBackup2, hEmpty[2];
+    DWORD Oldest;
+    LONG Status;
+    int i;
+
+    MakeFile();
+    ok(WriteFileTo(Path), "the backup log was not written: %lu\n", GetLastError());
+    hBackup = OpenBackupEventLogW(NULL, Path);
+    hBackup2 = OpenBackupEventLogW(NULL, Path);
+    ok(hBackup != NULL && hBackup2 != NULL, "OpenBackupEventLogW twice: %p, %p\n", hBackup, hBackup2);
+
+    /* An empty name (advapi32 does not send one) is the name of no log: the Application log, as for unknown names */
+    for (i = 0; i < 2; i++)
+    {
+        hEmpty[i] = NULL;
+        Status = ElnOpenW(FALSE, L"", 0, sizeof(WCHAR), &hEmpty[i]);
+        ok(Status == 0 && hEmpty[i] != NULL, "a log with an empty name: 0x%lx\n", Status);
+        if (hEmpty[i])
+        {
+            ok(Records(hEmpty[i], &Oldest), "the log with an empty name does not answer: %lu\n", GetLastError());
+            ok(Oldest != FIRST_RECORD, "the log with an empty name is the backup log\n");
+        }
+    }
+
+    /* Each handle goes on working when another one is closed, in either order */
+    if (hEmpty[0])
+        CloseEventLog(hEmpty[0]);
+    ok(Records(hBackup, &Oldest) && Oldest == FIRST_RECORD, "the backup log after a close: 0x%lx, %lu\n", Oldest, GetLastError());
+    ok(CloseEventLog(hBackup), "CloseEventLog: %lu\n", GetLastError());
+    ok(Records(hBackup2, &Oldest) && Oldest == FIRST_RECORD, "the second handle after a close: 0x%lx, %lu\n", Oldest, GetLastError());
+    if (hEmpty[1])
+    {
+        ok(Records(hEmpty[1], &Oldest) && Oldest != FIRST_RECORD, "the log with an empty name after a close: 0x%lx, %lu\n",
+           Oldest, GetLastError());
+        CloseEventLog(hEmpty[1]);
+    }
+    ok(CloseEventLog(hBackup2), "CloseEventLog: %lu\n", GetLastError());
+
+    /* Nothing holds the file any more */
+    ok(DeleteFileW(Path), "the backup log is still open: %lu\n", GetLastError());
+}
+
 START_TEST(EventLogBackupRecords)
 {
     WCHAR Path[MAX_PATH + 32];
@@ -274,5 +331,6 @@ START_TEST(EventLogBackupRecords)
 
     TestGoodFile(Path);
     TestBadFiles(Path);
+    TestOwnLogs(Path);
     DeleteFileW(Path);
 }
