@@ -8,6 +8,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_AppendChild(void);
 extern void func_AttributeEntities(void);
 extern void func_BoundsCheck(void);
 extern void func_DOMDocument(void);
@@ -20,6 +21,7 @@ extern void func_XPathFunc(void);
 
 const struct test winetest_testlist[] =
 {
+    { "AppendChild", func_AppendChild },
     { "AttributeEntities", func_AttributeEntities },
     { "BoundsCheck", func_BoundsCheck },
     { "DOMDocument", func_DOMDocument },
