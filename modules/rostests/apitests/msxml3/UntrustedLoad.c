@@ -43,6 +43,8 @@ static DWORD WINAPI Server(void *Argument)
     char Request[2048], Answer[1024], Location[MAX_PATH + 60], Path[64];
     const char *Body;
     int Length, Got;
+    char Method[16], Echo[200];
+    const char *Status, *Size;
 
     while ((Client = accept(Listener, NULL, NULL)) != INVALID_SOCKET)
     {
@@ -61,8 +63,9 @@ static DWORD WINAPI Server(void *Argument)
         if (strstr(Request, "Host: localhost"))
             InterlockedIncrement(&g_OtherHost);
 
-        Path[0] = 0;
-        sscanf(Request, "%*s %63s", Path);
+        Path[0] = Method[0] = 0;
+        sscanf(Request, "%15s %63s", Method, Path);
+        Status = "302 Found";
         Body = "<d/>";
         Location[0] = 0;
         if (!strcmp(Path, "/dir/same"))
@@ -71,6 +74,25 @@ static DWORD WINAPI Server(void *Argument)
             sprintf(Location, "http://localhost:%u/data.xml", g_Port);
         else if (!strcmp(Path, "/dir/twice"))
             strcpy(Location, "/dir/other");
+        else if (!strcmp(Path, "/dir/relative"))
+            strcpy(Location, "same");
+        else if (!strcmp(Path, "/dir/loop"))
+            strcpy(Location, "loop");
+        else if (!strcmp(Path, "/dir/to-echo"))
+            strcpy(Location, "echo");
+        else if (!strcmp(Path, "/dir/keep"))
+        {
+            strcpy(Location, "echo");
+            Status = "307 Temporary Redirect";
+        }
+        else if (!strcmp(Path, "/dir/echo"))
+        {
+            /* What the client asks for */
+            Size = strstr(Request, "Content-Length: ");
+            sprintf(Echo, "<d>%s, size %d,%s%s%s</d>", Method, Size ? atoi(Size + 16) : 0, strstr(Request, "Content-Type: ") ? " type" : "",
+                    strstr(Request, "X-Test: one") ? " header" : "", strstr(Request, "Referer: ") ? " referer" : "");
+            Body = Echo;
+        }
         else if (!strcmp(Path, "/dir/file"))
             sprintf(Location, "%S", g_FileUrl);
         else if (!strcmp(Path, "/dir/sheet.xsl"))
@@ -78,7 +100,7 @@ static DWORD WINAPI Server(void *Argument)
                    "<xsl:template match='/'><imported/></xsl:template></xsl:stylesheet>";
 
         if (Location[0])
-            sprintf(Answer, "HTTP/1.0 302 Found\r\nLocation: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", Location);
+            sprintf(Answer, "HTTP/1.0 %s\r\nLocation: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", Status, Location);
         else
             sprintf(Answer, "HTTP/1.0 200 OK\r\nContent-Type: text/xml\r\nContent-Length: %u\r\nConnection: close\r\n\r\n%s",
                     (UINT)strlen(Body), Body);
@@ -251,16 +273,16 @@ static void TestLoad(REFCLSID Clsid, const char *Class)
     {
         PCWSTR Name;
         BOOL Page;       /* a page with a known address */
-        BOOL Contacted;  /* the other name may be asked, the answer is not used */
     } Tests[] =
     {
         { L"P/data.xml", TRUE },
         { L"data.xml", TRUE },
         { L"/data.xml", TRUE },
         { L"P/dir/same", TRUE },
+        { L"P/dir/relative", TRUE },
         { L"O/data.xml", FALSE },
-        { L"P/dir/other", FALSE, TRUE },
-        { L"P/dir/twice", FALSE, TRUE },
+        { L"P/dir/other", FALSE },
+        { L"P/dir/twice", FALSE },
         { L"F", FALSE },
         { L"FN", FALSE },
     };
@@ -281,13 +303,12 @@ static void TestLoad(REFCLSID Clsid, const char *Class)
             {
                 g_OtherHost = 0;
                 ExpectLoad(Doc, What, Tests[i].Name, Tests[i].Page);
-                ok(Tests[i].Contacted || !g_OtherHost, "%s: %S asked the other host\n", What, Tests[i].Name);
+                ok(!g_OtherHost, "%s: %S asked the other host\n", What, Tests[i].Name);
             }
 
-            /* http does not go on to a file by itself, so the code can be the one of a failed download */
-            hr = Load((IXMLDOMDocument *)Doc, L"P/dir/file", &Loaded);
-            ok(!Loaded, "%s: loaded a file through the server\n", What);
-            ok(hr == E_ACCESSDENIED || hr == S_FALSE, "%s: returned 0x%lx\n", What, hr);
+            ExpectLoad(Doc, What, L"P/dir/file", FALSE);
+            hr = Load((IXMLDOMDocument *)Doc, L"P/dir/loop", &Loaded);
+            ok(!Loaded && hr != S_OK, "%s: redirected without an end, returned 0x%lx\n", What, hr);
             IXMLDOMDocument2_Release(Doc);
         }
 
@@ -517,8 +538,10 @@ static void TestRequest(void)
         SysFreeString(Str);
         if (hr == S_OK)
         {
+            g_OtherHost = 0;
             hr = IXMLHTTPRequest_send(Request, Empty);
             ok(hr == Tests[i].Send, "%u, %S: send returned 0x%lx\n", i, Tests[i].Name, hr);
+            ok(!g_OtherHost || Tests[i].Send == S_OK, "%u, %S: asked the other host\n", i, Tests[i].Name);
             Text = NULL;
             hr = IXMLHTTPRequest_get_responseText(Request, &Text);
             if (Tests[i].Send == S_OK)
@@ -547,6 +570,154 @@ static void TestRequest(void)
         }
         IXMLHTTPRequest_Release(Request);
     }
+    SysFreeString(Method);
+}
+
+/* The request after a redirection is the same with a page and without one */
+static void TestRedirectedRequest(void)
+{
+    static const struct
+    {
+        PCWSTR Method, Name, Text;
+    } Tests[] =
+    {
+        { L"POST", L"P/dir/echo", L"<d>POST, size 5, type header referer</d>" },
+        { L"POST", L"P/dir/to-echo", L"<d>GET, size 0, header referer</d>" },
+        { L"POST", L"P/dir/keep", L"<d>POST, size 0, header referer</d>" },
+        { L"PUT", L"P/dir/to-echo", L"<d>GET, size 0, header referer</d>" },
+        { L"PUT", L"P/dir/keep", L"<d>PUT, size 0, header referer</d>" },
+        { L"DELETE", L"P/dir/to-echo", L"<d>GET, size 0, header referer</d>" },
+        { L"DELETE", L"P/dir/keep", L"<d>DELETE, size 0, header referer</d>" },
+        { L"GET", L"P/dir/to-echo", L"<d>GET, size 0, header referer</d>" },
+        { L"GET", L"P/dir/other", NULL },
+        { L"POST", L"P/dir/other", NULL },
+        { L"GET", L"P/dir/loop", NULL },
+    };
+    BSTR Method, Str, Text, Header, Value, Type, TypeValue;
+    IXMLHTTPRequest *Request;
+    VARIANT Async, Empty, Body;
+    WCHAR Url[MAX_PATH + 20];
+    DWORD Start;
+    LONG State, Status;
+    HRESULT hr;
+    UINT i, j;
+    MSG Msg;
+
+    VariantInit(&Empty);
+    V_VT(&Async) = VT_BOOL;
+    V_VT(&Body) = VT_BSTR;
+    V_BSTR(&Body) = SysAllocString(L"<b/>\n");
+    Header = SysAllocString(L"X-Test");
+    Value = SysAllocString(L"one");
+    Type = SysAllocString(L"Content-Type");
+    TypeValue = SysAllocString(L"text/xml");
+    for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
+    {
+        /* 0 and 2 without a restriction, 2 and 3 asynchronous */
+        for (j = 0; j < 4; j++)
+        {
+            /* These do not end or are allowed without a restriction */
+            if (!Tests[i].Text && !(j & 1))
+                continue;
+            hr = CoCreateInstance(&TEST_XMLHTTP30, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLHTTPRequest, (void **)&Request);
+            ok(hr == S_OK, "CoCreateInstance returned 0x%lx\n", hr);
+            if (hr != S_OK)
+                break;
+            Restrict((IUnknown *)Request, (j & 1) ? CALLER | MANAGER : 0, TRUE);
+            MakeUrl(Url, Tests[i].Name);
+            Str = SysAllocString(Url);
+            Method = SysAllocString(Tests[i].Method);
+            V_BOOL(&Async) = (j & 2) ? VARIANT_TRUE : VARIANT_FALSE;
+            hr = IXMLHTTPRequest_open(Request, Method, Str, Async, Empty, Empty);
+            ok(hr == S_OK, "%u, %u: open returned 0x%lx\n", i, j, hr);
+            SysFreeString(Method);
+            SysFreeString(Str);
+            IXMLHTTPRequest_setRequestHeader(Request, Header, Value);
+            if (Tests[i].Method[0] == 'P')
+                IXMLHTTPRequest_setRequestHeader(Request, Type, TypeValue);
+
+            g_OtherHost = 0;
+            hr = IXMLHTTPRequest_send(Request, Tests[i].Method[0] == 'P' ? Body : Empty);
+            if (Tests[i].Text || (j & 2))
+                ok(SUCCEEDED(hr), "%u, %u: send returned 0x%lx\n", i, j, hr);
+            else
+                ok(FAILED(hr), "%u, %u: send returned 0x%lx\n", i, j, hr);
+
+            State = 0;
+            Start = GetTickCount();
+            while ((j & 2) && GetTickCount() - Start < (Tests[i].Text ? 5000 : 500))
+            {
+                while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+                    DispatchMessageW(&Msg);
+                if (IXMLHTTPRequest_get_readyState(Request, &State) == S_OK && State == 4)
+                    break;
+                MsgWaitForMultipleObjects(0, NULL, FALSE, 20, QS_ALLINPUT);
+            }
+
+            Text = NULL;
+            Status = 0;
+            hr = IXMLHTTPRequest_get_responseText(Request, &Text);
+            if (Tests[i].Text)
+            {
+                ok(hr == S_OK && Text && !wcscmp(Text, Tests[i].Text), "%u, %u: text 0x%lx %S\n", i, j, hr, Text);
+                hr = IXMLHTTPRequest_get_status(Request, &Status);
+                ok(hr == S_OK && Status == 200, "%u, %u: status 0x%lx %ld\n", i, j, hr, Status);
+            }
+            else
+            {
+                ok(FAILED(hr) || !SysStringLen(Text), "%u, %u: text 0x%lx %S\n", i, j, hr, Text);
+                ok(!g_OtherHost, "%u, %u: asked the other host\n", i, j);
+            }
+            SysFreeString(Text);
+            IXMLHTTPRequest_Release(Request);
+        }
+    }
+    SysFreeString(Header);
+    SysFreeString(Value);
+    SysFreeString(Type);
+    SysFreeString(TypeValue);
+    VariantClear(&Body);
+}
+
+/* An asynchronous request can go away at any time before its answer, and nothing of it is used after that */
+static void TestReleasedRequest(void)
+{
+    static const PCWSTR Names[] = { L"P/dir/echo", L"P/dir/to-echo", L"P/dir/loop", L"P/dir/other" };
+    IXMLHTTPRequest *Request;
+    VARIANT Async, Empty;
+    WCHAR Url[MAX_PATH + 20];
+    BSTR Method, Str;
+    DWORD Start;
+    HRESULT hr;
+    UINT i;
+    MSG Msg;
+
+    VariantInit(&Empty);
+    V_VT(&Async) = VT_BOOL;
+    V_BOOL(&Async) = VARIANT_TRUE;
+    Method = SysAllocString(L"GET");
+    for (i = 0; i < 40; i++)
+    {
+        hr = CoCreateInstance(&TEST_XMLHTTP30, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLHTTPRequest, (void **)&Request);
+        ok(hr == S_OK, "CoCreateInstance returned 0x%lx\n", hr);
+        if (hr != S_OK)
+            break;
+        Restrict((IUnknown *)Request, CALLER | MANAGER, TRUE);
+        MakeUrl(Url, Names[i % 4]);
+        Str = SysAllocString(Url);
+        hr = IXMLHTTPRequest_open(Request, Method, Str, Async, Empty, Empty);
+        ok(hr == S_OK, "%u: open returned 0x%lx\n", i, hr);
+        SysFreeString(Str);
+        hr = IXMLHTTPRequest_send(Request, Empty);
+        ok(SUCCEEDED(hr), "%u: send returned 0x%lx\n", i, hr);
+        for (Start = GetTickCount(); GetTickCount() - Start < i / 4 * 3; Sleep(1))
+            while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+                DispatchMessageW(&Msg);
+        ok(IXMLHTTPRequest_Release(Request) == 0, "%u: still used\n", i);
+    }
+    for (Start = GetTickCount(); GetTickCount() - Start < 300; Sleep(5))
+        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&Msg);
     SysFreeString(Method);
 }
 
@@ -603,7 +774,9 @@ static void TestTransform(REFCLSID Clsid, BOOL Version6)
         wsprintfW(Text, Tests[i].Sheet, Url);
         LoadText(Sheet, Text);
         Result = NULL;
+        g_OtherHost = 0;
         hr = IXMLDOMDocument2_transformNode(Doc, (IXMLDOMNode *)Sheet, &Result);
+        ok(!g_OtherHost || !Tests[i].Options, "%u, %S: asked the other host\n", i, Tests[i].Name);
         if (Tests[i].Found)
             ok(hr == S_OK && Result && wcsstr(Result, Tests[i].Found), "%u, %S: 0x%lx %S\n", i, Tests[i].Name, hr, Result);
         else
@@ -731,6 +904,8 @@ START_TEST(UntrustedLoad)
     TestValidate(&TEST_DOMDocument30, "3.0");
     TestValidate(&TEST_DOMDocument60, "6.0");
     TestRequest();
+    TestRedirectedRequest();
+    TestReleasedRequest();
     TestTransform(&TEST_DOMDocument30, FALSE);
     TestTransform(&TEST_DOMDocument60, TRUE);
 
