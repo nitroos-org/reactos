@@ -5,6 +5,7 @@
 extern void func_BatteryDevice(void);
 extern void func_UsbDiskRequests(void);
 extern void func_CM_Is_Dock_Station_Present(void);
+extern void func_UsbHubControl(void);
 extern void func_CM_Get_DevNode_Property(void);
 extern void func_CM_Register_Notification(void);
 extern void func_devclass(void);
@@ -38,6 +39,7 @@ const struct test winetest_testlist[] =
     { "BatteryDevice", func_BatteryDevice },
     { "UsbDiskRequests", func_UsbDiskRequests },
     { "CM_Is_Dock_Station_Present", func_CM_Is_Dock_Station_Present },
+    { "UsbHubControl", func_UsbHubControl },
     { "CM_Get_DevNode_Property", func_CM_Get_DevNode_Property },
     { "CM_Register_Notification", func_CM_Register_Notification },
     { "devclass", func_devclass },

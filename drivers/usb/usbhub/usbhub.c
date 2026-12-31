@@ -4858,13 +4858,13 @@ USBH_PdoDispatch(IN PUSBHUB_PORT_PDO_EXTENSION PortExtension,
             if (ControlCode == IOCTL_KS_PROPERTY)
             {
                 DPRINT1("USBH_PdoDispatch: IOCTL_KS_PROPERTY FIXME\n");
-                DbgBreakPoint();
                 Status = STATUS_NOT_SUPPORTED;
                 USBH_CompleteIrp(Irp, Status);
                 break;
             }
 
-            Status = Irp->IoStatus.Status;
+            /* The port device serves no other request: a new one must not report success */
+            Status = STATUS_NOT_SUPPORTED;
             USBH_CompleteIrp(Irp, Status);
             break;
 

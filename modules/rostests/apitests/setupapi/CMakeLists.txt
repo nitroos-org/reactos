@@ -7,6 +7,7 @@ add_rpc_files(client ${REACTOS_SOURCE_DIR}/sdk/include/reactos/idl/pnp.idl)
 list(APPEND SOURCE
     BatteryDevice.c
     UsbDiskRequests.c
+    UsbHubControl.c
     CM_Is_Dock_Station_Present.c
     CM_Get_DevNode_Property.c
     CM_MapCrToErr.c
@@ -46,3 +47,4 @@ add_importlibs(setupapi_apitest advapi32 comctl32 netapi32 rpcrt4 setupapi shlwa
 add_dependencies(setupapi_apitest fakemps fakebus)
 add_importlibs(setupapi_apitest hid)
 add_rostests_file(TARGET setupapi_apitest)
+add_importlibs(setupapi_apitest ntdll)
