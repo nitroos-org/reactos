@@ -37,6 +37,7 @@ add_subdirectory(network)
 add_subdirectory(nitrodiag)
 add_subdirectory(notepad)
 add_subdirectory(osk)
+add_subdirectory(powershell)
 # NitroOS: the ReactOS Applications Manager (rapps.exe, rapps.com) is replaced by the feature manager (featmgr, optfeatures).
 # The upstream source (rapps, rapps_com) stays in the tree, to keep merges from upstream small, but it is neither built nor shipped.
 add_subdirectory(regedit)
