@@ -350,6 +350,89 @@ CsrpCheckRequestThreads(VOID)
     return STATUS_SUCCESS;
 }
 
+static
+LONG
+CsrpHardErrorFilter(
+    _In_ PEXCEPTION_POINTERS ExceptionInfo)
+{
+    DPRINT1("CSRSS: exception 0x%08lx at %p while handling a hard error\n",
+            ExceptionInfo->ExceptionRecord->ExceptionCode,
+            ExceptionInfo->ExceptionRecord->ExceptionAddress);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+/*
+ * Hand a hard error to the server DLLs. Returns TRUE when the answer is in the message and has to be sent, FALSE when
+ * a server DLL has taken the message over: it answers later, and it has dropped the reference to CsrThread. In the
+ * other case that reference is dropped here.
+ *
+ * What the message says comes from the process that raised the hard error, so an exception in a callback ends only the
+ * handling of this message: it is answered as not handled, unless it was already taken over, and this thread goes on
+ * under its own identity.
+ */
+static
+BOOLEAN
+CsrpHandleHardError(
+    _In_opt_ PCSR_THREAD CsrThread,
+    _Inout_ PHARDERROR_MSG HardErrorMsg)
+{
+    PCSR_THREAD CurrentThread = NtCurrentTeb()->CsrClientThread;
+    ULONG i;
+
+    /* Default it to unhandled */
+    HardErrorMsg->Response = ResponseNotHandled;
+
+    /* Check if there are free api threads */
+    CsrpCheckRequestThreads();
+    if (CsrpStaticThreadCount)
+    {
+        _SEH2_TRY
+        {
+            /* Loop every Server DLL */
+            for (i = 0; i < CSR_SERVER_DLL_MAX; i++)
+            {
+                /* Get the Server DLL */
+                PCSR_SERVER_DLL ServerDll = CsrLoadedServerDll[i];
+
+                /* Check if it's valid and if it has a Hard Error Callback */
+                if ((ServerDll) && (ServerDll->HardErrorCallback))
+                {
+                    /* Call it */
+                    ServerDll->HardErrorCallback(CsrThread, HardErrorMsg);
+
+                    /* If it's handled, get out of here */
+                    if (HardErrorMsg->Response != ResponseNotHandled) break;
+                }
+            }
+        }
+        _SEH2_EXCEPT(CsrpHardErrorFilter(_SEH2_GetExceptionInformation()))
+        {
+            HANDLE NoToken = NULL;
+
+            if (HardErrorMsg->Response != 0xFFFFFFFF)
+                HardErrorMsg->Response = ResponseNotHandled;
+
+            /* No impersonation outlives a message */
+            NtSetInformationThread(NtCurrentThread(), ThreadImpersonationToken, &NoToken, sizeof(NoToken));
+            NtCurrentTeb()->CsrClientThread = CurrentThread;
+            if (CurrentThread)
+                CurrentThread->ImpersonationCount = 0;
+        }
+        _SEH2_END;
+    }
+
+    /* Increase the thread count */
+    InterlockedIncrementUL(&CsrpStaticThreadCount);
+
+    /* If the response was 0xFFFFFFFF, we'll ignore it */
+    if (HardErrorMsg->Response == 0xFFFFFFFF)
+        return FALSE;
+
+    if (CsrThread)
+        CsrDereferenceThread(CsrThread);
+    return TRUE;
+}
+
 /**
  * @brief
  * The CsrApiRequestThread routine handles incoming messages
@@ -378,12 +461,11 @@ CsrApiRequestThread(
     PCSR_API_MESSAGE ReplyMsg;
     CSR_API_MESSAGE ReceiveMsg;
     PCSR_PROCESS CsrProcess;
-    PHARDERROR_MSG HardErrorMsg;
     PVOID PortContext;
     PCSR_SERVER_DLL ServerDll;
     PCLIENT_DIED_MSG ClientDiedMsg;
     PDBGKM_MSG DebugMessage;
-    ULONG ServerId, ApiId, MessageType, i;
+    ULONG ServerId, ApiId, MessageType;
     HANDLE ReplyPort;
 
     /* Setup LPC loop port and message */
@@ -562,47 +644,8 @@ CsrApiRequestThread(
             else if (MessageType == LPC_ERROR_EVENT)
             {
                 /* If it's a hard error, handle this too */
-                HardErrorMsg = (PHARDERROR_MSG)&ReceiveMsg;
-
-                /* Default it to unhandled */
-                HardErrorMsg->Response = ResponseNotHandled;
-
-                /* Check if there are free api threads */
-                CsrpCheckRequestThreads();
-                if (CsrpStaticThreadCount)
-                {
-                    /* Loop every Server DLL */
-                    for (i = 0; i < CSR_SERVER_DLL_MAX; i++)
-                    {
-                        /* Get the Server DLL */
-                        ServerDll = CsrLoadedServerDll[i];
-
-                        /* Check if it's valid and if it has a Hard Error Callback */
-                        if ((ServerDll) && (ServerDll->HardErrorCallback))
-                        {
-                            /* Call it */
-                            ServerDll->HardErrorCallback(NULL /* == CsrThread */, HardErrorMsg);
-
-                            /* If it's handled, get out of here */
-                            if (HardErrorMsg->Response != ResponseNotHandled) break;
-                        }
-                    }
-                }
-
-                /* Increase the thread count */
-                InterlockedIncrementUL(&CsrpStaticThreadCount);
-
-                /* If the response was 0xFFFFFFFF, we'll ignore it */
-                if (HardErrorMsg->Response == 0xFFFFFFFF)
-                {
-                    ReplyMsg = NULL;
-                    ReplyPort = CsrApiPort;
-                }
-                else
-                {
-                    ReplyMsg = &ReceiveMsg;
-                    ReplyPort = CsrApiPort;
-                }
+                ReplyMsg = CsrpHandleHardError(NULL, (PHARDERROR_MSG)&ReceiveMsg) ? &ReceiveMsg : NULL;
+                ReplyPort = CsrApiPort;
             }
             else if (MessageType == LPC_REQUEST)
             {
@@ -613,6 +656,29 @@ CsrApiRequestThread(
             }
             else if (MessageType == LPC_DATAGRAM)
             {
+                /*
+                 * The API functions run here with this thread as their client, so only this process may ask for them
+                 * in this way: win32k does, when one of our own threads needs a system thread (UserpCreateSystemThreads).
+                 * The kernel has set the client ID. There is no view of a client that a capture buffer could be
+                 * checked against, and none is sent.
+                 */
+                if (ReceiveMsg.Header.ClientId.UniqueProcess != Teb->ClientId.UniqueProcess ||
+                    ReceiveMsg.CsrCaptureData)
+                {
+#ifdef CSR_DBG
+                    if (CsrDebug & 2)
+                    {
+                        DPRINT1("CSRSS: datagram for API %lx from [%p,%p] ignored\n",
+                                ReceiveMsg.ApiNumber,
+                                ReceiveMsg.Header.ClientId.UniqueProcess,
+                                ReceiveMsg.Header.ClientId.UniqueThread);
+                    }
+#endif
+                    ReplyMsg = NULL;
+                    ReplyPort = CsrApiPort;
+                    continue;
+                }
+
                 /* This is an API call, get the Server ID */
                 ServerId = CSR_API_NUMBER_TO_SERVER_ID(ReceiveMsg.ApiNumber);
 
@@ -769,48 +835,8 @@ CsrApiRequestThread(
             else if (MessageType == LPC_ERROR_EVENT)
             {
                 /* If it's a hard error, handle this too */
-                HardErrorMsg = (PHARDERROR_MSG)&ReceiveMsg;
-
-                /* Default it to unhandled */
-                HardErrorMsg->Response = ResponseNotHandled;
-
-                /* Check if there are free api threads */
-                CsrpCheckRequestThreads();
-                if (CsrpStaticThreadCount)
-                {
-                    /* Loop every Server DLL */
-                    for (i = 0; i < CSR_SERVER_DLL_MAX; i++)
-                    {
-                        /* Get the Server DLL */
-                        ServerDll = CsrLoadedServerDll[i];
-
-                        /* Check if it's valid and if it has a Hard Error Callback */
-                        if ((ServerDll) && (ServerDll->HardErrorCallback))
-                        {
-                            /* Call it */
-                            ServerDll->HardErrorCallback(CsrThread, HardErrorMsg);
-
-                            /* If it's handled, get out of here */
-                            if (HardErrorMsg->Response != ResponseNotHandled) break;
-                        }
-                    }
-                }
-
-                /* Increase the thread count */
-                InterlockedIncrementUL(&CsrpStaticThreadCount);
-
-                /* If the response was 0xFFFFFFFF, we'll ignore it */
-                if (HardErrorMsg->Response == 0xFFFFFFFF)
-                {
-                    ReplyMsg = NULL;
-                    ReplyPort = CsrApiPort;
-                }
-                else
-                {
-                    CsrDereferenceThread(CsrThread);
-                    ReplyMsg = &ReceiveMsg;
-                    ReplyPort = CsrApiPort;
-                }
+                ReplyMsg = CsrpHandleHardError(CsrThread, (PHARDERROR_MSG)&ReceiveMsg) ? &ReceiveMsg : NULL;
+                ReplyPort = CsrApiPort;
             }
             else
             {

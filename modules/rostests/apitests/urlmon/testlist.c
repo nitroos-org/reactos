@@ -8,12 +8,18 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_ControlInstall(void);
 extern void func_HttpError(void);
+extern void func_RedirectedPost(void);
+extern void func_RefusedRedirect(void);
 extern void func_TaskQueue(void);
 
 const struct test winetest_testlist[] =
 {
+    { "ControlInstall", func_ControlInstall },
     { "HttpError", func_HttpError },
+    { "RedirectedPost", func_RedirectedPost },
+    { "RefusedRedirect", func_RefusedRedirect },
     { "TaskQueue", func_TaskQueue },
     { 0, 0 }
 };

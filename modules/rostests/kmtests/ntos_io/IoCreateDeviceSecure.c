@@ -63,10 +63,13 @@ START_TEST(IoCreateDeviceSecure)
 {
     UCHAR SidBuffer[SECURITY_MAX_SID_SIZE];
     PSID SystemSid = (PSID)SidBuffer;
+    UCHAR DriversSidBuffer[SECURITY_MAX_SID_SIZE];
+    PSID DriversSid = (PSID)DriversSidBuffer;
     SID_IDENTIFIER_AUTHORITY NtAuthority = { SECURITY_NT_AUTHORITY };
     UNICODE_STRING Sddl;
     PDEVICE_OBJECT Device = NULL;
     NTSTATUS Status;
+    ULONG i;
 
     RtlInitializeSid(SystemSid, &NtAuthority, 1);
     *RtlSubAuthoritySid(SystemSid, 0) = SECURITY_LOCAL_SYSTEM_RID;
@@ -78,7 +81,20 @@ START_TEST(IoCreateDeviceSecure)
     /* explicit form, numeric SID, hex rights */
     CheckDevice(L"D:P(A;;0x12019f;;;S-1-5-18)(A;;GR;;;WD)", 2, SystemSid, 0x12019f);
 
+    /* the group of the user-mode drivers */
+    RtlInitializeSid(DriversSid, &NtAuthority, 6);
+    *RtlSubAuthoritySid(DriversSid, 0) = 84;
+    for (i = 1; i < 6; i++)
+        *RtlSubAuthoritySid(DriversSid, i) = 0;
+    CheckDevice(L"D:P(A;;GA;;;UD)(A;;GA;;;SY)", 2, DriversSid, FILE_ALL_ACCESS);
+    /* an ACE that allows an account of a domain something is left out */
+    CheckDevice(L"D:P(A;;GA;;;DA)(A;;GA;;;SY)(A;;GR;;;DU)(A;;GR;;;WD)", 2, SystemSid, FILE_ALL_ACCESS);
+
     /* invalid strings fail and create nothing */
+    RtlInitUnicodeString(&Sddl, L"D:P(D;;GA;;;DA)(A;;GA;;;WD)");
+    Status = IoCreateDeviceSecure(KmtDriverObject, 0, NULL, FILE_DEVICE_UNKNOWN, 0, FALSE, &Sddl, NULL, &Device);
+    ok_eq_hex(Status, STATUS_INVALID_PARAMETER);
+    ok(Device == NULL, "device returned for an invalid string\n");
     RtlInitUnicodeString(&Sddl, L"D:P(A;;GA;;;ZZ)");
     Status = IoCreateDeviceSecure(KmtDriverObject, 0, NULL, FILE_DEVICE_UNKNOWN, 0, FALSE, &Sddl, NULL, &Device);
     ok_eq_hex(Status, STATUS_INVALID_PARAMETER);

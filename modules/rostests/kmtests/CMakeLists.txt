@@ -318,6 +318,7 @@ list(APPEND KMTEST_SOURCE
     wdfldr/WdfClassBind_user.c
     wdfldr/WdfClassModule_user.c
     wdfldr/WdfClassUnlink_user.c
+    wdfldr/WdfDeviceSecurity_user.c
     ${COMMON_SOURCE}
 
     kmtest/kmtest.rc)
@@ -375,6 +376,7 @@ add_dependencies(kmtest_drivers
     wdfclassunlink_lib
     wdfclassunlink_drv
     wdfclassunlink_anchor
+    wdfdevicesecurity_drv
     cccopyread_drv
     cczerodata_drv
     cmflush_drv

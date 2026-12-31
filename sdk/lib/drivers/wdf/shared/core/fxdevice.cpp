@@ -1006,8 +1006,64 @@ FxDevice::CreateDevice(
 
         if (DeviceInit->Security.Sddl != NULL) {
             pSddl = DeviceInit->Security.Sddl->GetUnicodeString();
+
+            status = Mx::MxCreateDeviceSecure(
+                m_Driver->m_DriverObject.GetObject(),
+                sizeof(FxWdmDeviceExtension),
+                pName,
+                devType,
+                characteristics,
+                m_Exclusive,
+                pSddl,
+                pGuid,
+                &pNewDeviceObject);
+
+#ifdef __REACTOS__
+            if (status == STATUS_INVALID_PARAMETER && pSddl->Length != 0) {
+                //
+                // The string cannot be read. That does not cost the driver
+                // its device, but only the system and administrators may
+                // access it.
+                //
+                static const UNICODE_STRING defaultSddl =
+                    RTL_CONSTANT_STRING(SDDL_DEVOBJ_SYS_ALL_ADM_ALL);
+
+                status = Mx::MxCreateDeviceSecure(
+                    m_Driver->m_DriverObject.GetObject(),
+                    sizeof(FxWdmDeviceExtension),
+                    pName,
+                    devType,
+                    characteristics,
+                    m_Exclusive,
+                    (PUNICODE_STRING) &defaultSddl,
+                    pGuid,
+                    &pNewDeviceObject);
+
+                if (NT_SUCCESS(status)) {
+                    DbgPrint("WDF: security string %wZ not understood, the device is "
+                             "for the system and administrators only\n", pSddl);
+                }
+            }
+#endif
         }
         else {
+#ifdef __REACTOS__
+            //
+            // The driver leaves the access to the "Security" value of its INF
+            // or of its class, which the I/O manager does not apply. Until it
+            // does, the device keeps the default access of its type:
+            // SDDL_DEVOBJ_SYS_ALL_ADM_ALL would lock out the users that the
+            // INF lets in.
+            //
+            status = Mx::MxCreateDevice(
+                m_Driver->m_DriverObject.GetObject(),
+                sizeof(FxWdmDeviceExtension),
+                pName,
+                devType,
+                characteristics,
+                m_Exclusive,
+                &pNewDeviceObject);
+#else
             //
             // Always provide an SDDL if one is not supplied.
             //
@@ -1017,20 +1073,20 @@ FxDevice::CreateDevice(
             // administrator complete control over the device. No other users
             // may access the device.
             //
-            // pSddl = (PUNICODE_STRING) &SDDL_DEVOBJ_SYS_ALL_ADM_ALL;
-            pSddl = NULL; // __REACTOS__ : wdmsec.lib is not supported
-        }
+            pSddl = (PUNICODE_STRING) &SDDL_DEVOBJ_SYS_ALL_ADM_ALL;
 
-        status = Mx::MxCreateDeviceSecure(
-            m_Driver->m_DriverObject.GetObject(),
-            sizeof(FxWdmDeviceExtension),
-            pName,
-            devType,
-            characteristics,
-            m_Exclusive,
-            pSddl,
-            pGuid,
-            &pNewDeviceObject);
+            status = Mx::MxCreateDeviceSecure(
+                m_Driver->m_DriverObject.GetObject(),
+                sizeof(FxWdmDeviceExtension),
+                pName,
+                devType,
+                characteristics,
+                m_Exclusive,
+                pSddl,
+                pGuid,
+                &pNewDeviceObject);
+#endif
+        }
     }
     else {
         status = Mx::MxCreateDevice(

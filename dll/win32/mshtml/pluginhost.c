@@ -2353,6 +2353,11 @@ static BOOL get_elem_clsid(nsIDOMElement *elem, CLSID *clsid)
 typedef struct {
     IBindStatusCallback IBindStatusCallback_iface;
     IWindowForBindingUI IWindowForBindingUI_iface;
+#ifdef __REACTOS__
+    IServiceProvider IServiceProvider_iface;
+    /* The page that asks for the control */
+    IInternetHostSecurityManager *security_manager;
+#endif
     LONG ref;
 } InstallCallback;
 
@@ -2375,6 +2380,11 @@ static HRESULT WINAPI InstallCallback_QueryInterface(IBindStatusCallback *iface,
     }else if(IsEqualGUID(&IID_IWindowForBindingUI, riid)) {
         TRACE("(%p)->(IID_IWindowForBindingUI %p)\n", This, ppv);
         *ppv = &This->IWindowForBindingUI_iface;
+#ifdef __REACTOS__
+    }else if(IsEqualGUID(&IID_IServiceProvider, riid)) {
+        TRACE("(%p)->(IID_IServiceProvider %p)\n", This, ppv);
+        *ppv = &This->IServiceProvider_iface;
+#endif
     }else {
         TRACE("(%p)->(%s %p)\n", This, debugstr_guid(riid), ppv);
         *ppv = NULL;
@@ -2402,6 +2412,10 @@ static ULONG WINAPI InstallCallback_Release(IBindStatusCallback *iface)
 
     TRACE("(%p) ref=%ld\n", This, ref);
 
+#ifdef __REACTOS__
+    if(!ref)
+        IInternetHostSecurityManager_Release(This->security_manager);
+#endif
     if(!ref)
         free(This);
 
@@ -2525,6 +2539,53 @@ static const IWindowForBindingUIVtbl WindowForBindingUIVtbl = {
     WindowForBindingUI_GetWindow
 };
 
+#ifdef __REACTOS__
+
+static inline InstallCallback *install_callback_from_IServiceProvider(IServiceProvider *iface)
+{
+    return CONTAINING_RECORD(iface, InstallCallback, IServiceProvider_iface);
+}
+
+static HRESULT WINAPI InstallServiceProvider_QueryInterface(IServiceProvider *iface, REFIID riid, void **ppv)
+{
+    InstallCallback *This = install_callback_from_IServiceProvider(iface);
+    return IBindStatusCallback_QueryInterface(&This->IBindStatusCallback_iface, riid, ppv);
+}
+
+static ULONG WINAPI InstallServiceProvider_AddRef(IServiceProvider *iface)
+{
+    InstallCallback *This = install_callback_from_IServiceProvider(iface);
+    return IBindStatusCallback_AddRef(&This->IBindStatusCallback_iface);
+}
+
+static ULONG WINAPI InstallServiceProvider_Release(IServiceProvider *iface)
+{
+    InstallCallback *This = install_callback_from_IServiceProvider(iface);
+    return IBindStatusCallback_Release(&This->IBindStatusCallback_iface);
+}
+
+/* The installation asks the page whether it may download the control */
+static HRESULT WINAPI InstallServiceProvider_QueryService(IServiceProvider *iface, REFGUID guidService, REFIID riid, void **ppv)
+{
+    InstallCallback *This = install_callback_from_IServiceProvider(iface);
+
+    if(IsEqualGUID(&SID_SInternetHostSecurityManager, guidService))
+        return IInternetHostSecurityManager_QueryInterface(This->security_manager, riid, ppv);
+
+    TRACE("(%p)->(%s %s %p)\n", This, debugstr_guid(guidService), debugstr_guid(riid), ppv);
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+static const IServiceProviderVtbl InstallServiceProviderVtbl = {
+    InstallServiceProvider_QueryInterface,
+    InstallServiceProvider_AddRef,
+    InstallServiceProvider_Release,
+    InstallServiceProvider_QueryService
+};
+
+#endif /* __REACTOS__ */
+
 typedef struct {
     struct list entry;
     IUri *uri;
@@ -2541,7 +2602,11 @@ static CRITICAL_SECTION_DEBUG cs_install_list_dbg =
 };
 static CRITICAL_SECTION cs_install_list = { &cs_install_list_dbg, -1, 0, 0, 0, 0 };
 
+#ifdef __REACTOS__
+static void install_codebase(IInternetHostSecurityManager *security_manager, const WCHAR *url)
+#else
 static void install_codebase(const WCHAR *url)
+#endif
 {
     InstallCallback *callback;
     IBindCtx *bctx;
@@ -2553,6 +2618,11 @@ static void install_codebase(const WCHAR *url)
 
     callback->IBindStatusCallback_iface.lpVtbl = &InstallCallbackVtbl;
     callback->IWindowForBindingUI_iface.lpVtbl = &WindowForBindingUIVtbl;
+#ifdef __REACTOS__
+    callback->IServiceProvider_iface.lpVtbl = &InstallServiceProviderVtbl;
+    callback->security_manager = security_manager;
+    IInternetHostSecurityManager_AddRef(security_manager);
+#endif
     callback->ref = 1;
 
     hres = CreateAsyncBindCtx(0, &callback->IBindStatusCallback_iface, NULL, &bctx);
@@ -2619,7 +2689,11 @@ static void check_codebase(HTMLInnerWindow *window, nsIDOMElement *nselem)
 
         hres = IUri_GetDisplayUri(uri, &display_uri);
         if(SUCCEEDED(hres)) {
+#ifdef __REACTOS__
+            install_codebase(&window->doc->IInternetHostSecurityManager_iface, display_uri);
+#else
             install_codebase(display_uri);
+#endif
             SysFreeString(display_uri);
         }
     }

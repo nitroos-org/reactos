@@ -110,8 +110,7 @@ struct connect
     struct session *session;
     WCHAR *hostname;    /* final destination of the request */
     WCHAR *servername;  /* name of the server we directly connect to */
-    WCHAR *username;
-    WCHAR *password;
+    struct connect *previous; /* where the request of this object was before a redirect */
     INTERNET_PORT hostport;
     INTERNET_PORT serverport;
     struct sockaddr_storage sockaddr; /* the address of the connection in use */
@@ -146,6 +145,8 @@ struct header
     WCHAR *field;
     WCHAR *value;
     BOOL is_request; /* part of request headers? */
+    BOOL is_logon;   /* made from the server credentials, not given by the application */
+    BOOL is_proxy_logon; /* made from the proxy credentials, not given by the application */
 };
 
 enum auth_target
@@ -250,6 +251,8 @@ struct request
     struct authinfo *proxy_authinfo;
     HANDLE task_wait;
     HANDLE task_cancel;
+    WCHAR *username; /* WINHTTP_OPTION_USERNAME and WINHTTP_OPTION_PASSWORD */
+    WCHAR *password;
     struct queue queue;
 #ifdef __REACTOS__
     HANDLE task_thread;
@@ -453,7 +456,7 @@ BOOL set_cookies( struct request *, const WCHAR * );
 DWORD add_cookie_headers( struct request * );
 DWORD add_request_headers( struct request *, const WCHAR *, DWORD, DWORD );
 void destroy_cookies( struct session * );
-BOOL set_server_for_hostname( struct connect *, const WCHAR *, INTERNET_PORT );
+struct connect *create_redirect_connect( struct connect *, const WCHAR *, DWORD, INTERNET_PORT );
 void destroy_authinfo( struct authinfo * );
 
 void release_host( struct hostdata * );
