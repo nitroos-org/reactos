@@ -39,6 +39,7 @@ list(APPEND SOURCE
     NetWkstaUserGetInfo.c
     NetlogonStopped.c
     SamAccessCheck.c
+    SamGetAliasMembership.c
     SamRequestChecks.c
     SamRequestRefusals.c
     SamrConnect5.c

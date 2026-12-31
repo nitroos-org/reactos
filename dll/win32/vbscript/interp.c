@@ -46,6 +46,13 @@ typedef struct _exec_ctx_t {
     unsigned stack_size;
     unsigned top;
     VARIANT *stack;
+    /* The locked array of each stack entry that points to an array element, NULL for other entries.
+       Parallel to stack, allocated for the first element. */
+    SAFEARRAY **refs;
+
+    /* arrays of popped element references, locked until the instruction ends */
+    SAFEARRAY *popped[4];
+    unsigned popped_cnt;
 
     VARIANT ret_val;
 
@@ -367,10 +374,104 @@ static HRESULT throw_error(script_ctx_t *ctx, HRESULT error, const WCHAR *identi
     return SCRIPT_E_RECORDED;
 }
 
+/* Releases an array that no variable holds anymore. A locked array lives until its last unlock. */
+void release_array(script_ctx_t *ctx, SAFEARRAY *array)
+{
+    detached_array_t *detached;
+
+    if(!array->cLocks) {
+        release_safearray(array);
+        return;
+    }
+
+    if(!(detached = malloc(sizeof(*detached))))
+        return;
+    detached->array = array;
+    detached->next = ctx->detached_arrays;
+    ctx->detached_arrays = detached;
+}
+
+void unlock_array(script_ctx_t *ctx, SAFEARRAY *array)
+{
+    detached_array_t **iter, *detached;
+
+    SafeArrayUnlock(array);
+    if(array->cLocks)
+        return;
+
+    for(iter = &ctx->detached_arrays; (detached = *iter); iter = &detached->next) {
+        if(detached->array == array) {
+            *iter = detached->next;
+            free(detached);
+            release_safearray(array);
+            return;
+        }
+    }
+}
+
+/* Releases a value that was taken out of its variable. This can run script. */
+void release_value(script_ctx_t *ctx, VARIANT *value)
+{
+    if(V_VT(value) == (VT_ARRAY|VT_VARIANT) && V_ARRAY(value) && V_ARRAY(value)->cLocks)
+        release_array(ctx, V_ARRAY(value));
+    else
+        VariantClear(value);
+}
+
+/* Moves value to dst. Script that runs when the old value is released finds the new one and can replace it.
+   A variable keeps an array that is locked, the new value is released then.
+   If dst is an element, array is its locked array. It is unlocked before a value is released. */
+void store_variant(script_ctx_t *ctx, VARIANT *dst, SAFEARRAY *array, VARIANT *value)
+{
+    VARIANT old = *value;
+
+    if(V_VT(dst) != (VT_ARRAY|VT_VARIANT) || !V_ARRAY(dst) || !V_ARRAY(dst)->cLocks) {
+        old = *dst;
+        *dst = *value;
+    }
+    if(array)
+        unlock_array(ctx, array);
+    release_value(ctx, &old);
+}
+
+static void release_popped(exec_ctx_t *ctx, unsigned cnt)
+{
+    while(ctx->popped_cnt > cnt)
+        unlock_array(ctx->script, ctx->popped[--ctx->popped_cnt]);
+}
+
+/* The entry at the given stack position does not need its array anymore. */
+static void drop_element_ref(exec_ctx_t *ctx, unsigned i)
+{
+    SAFEARRAY *array;
+
+    if(!ctx->refs || !(array = ctx->refs[i]))
+        return;
+
+    ctx->refs[i] = NULL;
+    unlock_array(ctx->script, array);
+}
+
+/* A callee has copied the value of an argument, the array of that element may change again.
+   Only an argument that is an entry of the stack holds an array. */
+void release_element_ref(script_ctx_t *script, const VARIANT *arg)
+{
+    exec_ctx_t *ctx = script->current_exec;
+
+    if(ctx && arg >= ctx->stack && arg < ctx->stack + ctx->top)
+        drop_element_ref(ctx, arg - ctx->stack);
+}
+
 static inline VARIANT *stack_pop(exec_ctx_t *ctx)
 {
     assert(ctx->top);
-    return ctx->stack + --ctx->top;
+    ctx->top--;
+    if(ctx->refs && ctx->refs[ctx->top]) {
+        assert(ctx->popped_cnt < ARRAY_SIZE(ctx->popped));
+        ctx->popped[ctx->popped_cnt++] = ctx->refs[ctx->top];
+        ctx->refs[ctx->top] = NULL;
+    }
+    return ctx->stack + ctx->top;
 }
 
 static inline VARIANT *stack_top(exec_ctx_t *ctx, unsigned n)
@@ -391,10 +492,49 @@ static HRESULT stack_push(exec_ctx_t *ctx, VARIANT *v)
         }
 
         ctx->stack = new_stack;
+
+        if(ctx->refs) {
+            SAFEARRAY **new_refs;
+
+            new_refs = realloc(ctx->refs, ctx->stack_size*2*sizeof(*ctx->refs));
+            if(!new_refs) {
+                VariantClear(v);
+                return E_OUTOFMEMORY;
+            }
+
+            memset(new_refs + ctx->stack_size, 0, ctx->stack_size*sizeof(*new_refs));
+            ctx->refs = new_refs;
+        }
+
         ctx->stack_size *= 2;
     }
 
     ctx->stack[ctx->top++] = *v;
+    return S_OK;
+}
+
+/* Pushes a reference to an element of a locked array. The stack entry takes over the lock. */
+static HRESULT stack_push_element(exec_ctx_t *ctx, VARIANT *v, SAFEARRAY *array)
+{
+    HRESULT hres;
+
+    hres = stack_push(ctx, v);
+    if(FAILED(hres) || !array) {
+        if(array)
+            unlock_array(ctx->script, array);
+        return hres;
+    }
+
+    if(!ctx->refs) {
+        ctx->refs = calloc(ctx->stack_size, sizeof(*ctx->refs));
+        if(!ctx->refs) {
+            ctx->top--;
+            unlock_array(ctx->script, array);
+            return E_OUTOFMEMORY;
+        }
+    }
+
+    ctx->refs[ctx->top-1] = array;
     return S_OK;
 }
 
@@ -407,8 +547,11 @@ static inline HRESULT stack_push_null(exec_ctx_t *ctx)
 
 static void stack_popn(exec_ctx_t *ctx, unsigned n)
 {
-    while(n--)
-        VariantClear(stack_pop(ctx));
+    while(n--) {
+        assert(ctx->top);
+        drop_element_ref(ctx, --ctx->top);
+        VariantClear(ctx->stack + ctx->top);
+    }
 }
 
 static void stack_pop_deref(exec_ctx_t *ctx, variant_val_t *r)
@@ -433,14 +576,21 @@ static inline void release_val(variant_val_t *v)
 
 static HRESULT stack_pop_val(exec_ctx_t *ctx, variant_val_t *r)
 {
+    const unsigned popped_cnt = ctx->popped_cnt;
+
     stack_pop_deref(ctx, r);
 
     if(V_VT(r->v) == VT_DISPATCH) {
+        IDispatch *disp = V_DISPATCH(r->v);
         HRESULT hres;
 
-        hres = get_disp_value(ctx->script, V_DISPATCH(r->v), &r->store);
-        if(r->owned && V_DISPATCH(r->v))
-            IDispatch_Release(V_DISPATCH(r->v));
+        if(!r->owned && disp)
+            IDispatch_AddRef(disp);
+        release_popped(ctx, popped_cnt);
+
+        hres = get_disp_value(ctx->script, disp, &r->store);
+        if(disp)
+            IDispatch_Release(disp);
         if(FAILED(hres))
             return hres;
 
@@ -461,6 +611,7 @@ static HRESULT stack_assume_val(exec_ctx_t *ctx, unsigned n)
 
         V_VT(v) = VT_EMPTY;
         hres = VariantCopy(v, ref);
+        drop_element_ref(ctx, v - ctx->stack);
         if(FAILED(hres))
             return hres;
     }
@@ -511,6 +662,7 @@ static HRESULT stack_pop_bool(exec_ctx_t *ctx, BOOL *b)
 
 static HRESULT stack_pop_disp(exec_ctx_t *ctx, IDispatch **ret)
 {
+    const unsigned popped_cnt = ctx->popped_cnt;
     VARIANT *v = stack_pop(ctx);
 
     if(V_VT(v) == VT_DISPATCH) {
@@ -533,6 +685,7 @@ static HRESULT stack_pop_disp(exec_ctx_t *ctx, IDispatch **ret)
     if(V_DISPATCH(v))
         IDispatch_AddRef(V_DISPATCH(v));
     *ret = V_DISPATCH(v);
+    release_popped(ctx, popped_cnt);
     return S_OK;
 }
 
@@ -554,6 +707,7 @@ static HRESULT stack_assume_disp(exec_ctx_t *ctx, unsigned n, IDispatch **disp)
         V_UNKNOWN(v) = V_UNKNOWN(ref);
         if(V_UNKNOWN(v))
             IUnknown_AddRef(V_UNKNOWN(v));
+        drop_element_ref(ctx, v - ctx->stack);
     }
 
     if(disp)
@@ -588,9 +742,21 @@ static void vbstack_to_dp(exec_ctx_t *ctx, unsigned arg_cnt, BOOL is_propput, DI
     }else {
         dp->rgvarg = is_propput ? ctx->stack+ctx->top-1 : NULL;
     }
+
+    if(ctx->refs) {
+        SAFEARRAY *tmp;
+        unsigned i;
+
+        for(i=0; i*2+1 < arg_cnt; i++) {
+            tmp = ctx->refs[ctx->top-arg_cnt+i];
+            ctx->refs[ctx->top-arg_cnt+i] = ctx->refs[ctx->top-i-1];
+            ctx->refs[ctx->top-i-1] = tmp;
+        }
+    }
 }
 
-HRESULT array_access(SAFEARRAY *array, DISPPARAMS *dp, VARIANT **ret)
+/* On success the array is locked, so the element stays where it is until the caller calls unlock_array. */
+HRESULT array_access(script_ctx_t *ctx, SAFEARRAY *array, DISPPARAMS *dp, VARIANT **ret)
 {
     unsigned i, argc = arg_cnt(dp);
     LONG *indices;
@@ -607,13 +773,13 @@ HRESULT array_access(SAFEARRAY *array, DISPPARAMS *dp, VARIANT **ret)
 
     if(array->cDims != argc) {
         WARN("argc %d does not match cDims %d\n", dp->cArgs, array->cDims);
-        SafeArrayUnlock(array);
+        unlock_array(ctx, array);
         return MAKE_VBSERROR(VBSE_OUT_OF_BOUNDS);
     }
 
     indices = malloc(sizeof(*indices) * argc);
     if(!indices) {
-        SafeArrayUnlock(array);
+        unlock_array(ctx, array);
         return E_OUTOFMEMORY;
     }
 
@@ -621,20 +787,23 @@ HRESULT array_access(SAFEARRAY *array, DISPPARAMS *dp, VARIANT **ret)
         hres = to_int(get_arg(dp, i), (int *)(indices+i));
         if(FAILED(hres)) {
             free(indices);
-            SafeArrayUnlock(array);
+            unlock_array(ctx, array);
             return hres;
         }
     }
 
     hres = SafeArrayPtrOfIndex(array, indices, (void**)ret);
-    SafeArrayUnlock(array);
+    if(FAILED(hres))
+        unlock_array(ctx, array);
     free(indices);
     return hres;
 }
 
-static HRESULT variant_call(exec_ctx_t *ctx, VARIANT *v, unsigned arg_cnt, VARIANT *res)
+/* If the result is a reference to an array element, res_array is set to the array, which is locked. */
+static HRESULT variant_call(exec_ctx_t *ctx, VARIANT *v, unsigned arg_cnt, VARIANT *res, SAFEARRAY **res_array)
 {
     SAFEARRAY *array = NULL;
+    IDispatch *disp;
     DISPPARAMS dp;
     HRESULT hres;
 
@@ -651,9 +820,15 @@ static HRESULT variant_call(exec_ctx_t *ctx, VARIANT *v, unsigned arg_cnt, VARIA
         array = V_ARRAY(v);
         break;
     case VT_DISPATCH:
+        disp = V_DISPATCH(v);
+        if(disp)
+            IDispatch_AddRef(disp);
+        release_popped(ctx, 0);
         vbstack_to_dp(ctx, arg_cnt, FALSE, &dp);
-        hres = disp_call(ctx->script, V_DISPATCH(v), DISPID_VALUE, TRUE, &dp, res);
+        hres = disp_call(ctx->script, disp, DISPID_VALUE, TRUE, &dp, res);
         stack_popn(ctx, arg_cnt);
+        if(disp)
+            IDispatch_Release(disp);
         return hres;
     default:
         WARN("unsupported on %s\n", debugstr_variant(v));
@@ -666,17 +841,19 @@ static HRESULT variant_call(exec_ctx_t *ctx, VARIANT *v, unsigned arg_cnt, VARIA
     }
 
     vbstack_to_dp(ctx, arg_cnt, FALSE, &dp);
-    hres = array_access(array, &dp, &v);
+    hres = array_access(ctx->script, array, &dp, &v);
+    stack_popn(ctx, arg_cnt);
     if(SUCCEEDED(hres)) {
         V_VT(res) = VT_BYREF|VT_VARIANT;
         V_BYREF(res) = v;
+        *res_array = array;
     }
 
-    stack_popn(ctx, arg_cnt);
     return hres;
 }
 
-static HRESULT do_icall(exec_ctx_t *ctx, VARIANT *res, BSTR identifier, unsigned arg_cnt, BOOL is_call)
+static HRESULT do_icall(exec_ctx_t *ctx, VARIANT *res, SAFEARRAY **res_array, BSTR identifier, unsigned arg_cnt,
+        BOOL is_call)
 {
     DISPPARAMS dp;
     ref_t ref;
@@ -692,10 +869,10 @@ static HRESULT do_icall(exec_ctx_t *ctx, VARIANT *res, BSTR identifier, unsigned
     case REF_VAR:
     case REF_CONST:
         if(arg_cnt)
-            return variant_call(ctx, ref.u.v, arg_cnt, res);
+            return variant_call(ctx, ref.u.v, arg_cnt, res, res_array);
 
         if(is_call)
-            return variant_call(ctx, ref.u.v, 0, res);
+            return variant_call(ctx, ref.u.v, 0, res, res_array);
 
         if(!res) {
             WARN("REF_VAR no res\n");
@@ -756,16 +933,17 @@ static HRESULT interp_icall(exec_ctx_t *ctx)
 {
     BSTR identifier = ctx->instr->arg1.bstr;
     const unsigned arg_cnt = ctx->instr->arg2.uint;
+    SAFEARRAY *array = NULL;
     VARIANT v;
     HRESULT hres;
 
     TRACE("\n");
 
-    hres = do_icall(ctx, &v, identifier, arg_cnt, TRUE);
+    hres = do_icall(ctx, &v, &array, identifier, arg_cnt, TRUE);
     if(FAILED(hres))
         return hres;
 
-    return stack_push(ctx, &v);
+    return stack_push_element(ctx, &v, array);
 }
 
 static HRESULT interp_icallv(exec_ctx_t *ctx)
@@ -775,19 +953,20 @@ static HRESULT interp_icallv(exec_ctx_t *ctx)
 
     TRACE("\n");
 
-    return do_icall(ctx, NULL, identifier, arg_cnt, TRUE);
+    return do_icall(ctx, NULL, NULL, identifier, arg_cnt, TRUE);
 }
 
 static HRESULT interp_vcall(exec_ctx_t *ctx)
 {
     const unsigned arg_cnt = ctx->instr->arg1.uint;
     VARIANT res = {0}, *v;
+    SAFEARRAY *array = NULL;
     HRESULT hres;
 
     TRACE("\n");
 
     v = stack_pop(ctx);
-    hres = variant_call(ctx, v, arg_cnt, &res);
+    hres = variant_call(ctx, v, arg_cnt, &res, &array);
     if(SUCCEEDED(hres) && V_VT(&res) == (VT_BYREF|VT_VARIANT)
             && V_VT(v) != (VT_BYREF|VT_VARIANT)) {
         /* The result is a byref into storage owned by v (e.g. a temporary array
@@ -800,12 +979,16 @@ static HRESULT interp_vcall(exec_ctx_t *ctx)
         hres = VariantCopyInd(&tmp, &res);
         if(SUCCEEDED(hres))
             res = tmp;
+        if(array) {
+            unlock_array(ctx->script, array);
+            array = NULL;
+        }
     }
     VariantClear(v);
     if(FAILED(hres))
         return hres;
 
-    return stack_push(ctx, &res);
+    return stack_push_element(ctx, &res, array);
 }
 
 static HRESULT interp_vcallv(exec_ctx_t *ctx)
@@ -817,7 +1000,7 @@ static HRESULT interp_vcallv(exec_ctx_t *ctx)
     TRACE("\n");
 
     v = stack_pop(ctx);
-    hres = variant_call(ctx, v, arg_cnt, NULL);
+    hres = variant_call(ctx, v, arg_cnt, NULL, NULL);
     VariantClear(v);
     return hres;
 }
@@ -943,6 +1126,7 @@ static HRESULT interp_local_prop(exec_ctx_t *ctx)
 static HRESULT interp_ident(exec_ctx_t *ctx)
 {
     BSTR identifier = ctx->instr->arg1.bstr;
+    SAFEARRAY *array = NULL;
     VARIANT v;
     HRESULT hres;
 
@@ -955,22 +1139,27 @@ static HRESULT interp_ident(exec_ctx_t *ctx)
         return stack_push(ctx, &v);
     }
 
-    hres = do_icall(ctx, &v, identifier, 0, FALSE);
+    hres = do_icall(ctx, &v, &array, identifier, 0, FALSE);
     if(FAILED(hres))
         return hres;
 
-    return stack_push(ctx, &v);
+    return stack_push_element(ctx, &v, array);
 }
 
-static HRESULT assign_value(exec_ctx_t *ctx, VARIANT *dst, VARIANT *src, WORD flags)
+/* If dst is an element, array is its locked array. The lock ends when the new value is stored. */
+static HRESULT assign_value(exec_ctx_t *ctx, VARIANT *dst, SAFEARRAY *array, VARIANT *src, WORD flags)
 {
     VARIANT value;
     HRESULT hres;
 
     V_VT(&value) = VT_EMPTY;
     hres = VariantCopyInd(&value, src);
-    if(FAILED(hres))
+    if(FAILED(hres)) {
+        if(array)
+            unlock_array(ctx->script, array);
         return hres;
+    }
+    release_element_ref(ctx->script, src);
 
     if(V_VT(&value) == VT_DISPATCH && !(flags & DISPATCH_PROPERTYPUTREF)) {
         IDispatch *disp = V_DISPATCH(&value);
@@ -979,12 +1168,14 @@ static HRESULT assign_value(exec_ctx_t *ctx, VARIANT *dst, VARIANT *src, WORD fl
         hres = get_disp_value(ctx->script, disp, &value);
         if(disp)
             IDispatch_Release(disp);
-        if(FAILED(hres))
+        if(FAILED(hres)) {
+            if(array)
+                unlock_array(ctx->script, array);
             return hres;
+        }
     }
 
-    VariantClear(dst);
-    *dst = value;
+    store_variant(ctx->script, dst, array, &value);
     return S_OK;
 }
 
@@ -998,8 +1189,16 @@ static HRESULT assign_local_var(exec_ctx_t *ctx, VARIANT *v, WORD flags, DISPPAR
     if(arg_cnt(dp)) {
         SAFEARRAY *array;
 
-        if(V_VT(v) == VT_DISPATCH)
-            return disp_propput(ctx->script, V_DISPATCH(v), DISPID_VALUE, flags, dp);
+        if(V_VT(v) == VT_DISPATCH) {
+            IDispatch *disp = V_DISPATCH(v);
+
+            if(disp)
+                IDispatch_AddRef(disp);
+            hres = disp_propput(ctx->script, disp, DISPID_VALUE, flags, dp);
+            if(disp)
+                IDispatch_Release(disp);
+            return hres;
+        }
 
         if(!(V_VT(v) & VT_ARRAY))
             return DISP_E_TYPEMISMATCH;
@@ -1021,15 +1220,17 @@ static HRESULT assign_local_var(exec_ctx_t *ctx, VARIANT *v, WORD flags, DISPPAR
             return MAKE_VBSERROR(VBSE_OUT_OF_BOUNDS);
         }
 
-        hres = array_access(array, dp, &v);
+        hres = array_access(ctx->script, array, dp, &v);
         if(FAILED(hres))
             return hres;
+
+        return assign_value(ctx, v, array, dp->rgvarg, flags);
     }else if(V_VT(v) == (VT_ARRAY|VT_BYREF|VT_VARIANT)) {
         FIXME("non-array assign\n");
         return E_NOTIMPL;
     }
 
-    return assign_value(ctx, v, dp->rgvarg, flags);
+    return assign_value(ctx, v, NULL, dp->rgvarg, flags);
 }
 
 static HRESULT assign_ident(exec_ctx_t *ctx, BSTR name, WORD flags, DISPPARAMS *dp)
@@ -1069,7 +1270,7 @@ static HRESULT assign_ident(exec_ctx_t *ctx, BSTR name, WORD flags, DISPPARAMS *
         TRACE("creating variable %s\n", debugstr_w(name));
         hres = add_dynamic_var(ctx, name, FALSE, &new_var);
         if(SUCCEEDED(hres))
-            hres = assign_value(ctx, new_var, dp->rgvarg, flags);
+            hres = assign_value(ctx, new_var, NULL, dp->rgvarg, flags);
     }
     }
 
@@ -1291,7 +1492,9 @@ static HRESULT variant_propput(exec_ctx_t *ctx, unsigned arg_cnt, WORD flags)
             return MAKE_VBSERROR(VBSE_TYPE_MISMATCH);
 
         vbstack_to_dp(ctx, arg_cnt, TRUE, &dp);
+        IDispatch_AddRef(disp);
         hres = disp_propput(ctx->script, disp, DISPID_VALUE, flags, &dp);
+        IDispatch_Release(disp);
         if(FAILED(hres))
             return hres;
 
@@ -1314,11 +1517,11 @@ static HRESULT variant_propput(exec_ctx_t *ctx, unsigned arg_cnt, WORD flags)
     }
 
     vbstack_to_dp(ctx, arg_cnt, FALSE, &dp);
-    hres = array_access(array, &dp, &v);
+    hres = array_access(ctx->script, array, &dp, &v);
     if(FAILED(hres))
         return hres;
 
-    hres = assign_value(ctx, v, stack_top(ctx, arg_cnt), flags);
+    hres = assign_value(ctx, v, array, stack_top(ctx, arg_cnt), flags);
     if(FAILED(hres))
         return hres;
 
@@ -1454,6 +1657,15 @@ static HRESULT interp_stack(exec_ctx_t *ctx)
     if(FAILED(hres))
         return hres;
 
+    if(ctx->refs && ctx->refs[n]) {
+        SAFEARRAY *array = ctx->refs[n];
+
+        hres = SafeArrayLock(array);
+        if(FAILED(hres))
+            return hres;
+        return stack_push_element(ctx, &v, array);
+    }
+
     return stack_push(ctx, &v);
 }
 
@@ -1469,8 +1681,10 @@ static HRESULT interp_deref(exec_ctx_t *ctx)
 
     V_VT(&copy) = VT_EMPTY;
     hres = VariantCopy(&copy, V_VARIANTREF(v));
-    if(SUCCEEDED(hres))
+    if(SUCCEEDED(hres)) {
         *v = copy;
+        drop_element_ref(ctx, ctx->top-1);
+    }
     return hres;
 }
 
@@ -1510,6 +1724,10 @@ static HRESULT interp_new(exec_ctx_t *ctx)
         return MAKE_VBSERROR(ref.type == REF_NONE ? VBSE_VARIABLE_UNDEFINED
                                                   : VBSE_CLASS_NOT_DEFINED);
     }
+
+    /* Class_Terminate of the last objects can't create new ones. */
+    if(ctx->script->collecting_objects)
+        return MAKE_VBSERROR(VBSE_PERMISSION_DENIED);
 
     hres = create_vbdisp(class_desc, &obj);
     if(FAILED(hres))
@@ -1626,7 +1844,7 @@ static HRESULT interp_redim(exec_ctx_t *ctx)
 {
     BSTR identifier = ctx->instr->arg1.bstr;
     const unsigned dim_cnt = ctx->instr->arg2.uint;
-    VARIANT *v;
+    VARIANT *v, new_val;
     SAFEARRAYBOUND *bounds;
     SAFEARRAY *array;
     ref_t ref;
@@ -1665,15 +1883,23 @@ static HRESULT interp_redim(exec_ctx_t *ctx)
     if(FAILED(hres))
         return hres;
 
+    if(V_VT(v) == (VT_ARRAY|VT_VARIANT) && V_ARRAY(v) && V_ARRAY(v)->cLocks) {
+        free(bounds);
+        return MAKE_VBSERROR(VBSE_ARRAY_LOCKED);
+    }
+
     array = SafeArrayCreate(VT_VARIANT, dim_cnt, bounds);
     free(bounds);
     if(!array)
         return E_OUTOFMEMORY;
 
-    VariantClear(v);
-    V_VT(v) = VT_ARRAY|VT_VARIANT;
-    V_ARRAY(v) = array;
+    /* The variable is empty while the old array is released. */
+    V_VT(&new_val) = VT_EMPTY;
+    store_variant(ctx->script, v, NULL, &new_val);
 
+    V_VT(&new_val) = VT_ARRAY|VT_VARIANT;
+    V_ARRAY(&new_val) = array;
+    store_variant(ctx->script, v, NULL, &new_val);
     return S_OK;
 }
 
@@ -1682,7 +1908,7 @@ static HRESULT interp_redim_preserve(exec_ctx_t *ctx)
     BSTR identifier = ctx->instr->arg1.bstr;
     const unsigned dim_cnt = ctx->instr->arg2.uint;
     unsigned i;
-    VARIANT *v;
+    VARIANT *v, new_val;
     SAFEARRAYBOUND *bounds;
     SAFEARRAY *array;
     ref_t ref;
@@ -1712,11 +1938,21 @@ static HRESULT interp_redim_preserve(exec_ctx_t *ctx)
         return E_FAIL;
     }
 
-    array = V_ISBYREF(v) ? *V_ARRAYREF(v) : V_ARRAY(v);
-
     hres = array_bounds_from_stack(ctx, dim_cnt, &bounds);
     if(FAILED(hres))
         return hres;
+
+    /* The bounds can be objects, their default property may have changed the variable. */
+    if(!V_ISARRAY(v)) {
+        free(bounds);
+        return MAKE_VBSERROR(VBSE_TYPE_MISMATCH);
+    }
+
+    array = V_ISBYREF(v) ? *V_ARRAYREF(v) : V_ARRAY(v);
+    if(array && array->cLocks) {
+        free(bounds);
+        return MAKE_VBSERROR(VBSE_ARRAY_LOCKED);
+    }
 
     if(array == NULL || array->cDims == 0) {
         /* can initially allocate the array */
@@ -1724,9 +1960,9 @@ static HRESULT interp_redim_preserve(exec_ctx_t *ctx)
         if(!array)
             hres = E_OUTOFMEMORY;
 	else {
-            VariantClear(v);
-            V_VT(v) = VT_ARRAY|VT_VARIANT;
-            V_ARRAY(v) = array;
+            V_VT(&new_val) = VT_ARRAY|VT_VARIANT;
+            V_ARRAY(&new_val) = array;
+            store_variant(ctx->script, v, NULL, &new_val);
         }
     } else if(array->cDims != dim_cnt) {
         /* can't otherwise change the number of dimensions */
@@ -1861,7 +2097,10 @@ static HRESULT interp_newenum(exec_ctx_t *ctx)
             return MAKE_VBSERROR(VBSE_NOT_ENUM);
         }
 
+        IDispatch_AddRef(disp);
+        release_popped(ctx, 0);
         hres = disp_call(ctx->script, disp, DISPID_NEWENUM, TRUE, &dp, &iterv);
+        IDispatch_Release(disp);
         release_val(&v);
         if(FAILED(hres))
             return hres;
@@ -1887,7 +2126,7 @@ static HRESULT interp_newenum(exec_ctx_t *ctx)
     case VT_VARIANT|VT_ARRAY|VT_BYREF: {
         IEnumVARIANT *iter;
 
-        hres = create_safearray_iter(V_ISBYREF(v.v) ? *V_ARRAYREF(v.v) : V_ARRAY(v.v), v.owned && !V_ISBYREF(v.v), &iter);
+        hres = create_safearray_iter(ctx->script, V_ISBYREF(v.v) ? *V_ARRAYREF(v.v) : V_ARRAY(v.v), v.owned && !V_ISBYREF(v.v), &iter);
         if(FAILED(hres))
             return hres;
 
@@ -2001,6 +2240,7 @@ static HRESULT interp_ret(exec_ctx_t *ctx)
 static HRESULT interp_retval(exec_ctx_t *ctx)
 {
     variant_val_t val;
+    VARIANT value;
     HRESULT hres;
 
     TRACE("\n");
@@ -2008,15 +2248,16 @@ static HRESULT interp_retval(exec_ctx_t *ctx)
     stack_pop_deref(ctx, &val);
 
     if(val.owned) {
-        VariantClear(&ctx->ret_val);
-        ctx->ret_val = *val.v;
+        value = *val.v;
     }
     else {
-        hres = VariantCopy(&ctx->ret_val, val.v);
+        V_VT(&value) = VT_EMPTY;
+        hres = VariantCopy(&value, val.v);
         if(FAILED(hres))
             return hres;
     }
 
+    store_variant(ctx->script, &ctx->ret_val, NULL, &value);
     return S_OK;
 }
 
@@ -2953,8 +3194,7 @@ static HRESULT do_incc(exec_ctx_t *ctx, VARIANT *v)
     if(FAILED(hres))
         return hres;
 
-    VariantClear(v);
-    *v = tmp;
+    store_variant(ctx->script, v, NULL, &tmp);
     return S_OK;
 }
 
@@ -2998,6 +3238,10 @@ static HRESULT interp_with(exec_ctx_t *ctx)
         v = V_VARIANTREF(v);
     if(V_VT(v) != VT_DISPATCH && V_VT(v) != VT_UNKNOWN)
         return MAKE_VBSERROR(VBSE_OBJECT_REQUIRED);
+
+    /* The statement uses the object, the array it came from is free. */
+    if(ctx->refs && ctx->refs[ctx->top-1])
+        return interp_deref(ctx);
     return S_OK;
 }
 
@@ -3069,6 +3313,7 @@ static void release_exec(exec_ctx_t *ctx)
     free(ctx->args);
     free(ctx->vars);
     free(ctx->stack);
+    free(ctx->refs);
 }
 
 BOOL is_exec_local_scope(exec_ctx_t *ctx)
@@ -3219,6 +3464,8 @@ HRESULT exec_script(script_ctx_t *ctx, BOOL extern_caller, function_t *func, vbd
     while(exec.instr) {
         op = exec.instr->op;
         hres = op_funcs[op](&exec);
+        if(exec.popped_cnt)
+            release_popped(&exec, 0);
         if(FAILED(hres)) {
             if(hres != SCRIPT_E_RECORDED) {
                 /* SCRIPT_E_RECORDED means ctx->ei is already populated */

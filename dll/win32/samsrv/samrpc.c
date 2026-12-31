@@ -3597,7 +3597,7 @@ SamrGetAliasMembership(IN SAMPR_HANDLE DomainHandle,
     ULONG ValueCount;
     ULONG DataLength;
     ULONG i, j;
-    ULONG RidIndex;
+    ULONG RidIndex = 0;
     NTSTATUS Status;
     WCHAR NameBuffer[9];
 
@@ -3614,6 +3614,27 @@ SamrGetAliasMembership(IN SAMPR_HANDLE DomainHandle,
                                   &DomainObject);
     if (!NT_SUCCESS(Status))
         goto done;
+
+    /*
+     * Check the whole array before any of it is used. A SID pointer may be NULL.
+     * The stub refuses a SID whose SubAuthorityCount is above the number of
+     * sub-authorities received, so RtlValidSid and the conversion stay inside it.
+     */
+    if (SidArray->Count != 0 && SidArray->Sids == NULL)
+    {
+        Status = STATUS_INVALID_PARAMETER;
+        goto done;
+    }
+
+    for (i = 0; i < SidArray->Count; i++)
+    {
+        if (SidArray->Sids[i].SidPointer == NULL ||
+            !RtlValidSid(SidArray->Sids[i].SidPointer))
+        {
+            Status = STATUS_INVALID_PARAMETER;
+            goto done;
+        }
+    }
 
     Status = SampRegOpenKey(DomainObject->KeyHandle,
                             L"Aliases",
@@ -3640,7 +3661,11 @@ SamrGetAliasMembership(IN SAMPR_HANDLE DomainHandle,
 
     for (i = 0; i < SidArray->Count; i++)
     {
-        ConvertSidToStringSid(SidArray->Sids[i].SidPointer, &MemberSidString);
+        if (!ConvertSidToStringSid(SidArray->Sids[i].SidPointer, &MemberSidString))
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto done;
+        }
 TRACE("Open %S\n", MemberSidString);
 
         Status = SampRegOpenKey(MembersKeyHandle,
@@ -3656,7 +3681,10 @@ TRACE("Open %S\n", MemberSidString);
             if (NT_SUCCESS(Status))
             {
                 TRACE("Found %lu values\n", ValueCount);
-                MaxSidCount += ValueCount;
+                if (ValueCount > MAXULONG / sizeof(ULONG) - MaxSidCount)
+                    Status = STATUS_INSUFFICIENT_RESOURCES;
+                else
+                    MaxSidCount += ValueCount;
             }
 
             SampRegCloseKey(&MemberKeyHandle);
@@ -3666,6 +3694,10 @@ TRACE("Open %S\n", MemberSidString);
             Status = STATUS_SUCCESS;
 
         LocalFree(MemberSidString);
+        MemberSidString = NULL;
+
+        if (Status == STATUS_INSUFFICIENT_RESOURCES)
+            goto done;
     }
 
     if (MaxSidCount == 0)
@@ -3682,10 +3714,13 @@ TRACE("Open %S\n", MemberSidString);
         goto done;
     }
 
-    RidIndex = 0;
     for (i = 0; i < SidArray->Count; i++)
     {
-        ConvertSidToStringSid(SidArray->Sids[i].SidPointer, &MemberSidString);
+        if (!ConvertSidToStringSid(SidArray->Sids[i].SidPointer, &MemberSidString))
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto done;
+        }
 TRACE("Open %S\n", MemberSidString);
 
         Status = SampRegOpenKey(MembersKeyHandle,
@@ -3702,7 +3737,7 @@ TRACE("Open %S\n", MemberSidString);
             {
                 TRACE("Found %lu values\n", ValueCount);
 
-                for (j = 0; j < ValueCount; j++)
+                for (j = 0; j < ValueCount && RidIndex < MaxSidCount; j++)
                 {
                     DataLength = 9 * sizeof(WCHAR);
                     Status = SampRegEnumerateValue(MemberKeyHandle,
@@ -3728,6 +3763,7 @@ TRACE("Open %S\n", MemberSidString);
             Status = STATUS_SUCCESS;
 
         LocalFree(MemberSidString);
+        MemberSidString = NULL;
     }
 
 done:
@@ -3736,7 +3772,8 @@ done:
 
     if (NT_SUCCESS(Status))
     {
-        Membership->Count = MaxSidCount;
+        /* Only the entries that were written */
+        Membership->Count = RidIndex;
         Membership->Element = RidArray;
     }
     else
@@ -9917,6 +9954,9 @@ SamrAddMultipleMembersToAlias(IN SAMPR_HANDLE AliasHandle,
     TRACE("SamrAddMultipleMembersToAlias(%p %p)\n",
           AliasHandle, MembersBuffer);
 
+    if (MembersBuffer->Count != 0 && MembersBuffer->Sids == NULL)
+        return STATUS_INVALID_PARAMETER;
+
     for (i = 0; i < MembersBuffer->Count; i++)
     {
         Status = SamrAddMemberToAlias(AliasHandle,
@@ -9944,6 +9984,9 @@ SamrRemoveMultipleMembersFromAlias(IN SAMPR_HANDLE AliasHandle,
 
     TRACE("SamrRemoveMultipleMembersFromAlias(%p %p)\n",
           AliasHandle, MembersBuffer);
+
+    if (MembersBuffer->Count != 0 && MembersBuffer->Sids == NULL)
+        return STATUS_INVALID_PARAMETER;
 
     for (i = 0; i < MembersBuffer->Count; i++)
     {

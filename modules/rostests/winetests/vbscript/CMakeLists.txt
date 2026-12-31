@@ -12,7 +12,8 @@ list(APPEND vbscript_winetest_rc_deps
     ${CMAKE_CURRENT_SOURCE_DIR}/error.vbs
     ${CMAKE_CURRENT_SOURCE_DIR}/lang.vbs
     ${CMAKE_CURRENT_SOURCE_DIR}/noexplicit.vbs
-    ${CMAKE_CURRENT_SOURCE_DIR}/regexp.vbs)
+    ${CMAKE_CURRENT_SOURCE_DIR}/regexp.vbs
+    ${CMAKE_CURRENT_SOURCE_DIR}/values.vbs)
 
 set_source_files_properties(rsrc.rc PROPERTIES OBJECT_DEPENDS "${vbscript_winetest_rc_deps}")
 remove_definitions(-D_WIN32_WINNT=0x502 -DWINVER=0x502)

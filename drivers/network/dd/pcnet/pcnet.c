@@ -120,34 +120,34 @@ MiniportHandleInterrupt(
                     Adapter->Statistics.RcvOverflowErrors++;
                   if (Descriptor->FLAGS & RD_FRAM)
                     Adapter->Statistics.RcvFramingErrors++;
-                  break;
                 }
-
-              if(!((Descriptor->FLAGS & RD_STP) && (Descriptor->FLAGS & RD_ENP)))
+              else if(!((Descriptor->FLAGS & RD_STP) && (Descriptor->FLAGS & RD_ENP)))
                 {
                   DPRINT("receive descriptor not start&end: 0x%x\n", Descriptor->FLAGS);
-                  break;
+                }
+              else
+                {
+                  Buffer = Adapter->ReceiveBufferPtrVirt + Adapter->CurrentReceiveDescriptorIndex * BUFFER_SIZE;
+                  ByteCount = Descriptor->MCNT & 0xfff;
+
+                  DPRINT("Indicating a %d-byte packet (index %d)\n", ByteCount, Adapter->CurrentReceiveDescriptorIndex);
+
+                  NdisMEthIndicateReceive(Adapter->MiniportAdapterHandle, 0, Buffer, 14, Buffer+14, ByteCount-14, ByteCount-14);
+
+                  IndicatedData = TRUE;
+                  Adapter->Statistics.RcvGoodFrames++;
                 }
 
-              Buffer = Adapter->ReceiveBufferPtrVirt + Adapter->CurrentReceiveDescriptorIndex * BUFFER_SIZE;
-              ByteCount = Descriptor->MCNT & 0xfff;
-
-              DPRINT("Indicating a %d-byte packet (index %d)\n", ByteCount, Adapter->CurrentReceiveDescriptorIndex);
-
-              NdisMEthIndicateReceive(Adapter->MiniportAdapterHandle, 0, Buffer, 14, Buffer+14, ByteCount-14, ByteCount-14);
-
-              IndicatedData = TRUE;
-
+              /* the chip gets every descriptor back, or it stops at this one */
               RtlZeroMemory(Descriptor, sizeof(RECEIVE_DESCRIPTOR));
               Descriptor->RBADR = Adapter->ReceiveBufferPtrPhys.QuadPart +
                                   (Adapter->CurrentReceiveDescriptorIndex * BUFFER_SIZE);
               Descriptor->BCNT = (-BUFFER_SIZE) | 0xf000;
+              KeMemoryBarrier();
               Descriptor->FLAGS |= RD_OWN;
 
               Adapter->CurrentReceiveDescriptorIndex++;
               Adapter->CurrentReceiveDescriptorIndex %= Adapter->BufferCount;
-
-              Adapter->Statistics.RcvGoodFrames++;
             }
 
             if (IndicatedData)
@@ -197,13 +197,15 @@ MiniportHandleInterrupt(
                     Adapter->Statistics.XmtBufferUnderflows++;
                   if (Descriptor->FLAGS2 & TD2_BUFF)
                     Adapter->Statistics.XmtBufferErrors++;
-                  break;
+                }
+              else
+                {
+                  Adapter->Statistics.XmtGoodFrames++;
                 }
 
+              /* the chip is done with the descriptor, also when the packet failed */
               Adapter->CurrentTransmitStartIndex++;
               Adapter->CurrentTransmitStartIndex %= Adapter->BufferCount;
-
-              Adapter->Statistics.XmtGoodFrames++;
             }
           NdisMSendResourcesAvailable(Adapter->MiniportAdapterHandle);
         }
@@ -656,12 +658,18 @@ MiniportMediaDetectionTimer(
  */
 {
   PADAPTER Adapter = (PADAPTER)FunctionContext;
+  BOOLEAN Changed;
 
   ASSERT_IRQL_EQUAL(DISPATCH_LEVEL);
 
-  if (NdisMSynchronizeWithInterrupt(&Adapter->InterruptObject,
-                                    MiSyncMediaDetection,
-                                    FunctionContext))
+  /* This selects other registers of the chip: not while MiniportHandleInterrupt uses CSR0 */
+  NdisDprAcquireSpinLock(&Adapter->Lock);
+  Changed = NdisMSynchronizeWithInterrupt(&Adapter->InterruptObject,
+                                          MiSyncMediaDetection,
+                                          FunctionContext);
+  NdisDprReleaseSpinLock(&Adapter->Lock);
+
+  if (Changed)
     {
       NdisMIndicateStatus(Adapter->MiniportAdapterHandle,
         Adapter->MediaState == NdisMediaStateConnected ?
@@ -1225,8 +1233,10 @@ MiniportSend(
   Adapter->CurrentTransmitEndIndex++;
   Adapter->CurrentTransmitEndIndex %= Adapter->BufferCount;
 
-  Desc->FLAGS = TD1_OWN | TD1_STP | TD1_ENP;
+  /* the chip polls the ring, so the descriptor is complete before it gets it */
   Desc->BCNT = 0xf000 | -(INT)TotalPacketLength;
+  KeMemoryBarrier();
+  Desc->FLAGS = TD1_OWN | TD1_STP | TD1_ENP;
 
   NdisMSynchronizeWithInterrupt(&Adapter->InterruptObject, MiSyncStartTransmit, Adapter);
 

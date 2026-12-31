@@ -30,3 +30,6 @@ noexplicit.vbs 40 "noexplicit.vbs"
 
 /* @makedep: regexp.vbs */
 regexp.vbs 40 "regexp.vbs"
+
+/* @makedep: values.vbs */
+values.vbs 40 "values.vbs"

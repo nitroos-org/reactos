@@ -3,6 +3,15 @@
 
 #include <ntifs.h>
 #include <ntddmou.h>
+#include <wdmsec.h>
+
+NTKERNELAPI
+NTSTATUS
+NTAPI
+ObSetSecurityObjectByPointer(
+    _In_ PVOID Object,
+    _In_ SECURITY_INFORMATION SecurityInformation,
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor);
 
 #define MAX_PATH 260
 
