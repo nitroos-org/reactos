@@ -53,6 +53,8 @@ protected:
 
     KSALLOCATOR_FRAMING m_AllocatorFraming;
 
+    KMUTEX m_ControlLock;
+
     NTSTATUS NTAPI HandleKsProperty(IN PIRP Irp);
     NTSTATUS NTAPI HandleKsStream(IN PIRP Irp);
 };
@@ -183,13 +185,15 @@ PinWavePciState(
     // sanity check
     PC_ASSERT(Descriptor);
     PC_ASSERT(Descriptor->PortPin);
-    PC_ASSERT_IRQL(DISPATCH_LEVEL);
+    PC_ASSERT_IRQL(PASSIVE_LEVEL);
 
     // cast to pin impl
     Pin = (CPortPinWavePci*)Descriptor->PortPin;
 
     //sanity check
     PC_ASSERT(Pin->m_Stream);
+
+    CPinControlLock Lock(&Pin->m_ControlLock);
 
     if (Request->Flags & KSPROPERTY_TYPE_SET)
     {
@@ -276,6 +280,9 @@ PinWavePciDataFormat(
 
     //sanity check
     PC_ASSERT(Pin->m_Stream);
+
+    CPinControlLock Lock(&Pin->m_ControlLock);
+
     PC_ASSERT(Pin->m_Format);
 
     if (Request->Flags & KSPROPERTY_TYPE_SET)
@@ -775,6 +782,8 @@ CPortPinWavePci::Init(
     BOOLEAN Capture;
     ISubdevice * Subdevice = NULL;
     PSUBDEVICE_DESCRIPTOR SubDeviceDescriptor = NULL;
+
+    KeInitializeMutex(&m_ControlLock, 0);
 
     // check if it is a source / sink pin
     if (KsPinDescriptor->Communication == KSPIN_COMMUNICATION_SINK && KsPinDescriptor->DataFlow == KSPIN_DATAFLOW_IN)
