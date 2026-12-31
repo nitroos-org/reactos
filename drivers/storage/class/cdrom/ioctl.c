@@ -8579,6 +8579,13 @@ Return Value:
                 // for this specific request type: DvdDiskKeyDescriptor
                 if (NT_SUCCESS(status))
                 {
+                    // The drive may have returned less than a whole key.
+                    if (*DataLength < sizeof(READ_DVD_STRUCTURES_HEADER) + sizeof(DVD_DISK_KEY_DESCRIPTOR))
+                    {
+                        RtlZeroMemory((PUCHAR)OutputBuffer + *DataLength,
+                                      sizeof(READ_DVD_STRUCTURES_HEADER) + sizeof(DVD_DISK_KEY_DESCRIPTOR) - *DataLength);
+                    }
+
                     // Shift the data down to its new position.
                     RtlMoveMemory(outputKey->KeyData,
                                   rawKey->Data,
@@ -8721,7 +8728,12 @@ Return Value:
                                 DeviceExtension->ScratchContext.ScratchSrb->DataTransferLength - 2));
 
                     // Copy the key data into the return buffer
-                    if(copyProtectKey->KeyType == DvdTitleKey)
+                    if((copyProtectKey->KeyType == DvdTitleKey) && (transferLength == 0))
+                    {
+                        // The drive returned a header only: there are no flags and no key
+                        copyProtectKey->KeyFlags = 0;
+                    }
+                    else if(copyProtectKey->KeyType == DvdTitleKey)
                     {
                         RtlMoveMemory(copyProtectKey->KeyData,
                                       keyHeader->Data + 1,
@@ -8862,20 +8874,23 @@ Return Value:
     ULONG                   keyLength = 0;
     ULONG                   result = 0;
     PFOUR_BYTE              fourByte;
+    // the length field of the SEND KEY command has two bytes
+    ULONG                   maximumLength = min(DeviceExtension->ScratchContext.ScratchBufferSize, MAXUSHORT);
 
     PAGED_CODE ();
-
-    UNREFERENCED_PARAMETER(InputBufferLength);
 
     *DataLength = 0;
 
     if (NT_SUCCESS(status))
     {
-        if ((key->KeyLength < sizeof(DVD_COPY_PROTECT_KEY)) ||
-            ((key->KeyLength - sizeof(DVD_COPY_PROTECT_KEY)) > DeviceExtension->ScratchContext.ScratchBufferSize))
+        // The key data must be inside the input buffer, and it must fit
+        // in the scratch buffer behind the header of the command data.
+        if ((InputBufferLength < sizeof(DVD_COPY_PROTECT_KEY)) ||
+            (key->KeyLength < sizeof(DVD_COPY_PROTECT_KEY)) ||
+            (key->KeyLength > InputBufferLength) ||
+            ((key->KeyLength - sizeof(DVD_COPY_PROTECT_KEY)) > (maximumLength - sizeof(CDVD_KEY_HEADER))))
         {
-            NT_ASSERT(FALSE);
-            status = STATUS_INTERNAL_ERROR;
+            status = STATUS_INVALID_PARAMETER;
         }
     }
 
@@ -8887,16 +8902,6 @@ Return Value:
     if (NT_SUCCESS(status))
     {
         status = RtlULongAdd(result, sizeof(CDVD_KEY_HEADER), &keyLength);
-    }
-
-    if (NT_SUCCESS(status))
-    {
-        keyLength = min(keyLength, DeviceExtension->ScratchContext.ScratchBufferSize);
-
-        if (keyLength < 2)
-        {
-            status = STATUS_INVALID_PARAMETER;
-        }
     }
 
     if (NT_SUCCESS(status))
@@ -8921,7 +8926,7 @@ Return Value:
 
         RtlMoveMemory(keyBuffer->Data,
                       key->KeyData,
-                      key->KeyLength - sizeof(DVD_COPY_PROTECT_KEY));
+                      result);
 
         RtlZeroMemory(&cdb, sizeof(CDB));
         // Set up the CDB

@@ -262,7 +262,13 @@ Return Value:
                             // validate the user's buffer is large enough to accept the full data
                             originalBufferSize = RequestParameters.Parameters.DeviceIoControl.OutputBufferLength;
 
-                            if (originalBufferSize < (totalSize + (AACS_MKB_PACK_SIZE*thisPackNumber)))
+                            // the length comes from the drive: no more than one pack was requested
+                            if (totalSize > AACS_MKB_PACK_SIZE)
+                            {
+                                *DataLength = 0;
+                                status = STATUS_IO_DEVICE_ERROR;
+                            }
+                            else if (originalBufferSize < (totalSize + (AACS_MKB_PACK_SIZE*thisPackNumber)))
                             {
                                 // just return a slightly bigger-than-normal size
                                 *DataLength = (otherPacks + 1)*AACS_MKB_PACK_SIZE;
