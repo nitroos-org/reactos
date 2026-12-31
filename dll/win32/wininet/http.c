@@ -2016,6 +2016,13 @@ static WCHAR *compose_request_url(http_request_t *req)
 }
 
 
+static void set_cert_question(http_request_t *request, const CERT_CONTEXT *cert)
+{
+    if(request->cert_question)
+        CertFreeCertificateContext(request->cert_question);
+    request->cert_question = cert ? CertDuplicateCertificateContext(cert) : NULL;
+}
+
 /***********************************************************************
  *           HTTPREQ_Destroy (internal)
  *
@@ -2042,6 +2049,7 @@ static void HTTPREQ_Destroy(object_header_t *hdr)
 
     destroy_authinfo(request->authInfo);
     destroy_authinfo(request->proxyAuthInfo);
+    set_cert_question(request, NULL);
 
     if(request->server)
         server_release(request->server);
@@ -4505,7 +4513,7 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
     request->security_flags &= ~(SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_WRONG_USAGE
                                  | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID
                                  | _SECURITY_ERROR_FLAGS_MASK | SECURITY_FLAG_SECURE);
-    request->cert_question = FALSE;
+    set_cert_question(request, NULL);
     request->open_flags = 0;
 
     if(urlComponents.dwHostNameLength) {
@@ -5281,7 +5289,6 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL f
     }
 
     netconn->request_id = request->id;
-    netconn->answer = request->cert_question;
     request->netconn = netconn;
 
     {
@@ -5303,7 +5310,9 @@ static DWORD secure_http_connection(http_request_t *request, DWORD flags)
 
     switch(res) {
     case ERROR_SUCCESS:
-        request->cert_question = FALSE;
+        if(request->cert_question)
+            NETCON_remember_answer(request->netconn, request->cert_question);
+        set_cert_question(request, NULL);
         request->flags_used = TRUE;
         break;
     case ERROR_INTERNET_SEC_CERT_DATE_INVALID:
@@ -5312,7 +5321,7 @@ static DWORD secure_http_connection(http_request_t *request, DWORD flags)
     case ERROR_INTERNET_SEC_CERT_ERRORS:
     case ERROR_INTERNET_SEC_CERT_REV_FAILED:
     case ERROR_INTERNET_SEC_INVALID_CERT:
-        request->cert_question = TRUE;
+        set_cert_question(request, request->netconn->cert);
         request->status_code = 0;     /* the status of an earlier answer is not the status of this send */
         if(request->flags_used)
         {

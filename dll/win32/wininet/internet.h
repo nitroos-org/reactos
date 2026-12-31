@@ -56,7 +56,8 @@ typedef struct {
 
     /* The certificate whose errors a client accepted after a request had failed with them, and the flags of that request */
     const CERT_CONTEXT *answered_cert;
-    DWORD answered_flags;
+    DWORD answered_errors;      /* its errors at that time (SECURITY_FLAG_IGNORE_*) */
+    DWORD answered_flags;       /* what a new request handle shows */
 
     struct list entry;
     struct list conn_pool;
@@ -92,7 +93,6 @@ typedef struct
     const CERT_CONTEXT *cert;   /* the certificate of the server */
     DWORD ignored_errors;       /* its errors that were accepted (SECURITY_FLAG_IGNORE_*) */
     LONG request_id;            /* the request that made the connection */
-    BOOL answer;                /* that request had failed with a certificate error before */
 
     BOOL keep_alive;
     DWORD64 keep_until;
@@ -337,7 +337,7 @@ typedef struct
     LONG id;
     DWORD security_flags;       /* what the client accepts for this request */
     DWORD last_flags;           /* security, strength and certificate errors of the last connection */
-    BOOL cert_question;         /* the last handshake failed with a certificate error */
+    const CERT_CONTEXT *cert_question; /* the last handshake failed with an error of this certificate */
     BOOL flags_used;            /* the accepted errors were for a TLS connection that has been made */
     DWORD open_flags;           /* the certificate errors that INTERNET_FLAG_IGNORE_CERT_* accepts */
     LPWSTR version;
@@ -428,6 +428,7 @@ DWORD create_netconn(server_t*,DWORD,BOOL,DWORD,netconn_t**);
 void free_netconn(netconn_t*);
 BOOL NETCON_is_for_all(netconn_t*);
 DWORD NETCON_answered_flags(server_t*);
+void NETCON_remember_answer(netconn_t*,const CERT_CONTEXT*);
 void NETCON_forget_answer(server_t*);
 void NETCON_unload(void);
 #define NETCON_TLS_NO_FALLBACK 1

@@ -44,7 +44,8 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(wininet);
 
-/* The client's answer to a certificate error is kept for the server, for exactly the certificate that it was given for */
+/* The client's answer to a certificate error is kept for the server, for exactly the certificate that it was given for and
+ * the errors that it had */
 static CRITICAL_SECTION answers_cs;
 static CRITICAL_SECTION_DEBUG answers_debug =
 {
@@ -54,25 +55,37 @@ static CRITICAL_SECTION_DEBUG answers_debug =
 };
 static CRITICAL_SECTION answers_cs = { &answers_debug, -1, 0, 0, 0, 0 };
 
-static DWORD answered_flags_for(server_t *server, const CERT_CONTEXT *cert)
+static BOOL is_same_cert(const CERT_CONTEXT *a, const CERT_CONTEXT *b)
 {
-    DWORD flags = 0;
-
-    EnterCriticalSection(&answers_cs);
-    if(cert && server->answered_cert && cert->cbCertEncoded == server->answered_cert->cbCertEncoded
-       && !memcmp(cert->pbCertEncoded, server->answered_cert->pbCertEncoded, cert->cbCertEncoded))
-        flags = server->answered_flags;
-    LeaveCriticalSection(&answers_cs);
-    return flags;
+    return a && b && a->cbCertEncoded == b->cbCertEncoded && !memcmp(a->pbCertEncoded, b->pbCertEncoded, a->cbCertEncoded);
 }
 
-static void remember_answer(server_t *server, const CERT_CONTEXT *cert, DWORD flags)
+static DWORD answered_errors_for(server_t *server, const CERT_CONTEXT *cert)
 {
+    DWORD errors = 0;
+
+    EnterCriticalSection(&answers_cs);
+    if(is_same_cert(cert, server->answered_cert))
+        errors = server->answered_errors;
+    LeaveCriticalSection(&answers_cs);
+    return errors;
+}
+
+/* The request had failed with an error of the certificate asked, and now this connection is made */
+void NETCON_remember_answer(netconn_t *netconn, const CERT_CONTEXT *asked)
+{
+    server_t *server = netconn->server;
+
+    /* The client has not seen another certificate. Errors that it accepted without having been asked stay with its request. */
+    if(!netconn->ignored_errors || !is_same_cert(netconn->cert, asked))
+        return;
+
     EnterCriticalSection(&answers_cs);
     if(server->answered_cert)
         CertFreeCertificateContext(server->answered_cert);
-    server->answered_cert = CertDuplicateCertificateContext(cert);
-    server->answered_flags = flags;
+    server->answered_cert = CertDuplicateCertificateContext(asked);
+    server->answered_errors = netconn->ignored_errors;
+    server->answered_flags = netconn->security_flags;
     LeaveCriticalSection(&answers_cs);
 }
 
@@ -97,7 +110,7 @@ DWORD NETCON_answered_flags(server_t *server)
  * request accepts the same errors: it makes a connection of its own then, as on Windows */
 BOOL NETCON_is_for_all(netconn_t *netconn)
 {
-    return !netconn->ignored_errors || !(netconn->ignored_errors & ~answered_flags_for(netconn->server, netconn->cert));
+    return !netconn->ignored_errors || !(netconn->ignored_errors & ~answered_errors_for(netconn->server, netconn->cert));
 }
 
 static DWORD netconn_verify_cert(netconn_t *conn, PCCERT_CONTEXT cert, HCERTSTORE store)
@@ -122,7 +135,7 @@ static DWORD netconn_verify_cert(netconn_t *conn, PCCERT_CONTEXT cert, HCERTSTOR
         CertFreeCertificateContext(conn->cert);
     conn->cert = CertDuplicateCertificateContext(cert);
     conn->ignored_errors = 0;
-    conn->security_flags |= answered_flags_for(conn->server, cert);
+    conn->security_flags |= answered_errors_for(conn->server, cert);
 
     chainPara.RequestedUsage.Usage.cUsageIdentifier = 1;
     chainPara.RequestedUsage.Usage.rgpszUsageIdentifier = server_auth;
@@ -760,11 +773,12 @@ static DWORD netcon_secure_connect_setup(netconn_t *connection, BOOL compat_mode
     else
         connection->security_flags |= SECURITY_FLAG_STRENGTH_WEAK;
 
+    /* The connection shows all that the client accepted then, also what this certificate did not need */
+    if(connection->ignored_errors & answered_errors_for(connection->server, connection->cert))
+        connection->security_flags |= NETCON_answered_flags(connection->server);
+
     if(connection->mask_errors)
         connection->server->security_flags = connection->security_flags & _SECURITY_ERROR_FLAGS_MASK;
-    /* Errors that the client accepted without having been asked stay with its request */
-    if(connection->answer && connection->ignored_errors)
-        remember_answer(connection->server, connection->cert, connection->security_flags);
     return ERROR_SUCCESS;
 }
 
