@@ -11,6 +11,7 @@
 extern void func_AttributeEntities(void);
 extern void func_BoundsCheck(void);
 extern void func_DOMDocument(void);
+extern void func_DOMSelection(void);
 extern void func_ExternalEntity(void);
 extern void func_NamespaceManager(void);
 extern void func_NodeInterface(void);
@@ -27,6 +28,7 @@ const struct test winetest_testlist[] =
     { "AttributeEntities", func_AttributeEntities },
     { "BoundsCheck", func_BoundsCheck },
     { "DOMDocument", func_DOMDocument },
+    { "DOMSelection", func_DOMSelection },
     { "ExternalEntity", func_ExternalEntity },
     { "NamespaceManager", func_NamespaceManager },
     { "NodeInterface", func_NodeInterface },
