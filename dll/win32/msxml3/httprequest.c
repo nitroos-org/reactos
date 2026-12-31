@@ -89,6 +89,7 @@ typedef struct
 
     /* bind callback */
     BindStatusCallback *bsc;
+    struct list running; /* the ones that have no answer yet */
     LONG status;
     BSTR status_text;
 
@@ -187,16 +188,27 @@ struct BindStatusCallback
     IBindStatusCallback IBindStatusCallback_iface;
     IHttpNegotiate      IHttpNegotiate_iface;
     IAuthenticate       IAuthenticate_iface;
+    IBindCallbackRedirect IBindCallbackRedirect_iface;
     LONG ref;
 
     IBinding *binding;
-    httprequest *request;
+    httprequest *request; /* NULL if it is gone */
+    struct list entry;    /* in the list of the request, until there is an answer */
+    struct load_origin origin;
 
     /* response data */
     IStream *stream;
 
     /* request body data */
     HGLOBAL body;
+
+    HRESULT refused; /* why a redirection is not followed */
+
+    /* what is asked for now, the request itself keeps what the caller gave */
+    IUri *uri;
+    BINDVERB verb;
+    unsigned int redirections;
+    BOOL again; /* the answer was a redirection, uri is the next address */
 };
 
 static inline BindStatusCallback *impl_from_IBindStatusCallback( IBindStatusCallback *iface )
@@ -214,6 +226,11 @@ static inline BindStatusCallback *impl_from_IAuthenticate( IAuthenticate *iface 
     return CONTAINING_RECORD(iface, BindStatusCallback, IAuthenticate_iface);
 }
 
+static inline BindStatusCallback *impl_from_IBindCallbackRedirect( IBindCallbackRedirect *iface )
+{
+    return CONTAINING_RECORD(iface, BindStatusCallback, IBindCallbackRedirect_iface);
+}
+
 static void BindStatusCallback_Detach(BindStatusCallback *bsc)
 {
     if (bsc)
@@ -221,6 +238,32 @@ static void BindStatusCallback_Detach(BindStatusCallback *bsc)
         if (bsc->binding) IBinding_Abort(bsc->binding);
         bsc->request->bsc = NULL;
         bsc->request = NULL;
+        IBindStatusCallback_Release(&bsc->IBindStatusCallback_iface);
+    }
+}
+
+static void set_running(httprequest *request, BindStatusCallback *bsc)
+{
+    list_add_tail(&request->running, &bsc->entry);
+}
+
+static void set_not_running(BindStatusCallback *bsc)
+{
+    list_remove(&bsc->entry);
+    list_init(&bsc->entry);
+}
+
+/* The request goes away before its answers came */
+static void abort_running(httprequest *request)
+{
+    BindStatusCallback *bsc;
+
+    while (!list_empty(&request->running))
+    {
+        bsc = LIST_ENTRY(list_head(&request->running), BindStatusCallback, entry);
+        set_not_running(bsc);
+        bsc->request = NULL;
+        if (bsc->binding) IBinding_Abort(bsc->binding);
         IBindStatusCallback_Release(&bsc->IBindStatusCallback_iface);
     }
 }
@@ -246,6 +289,10 @@ static HRESULT WINAPI BindStatusCallback_QueryInterface(IBindStatusCallback *ifa
     else if (IsEqualGUID(&IID_IAuthenticate, riid))
     {
         *ppv = &This->IAuthenticate_iface;
+    }
+    else if (IsEqualGUID(&IID_IBindCallbackRedirect, riid))
+    {
+        *ppv = &This->IBindCallbackRedirect_iface;
     }
     else if (IsEqualGUID(&IID_IServiceProvider, riid) ||
              IsEqualGUID(&IID_IBindStatusCallbackEx, riid) ||
@@ -288,6 +335,8 @@ static ULONG WINAPI BindStatusCallback_Release(IBindStatusCallback *iface)
         if (This->binding) IBinding_Release(This->binding);
         if (This->stream) IStream_Release(This->stream);
         if (This->body) GlobalFree(This->body);
+        if (This->uri) IUri_Release(This->uri);
+        if (This->origin.uri) IUri_Release(This->origin.uri);
         free(This);
     }
 
@@ -307,7 +356,12 @@ static HRESULT WINAPI BindStatusCallback_OnStartBinding(IBindStatusCallback *ifa
     IBinding_AddRef(pbind);
 
     httprequest_setreadystate(This->request, READYSTATE_LOADED);
+    /* The handler may have released the request */
+    if (!This->request)
+        return E_ABORT;
 
+    if (This->stream) IStream_Release(This->stream);
+    This->stream = NULL;
     return CreateStreamOnHGlobal(NULL, TRUE, &This->stream);
 }
 
@@ -330,10 +384,78 @@ static HRESULT WINAPI BindStatusCallback_OnLowResource(IBindStatusCallback *ifac
 static HRESULT WINAPI BindStatusCallback_OnProgress(IBindStatusCallback *iface, ULONG ulProgress,
         ULONG ulProgressMax, ULONG ulStatusCode, LPCWSTR szStatusText)
 {
+    BindStatusCallback *This = impl_from_IBindStatusCallback(iface);
+
     TRACE("%p, %lu, %lu, %lu, %s.\n", iface, ulProgress, ulProgressMax, ulStatusCode,
             debugstr_w(szStatusText));
 
-    return S_OK;
+    if (ulStatusCode == BINDSTATUS_REDIRECTING && SUCCEEDED(This->refused))
+        This->refused = check_redirection(&This->origin, szStatusText);
+
+    return This->refused;
+}
+
+/* The method of the next request, as when the answers are followed by wininet */
+static void set_redirected_verb(BindStatusCallback *This)
+{
+    DWORD status = 0, size = sizeof(status);
+    IWinInetHttpInfo *info;
+
+    if (This->verb == BINDVERB_GET || (This->verb == BINDVERB_CUSTOM && !wcsicmp(This->request->custom, L"HEAD")))
+        return;
+
+    if (This->binding && SUCCEEDED(IBinding_QueryInterface(This->binding, &IID_IWinInetHttpInfo, (void **)&info)))
+    {
+        if (IWinInetHttpInfo_QueryInfo(info, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &size, NULL, NULL) != S_OK)
+            status = 0;
+        IWinInetHttpInfo_Release(info);
+    }
+
+    if (status != HTTP_STATUS_REDIRECT_KEEP_VERB && status != HTTP_STATUS_PERMANENT_REDIRECT)
+        This->verb = BINDVERB_GET;
+}
+
+static void set_redirection(BindStatusCallback *This, const WCHAR *location)
+{
+    HRESULT hr = INET_E_REDIRECT_FAILED;
+    IUri *uri;
+
+    if (++This->redirections > MAX_REDIRECTIONS || FAILED(hr = get_redirection(&This->origin, This->uri, location, &uri)))
+    {
+        This->refused = hr;
+        return;
+    }
+
+    set_redirected_verb(This);
+    IUri_Release(This->uri);
+    This->uri = uri;
+    This->again = TRUE;
+}
+
+static HRESULT BindStatusCallback_bind(BindStatusCallback *This)
+{
+    IMoniker *moniker;
+    IBindCtx *pbc;
+    HRESULT hr;
+
+    hr = CreateBindCtx(0, &pbc);
+    if (hr != S_OK)
+        return hr;
+
+    hr = RegisterBindStatusCallback(pbc, &This->IBindStatusCallback_iface, NULL, 0);
+    if (hr == S_OK)
+        hr = CreateURLMonikerEx2(NULL, This->uri, &moniker, URL_MK_UNIFORM);
+    if (hr == S_OK)
+    {
+        IStream *stream = NULL;
+
+        hr = IMoniker_BindToStorage(moniker, pbc, NULL, &IID_IStream, (void**)&stream);
+        IMoniker_Release(moniker);
+        if (stream) IStream_Release(stream);
+    }
+
+    IBindCtx_Release(pbc);
+    return hr;
 }
 
 static HRESULT WINAPI BindStatusCallback_OnStopBinding(IBindStatusCallback *iface,
@@ -349,11 +471,20 @@ static HRESULT WINAPI BindStatusCallback_OnStopBinding(IBindStatusCallback *ifac
         This->binding = NULL;
     }
 
-    if (hr == S_OK)
+    if (hr == S_OK && This->request && SUCCEEDED(This->refused))
     {
+        set_not_running(This);
         BindStatusCallback_Detach(This->request->bsc);
         This->request->bsc = This;
         httprequest_setreadystate(This->request, READYSTATE_COMPLETE);
+    }
+
+    /* Nobody waits for an asynchronous request, so the next one starts here */
+    if (This->again && This->request && This->request->async)
+    {
+        This->again = FALSE;
+        if (FAILED(hr = BindStatusCallback_bind(This)) && SUCCEEDED(This->refused))
+            This->refused = hr;
     }
 
     return S_OK;
@@ -366,10 +497,17 @@ static HRESULT WINAPI BindStatusCallback_GetBindInfo(IBindStatusCallback *iface,
 
     TRACE("(%p)->(%p %p)\n", This, bind_flags, pbindinfo);
 
+    if (!This->request)
+        return E_ABORT;
+
     *bind_flags = 0;
     if (This->request->async) *bind_flags |= BINDF_ASYNCHRONOUS;
 
-    if (This->request->verb != BINDVERB_GET && This->body)
+    if (is_untrusted(This->origin.safety_options))
+        pbindinfo->dwOptions |= BINDINFO_OPTIONS_DISABLEAUTOREDIRECTS;
+
+    /* The body belongs to the first request only */
+    if (This->verb != BINDVERB_GET && This->body && !This->redirections)
     {
         pbindinfo->stgmedData.tymed = TYMED_HGLOBAL;
         pbindinfo->stgmedData.hGlobal = This->body;
@@ -378,8 +516,8 @@ static HRESULT WINAPI BindStatusCallback_GetBindInfo(IBindStatusCallback *iface,
         IBindStatusCallback_QueryInterface(iface, &IID_IUnknown, (void**)&pbindinfo->stgmedData.pUnkForRelease);
     }
 
-    pbindinfo->dwBindVerb = This->request->verb;
-    if (This->request->verb == BINDVERB_CUSTOM)
+    pbindinfo->dwBindVerb = This->verb;
+    if (This->verb == BINDVERB_CUSTOM)
     {
         pbindinfo->szCustomVerb = CoTaskMemAlloc(SysStringByteLen(This->request->custom)+sizeof(WCHAR));
         lstrcpyW(pbindinfo->szCustomVerb, This->request->custom);
@@ -397,6 +535,11 @@ static HRESULT WINAPI BindStatusCallback_OnDataAvailable(IBindStatusCallback *if
     HRESULT hr;
 
     TRACE("%p, %#lx, %lu, %p, %p.\n", iface, flags, size, format, stgmed);
+
+    if (FAILED(This->refused))
+        return This->refused;
+    if (!This->request)
+        return E_ABORT;
 
     do
     {
@@ -454,6 +597,12 @@ static ULONG WINAPI BSCHttpNegotiate_Release(IHttpNegotiate *iface)
     return IBindStatusCallback_Release(&This->IBindStatusCallback_iface);
 }
 
+/* What describes the body goes with the body */
+static BOOL is_header_sent(const BindStatusCallback *This, const struct httpheader *entry)
+{
+    return !This->redirections || (wcsicmp(entry->header, L"Content-Type") && wcsicmp(entry->header, L"Content-Length"));
+}
+
 static HRESULT WINAPI BSCHttpNegotiate_BeginningTransaction(IHttpNegotiate *iface,
         LPCWSTR url, LPCWSTR headers, DWORD reserved, LPWSTR *add_headers)
 {
@@ -464,12 +613,17 @@ static HRESULT WINAPI BSCHttpNegotiate_BeginningTransaction(IHttpNegotiate *ifac
     BSTR base_uri = NULL;
     WCHAR *buff, *ptr;
     int size = 0;
+    BOOL utf8;
 
     TRACE("%p, %s, %s, %ld, %p.\n", iface, debugstr_w(url), debugstr_w(headers), reserved, add_headers);
 
     *add_headers = NULL;
 
-    if (This->request->use_utf8_content)
+    if (!This->request)
+        return E_ABORT;
+
+    utf8 = This->request->use_utf8_content && !This->redirections;
+    if (utf8)
         size = sizeof(content_type_utf8W);
 
     if (!list_empty(&This->request->reqheaders))
@@ -495,7 +649,8 @@ static HRESULT WINAPI BSCHttpNegotiate_BeginningTransaction(IHttpNegotiate *ifac
     }
 
     ptr = buff;
-    if (This->request->use_utf8_content)
+    *ptr = 0;
+    if (utf8)
     {
         lstrcpyW(ptr, content_type_utf8W);
         ptr += ARRAY_SIZE(content_type_utf8W) - 1;
@@ -513,6 +668,9 @@ static HRESULT WINAPI BSCHttpNegotiate_BeginningTransaction(IHttpNegotiate *ifac
     /* user headers */
     LIST_FOR_EACH_ENTRY(entry, &This->request->reqheaders, struct httpheader, entry)
     {
+        if (!is_header_sent(This, entry))
+            continue;
+
         lstrcpyW(ptr, entry->header);
         ptr += SysStringLen(entry->header);
 
@@ -569,6 +727,11 @@ static HRESULT WINAPI BSCHttpNegotiate_OnResponse(IHttpNegotiate *iface, DWORD c
 
     TRACE("%p, %ld, %s, %s, %p.\n", iface, code, debugstr_w(resp_headers),
           debugstr_w(req_headers), add_reqheaders);
+
+    if (FAILED(This->refused))
+        return This->refused;
+    if (!This->request)
+        return E_ABORT;
 
     This->request->status = code;
     /* store headers and status text */
@@ -647,7 +810,7 @@ static HRESULT WINAPI Authenticate_Authenticate(IAuthenticate *iface,
 
     TRACE("(%p)->(%p %p %p)\n", This, hwnd, username, password);
 
-    if (request->user && *request->user)
+    if (request && request->user && *request->user)
     {
         if (hwnd) *hwnd = NULL;
         *username = CoTaskMemAlloc(SysStringByteLen(request->user)+sizeof(WCHAR));
@@ -673,10 +836,47 @@ static const IAuthenticateVtbl AuthenticateVtbl = {
     Authenticate_Authenticate
 };
 
+static HRESULT WINAPI Redirect_QueryInterface(IBindCallbackRedirect *iface, REFIID riid, void **ppv)
+{
+    BindStatusCallback *This = impl_from_IBindCallbackRedirect(iface);
+    return IBindStatusCallback_QueryInterface(&This->IBindStatusCallback_iface, riid, ppv);
+}
+
+static ULONG WINAPI Redirect_AddRef(IBindCallbackRedirect *iface)
+{
+    BindStatusCallback *This = impl_from_IBindCallbackRedirect(iface);
+    return IBindStatusCallback_AddRef(&This->IBindStatusCallback_iface);
+}
+
+static ULONG WINAPI Redirect_Release(IBindCallbackRedirect *iface)
+{
+    BindStatusCallback *This = impl_from_IBindCallbackRedirect(iface);
+    return IBindStatusCallback_Release(&This->IBindStatusCallback_iface);
+}
+
+/* The binding ends here. The next request has a method and headers of its own, so it is a binding of its own */
+static HRESULT WINAPI Redirect_Redirect(IBindCallbackRedirect *iface, const WCHAR *url, VARIANT_BOOL *cancel)
+{
+    BindStatusCallback *This = impl_from_IBindCallbackRedirect(iface);
+
+    TRACE("%p, %s, %p.\n", iface, debugstr_w(url), cancel);
+
+    if (This->request && SUCCEEDED(This->refused))
+        set_redirection(This, url);
+    *cancel = VARIANT_TRUE;
+    return S_OK;
+}
+
+static const IBindCallbackRedirectVtbl RedirectVtbl = {
+    Redirect_QueryInterface,
+    Redirect_AddRef,
+    Redirect_Release,
+    Redirect_Redirect
+};
+
 static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback **obj, const VARIANT *body)
 {
     BindStatusCallback *bsc;
-    IBindCtx *pbc = NULL;
     HRESULT hr;
     LONG size;
 
@@ -686,11 +886,20 @@ static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback *
     bsc->IBindStatusCallback_iface.lpVtbl = &BindStatusCallbackVtbl;
     bsc->IHttpNegotiate_iface.lpVtbl = &BSCHttpNegotiateVtbl;
     bsc->IAuthenticate_iface.lpVtbl = &AuthenticateVtbl;
+    bsc->IBindCallbackRedirect_iface.lpVtbl = &RedirectVtbl;
     bsc->ref = 1;
     bsc->request = This;
     bsc->binding = NULL;
     bsc->stream = NULL;
     bsc->body = NULL;
+    bsc->refused = S_OK;
+    bsc->uri = NULL;
+    bsc->verb = This->verb;
+    bsc->redirections = 0;
+    bsc->again = FALSE;
+    list_init(&bsc->entry);
+    bsc->origin.safety_options = This->safeopt;
+    bsc->origin.uri = NULL;
 
     TRACE("(%p)->(%p)\n", This, bsc);
 
@@ -784,87 +993,45 @@ static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback *
             SafeArrayUnaccessData(sa);
     }
 
-    hr = CreateBindCtx(0, &pbc);
-    if (hr == S_OK)
-        hr = RegisterBindStatusCallback(pbc, &bsc->IBindStatusCallback_iface, NULL, 0);
-    if (hr == S_OK)
+    bsc->uri = This->uri;
+    IUri_AddRef(bsc->uri);
+    if ((bsc->origin.uri = This->base_uri))
+        IUri_AddRef(bsc->origin.uri);
+    set_running(This, bsc);
+    /* The handler of the caller may release the request, and the callback with it */
+    IBindStatusCallback_AddRef(&bsc->IBindStatusCallback_iface);
+    do
     {
-        IMoniker *moniker;
+        bsc->again = FALSE;
+        hr = BindStatusCallback_bind(bsc);
+    } while (bsc->again);
 
-        hr = CreateURLMonikerEx2(NULL, This->uri, &moniker, URL_MK_UNIFORM);
-        if (hr == S_OK)
-        {
-            IStream *stream;
-
-            hr = IMoniker_BindToStorage(moniker, pbc, NULL, &IID_IStream, (void**)&stream);
-            IMoniker_Release(moniker);
-            if (stream) IStream_Release(stream);
-        }
-    }
-
-    if (pbc)
-        IBindCtx_Release(pbc);
+    if (FAILED(bsc->refused))
+        hr = bsc->refused;
 
     if (FAILED(hr))
     {
-        IBindStatusCallback_Release(&bsc->IBindStatusCallback_iface);
-        bsc = NULL;
+        /* With an answer it belongs to the request */
+        if (!list_empty(&bsc->entry))
+        {
+            set_not_running(bsc);
+            bsc->request = NULL;
+            IBindStatusCallback_Release(&bsc->IBindStatusCallback_iface);
+        }
     }
+
+    IBindStatusCallback_Release(&bsc->IBindStatusCallback_iface);
+    if (FAILED(hr))
+        bsc = NULL;
 
     *obj = bsc;
-    return hr;
-}
-
-static HRESULT verify_uri(httprequest *This, IUri *uri)
-{
-    DWORD scheme, base_scheme;
-    BSTR host, base_host;
-    HRESULT hr;
-
-    if(!(This->safeopt & INTERFACESAFE_FOR_UNTRUSTED_DATA))
-        return S_OK;
-
-    if(!This->base_uri)
-        return E_ACCESSDENIED;
-
-    hr = IUri_GetScheme(uri, &scheme);
-    if(FAILED(hr))
-        return hr;
-
-    hr = IUri_GetScheme(This->base_uri, &base_scheme);
-    if(FAILED(hr))
-        return hr;
-
-    if(scheme != base_scheme) {
-        WARN("Schemes don't match\n");
-        return E_ACCESSDENIED;
-    }
-
-    if(scheme == INTERNET_SCHEME_UNKNOWN) {
-        FIXME("Unknown scheme\n");
-        return E_ACCESSDENIED;
-    }
-
-    hr = IUri_GetHost(uri, &host);
-    if(FAILED(hr))
-        return hr;
-
-    hr = IUri_GetHost(This->base_uri, &base_host);
-    if(SUCCEEDED(hr)) {
-        if(wcsicmp(host, base_host)) {
-            WARN("Hosts don't match\n");
-            hr = E_ACCESSDENIED;
-        }
-        SysFreeString(base_host);
-    }
-
-    SysFreeString(host);
     return hr;
 }
 
 static HRESULT httprequest_open(httprequest *This, BSTR method, BSTR url,
         VARIANT async, VARIANT user, VARIANT password)
 {
+    struct load_origin origin;
     VARIANT str, is_async;
     IUri *uri;
     HRESULT hr;
@@ -917,7 +1084,9 @@ static HRESULT httprequest_open(httprequest *This, BSTR method, BSTR url,
         return hr;
     }
 
-    hr = verify_uri(This, uri);
+    origin.safety_options = This->safeopt;
+    origin.uri = This->base_uri;
+    hr = check_load_origin(&origin, uri);
     if(FAILED(hr)) {
         IUri_Release(uri);
         return hr;
@@ -1204,7 +1373,7 @@ static HRESULT httprequest_get_responseText(httprequest *This, BSTR *body)
 
 static HRESULT httprequest_get_responseXML(httprequest *This, IDispatch **body)
 {
-    IObjectSafety *safety;
+    struct load_origin origin = { This->safeopt, NULL };
     IXMLDOMDocument3 *doc;
     HRESULT hr;
     BSTR str;
@@ -1215,12 +1384,10 @@ static HRESULT httprequest_get_responseXML(httprequest *This, IDispatch **body)
     hr = dom_document_create(MSXML_DEFAULT, (void**)&doc);
     if (hr != S_OK) return hr;
 
-    /* The document is no freer than the request that it comes from */
-    if (SUCCEEDED(IXMLDOMDocument3_QueryInterface(doc, &IID_IObjectSafety, (void **)&safety)))
-    {
-        IObjectSafety_SetInterfaceSafetyOptions(safety, &IID_IXMLDOMDocument3, This->safeopt, This->safeopt);
-        IObjectSafety_Release(safety);
-    }
+    /* The document is no freer than the request that it comes from, and belongs to the same page */
+    if (is_untrusted(This->safeopt))
+        origin.uri = This->base_uri;
+    dom_document_set_origin(doc, &origin);
 
     hr = httprequest_get_responseText(This, &str);
     if (hr == S_OK)
@@ -1327,6 +1494,8 @@ static HRESULT httprequest_put_onreadystatechange(httprequest *This, IDispatch *
 
 static void httprequest_release(httprequest *This)
 {
+    abort_running(This);
+
     if (This->site)
         IUnknown_Release( This->site );
     if (This->uri)
@@ -1668,6 +1837,7 @@ static HRESULT WINAPI httprequest_ObjectWithSite_SetSite( IObjectWithSite *iface
         IUnknown_Release( This->site );
     if(This->base_uri)
         IUri_Release(This->base_uri);
+    This->base_uri = NULL;
 
     This->site = punk;
 
@@ -2078,6 +2248,7 @@ static void init_httprequest(httprequest *req)
 
     list_init(&req->reqheaders);
     list_init(&req->respheaders);
+    list_init(&req->running);
 
     req->site = NULL;
     req->safeopt = 0;

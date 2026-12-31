@@ -121,6 +121,7 @@ list(APPEND SOURCE
     GetGlyphIndices.c
     GetGlyphOutline.c
     GetGlyphOutlineAdvance.c
+    GetGlyphOutlineEnlarged.c
     GetObject.c
     GetPathMapping.c
     GetRandomRgn.c

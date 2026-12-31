@@ -148,14 +148,32 @@ static inline HRESULT return_bstrn(const WCHAR *value, int len, BSTR *p)
 }
 
 extern HRESULT dom_document_create(MSXML_VERSION class_version, void **document);
+extern HRESULT dom_document_set_address(IXMLDOMDocument3 *document, const WCHAR *url);
+struct load_origin;
+extern void dom_document_set_origin(IXMLDOMDocument3 *document, const struct load_origin *origin);
 extern HRESULT free_threaded_dom_document_create(MSXML_VERSION class_version, void **document);
 
 typedef struct bsc_t bsc_t;
 
 HRESULT create_moniker_from_url(LPCWSTR, IMoniker**);
+
+/* On whose behalf something is loaded: the safety options that a host set for the object, and the
+   address of the page that the object belongs to, or NULL */
+struct load_origin
+{
+    DWORD safety_options;
+    IUri *uri;
+};
+
+bool is_untrusted(DWORD safety_options);
+HRESULT check_load_origin(const struct load_origin *, IUri *);
+HRESULT check_redirection(const struct load_origin *, const WCHAR *);
 HRESULT create_uri(IUri *base, const WCHAR *, IUri **);
-HRESULT bind_url(IMoniker*, HRESULT (*onDataAvailable)(void*,char*,DWORD), void*, bsc_t**);
+/* Without an origin everything can be loaded */
+HRESULT bind_url(IMoniker*, const struct load_origin *, HRESULT (*onDataAvailable)(void*,char*,DWORD), void*, bsc_t**);
 HRESULT detach_bsc(bsc_t*);
+#define MAX_REDIRECTIONS 100
+HRESULT get_redirection(const struct load_origin *, IUri *, const WCHAR *, IUri **);
 IUri *get_base_uri(IUnknown *site);
 
 #endif /* __MSXML_DISPEX__ */

@@ -1516,6 +1516,7 @@ GdiSelectFont(
 {
     PDC_ATTR pdcattr;
     HFONT hfontOld;
+    PGDIBSOBJECT pgO;
 
     HANDLE_METADC(HFONT, SelectObject, NULL, hdc, hfont);
 
@@ -1537,22 +1538,21 @@ GdiSelectFont(
     if (hfontOld == hfont)
         return hfontOld;
 
-    /* Set the new font and update dirty flags */
+    /* If the DC does not have a DIB section selected, try a batch command. When the batch is full this
+       flushes it, and the flush sets the fonts of the earlier commands in the DC attribute */
+    pgO = NULL;
+    if (!(pdcattr->ulDirty_ & DC_DIBSECTION))
+        pgO = GdiAllocBatchCommand(hdc, GdiBCSelObj);
+
+    /* Set the new font after that and update dirty flags */
     KSET(pdcattr, hlfntNew, hfont);
     pdcattr->ulDirty_ &= ~SLOW_WIDTHS;
     pdcattr->ulDirty_ |= DIRTY_CHARSET;
 
-    /* If the DC does not have a DIB section selected, try a batch command */
-    if (!(pdcattr->ulDirty_ & DC_DIBSECTION))
+    if (pgO)
     {
-        PGDIBSOBJECT pgO;
-
-        pgO = GdiAllocBatchCommand(hdc, GdiBCSelObj);
-        if (pgO)
-        {
-            KSET(pgO, hgdiobj, hfont);
-            return hfontOld;
-        }
+        KSET(pgO, hgdiobj, hfont);
+        return hfontOld;
     }
 
     /* We could not use the batch command, call win32k */

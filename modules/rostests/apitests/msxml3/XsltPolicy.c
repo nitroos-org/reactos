@@ -635,7 +635,6 @@ static void TestRequest(void)
         return;
     WriteText(L"answer.xml", "<a/>");
     wsprintfW(Url, L"%s/answer.xml", s_Url);
-    SetOptions((IUnknown *)Request, Options);
     Method = SysAllocString(L"GET");
     Address = SysAllocString(Url);
     VariantInit(&Empty);
@@ -645,6 +644,8 @@ static void TestRequest(void)
     ok(hr == S_OK, "open returned 0x%lx\n", hr);
     hr = IXMLHTTPRequest_send(Request, Empty);
     ok(hr == S_OK, "send returned 0x%lx\n", hr);
+    /* A restricted request without a page would not have loaded anything */
+    SetOptions((IUnknown *)Request, Options);
     hr = IXMLHTTPRequest_get_responseXML(Request, &Body);
     ok(hr == S_OK && Body, "get_responseXML returned 0x%lx\n", hr);
     if (Body)
