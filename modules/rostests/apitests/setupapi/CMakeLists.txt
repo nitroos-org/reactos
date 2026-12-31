@@ -26,6 +26,7 @@ list(APPEND SOURCE
     RootDeviceDisable.c
     RootDeviceInstallRestart.c
     RootDeviceRemove.c
+    ScsiDiskRequests.c
     SetupDiInstallClassExA.c
     SetupDiClassInstallParams.c
     SetupDiGetActualModelsSection.c
