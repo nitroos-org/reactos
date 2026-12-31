@@ -23,6 +23,7 @@ list(APPEND SOURCE
     RpcssRegisterNull.c
     RpcssRegisterObject.c
     RpcssRevoke.c
+    StubMethodNumber.c
     StubReleaseInCall.c
     WireHandles.c
     ${CMAKE_CURRENT_BINARY_DIR}/irpcss_c.c
