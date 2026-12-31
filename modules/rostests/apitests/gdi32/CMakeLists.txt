@@ -148,6 +148,7 @@ list(APPEND SOURCE
     LineHugeCoords.c
     LineToMetafileDC.c
     MappedTextCompatible.c
+    TextMappedClearType.c
     MaskBlt.c
     MetafileFontName.c
     NaturalWidths.c
