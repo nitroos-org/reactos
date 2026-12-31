@@ -252,6 +252,7 @@ SampRegDeleteValue(IN HANDLE KeyHandle,
 }
 
 
+/* NameLength: in, the characters that Name has room for, the terminator included; out, the bytes of the name without it */
 NTSTATUS
 SampRegEnumerateValue(IN HANDLE KeyHandle,
                       IN ULONG Index,
