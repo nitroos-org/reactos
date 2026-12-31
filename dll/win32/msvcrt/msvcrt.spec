@@ -1529,7 +1529,7 @@
 @ cdecl -version=0x600+ wcsrtombs(ptr ptr long ptr)
 @ cdecl -version=0x600+ wcsrtombs_s(ptr ptr long ptr long ptr)
 @ cdecl wcsspn(wstr wstr)
-@ cdecl wcsstr(wstr wstr)
+@ cdecl wcsstr(wstr wstr) msvcrt_wcsstr
 @ cdecl wcstod(wstr ptr)
 @ cdecl wcstok(wstr wstr)
 @ cdecl -version=0x502+ wcstok_s(ptr wstr ptr)
