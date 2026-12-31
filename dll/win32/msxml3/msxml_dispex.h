@@ -55,6 +55,7 @@ typedef enum tid_t
     IXMLDOMNodeList_tid,
     IXMLDOMNotation_tid,
     IXMLDOMParseError2_tid,
+    IMXNamespacePrefixes_tid,
     IXMLDOMProcessingInstruction_tid,
     IXMLDOMSchemaCollection_tid,
     IXMLDOMSchemaCollection2_tid,

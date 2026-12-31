@@ -28,7 +28,7 @@
 #include "ole2.h"
 #include "msxml6.h"
 
-#include "msxml_dispex.h"
+#include "msxml_private.h"
 
 #include "wine/debug.h"
 
@@ -73,18 +73,38 @@ static inline namespacemanager *impl_from_IVBMXNamespaceManager( IVBMXNamespaceM
     return CONTAINING_RECORD(iface, namespacemanager, IVBMXNamespaceManager_iface);
 }
 
+static HRESULT add_prefix(struct nscontext *ctxt, const WCHAR *prefix, const WCHAR *uri)
+{
+    struct ns *ns;
+
+    if (ctxt->count == ctxt->max_alloc)
+    {
+        if (!(ns = realloc(ctxt->ns, 2 * ctxt->max_alloc * sizeof(*ns))))
+            return E_OUTOFMEMORY;
+        ctxt->ns = ns;
+        ctxt->max_alloc *= 2;
+    }
+
+    ns = &ctxt->ns[ctxt->count];
+    ns->prefix = SysAllocString(prefix);
+    ns->uri = SysAllocString(uri);
+    if (!ns->prefix || (uri && !ns->uri))
+    {
+        SysFreeString(ns->prefix);
+        SysFreeString(ns->uri);
+        return E_OUTOFMEMORY;
+    }
+    ctxt->count++;
+
+    return S_OK;
+}
+
 static HRESULT declare_prefix(namespacemanager *This, const WCHAR *prefix, const WCHAR *uri)
 {
     struct nscontext *ctxt = LIST_ENTRY(list_head(&This->ctxts), struct nscontext, entry);
     static const WCHAR emptyW[] = {0};
     struct ns *ns;
     int i;
-
-    if (ctxt->count == ctxt->max_alloc)
-    {
-        ctxt->max_alloc *= 2;
-        ctxt->ns = realloc(ctxt->ns, ctxt->max_alloc * sizeof(*ctxt->ns));
-    }
 
     if (!prefix) prefix = emptyW;
 
@@ -107,14 +127,8 @@ static HRESULT declare_prefix(namespacemanager *This, const WCHAR *prefix, const
         else
             return E_FAIL;
     }
-    else
-    {
-        ctxt->ns[ctxt->count].prefix = SysAllocString(prefix);
-        ctxt->ns[ctxt->count].uri = SysAllocString(uri);
-        ctxt->count++;
-    }
 
-    return S_OK;
+    return add_prefix(ctxt, prefix, uri);
 }
 
 /* returned stored pointer, caller needs to copy it */
@@ -207,6 +221,289 @@ static void free_ns_context(struct nscontext *ctxt)
 
     free(ctxt->ns);
     free(ctxt);
+}
+
+struct prefixes
+{
+    DispatchEx dispex;
+    IMXNamespacePrefixes IMXNamespacePrefixes_iface;
+    LONG refcount;
+
+    BSTR *names;
+    LONG count;
+    LONG capacity;
+};
+
+static inline struct prefixes *impl_from_IMXNamespacePrefixes(IMXNamespacePrefixes *iface)
+{
+    return CONTAINING_RECORD(iface, struct prefixes, IMXNamespacePrefixes_iface);
+}
+
+static HRESULT WINAPI prefixes_QueryInterface(IMXNamespacePrefixes *iface, REFIID riid, void **obj)
+{
+    struct prefixes *prefixes = impl_from_IMXNamespacePrefixes(iface);
+
+    TRACE("%p, %s, %p.\n", iface, debugstr_guid(riid), obj);
+
+    if (IsEqualGUID(riid, &IID_IUnknown) ||
+        IsEqualGUID(riid, &IID_IDispatch) ||
+        IsEqualGUID(riid, &IID_IMXNamespacePrefixes))
+    {
+        *obj = iface;
+    }
+    else if (dispex_query_interface(&prefixes->dispex, riid, obj))
+    {
+        return *obj ? S_OK : E_NOINTERFACE;
+    }
+    else
+    {
+        TRACE("interface %s not implemented\n", debugstr_guid(riid));
+        *obj = NULL;
+        return E_NOINTERFACE;
+    }
+
+    IMXNamespacePrefixes_AddRef(iface);
+    return S_OK;
+}
+
+static ULONG WINAPI prefixes_AddRef(IMXNamespacePrefixes *iface)
+{
+    struct prefixes *prefixes = impl_from_IMXNamespacePrefixes(iface);
+    ULONG refcount = InterlockedIncrement(&prefixes->refcount);
+
+    TRACE("%p, refcount %lu.\n", iface, refcount);
+    return refcount;
+}
+
+static ULONG WINAPI prefixes_Release(IMXNamespacePrefixes *iface)
+{
+    struct prefixes *prefixes = impl_from_IMXNamespacePrefixes(iface);
+    ULONG refcount = InterlockedDecrement(&prefixes->refcount);
+    LONG i;
+
+    TRACE("%p, refcount %lu.\n", iface, refcount);
+
+    if (!refcount)
+    {
+        for (i = 0; i < prefixes->count; i++)
+            SysFreeString(prefixes->names[i]);
+        free(prefixes->names);
+        free(prefixes);
+    }
+
+    return refcount;
+}
+
+static HRESULT WINAPI prefixes_GetTypeInfoCount(IMXNamespacePrefixes *iface, UINT *count)
+{
+    struct prefixes *prefixes = impl_from_IMXNamespacePrefixes(iface);
+    return IDispatchEx_GetTypeInfoCount(&prefixes->dispex.IDispatchEx_iface, count);
+}
+
+static HRESULT WINAPI prefixes_GetTypeInfo(IMXNamespacePrefixes *iface, UINT index, LCID lcid, ITypeInfo **ti)
+{
+    struct prefixes *prefixes = impl_from_IMXNamespacePrefixes(iface);
+    return IDispatchEx_GetTypeInfo(&prefixes->dispex.IDispatchEx_iface, index, lcid, ti);
+}
+
+static HRESULT WINAPI prefixes_GetIDsOfNames(IMXNamespacePrefixes *iface, REFIID riid,
+        LPOLESTR *names, UINT count, LCID lcid, DISPID *dispid)
+{
+    struct prefixes *prefixes = impl_from_IMXNamespacePrefixes(iface);
+    return IDispatchEx_GetIDsOfNames(&prefixes->dispex.IDispatchEx_iface, riid, names, count, lcid, dispid);
+}
+
+static HRESULT WINAPI prefixes_Invoke(IMXNamespacePrefixes *iface, DISPID dispid, REFIID riid, LCID lcid,
+        WORD flags, DISPPARAMS *params, VARIANT *result, EXCEPINFO *ei, UINT *argerr)
+{
+    struct prefixes *prefixes = impl_from_IMXNamespacePrefixes(iface);
+    return IDispatchEx_Invoke(&prefixes->dispex.IDispatchEx_iface, dispid, riid, lcid, flags, params,
+            result, ei, argerr);
+}
+
+static HRESULT WINAPI prefixes_get_item(IMXNamespacePrefixes *iface, LONG index, BSTR *prefix)
+{
+    struct prefixes *prefixes = impl_from_IMXNamespacePrefixes(iface);
+
+    TRACE("%p, %ld, %p.\n", iface, index, prefix);
+
+    if (!prefix)
+        return E_INVALIDARG;
+
+    *prefix = NULL;
+
+    if (index < 0 || index >= prefixes->count)
+        return E_FAIL;
+
+    *prefix = SysAllocString(prefixes->names[index]);
+    return *prefix ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT WINAPI prefixes_get_length(IMXNamespacePrefixes *iface, LONG *length)
+{
+    struct prefixes *prefixes = impl_from_IMXNamespacePrefixes(iface);
+
+    TRACE("%p, %p.\n", iface, length);
+
+    if (!length)
+        return E_INVALIDARG;
+
+    *length = prefixes->count;
+    return S_OK;
+}
+
+static HRESULT prefixes_get_enum_item(IUnknown *iface, LONG index, VARIANT *item)
+{
+    struct prefixes *prefixes = impl_from_IMXNamespacePrefixes((IMXNamespacePrefixes *)iface);
+
+    if (index < 0 || index >= prefixes->count)
+        return S_FALSE;
+
+    V_VT(item) = VT_BSTR;
+    return IMXNamespacePrefixes_get_item((IMXNamespacePrefixes *)iface, index, &V_BSTR(item));
+}
+
+static const struct enumvariant_funcs prefixes_enumvariant =
+{
+    prefixes_get_enum_item,
+    NULL
+};
+
+static HRESULT WINAPI prefixes_get__newEnum(IMXNamespacePrefixes *iface, IUnknown **enumv)
+{
+    TRACE("%p, %p.\n", iface, enumv);
+
+    return create_enumvariant((IUnknown *)iface, TRUE, &prefixes_enumvariant, (IEnumVARIANT **)enumv);
+}
+
+static const IMXNamespacePrefixesVtbl prefixes_vtbl =
+{
+    prefixes_QueryInterface,
+    prefixes_AddRef,
+    prefixes_Release,
+    prefixes_GetTypeInfoCount,
+    prefixes_GetTypeInfo,
+    prefixes_GetIDsOfNames,
+    prefixes_Invoke,
+    prefixes_get_item,
+    prefixes_get_length,
+    prefixes_get__newEnum
+};
+
+/* The type information has the default property as a property only, callers use it as a method too. */
+static HRESULT prefixes_invoke(IUnknown *iface, DISPID id, LCID lcid, WORD flags, DISPPARAMS *params,
+        VARIANT *res, EXCEPINFO *ei)
+{
+    VARIANT index;
+    HRESULT hr;
+    BSTR name;
+
+    TRACE("%p, %ld, %lx, %x, %p, %p, %p.\n", iface, id, lcid, flags, params, res, ei);
+
+    if (id != DISPID_VALUE || flags != DISPATCH_METHOD)
+        return DISP_E_UNKNOWNNAME;
+
+    if (params->cArgs != 1 || params->cNamedArgs)
+        return DISP_E_BADPARAMCOUNT;
+
+    VariantInit(&index);
+    if (FAILED(hr = VariantChangeType(&index, params->rgvarg, 0, VT_I4)))
+        return hr;
+
+    hr = IMXNamespacePrefixes_get_item((IMXNamespacePrefixes *)iface, V_I4(&index), &name);
+    if (SUCCEEDED(hr) && res)
+    {
+        V_VT(res) = VT_BSTR;
+        V_BSTR(res) = name;
+    }
+    else
+    {
+        SysFreeString(name);
+    }
+
+    return hr;
+}
+
+static const dispex_static_data_vtbl_t prefixes_dispex_vtbl =
+{
+    NULL,
+    prefixes_invoke
+};
+
+static const tid_t prefixes_iface_tids[] =
+{
+    IMXNamespacePrefixes_tid,
+    0
+};
+
+static dispex_static_data_t prefixes_dispex =
+{
+    &prefixes_dispex_vtbl,
+    IMXNamespacePrefixes_tid,
+    NULL,
+    prefixes_iface_tids
+};
+
+static HRESULT create_prefixes(struct prefixes **ret)
+{
+    struct prefixes *prefixes;
+
+    if (!(prefixes = calloc(1, sizeof(*prefixes))))
+        return E_OUTOFMEMORY;
+
+    prefixes->IMXNamespacePrefixes_iface.lpVtbl = &prefixes_vtbl;
+    prefixes->refcount = 1;
+    init_dispex(&prefixes->dispex, (IUnknown *)&prefixes->IMXNamespacePrefixes_iface, &prefixes_dispex);
+
+    *ret = prefixes;
+    return S_OK;
+}
+
+static bool prefixes_has(const struct prefixes *prefixes, const WCHAR *name)
+{
+    LONG i;
+
+    for (i = 0; i < prefixes->count; i++)
+    {
+        if (!wcscmp(prefixes->names[i], name))
+            return true;
+    }
+    return false;
+}
+
+static void prefixes_remove(struct prefixes *prefixes, const WCHAR *name)
+{
+    LONG i;
+
+    for (i = 0; i < prefixes->count; i++)
+    {
+        if (!wcscmp(prefixes->names[i], name))
+        {
+            SysFreeString(prefixes->names[i]);
+            prefixes->count--;
+            memmove(&prefixes->names[i], &prefixes->names[i + 1], (prefixes->count - i) * sizeof(*prefixes->names));
+            return;
+        }
+    }
+}
+
+static HRESULT prefixes_append(struct prefixes *prefixes, const WCHAR *name)
+{
+    if (prefixes->count == prefixes->capacity)
+    {
+        LONG capacity = max(prefixes->capacity * 2, 8);
+        BSTR *names = realloc(prefixes->names, capacity * sizeof(*names));
+
+        if (!names)
+            return E_OUTOFMEMORY;
+        prefixes->names = names;
+        prefixes->capacity = capacity;
+    }
+
+    if (!(prefixes->names[prefixes->count] = SysAllocString(name)))
+        return E_OUTOFMEMORY;
+    prefixes->count++;
+    return S_OK;
 }
 
 static HRESULT WINAPI namespacemanager_QueryInterface(IMXNamespaceManager *iface, REFIID riid, void **ppvObject)
@@ -336,11 +633,78 @@ static HRESULT WINAPI namespacemanager_getPrefix(IMXNamespaceManager *iface,
     return hr;
 }
 
+/* Declares the prefixes that an element declares, if the context does not have them yet. */
+static HRESULT declare_node_prefixes(struct nscontext *ctxt, IXMLDOMNode *node)
+{
+    IXMLDOMNamedNodeMap *attributes = NULL;
+    BSTR name, uri, declared;
+    IXMLDOMNode *attribute;
+    const WCHAR *prefix;
+    HRESULT hr;
+
+    hr = IXMLDOMNode_get_attributes(node, &attributes);
+    if (FAILED(hr) || !attributes)
+        return hr;
+
+    while (IXMLDOMNamedNodeMap_nextNode(attributes, &attribute) == S_OK)
+    {
+        name = uri = NULL;
+        prefix = NULL;
+
+        hr = IXMLDOMNode_get_nodeName(attribute, &name);
+        if (SUCCEEDED(hr) && name)
+        {
+            if (!wcscmp(name, L"xmlns"))
+                prefix = L"";
+            else if (!wcsncmp(name, L"xmlns:", 6))
+                prefix = name + 6;
+        }
+
+        if (prefix && wcscmp(prefix, L"xml") && get_uri_from_prefix(ctxt, prefix, &declared) != S_OK)
+        {
+            hr = IXMLDOMNode_get_text(attribute, &uri);
+            if (SUCCEEDED(hr))
+                hr = add_prefix(ctxt, prefix, uri ? uri : L"");
+        }
+
+        SysFreeString(uri);
+        SysFreeString(name);
+        IXMLDOMNode_Release(attribute);
+        if (FAILED(hr))
+            break;
+    }
+
+    IXMLDOMNamedNodeMap_Release(attributes);
+    return FAILED(hr) ? hr : S_OK;
+}
+
+/* The prefixes of a node, and with 'deep' the ones of the nodes around it. */
+static HRESULT declare_context_prefixes(struct nscontext *ctxt, IXMLDOMNode *node, bool deep)
+{
+    IXMLDOMNode *parent;
+    HRESULT hr;
+
+    IXMLDOMNode_AddRef(node);
+    for (;;)
+    {
+        hr = declare_node_prefixes(ctxt, node);
+        parent = NULL;
+        if (SUCCEEDED(hr) && deep)
+            hr = IXMLDOMNode_get_parentNode(node, &parent);
+        IXMLDOMNode_Release(node);
+        if (FAILED(hr) || !parent)
+            break;
+        node = parent;
+    }
+
+    return FAILED(hr) ? hr : S_OK;
+}
+
 static HRESULT WINAPI namespacemanager_getURI(IMXNamespaceManager *iface,
     const WCHAR *prefix, IXMLDOMNode *node, WCHAR *uri, int *uri_len)
 {
     namespacemanager *This = impl_from_IMXNamespaceManager( iface );
-    struct nscontext *ctxt;
+    struct nscontext *ctxt, *node_ctxt = NULL;
     HRESULT hr;
     BSTR urib;
 
@@ -351,24 +715,35 @@ static HRESULT WINAPI namespacemanager_getURI(IMXNamespaceManager *iface,
 
     if (node)
     {
-        FIXME("namespaces from DOM node not supported\n");
-        return E_NOTIMPL;
-    }
+        if (!(node_ctxt = alloc_ns_context()))
+            return E_OUTOFMEMORY;
 
-    ctxt = LIST_ENTRY(list_head(&This->ctxts), struct nscontext, entry);
-    hr = get_uri_from_prefix(ctxt, prefix, &urib);
-    if (hr == S_OK)
-    {
-        if (uri)
+        if (FAILED(hr = declare_context_prefixes(node_ctxt, node, true)))
         {
-           if (*uri_len < (INT)SysStringLen(urib)) return E_XML_BUFFERTOOSMALL;
-           lstrcpyW(uri, urib);
+            free_ns_context(node_ctxt);
+            return hr;
         }
+        ctxt = node_ctxt;
     }
     else
-        if (uri) *uri = 0;
+    {
+        ctxt = LIST_ENTRY(list_head(&This->ctxts), struct nscontext, entry);
+    }
 
-    *uri_len = SysStringLen(urib);
+    hr = get_uri_from_prefix(ctxt, prefix, &urib);
+    if (hr == S_OK && uri && *uri_len < (INT)SysStringLen(urib))
+    {
+        hr = E_XML_BUFFERTOOSMALL;
+    }
+    else
+    {
+        if (uri)
+            lstrcpyW(uri, urib ? urib : L"");
+        *uri_len = SysStringLen(urib);
+    }
+
+    if (node_ctxt)
+        free_ns_context(node_ctxt);
 
     return hr;
 }
@@ -509,9 +884,22 @@ static HRESULT WINAPI vbnamespacemanager_get_allowOverride(IVBMXNamespaceManager
 
 static HRESULT WINAPI vbnamespacemanager_reset(IVBMXNamespaceManager *iface)
 {
-    namespacemanager *This = impl_from_IVBMXNamespaceManager( iface );
-    FIXME("(%p): stub\n", This);
-    return E_NOTIMPL;
+    namespacemanager *manager = impl_from_IVBMXNamespaceManager(iface);
+    struct nscontext *ctxt, *next, *first;
+
+    TRACE("%p.\n", iface);
+
+    if (!(first = alloc_ns_context()))
+        return E_OUTOFMEMORY;
+
+    LIST_FOR_EACH_ENTRY_SAFE(ctxt, next, &manager->ctxts, struct nscontext, entry)
+    {
+        list_remove(&ctxt->entry);
+        free_ns_context(ctxt);
+    }
+    list_add_head(&manager->ctxts, &first->entry);
+
+    return S_OK;
 }
 
 static HRESULT WINAPI vbnamespacemanager_pushContext(IVBMXNamespaceManager *iface)
@@ -532,9 +920,26 @@ static HRESULT WINAPI vbnamespacemanager_pushContext(IVBMXNamespaceManager *ifac
 static HRESULT WINAPI vbnamespacemanager_pushNodeContext(IVBMXNamespaceManager *iface,
     IXMLDOMNode *node, VARIANT_BOOL deep)
 {
-    namespacemanager *This = impl_from_IVBMXNamespaceManager( iface );
-    FIXME("(%p)->(%p %d): stub\n", This, node, deep);
-    return E_NOTIMPL;
+    namespacemanager *manager = impl_from_IVBMXNamespaceManager(iface);
+    struct nscontext *ctxt;
+    HRESULT hr;
+
+    TRACE("%p, %p, %d.\n", iface, node, deep);
+
+    if (!node)
+        return E_INVALIDARG;
+
+    if (!(ctxt = alloc_ns_context()))
+        return E_OUTOFMEMORY;
+
+    if (FAILED(hr = declare_context_prefixes(ctxt, node, deep != VARIANT_FALSE)))
+    {
+        free_ns_context(ctxt);
+        return hr;
+    }
+
+    list_add_head(&manager->ctxts, &ctxt->entry);
+    return S_OK;
 }
 
 static HRESULT WINAPI vbnamespacemanager_popContext(IVBMXNamespaceManager *iface)
@@ -566,33 +971,135 @@ static HRESULT WINAPI vbnamespacemanager_declarePrefix(IVBMXNamespaceManager *if
 static HRESULT WINAPI vbnamespacemanager_getDeclaredPrefixes(IVBMXNamespaceManager *iface,
     IMXNamespacePrefixes** prefixes)
 {
-    namespacemanager *This = impl_from_IVBMXNamespaceManager( iface );
-    FIXME("(%p)->(%p): stub\n", This, prefixes);
-    return E_NOTIMPL;
+    namespacemanager *manager = impl_from_IVBMXNamespaceManager(iface);
+    struct prefixes *object;
+    struct nscontext *ctxt;
+    HRESULT hr;
+    int i;
+
+    TRACE("%p, %p.\n", iface, prefixes);
+
+    if (!prefixes)
+        return E_POINTER;
+
+    *prefixes = NULL;
+    if (FAILED(hr = create_prefixes(&object)))
+        return hr;
+
+    /* From the oldest to the newest one. A prefix that is declared again has the place of its last declaration. */
+    LIST_FOR_EACH_ENTRY_REV(ctxt, &manager->ctxts, struct nscontext, entry)
+    {
+        for (i = 0; i < ctxt->count && SUCCEEDED(hr); i++)
+        {
+            if (!wcscmp(ctxt->ns[i].prefix, L"xml"))
+                continue;
+            prefixes_remove(object, ctxt->ns[i].prefix);
+            hr = prefixes_append(object, ctxt->ns[i].prefix);
+        }
+    }
+    if (SUCCEEDED(hr))
+        hr = prefixes_append(object, L"xml");
+
+    if (FAILED(hr))
+        IMXNamespacePrefixes_Release(&object->IMXNamespacePrefixes_iface);
+    else
+        *prefixes = &object->IMXNamespacePrefixes_iface;
+    return hr;
 }
 
 static HRESULT WINAPI vbnamespacemanager_getPrefixes(IVBMXNamespaceManager *iface,
     BSTR namespaceURI, IMXNamespacePrefixes** prefixes)
 {
-    namespacemanager *This = impl_from_IVBMXNamespaceManager( iface );
-    FIXME("(%p)->(%s %p): stub\n", This, debugstr_w(namespaceURI), prefixes);
-    return E_NOTIMPL;
+    namespacemanager *manager = impl_from_IVBMXNamespaceManager(iface);
+    struct prefixes *object;
+    struct nscontext *ctxt;
+    HRESULT hr;
+    int i;
+
+    TRACE("%p, %s, %p.\n", iface, debugstr_w(namespaceURI), prefixes);
+
+    if (!namespaceURI || !prefixes)
+        return E_INVALIDARG;
+
+    *prefixes = NULL;
+    if (FAILED(hr = create_prefixes(&object)))
+        return hr;
+
+    LIST_FOR_EACH_ENTRY_REV(ctxt, &manager->ctxts, struct nscontext, entry)
+    {
+        for (i = 0; i < ctxt->count && SUCCEEDED(hr); i++)
+        {
+            if (ctxt->ns[i].uri && !wcscmp(ctxt->ns[i].uri, namespaceURI) && !prefixes_has(object, ctxt->ns[i].prefix))
+                hr = prefixes_append(object, ctxt->ns[i].prefix);
+        }
+    }
+
+    if (FAILED(hr))
+        IMXNamespacePrefixes_Release(&object->IMXNamespacePrefixes_iface);
+    else
+        *prefixes = &object->IMXNamespacePrefixes_iface;
+    return hr;
+}
+
+static HRESULT return_prefix_uri(const struct nscontext *ctxt, const WCHAR *prefix, VARIANT *uri)
+{
+    BSTR str;
+
+    if (get_uri_from_prefix(ctxt, prefix ? prefix : L"", &str) != S_OK)
+        return S_FALSE;
+
+    V_VT(uri) = VT_BSTR;
+    V_BSTR(uri) = SysAllocString(str ? str : L"");
+    return S_OK;
 }
 
 static HRESULT WINAPI vbnamespacemanager_getURI(IVBMXNamespaceManager *iface,
     BSTR prefix, VARIANT* uri)
 {
-    namespacemanager *This = impl_from_IVBMXNamespaceManager( iface );
-    FIXME("(%p)->(%s %p): stub\n", This, debugstr_w(prefix), uri);
-    return E_NOTIMPL;
+    namespacemanager *manager = impl_from_IVBMXNamespaceManager(iface);
+    struct nscontext *ctxt;
+
+    TRACE("%p, %s, %p.\n", iface, debugstr_w(prefix), uri);
+
+    if (!uri)
+        return E_INVALIDARG;
+
+    LIST_FOR_EACH_ENTRY(ctxt, &manager->ctxts, struct nscontext, entry)
+    {
+        if (return_prefix_uri(ctxt, prefix, uri) == S_OK)
+            return V_BSTR(uri) ? S_OK : E_OUTOFMEMORY;
+    }
+
+    V_VT(uri) = VT_NULL;
+    return S_FALSE;
 }
 
 static HRESULT WINAPI vbnamespacemanager_getURIFromNode(IVBMXNamespaceManager *iface,
     BSTR prefix, IXMLDOMNode *node, VARIANT *uri)
 {
-    namespacemanager *This = impl_from_IVBMXNamespaceManager( iface );
-    FIXME("(%p)->(%s %p %p): stub\n", This, debugstr_w(prefix), node, uri);
-    return E_NOTIMPL;
+    struct nscontext *ctxt;
+    HRESULT hr;
+
+    TRACE("%p, %s, %p, %p.\n", iface, debugstr_w(prefix), node, uri);
+
+    if (!node || !uri)
+        return E_INVALIDARG;
+
+    if (!(ctxt = alloc_ns_context()))
+        return E_OUTOFMEMORY;
+
+    hr = declare_context_prefixes(ctxt, node, true);
+    if (SUCCEEDED(hr))
+    {
+        hr = return_prefix_uri(ctxt, prefix, uri);
+        if (hr != S_OK)
+            V_VT(uri) = VT_NULL;
+        else if (!V_BSTR(uri))
+            hr = E_OUTOFMEMORY;
+    }
+
+    free_ns_context(ctxt);
+    return hr;
 }
 
 static const struct IVBMXNamespaceManagerVtbl VBMXNamespaceManagerVtbl =
