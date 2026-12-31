@@ -369,6 +369,7 @@ extern void func_StackOverflowDispatch(void);
 extern void func_StackOverflowHeap(void);
 extern void func_NtFlushBuffersFileEx(void);
 extern void func_NtGetCurrentProcessorNumberEx(void);
+extern void func_RamdiskAccess(void);
 extern void func_RtlCrc64(void);
 extern void func_RtlExtractBitMap(void);
 extern void func_RtlFls(void);
@@ -747,6 +748,7 @@ const struct test winetest_testlist[] =
     { "StackOverflowHeap",              func_StackOverflowHeap },
     { "NtFlushBuffersFileEx",           func_NtFlushBuffersFileEx },
     { "NtGetCurrentProcessorNumberEx",  func_NtGetCurrentProcessorNumberEx },
+    { "RamdiskAccess",                  func_RamdiskAccess },
     { "RtlCrc64",                       func_RtlCrc64 },
     { "RtlExtractBitMap",               func_RtlExtractBitMap },
     { "RtlFls",                         func_RtlFls },

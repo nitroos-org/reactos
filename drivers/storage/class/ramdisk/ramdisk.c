@@ -25,12 +25,21 @@
 #include <reactos/drivers/ntddrdsk.h>
 #include "../../../filesystems/fs_rec/fs_rec.h"
 #include <stdio.h>
+#include <wdmsec.h>
 #include "ramdisk_range.h"
 #include "ramdisk_flags.h"
 #define NDEBUG
 #include <debug.h>
 
 #define DO_XIP   0x00020000
+
+NTKERNELAPI
+NTSTATUS
+NTAPI
+ObSetSecurityObjectByPointer(
+    _In_ PVOID Object,
+    _In_ SECURITY_INFORMATION SecurityInformation,
+    _In_ PSECURITY_DESCRIPTOR SecurityDescriptor);
 
 /* GLOBALS ********************************************************************/
 
@@ -628,9 +637,13 @@ RamdiskCreateDiskDevice(IN PRAMDISK_BUS_EXTENSION DeviceExtension,
         return STATUS_SUCCESS;
     }
 
+    /* Only the boot RAM disk can be created */
+    DPRINT1("RAM disks of type %lu are not supported\n", DiskType);
+    Status = STATUS_NOT_IMPLEMENTED;
+
 FailCreate:
-    UNIMPLEMENTED_DBGBREAK();
-    return STATUS_SUCCESS;
+    DPRINT1("Creating a RAM disk of type %lu failed: 0x%lx\n", DiskType, Status);
+    return Status;
 }
 
 NTSTATUS
@@ -832,6 +845,9 @@ RamdiskWorkerThread(IN PDEVICE_OBJECT DeviceObject,
     Status = IoAcquireRemoveLock(&DeviceExtension->RemoveLock, Irp);
     if (NT_SUCCESS(Status))
     {
+        /* Whatever is not handled below fails */
+        Status = STATUS_INVALID_DEVICE_REQUEST;
+
         /* Discriminate by major code */
         switch (IoStackLocation->MajorFunction)
         {
@@ -856,7 +872,7 @@ RamdiskWorkerThread(IN PDEVICE_OBJECT DeviceObject,
                     }
 
                     case IOCTL_DISK_GET_DRIVE_LAYOUT:
-                        UNIMPLEMENTED_DBGBREAK("Get drive layout request\n");
+                        DPRINT1("Get drive layout request\n");
                         break;
 
                     case IOCTL_DISK_GET_PARTITION_INFO:
@@ -866,7 +882,7 @@ RamdiskWorkerThread(IN PDEVICE_OBJECT DeviceObject,
                     }
 
                     default:
-                        UNIMPLEMENTED_DBGBREAK("Invalid request\n");
+                        DPRINT1("Invalid request\n");
                         break;
                 }
 
@@ -877,23 +893,23 @@ RamdiskWorkerThread(IN PDEVICE_OBJECT DeviceObject,
             /* Read or write request */
             case IRP_MJ_READ:
             case IRP_MJ_WRITE:
-                UNIMPLEMENTED_DBGBREAK("Read/Write request\n");
+                DPRINT1("Read/Write request\n");
                 break;
 
             /* Internal request (SCSI?) */
             case IRP_MJ_INTERNAL_DEVICE_CONTROL:
-                UNIMPLEMENTED_DBGBREAK("SCSI request\n");
+                DPRINT1("SCSI request\n");
                 break;
 
             /* Flush request */
             case IRP_MJ_FLUSH_BUFFERS:
-                UNIMPLEMENTED_DBGBREAK("Flush request\n");
+                DPRINT1("Flush request\n");
                 break;
 
             /* Anything else */
             default:
-                UNIMPLEMENTED_DBGBREAK("Invalid request: %lx\n",
-                                       IoStackLocation->MajorFunction);
+                DPRINT1("Invalid request: %x\n",
+                        IoStackLocation->MajorFunction);
                 break;
         }
 
@@ -1168,8 +1184,9 @@ RamdiskDeviceControl(IN PDEVICE_OBJECT DeviceObject,
             default:
             {
                 /* We don't handle anything else yet */
-                UNIMPLEMENTED_DBGBREAK("FSCTL: 0x%lx is UNSUPPORTED!\n",
-                                       IoStackLocation->Parameters.DeviceIoControl.IoControlCode);
+                DPRINT1("FSCTL: 0x%lx is UNSUPPORTED!\n",
+                        IoStackLocation->Parameters.DeviceIoControl.IoControlCode);
+                goto CompleteRequest;
             }
         }
     }
@@ -1341,8 +1358,8 @@ RamdiskDeviceControl(IN PDEVICE_OBJECT DeviceObject,
             case IOCTL_VOLUME_SET_GPT_ATTRIBUTES:
             case IOCTL_VOLUME_OFFLINE:
             {
-                UNIMPLEMENTED_DBGBREAK("IOCTL: 0x%lx is UNIMPLEMENTED!\n",
-                                       IoStackLocation->Parameters.DeviceIoControl.IoControlCode);
+                DPRINT1("IOCTL: 0x%lx is UNIMPLEMENTED!\n",
+                        IoStackLocation->Parameters.DeviceIoControl.IoControlCode);
                 break;
             }
 
@@ -2362,6 +2379,28 @@ RamdiskUnload(IN PDRIVER_OBJECT DriverObject)
     }
 }
 
+/*
+ * The interface of the bus leads to the physical device, and an open of that one ends
+ * at the bus device attached to it: both get the descriptor of the bus device.
+ */
+static
+NTSTATUS
+RamdiskProtectStack(IN PDEVICE_OBJECT DeviceObject)
+{
+    PSECURITY_DESCRIPTOR SecurityDescriptor;
+    BOOLEAN MemoryAllocated;
+    NTSTATUS Status;
+
+    Status = ObGetObjectSecurity(DeviceObject, &SecurityDescriptor, &MemoryAllocated);
+    if (!NT_SUCCESS(Status)) return Status;
+
+    Status = ObSetSecurityObjectByPointer(DeviceObject,
+                                          DACL_SECURITY_INFORMATION,
+                                          SecurityDescriptor);
+    ObReleaseObjectSecurity(SecurityDescriptor, MemoryAllocated);
+    return Status;
+}
+
 NTSTATUS
 NTAPI
 RamdiskAddDevice(IN PDRIVER_OBJECT DriverObject,
@@ -2372,19 +2411,22 @@ RamdiskAddDevice(IN PDRIVER_OBJECT DriverObject,
     NTSTATUS Status;
     UNICODE_STRING DeviceName;
     PDEVICE_OBJECT DeviceObject;
+    DECLARE_CONST_UNICODE_STRING(SddlString, SDDL_DEVOBJ_SYS_ALL_ADM_ALL);
 
     /* Only create the bus FDO once */
     if (RamdiskBusFdo) return STATUS_DEVICE_ALREADY_ATTACHED;
 
-    /* Create the bus FDO */
+    /* Create the bus FDO: it creates RAM disks, for the system and administrators only */
     RtlInitUnicodeString(&DeviceName, L"\\Device\\Ramdisk");
-    Status = IoCreateDevice(DriverObject,
-                            sizeof(RAMDISK_BUS_EXTENSION),
-                            &DeviceName,
-                            FILE_DEVICE_BUS_EXTENDER,
-                            FILE_DEVICE_SECURE_OPEN,
-                            0,
-                            &DeviceObject);
+    Status = IoCreateDeviceSecure(DriverObject,
+                                  sizeof(RAMDISK_BUS_EXTENSION),
+                                  &DeviceName,
+                                  FILE_DEVICE_BUS_EXTENDER,
+                                  FILE_DEVICE_SECURE_OPEN,
+                                  FALSE,
+                                  &SddlString,
+                                  NULL,
+                                  &DeviceObject);
     if (NT_SUCCESS(Status))
     {
         /* Initialize the bus FDO extension */
@@ -2425,6 +2467,16 @@ RamdiskAddDevice(IN PDRIVER_OBJECT DriverObject,
             RtlFreeUnicodeString(&DeviceExtension->BusDeviceName);
             IoDeleteDevice(DeviceObject);
             return STATUS_NO_SUCH_DEVICE;
+        }
+
+        Status = RamdiskProtectStack(DeviceObject);
+        if (!NT_SUCCESS(Status))
+        {
+            /* Fail */
+            IoDetachDevice(AttachedDevice);
+            RtlFreeUnicodeString(&DeviceExtension->BusDeviceName);
+            IoDeleteDevice(DeviceObject);
+            return Status;
         }
 
         /* Bus FDO is initialized */
