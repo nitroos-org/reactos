@@ -2,6 +2,7 @@
 #define STANDALONE
 #include <apitest.h>
 
+extern void func_AcceptedErrors(void);
 extern void func_CertificateExceptions(void);
 extern void func_ClosedConnection(void);
 extern void func_CookieEx2(void);
@@ -20,6 +21,7 @@ extern void func_UrlZoneNames(void);
 
 const struct test winetest_testlist[] =
 {
+    { "AcceptedErrors", func_AcceptedErrors },
     { "CertificateExceptions", func_CertificateExceptions },
     { "ClosedConnection", func_ClosedConnection },
     { "CookieEx2", func_CookieEx2 },

@@ -18,6 +18,9 @@ typedef struct _TLS_CONNECTION TLS_CONNECTION;
 
 BOOL TlsServerStart(void);
 
+/* Only without open connections. The next start makes another certificate. */
+void TlsServerStop(void);
+
 /* TRUE when the client begins with TLS. Waits for its first byte and leaves it in the socket. */
 BOOL TlsIsWanted(SOCKET Socket);
 

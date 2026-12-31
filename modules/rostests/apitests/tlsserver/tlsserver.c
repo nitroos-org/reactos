@@ -90,6 +90,16 @@ BOOL TlsServerStart(void)
     return !mbedtls_ssl_conf_own_cert(&g_Config, &g_Certificate, &g_Key);
 }
 
+void TlsServerStop(void)
+{
+    mbedtls_ssl_config_free(&g_Config);
+    mbedtls_x509_crt_free(&g_Certificate);
+    mbedtls_pk_free(&g_Key);
+    mbedtls_ctr_drbg_free(&g_Random);
+    mbedtls_entropy_free(&g_Entropy);
+    DeleteCriticalSection(&g_Lock);
+}
+
 BOOL TlsIsWanted(SOCKET Socket)
 {
     char First;
