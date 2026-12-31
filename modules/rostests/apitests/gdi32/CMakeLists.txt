@@ -56,6 +56,7 @@ list(APPEND SOURCE
     DrawNestedPrimitives.c
     EllipseFilled.c
     EllipseThin.c
+    EmulatedBoldWidths.c
     EngAcquireSemaphore.c
     EngCreateSemaphore.c
     EngReleaseSemaphore.c

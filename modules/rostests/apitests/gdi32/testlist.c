@@ -55,6 +55,7 @@ extern void func_DPtoLP(void);
 extern void func_DrawNestedPrimitives(void);
 extern void func_EllipseFilled(void);
 extern void func_EllipseThin(void);
+extern void func_EmulatedBoldWidths(void);
 extern void func_EngAcquireSemaphore(void);
 extern void func_EngCreateSemaphore(void);
 extern void func_EngReleaseSemaphore(void);
@@ -275,6 +276,7 @@ const struct test winetest_testlist[] =
     { "DrawNestedPrimitives", func_DrawNestedPrimitives },
     { "EllipseFilled", func_EllipseFilled },
     { "EllipseThin", func_EllipseThin },
+    { "EmulatedBoldWidths", func_EmulatedBoldWidths },
     { "EngAcquireSemaphore", func_EngAcquireSemaphore },
     { "EngCreateSemaphore", func_EngCreateSemaphore },
     { "EngReleaseSemaphore", func_EngReleaseSemaphore },
