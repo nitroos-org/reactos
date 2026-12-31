@@ -96,6 +96,12 @@ enum _SURFACEFLAGS
 #define  SURFACE_ShareLockSurface(hBMObj) \
   ((PSURFACE) GDIOBJ_ShareLockObj ((HGDIOBJ) hBMObj, GDI_OBJECT_TYPE_BITMAP))
 
+/* A surface that the Eng calls made (EngCreateBitmap, EngCreateDeviceBitmap, EngCreateDeviceSurface), by the handle that
+   win32k or a driver keeps: the System process owns it, and SURFACE_ShareLockSurface refuses it. Takes any other handle
+   that SURFACE_ShareLockSurface takes. Not for a handle that a program passed. */
+#define  SURFACE_ShareLockEngSurface(hsurf) \
+  ((PSURFACE) GDIOBJ_ReferenceObjectByHandleEx((HGDIOBJ)(hsurf), GDIObjType_SURF_TYPE, GDIOBJFLAG_ALLOWSYSTEM))
+
 /* A bitmap handle a program passed (bitmaps.c): as SURFACE_ShareLockSurface, but NULL for the screen's own surface
    while the caller's desktop does not have the input (the screen then shows another desktop) */
 PSURFACE

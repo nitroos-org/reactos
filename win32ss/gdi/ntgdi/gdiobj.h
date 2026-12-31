@@ -70,7 +70,8 @@ enum _GDIOBJLAGS
 {
     GDIOBJFLAG_DEFAULT    = 0x00,
     GDIOBJFLAG_IGNOREPID  = 0x01,
-    GDIOBJFLAG_IGNORELOCK = 0x02
+    GDIOBJFLAG_IGNORELOCK = 0x02,
+    GDIOBJFLAG_ALLOWSYSTEM = 0x04 /* also an object that the System process owns */
 };
 
 CODE_SEG("INIT")
@@ -152,6 +153,13 @@ NTAPI
 GDIOBJ_ReferenceObjectByHandle(
     HGDIOBJ hobj,
     UCHAR objt);
+
+POBJ
+NTAPI
+GDIOBJ_ReferenceObjectByHandleEx(
+    HGDIOBJ hobj,
+    UCHAR objt,
+    FLONG fl);
 
 VOID
 NTAPI
