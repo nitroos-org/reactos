@@ -119,6 +119,22 @@ static inline HRESULT internet_error_to_hres(DWORD error)
     }
 }
 
+/* The errors in the security flags of a request (the same bits as in wininet) */
+#define SECURITY_FLAG_CERT_INVALID_CA   0x01000000
+#define SECURITY_FLAG_CERT_ERRORS       0x07800000
+
+/* wininet reports an unknown issuer as a combined error also when it is the only one. The client is asked about what it is. */
+static DWORD get_certificate_error(HttpProtocol *This, DWORD error)
+{
+    DWORD flags, size = sizeof(flags);
+
+    if(error == ERROR_INTERNET_SEC_CERT_ERRORS
+       && InternetQueryOptionW(This->base.request, INTERNET_OPTION_SECURITY_FLAGS, &flags, &size)
+       && (flags & SECURITY_FLAG_CERT_ERRORS) == SECURITY_FLAG_CERT_INVALID_CA)
+        return ERROR_INTERNET_INVALID_CA;
+    return error;
+}
+
 static HRESULT handle_http_error(HttpProtocol *This, DWORD error)
 {
     IServiceProvider *serv_prov;
@@ -467,7 +483,7 @@ static HRESULT HttpProtocol_open_request(Protocol *prot, IUri *uri, DWORD reques
              */
             return protocol_syncbinding(&This->base);
         default:
-            hres = handle_http_error(This, error);
+            hres = handle_http_error(This, get_certificate_error(This, error));
         }
     } while(hres == RPC_E_RETRY);
 
@@ -604,7 +620,7 @@ static void HttpProtocol_on_error(Protocol *prot, DWORD error)
         return;
     }
 
-    while((hres = handle_http_error(This, error)) == RPC_E_RETRY) {
+    while((hres = handle_http_error(This, get_certificate_error(This, error))) == RPC_E_RETRY) {
         error = send_http_request(This);
 
         if(error == ERROR_IO_PENDING || error == ERROR_SUCCESS)

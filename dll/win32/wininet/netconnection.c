@@ -170,7 +170,8 @@ static DWORD netconn_verify_cert(netconn_t *conn, PCCERT_CONTEXT cert, HCERTSTOR
         if(errors & CERT_TRUST_IS_UNTRUSTED_ROOT) {
             WARN("CERT_TRUST_IS_UNTRUSTED_ROOT\n");
             if(!(conn->security_flags & SECURITY_FLAG_IGNORE_UNKNOWN_CA)) {
-                err = conn->mask_errors && err ? ERROR_INTERNET_SEC_CERT_ERRORS : ERROR_INTERNET_INVALID_CA;
+                /* Alone too, that is what Windows does */
+                err = conn->mask_errors ? ERROR_INTERNET_SEC_CERT_ERRORS : ERROR_INTERNET_INVALID_CA;
                 if(!conn->mask_errors)
                     break;
                 conn->security_flags |= _SECURITY_FLAG_CERT_INVALID_CA;
