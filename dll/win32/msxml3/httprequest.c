@@ -67,6 +67,7 @@ typedef struct
     READYSTATE state;
     IDispatch *sink;
     BOOL *released; /* set while the handler runs: where to tell that the object is gone */
+    BOOL opening; /* open() is telling the handler of READYSTATE_LOADING */
     BOOL version6;
 
     /* request */
@@ -1108,6 +1109,14 @@ static HRESULT httprequest_open(httprequest *This, BSTR method, BSTR url,
 
     if (!method || !url) return E_INVALIDARG;
 
+    /* The handler cannot open the request again while it hears that it is opened */
+    if (This->opening)
+    {
+        give_up_requests(This);
+        This->state = READYSTATE_UNINITIALIZED;
+        return E_FAIL;
+    }
+
     This->current = NULL;
 
     /* free previously set data */
@@ -1212,7 +1221,11 @@ static HRESULT httprequest_open(httprequest *This, BSTR method, BSTR url,
         httprequest_setreadystate(This, READYSTATE_COMPLETE);
     /* What the handler has started stays */
     if (list_empty(&This->running) && !This->bsc)
+    {
+        This->opening = TRUE;
         httprequest_setreadystate(This, READYSTATE_LOADING);
+        This->opening = FALSE;
+    }
     IXMLHTTPRequest_Release(&This->IXMLHTTPRequest_iface);
 
     return S_OK;
@@ -2328,6 +2341,7 @@ static void init_httprequest(httprequest *req, BOOL version6)
     req->state = READYSTATE_UNINITIALIZED;
     req->sink = NULL;
     req->released = NULL;
+    req->opening = FALSE;
     req->version6 = version6;
 
     req->bsc = NULL;
