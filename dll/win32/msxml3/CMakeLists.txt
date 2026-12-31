@@ -5,6 +5,9 @@ add_definitions(
     -DLIBXML_STATIC
     -DCOM_NO_WINDOWS_H)
 
+# libxslt/security.h is beside the sources of libxslt
+include_directories(${REACTOS_SOURCE_DIR}/dll/3rdparty)
+
 spec2def(msxml3.dll msxml3.spec ADD_IMPORTLIB NO_PRIVATE_WARNINGS)
 add_typelib(msxml3_v1.idl)
 
@@ -92,13 +95,18 @@ if(MSVC)
         # Disable warning C4267: 'function': conversion from 'size_t' to 'UINT', possible loss of data
         target_compile_options(msxml3 PRIVATE "/wd4267")
     endif()
+
+    # Disable warning C4996: 'function': was declared deprecated (by libxml2)
+    target_compile_options(msxml3 PRIVATE /wd4996)
+else()
+    target_compile_options(msxml3 PRIVATE -Wno-deprecated-declarations)
 endif()
 
 if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
     target_compile_options(msxml3 PRIVATE -Wno-incompatible-function-pointer-types)
 endif()
 
-add_importlibs(msxml3 libxslt urlmon ws2_32 shlwapi oleaut32 ole32 user32 msvcrt kernel32 ntdll)
+add_importlibs(msxml3 libxslt urlmon ws2_32 shlwapi oleaut32 ole32 user32 bcrypt msvcrt kernel32 ntdll)
 add_dependencies(msxml3 xmlparser_idlheader saxreader_extensions_idlheader msxml3_msg stdole2) # msxml3_v1.tlb needs stdole2.tlb
 add_cd_file(TARGET msxml3 DESTINATION reactos/system32 FOR all)
 set_wine_module_FIXME(msxml3) # CORE-5743: No ARRAY_SIZE and CONST_VTABLE

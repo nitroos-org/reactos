@@ -36,6 +36,7 @@
 #include <libxslt/xsltInternals.h>
 #include <libxslt/documents.h>
 #include <libxslt/extensions.h>
+#include <libxslt/security.h>
 #include <libxslt/xsltInternals.h>
 
 #include "windef.h"
@@ -48,6 +49,7 @@
 #include "objsafe.h"
 #include "mshtml.h"
 #include "asptlb.h"
+#include "shlwapi.h"
 
 #include "msxml_private.h"
 #include "saxreader_extensions.h"
@@ -1329,6 +1331,18 @@ struct domnode *domnode_addref(struct domnode *node)
     return node;
 }
 
+/* Script blocks of a stylesheet: allowed up to MSXML 3, refused otherwise */
+static bool xslt_script_allowed_by_default(MSXML_VERSION version)
+{
+    return version <= MSXML3;
+}
+
+/* The document() function: only MSXML 6 refuses it */
+static bool xslt_document_function_allowed_by_default(MSXML_VERSION version)
+{
+    return version != MSXML6;
+}
+
 struct domdoc_properties *domdoc_create_properties(MSXML_VERSION version)
 {
     struct domdoc_properties *properties = calloc(1, sizeof(*properties));
@@ -1342,6 +1356,10 @@ struct domdoc_properties *domdoc_create_properties(MSXML_VERSION version)
     properties->version = version;
     properties->XPath = (version == MSXML4 || version == MSXML6);
     properties->prohibit_dtd = version == MSXML6;
+    properties->allow_xslt_script = xslt_script_allowed_by_default(version);
+    properties->allow_document_function = xslt_document_function_allowed_by_default(version);
+    properties->resolve_externals = version == MSXML3 ? VARIANT_TRUE : VARIANT_FALSE;
+    properties->external_entities = version != MSXML6;
     properties->normalize_attribute_values = false;
     properties->max_element_depth = version > MSXML3 ? 256 : 5000;
 
@@ -1357,6 +1375,10 @@ static void domdoc_properties_destroy(struct domdoc_properties *properties)
     properties->namespaces.value = NULL;
     if (properties->uri)
         IUri_Release(properties->uri);
+    if (properties->site_uri)
+        IUri_Release(properties->site_uri);
+    if (properties->site)
+        IUnknown_Release(properties->site);
     free(properties);
 }
 
@@ -1370,6 +1392,13 @@ static struct domdoc_properties* domdoc_properties_clone(struct domdoc_propertie
         pcopy->preserving = properties->preserving;
         pcopy->validating = properties->validating;
         pcopy->prohibit_dtd = properties->prohibit_dtd;
+        /* A copy does not take over a permission, but it keeps a refusal */
+        pcopy->allow_xslt_script = properties->allow_xslt_script &&
+                xslt_script_allowed_by_default(properties->version);
+        pcopy->allow_document_function = properties->allow_document_function &&
+                xslt_document_function_allowed_by_default(properties->version);
+        pcopy->resolve_externals = properties->version == MSXML3 ? properties->resolve_externals : VARIANT_FALSE;
+        pcopy->external_entities = properties->external_entities && properties->version != MSXML6;
         pcopy->normalize_attribute_values = properties->normalize_attribute_values;
         pcopy->schemaCache = properties->schemaCache;
         if (pcopy->schemaCache)
@@ -1384,6 +1413,14 @@ static struct domdoc_properties* domdoc_properties_clone(struct domdoc_propertie
         pcopy->uri = properties->uri;
         if (pcopy->uri)
             IUri_AddRef(pcopy->uri);
+
+        pcopy->safety_options = properties->safety_options;
+        pcopy->site = properties->site;
+        if (pcopy->site)
+            IUnknown_AddRef(pcopy->site);
+        pcopy->site_uri = properties->site_uri;
+        if (pcopy->site_uri)
+            IUri_AddRef(pcopy->site_uri);
     }
 
     return pcopy;
@@ -2415,6 +2452,100 @@ static void htmldoc_dumpcontent(xmlOutputBufferPtr buf, xmlDocPtr doc, const cha
     doc->type = type;
 }
 
+static inline BOOL htmldoc_is_element(xmlNodePtr node, const char *name)
+{
+    return node->type == XML_ELEMENT_NODE && !xmlStrcasecmp(node->name, (const xmlChar *)name);
+}
+
+/* Returns the content of a "Content-Type" line, or NULL */
+static const xmlChar *htmldoc_get_content_type(xmlNodePtr meta)
+{
+    const xmlChar *content = NULL;
+    BOOL content_type = FALSE;
+    xmlAttrPtr attr;
+
+    if (!htmldoc_is_element(meta, "meta"))
+        return NULL;
+
+    for (attr = meta->properties; attr && !(content_type && content); attr = attr->next)
+    {
+        const xmlChar *value;
+
+        if (!attr->children || attr->children->type != XML_TEXT_NODE || attr->children->next)
+            continue;
+        value = attr->children->content;
+        if (!xmlStrcasecmp(attr->name, (const xmlChar *)"http-equiv") && !xmlStrcasecmp(value, (const xmlChar *)"Content-Type"))
+            content_type = TRUE;
+        else if (value && !xmlStrcasecmp(attr->name, (const xmlChar *)"content"))
+            content = value;
+    }
+
+    return content_type ? content : NULL;
+}
+
+/* Used instead of htmlSetMetaEncoding(), which adds <meta charset> and changes all lines that are there already.
+   This one updates the first "Content-Type" line, or adds one to the head. */
+static void htmldoc_set_encoding(xmlDocPtr doc, const char *encoding)
+{
+    static const xmlChar content_name[] = "content";
+    xmlNodePtr node, meta, head = NULL;
+    const xmlChar *content;
+    char newcontent[100];
+
+    /* not an encoding, it selects entities for all special characters */
+    if (!xmlStrcasecmp((const xmlChar *)encoding, (const xmlChar *)"html"))
+        return;
+
+    _snprintf(newcontent, sizeof(newcontent), "text/html; charset=%s", encoding);
+    newcontent[sizeof(newcontent) - 1] = 0;
+
+    for (node = doc->children; node; node = node->next)
+    {
+        if (htmldoc_is_element(node, "html") || htmldoc_is_element(node, "head") || htmldoc_is_element(node, "meta"))
+            break;
+    }
+
+    if (node && htmldoc_is_element(node, "html"))
+    {
+        for (node = node->children; node; node = node->next)
+        {
+            if (htmldoc_is_element(node, "head") || htmldoc_is_element(node, "meta"))
+                break;
+        }
+        if (node)
+            head = node->parent;
+    }
+    if (!node)
+        return;
+
+    meta = node;
+    if (htmldoc_is_element(node, "head"))
+    {
+        head = node;
+        meta = node->children;
+    }
+
+    for (; meta; meta = meta->next)
+    {
+        if ((content = htmldoc_get_content_type(meta)))
+        {
+            if (!xmlStrcasestr(content, (const xmlChar *)encoding))
+                xmlSetProp(meta, content_name, (const xmlChar *)newcontent);
+            return;
+        }
+    }
+
+    if (!head || !(meta = xmlNewDocNode(doc, NULL, (const xmlChar *)"meta", NULL)))
+        return;
+
+    xmlNewProp(meta, (const xmlChar *)"http-equiv", (const xmlChar *)"Content-Type");
+    xmlNewProp(meta, content_name, (const xmlChar *)newcontent);
+    if (head->children)
+        xmlAddPrevSibling(head->children, meta);
+    else
+        xmlAddChild(head, meta);
+}
+
 static inline BOOL transform_is_empty_resultdoc(xmlDocPtr result)
 {
     return !result->children || ((result->children->type == XML_DTD_NODE) && !result->children->next);
@@ -2445,14 +2576,14 @@ static HRESULT node_transform_write(xsltStylesheetPtr style, xmlDocPtr result, B
 
     if (method && xmlStrEqual(method, (const xmlChar *)"html"))
     {
-        htmlSetMetaEncoding(result, (const xmlChar *)encoding);
+        htmldoc_set_encoding(result, encoding);
         if (indent == -1)
             indent = 1;
         htmldoc_dumpcontent(output, result, encoding, indent);
     }
     else if (method && xmlStrEqual(method, (const xmlChar *)"xhtml"))
     {
-        htmlSetMetaEncoding(result, (const xmlChar *) encoding);
+        htmldoc_set_encoding(result, encoding);
         htmlDocContentDumpOutput(output, result, encoding);
     }
     else if (method && xmlStrEqual(method, (const xmlChar *)"text"))
@@ -2512,7 +2643,7 @@ static HRESULT node_transform_write_to_stream(xsltStylesheetPtr style, xmlDocPtr
 {
     static const xmlChar *utf16 = (const xmlChar*)"UTF-16";
     xmlOutputBufferPtr output;
-    const xmlChar *encoding;
+    const xmlChar *encoding, *method;
     HRESULT hr;
 
     if (transform_is_empty_resultdoc(result))
@@ -2532,7 +2663,9 @@ static HRESULT node_transform_write_to_stream(xsltStylesheetPtr style, xmlDocPtr
     if (!encoding)
         encoding = utf16;
 
-    output = xmlOutputBufferCreateIO(transform_to_stream_write, NULL, stream, xmlFindCharEncodingHandler((const char*)encoding));
+    XSLT_GET_IMPORT_PTR(method, style, method)
+    output = xmlOutputBufferCreateIO(transform_to_stream_write, NULL, stream,
+            get_output_encoder((const char*)encoding, method && xmlStrEqual(method, (const xmlChar *)"text")));
     if (!output)
         return E_OUTOFMEMORY;
 
@@ -2577,9 +2710,15 @@ static int XMLCALL import_loader_io_close(void * context)
     return 0;
 }
 
+struct import_loader_context
+{
+    xmlParserCtxtPtr parser;
+    xmlParserInputPtr input;
+};
+
 static HRESULT import_loader_onDataAvailable(void *ctxt, char *ptr, DWORD len)
 {
-    xmlParserInputPtr *input = (xmlParserInputPtr *)ctxt;
+    struct import_loader_context *context = ctxt;
     xmlParserInputBufferPtr inputbuffer;
     struct import_buffer *buffer;
 
@@ -2592,11 +2731,12 @@ static HRESULT import_loader_onDataAvailable(void *ctxt, char *ptr, DWORD len)
 
     inputbuffer = xmlParserInputBufferCreateIO(import_loader_io_read, import_loader_io_close, buffer,
             XML_CHAR_ENCODING_NONE);
-    *input = xmlNewIOInputStream(NULL, inputbuffer, XML_CHAR_ENCODING_NONE);
-    if (!*input)
-        xmlFreeParserInputBuffer(inputbuffer);
+    if (!inputbuffer)
+        return E_OUTOFMEMORY;
+    /* Frees the buffer if it fails */
+    context->input = xmlNewIOInputStream(context->parser, inputbuffer, XML_CHAR_ENCODING_NONE);
 
-    return *input ? S_OK : E_FAIL;
+    return context->input ? S_OK : E_FAIL;
 }
 
 static HRESULT xslt_doc_get_uri(const xmlChar *uri, void *_ctxt, xsltLoadType type, IUri **doc_uri)
@@ -2647,11 +2787,255 @@ static HRESULT xslt_doc_get_uri(const xmlChar *uri, void *_ctxt, xsltLoadType ty
     return hr;
 }
 
+/* What a stylesheet may do, from the properties of its document */
+struct xslt_policy
+{
+    bool allow_script;
+    bool allow_script_block; /* a block that is not run */
+    bool allow_document_function;
+    bool allow_stylesheets;
+    bool load_external_entities;
+    bool prohibit_dtd;
+
+    HRESULT hr; /* why the stylesheet or the transform fails */
+    bool script_skipped;
+    DWORD script_safety; /* the options that the scripts run with */
+    bool function_gap; /* a missing function may be one that is not implemented here */
+};
+
+/* A template has permissions of its own, a transform without one takes those of the document */
+static void xslt_policy_init(struct xslt_policy *policy, const struct domdoc_properties *properties,
+        const struct xslt_permissions *permissions)
+{
+    memset(policy, 0, sizeof(*policy));
+    policy->allow_script = permissions ? permissions->script : properties->allow_xslt_script;
+    policy->allow_script_block = policy->allow_script || properties->version != MSXML6;
+    policy->allow_document_function = permissions ? permissions->document_function : properties->allow_document_function;
+    policy->allow_stylesheets = properties->version != MSXML6 || properties->resolve_externals;
+    policy->load_external_entities = properties->external_entities;
+    policy->prohibit_dtd = properties->prohibit_dtd;
+}
+
+static void xslt_policy_fail(struct xslt_policy *policy, HRESULT hr)
+{
+    if (SUCCEEDED(policy->hr))
+        policy->hr = hr;
+}
+
+static int xslt_policy_refuse(xsltSecurityPrefsPtr sec, xsltTransformContextPtr ctxt, const char *value)
+{
+    struct xslt_policy *policy = ctxt->_private;
+
+    WARN("Refused access to %s.\n", debugstr_a(value));
+
+    xslt_policy_fail(policy, E_FAIL);
+    ctxt->state = XSLT_STATE_STOPPED;
+    return 0;
+}
+
+/* A transform never writes anything but its result */
+static xsltSecurityPrefsPtr xslt_policy_create_prefs(const struct xslt_policy *policy)
+{
+    xsltSecurityPrefsPtr prefs;
+
+    if (!(prefs = xsltNewSecurityPrefs()))
+        return NULL;
+
+    xsltSetSecurityPrefs(prefs, XSLT_SECPREF_WRITE_FILE, xslt_policy_refuse);
+    xsltSetSecurityPrefs(prefs, XSLT_SECPREF_CREATE_DIRECTORY, xslt_policy_refuse);
+    xsltSetSecurityPrefs(prefs, XSLT_SECPREF_WRITE_NETWORK, xslt_policy_refuse);
+    if (!policy->allow_document_function)
+    {
+        xsltSetSecurityPrefs(prefs, XSLT_SECPREF_READ_FILE, xslt_policy_refuse);
+        xsltSetSecurityPrefs(prefs, XSLT_SECPREF_READ_NETWORK, xslt_policy_refuse);
+    }
+
+    return prefs;
+}
+
+static bool xslt_is_script_block(xmlNodePtr node)
+{
+    return node->type == XML_ELEMENT_NODE && node->ns && xmlStrEqual(node->name, BAD_CAST "script")
+            && xmlStrEqual(node->ns->href, BAD_CAST "urn:schemas-microsoft-com:xslt");
+}
+
+/* document() of a stylesheet that may not use it */
+static void xslt_refused_document_function(xmlXPathParserContextPtr ctxt, int nargs)
+{
+    xsltTransformContextPtr transform = xsltXPathGetTransformContext(ctxt);
+
+    WARN("The document() function is not allowed.\n");
+
+    while (nargs--)
+        xmlXPathFreeObject(valuePop(ctxt));
+    valuePush(ctxt, xmlXPathNewNodeSet(NULL));
+
+    xslt_policy_fail(transform->_private, E_FAIL);
+    transform->state = XSLT_STATE_STOPPED;
+}
+
+static xmlXPathFunction xslt_function_lookup(void *_ctxt, const xmlChar *name, const xmlChar *uri)
+{
+    xsltTransformContextPtr transform = _ctxt;
+    struct xslt_policy *policy = transform->_private;
+    xmlXPathFunction function;
+
+    if (!uri)
+    {
+        if (!policy->allow_document_function && xmlStrEqual(name, BAD_CAST "document"))
+            return xslt_refused_document_function;
+        return NULL;
+    }
+
+    function = xsltXPathFunctionLookup(transform->xpathCtxt, name, uri);
+    if (!function && xmlStrEqual(uri, BAD_CAST "urn:schemas-microsoft-com:xslt"))
+        policy->function_gap = true;
+
+    return function;
+}
+
+static xmlNodePtr xslt_next_node(xmlNodePtr node)
+{
+    if (node->type == XML_ELEMENT_NODE && node->children)
+        return node->children;
+
+    while (node && !node->next)
+        node = node->parent;
+
+    return node ? node->next : NULL;
+}
+
+/* Looks at one document of a stylesheet: the main one, an included or an imported one */
+static void xslt_check_document(xsltStylesheetPtr main_sheet, xmlDocPtr doc, struct xslt_policy *policy)
+{
+    xsltStylesheetPtr sheet;
+    xsltStylePreCompPtr comp;
+    xmlNodePtr node;
+
+    for (node = xmlDocGetRootElement(doc); node; node = xslt_next_node(node))
+    {
+        if (xslt_is_script_block(node))
+            policy->function_gap = true;
+
+        if (!IS_XSLT_ELEM(node) || !IS_XSLT_NAME(node, "call-template"))
+            continue;
+
+        comp = node->psvi;
+        if (!comp || !comp->name)
+            continue;
+
+        for (sheet = main_sheet; sheet; sheet = xsltNextImport(sheet))
+        {
+            if (sheet->namedTemplates && xmlHashLookup2(sheet->namedTemplates, comp->name, comp->ns))
+                break;
+        }
+
+        if (!sheet)
+        {
+            WARN("There is no template %s.\n", debugstr_a((const char *)comp->name));
+            xslt_policy_fail(policy, E_FAIL);
+        }
+    }
+}
+
+static void xslt_check_stylesheet(xsltStylesheetPtr main_sheet, struct xslt_policy *policy)
+{
+    xsltStylesheetPtr sheet;
+    xsltDocumentPtr included;
+
+    for (sheet = main_sheet; sheet; sheet = xsltNextImport(sheet))
+    {
+        xslt_check_document(main_sheet, sheet->doc, policy);
+        for (included = sheet->docList; included; included = included->next)
+            xslt_check_document(main_sheet, included->doc, policy);
+    }
+}
+
+/* Takes the document. When there is no result, the reason may be in the policy */
+static xsltStylesheetPtr xslt_parse_stylesheet(xmlDocPtr doc, struct xslt_policy *policy)
+{
+    xmlNodePtr root = xmlDocGetRootElement(doc), node, next;
+    xsltStylesheetPtr sheet;
+
+    for (node = root ? root->children : NULL; node; node = next)
+    {
+        next = node->next;
+
+        if (!policy->allow_script_block && xslt_is_script_block(node))
+        {
+            WARN("Script block is not allowed.\n");
+            xslt_policy_fail(policy, E_FAIL);
+            xmlFreeDoc(doc);
+            return NULL;
+        }
+
+        /* They are left out, that is no error */
+        if (!policy->allow_stylesheets && IS_XSLT_ELEM(node)
+                && (IS_XSLT_NAME(node, "import") || IS_XSLT_NAME(node, "include")))
+        {
+            WARN("Leaving out an external stylesheet.\n");
+            xmlUnlinkNode(node);
+            xmlFreeNode(node);
+        }
+    }
+
+    if (!(sheet = xsltNewStylesheet()))
+    {
+        xmlFreeDoc(doc);
+        return NULL;
+    }
+
+    /* The loader finds the policy there, for every included or imported sheet */
+    sheet->_private = policy;
+
+    if (xsltParseStylesheetUser(sheet, doc))
+    {
+        sheet->doc = NULL;
+        xsltFreeStylesheet(sheet);
+        xmlFreeDoc(doc);
+        return NULL;
+    }
+
+    xslt_check_stylesheet(sheet, policy);
+    if (FAILED(policy->hr))
+    {
+        xsltFreeStylesheet(sheet);
+        return NULL;
+    }
+
+    return sheet;
+}
+
+/* No document type declaration: the parser stops where one begins */
+static void XMLCALL xslt_doc_refuse_dtd(void *ctx, const xmlChar *name, const xmlChar *public_id, const xmlChar *system_id)
+{
+    xmlParserCtxtPtr pctxt = ctx;
+    struct xslt_policy *policy = pctxt->_private;
+
+    WARN("Refused a document type declaration.\n");
+    xslt_policy_fail(policy, E_FAIL);
+    xmlStopParser(pctxt);
+    pctxt->wellFormed = 0;
+}
+
+/* An external entity is there, but it is empty. The other ones are kept as they are */
+static void XMLCALL xslt_doc_empty_external_entity(void *ctx, const xmlChar *name, int type,
+        const xmlChar *public_id, const xmlChar *system_id, xmlChar *content)
+{
+    if (type == XML_EXTERNAL_GENERAL_PARSED_ENTITY)
+        xmlSAX2EntityDecl(ctx, name, XML_INTERNAL_GENERAL_ENTITY, NULL, NULL, (xmlChar *)"");
+    else if (type == XML_EXTERNAL_PARAMETER_ENTITY)
+        xmlSAX2EntityDecl(ctx, name, XML_INTERNAL_PARAMETER_ENTITY, NULL, NULL, (xmlChar *)"");
+    else
+        xmlSAX2EntityDecl(ctx, name, type, public_id, system_id, content);
+}
+
 xmlDocPtr xslt_doc_default_loader(const xmlChar *uri, xmlDictPtr dict, int options,
     void *_ctxt, xsltLoadType type)
 {
     IUri *import_uri = NULL;
-    xmlParserInputPtr input;
+    struct import_loader_context context = { 0 };
+    struct xslt_policy *policy;
     xmlParserCtxtPtr pctxt;
     xmlDocPtr doc = NULL;
     IMoniker *moniker;
@@ -2660,6 +3044,21 @@ xmlDocPtr xslt_doc_default_loader(const xmlChar *uri, xmlDictPtr dict, int optio
     BSTR uriW;
 
     TRACE("%s, %p, %#x, %p, %d\n", debugstr_a((const char *)uri), dict, options, _ctxt, type);
+
+    if (type == XSLT_LOAD_STYLESHEET)
+        policy = ((xsltStylesheetPtr)_ctxt)->principal->_private;
+    else
+        policy = ((xsltTransformContextPtr)_ctxt)->_private;
+
+    if (type == XSLT_LOAD_STYLESHEET && !policy->allow_stylesheets)
+    {
+        WARN("Refused to load stylesheet %s.\n", debugstr_a((const char *)uri));
+        xslt_policy_fail(policy, E_FAIL);
+        return NULL;
+    }
+
+    if (policy->prohibit_dtd || !policy->load_external_entities)
+        options &= ~(XML_PARSE_DTDLOAD | XML_PARSE_DTDATTR);
 
     pctxt = xmlNewParserCtxt();
     if (!pctxt)
@@ -2678,6 +3077,11 @@ xmlDocPtr xslt_doc_default_loader(const xmlChar *uri, xmlDictPtr dict, int optio
     }
 
     xmlCtxtUseOptions(pctxt, options);
+    pctxt->_private = policy;
+    if (policy->prohibit_dtd)
+        pctxt->sax->internalSubset = xslt_doc_refuse_dtd;
+    if (!policy->load_external_entities)
+        pctxt->sax->entityDecl = xslt_doc_empty_external_entity;
 
     hr = xslt_doc_get_uri(uri, _ctxt, type, &import_uri);
     if (FAILED(hr))
@@ -2687,18 +3091,29 @@ xmlDocPtr xslt_doc_default_loader(const xmlChar *uri, xmlDictPtr dict, int optio
     if (FAILED(hr))
         goto failed;
 
-    hr = bind_url(moniker, import_loader_onDataAvailable, &input, &bsc);
+    context.parser = pctxt;
+    hr = bind_url(moniker, import_loader_onDataAvailable, &context, &bsc);
     IMoniker_Release(moniker);
+    if (SUCCEEDED(hr))
+        hr = detach_bsc(bsc);
     if (FAILED(hr))
+    {
+        DWORD scheme = 0;
+
+        /* What cannot be read ends the transform. A missing file has a code of its own here */
+        if (hr == INET_E_RESOURCE_NOT_FOUND && IUri_GetScheme(import_uri, &scheme) == S_OK
+                && scheme == URL_SCHEME_FILE)
+            hr = INET_E_OBJECT_NOT_FOUND;
+        xslt_policy_fail(policy, hr);
+        if (type == XSLT_LOAD_DOCUMENT)
+            ((xsltTransformContextPtr)_ctxt)->state = XSLT_STATE_STOPPED;
+        goto failed;
+    }
+
+    if (!context.input)
         goto failed;
 
-    if (FAILED(detach_bsc(bsc)))
-        goto failed;
-
-    if (!input)
-        goto failed;
-
-    inputPush(pctxt, input);
+    inputPush(pctxt, context.input);
     xmlParseDocument(pctxt);
 
     if (pctxt->wellFormed)
@@ -2788,10 +3203,35 @@ static HRESULT xpath_create_nodelist_from_set(xmlNodeSetPtr set, bool needs_copy
     return hr;
 }
 
+/* A script can go from a node to its document, and transform with that. The document gets the
+   options that the script runs with, so that nothing it is given is less restricted than itself */
+static void xslt_restrict_documents(xmlNodeSetPtr set, DWORD options)
+{
+    struct domnode *node, *doc;
+
+    if (!options || !set)
+        return;
+
+    for (int i = 0; i < set->nodeNr; ++i)
+    {
+        /* These are not nodes in libxml2, and not given to the script */
+        if (set->nodeTab[i]->type == XML_NAMESPACE_DECL)
+            continue;
+
+        if (!(node = set->nodeTab[i]->_private2))
+            continue;
+
+        doc = node_get_doc(node);
+        if (doc->type == NODE_DOCUMENT)
+            doc->properties->safety_options |= options;
+    }
+}
+
 static void xpath_msxsl_script_function(xmlXPathParserContextPtr ctxt, int nargs)
 {
     xsltTransformContextPtr xslt_ctxt = xsltXPathGetTransformContext(ctxt);
     xmlXPathContextPtr xpath = ((struct _xsltTransformContext *)xslt_ctxt)->xpathCtxt;
+    const struct xslt_policy *policy = xslt_ctxt->_private;
     DISPPARAMS params = { 0 };
     IActiveScript *script;
     VARIANT *args = NULL;
@@ -2849,6 +3289,7 @@ static void xpath_msxsl_script_function(xmlXPathParserContextPtr ctxt, int nargs
                     xmlNodeSetPtr nodeset = xmlXPathPopNodeSet(ctxt);
                     IXMLDOMNodeList *nodelist;
 
+                    xslt_restrict_documents(nodeset, policy->script_safety);
                     hr = xpath_create_nodelist_from_set(nodeset, obj_type == XPATH_XSLT_TREE, &nodelist);
 
                     V_VT(&args[i]) = VT_DISPATCH;
@@ -3107,8 +3548,34 @@ static HRESULT msxsl_create_script_site(IXMLDOMDocument *doc, IActiveScriptSite 
     return S_OK;
 }
 
+/* The engine gets the options of the document that it knows. With any of them, scripts may create only
+   the objects that the security manager of the site allows, and the engine has to support that */
+static HRESULT msxsl_set_script_safety(IActiveScript *script, DWORD options)
+{
+    DWORD supported = 0, enabled;
+    IObjectSafety *safety;
+    HRESULT hr;
+
+    if (!options)
+        return S_OK;
+    options |= INTERFACE_USES_SECURITY_MANAGER;
+
+    if (FAILED(hr = IActiveScript_QueryInterface(script, &IID_IObjectSafety, (void **)&safety)))
+        return hr;
+
+    hr = IObjectSafety_GetInterfaceSafetyOptions(safety, &IID_IActiveScript, &supported, &enabled);
+    if (SUCCEEDED(hr) && (options & INTERFACE_USES_SECURITY_MANAGER & ~supported))
+        hr = E_FAIL;
+    options &= supported;
+    if (SUCCEEDED(hr))
+        hr = IObjectSafety_SetInterfaceSafetyOptions(safety, &IID_IActiveScript, options, options);
+    IObjectSafety_Release(safety);
+
+    return hr;
+}
+
 static void node_transform_bind_scripts(xsltTransformContextPtr ctxt, IXMLDOMDocument *owner_doc,
-        xmlDocPtr sheet, struct xsl_scripts *scripts)
+        xmlDocPtr sheet, struct xslt_policy *policy, struct xsl_scripts *scripts)
 {
     IActiveScriptSite *script_site;
     xmlNodePtr root, child, node;
@@ -3119,6 +3586,7 @@ static void node_transform_bind_scripts(xsltTransformContextPtr ctxt, IXMLDOMDoc
     IXMLDOMDocument_QueryInterface(owner_doc, &IID_IObjectSafety, (void **)&object_safety);
     IObjectSafety_GetInterfaceSafetyOptions(object_safety, NULL, &supported, &enabled);
     IObjectSafety_Release(object_safety);
+    policy->script_safety = enabled;
 
     if (FAILED(msxsl_create_script_site(owner_doc, &script_site)))
         return;
@@ -3131,6 +3599,13 @@ static void node_transform_bind_scripts(xsltTransformContextPtr ctxt, IXMLDOMDoc
                 && xmlStrEqual(node->ns->prefix, BAD_CAST "msxsl")
                 && xmlStrEqual(node->ns->href, BAD_CAST "urn:schemas-microsoft-com:xslt"))
         {
+             if (!policy->allow_script)
+             {
+                 WARN("Script block is not allowed.\n");
+                 policy->script_skipped = true;
+                 continue;
+             }
+
              child = node->children;
 
              if (child && child->type == XML_CDATA_SECTION_NODE)
@@ -3174,9 +3649,13 @@ static void node_transform_bind_scripts(xsltTransformContextPtr ctxt, IXMLDOMDoc
                      continue;
                  }
 
-                 IActiveScript_QueryInterface(active_script, &IID_IObjectSafety, (void **)&object_safety);
-                 IObjectSafety_SetInterfaceSafetyOptions(object_safety, NULL, enabled, enabled);
-                 IObjectSafety_Release(object_safety);
+                 if (FAILED(hr = msxsl_set_script_safety(active_script, enabled)))
+                 {
+                     WARN("The script engine does not take the safety options %#lx, hr %#lx.\n", enabled, hr);
+                     IActiveScript_Release(active_script);
+                     policy->script_skipped = true;
+                     continue;
+                 }
 
                  IActiveScript_QueryInterface(active_script, &IID_IActiveScriptParse, (void **)&parser);
                  IActiveScript_SetScriptSite(active_script, script_site);
@@ -3230,11 +3709,44 @@ static void node_transform_bind_scripts(xsltTransformContextPtr ctxt, IXMLDOMDoc
     IActiveScriptSite_Release(script_site);
 }
 
+/* Whether a stylesheet can be used at all, and what it may do. What is wrong only in a transform is no failure here */
+HRESULT node_check_stylesheet(IXMLDOMNode *stylesheet, struct xslt_permissions *permissions)
+{
+    IXMLDOMDocument *owner_doc;
+    struct domnode *sheet_domdoc;
+    struct xslt_policy policy;
+    xsltStylesheetPtr sheet;
+    xmlNodePtr xmlnode;
+
+    memset(permissions, 0, sizeof(*permissions));
+
+    if (FAILED(IXMLDOMNode_QueryInterface(stylesheet, &IID_IXMLDOMDocument, (void **)&owner_doc))
+            && FAILED(IXMLDOMNode_get_ownerDocument(stylesheet, &owner_doc)))
+        return S_OK;
+
+    if (!(sheet_domdoc = get_node_obj(owner_doc)))
+    {
+        IXMLDOMDocument_Release(owner_doc);
+        return S_OK;
+    }
+
+    permissions->script = sheet_domdoc->properties->allow_xslt_script;
+    permissions->document_function = sheet_domdoc->properties->allow_document_function;
+
+    xslt_policy_init(&policy, sheet_domdoc->properties, permissions);
+    if ((sheet = xslt_parse_stylesheet(create_xmldoc_from_domdoc(sheet_domdoc, &xmlnode), &policy)))
+        xsltFreeStylesheet(sheet);
+    IXMLDOMDocument_Release(owner_doc);
+
+    return policy.hr;
+}
+
 HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet, BSTR *p,
-    ISequentialStream *stream, const struct xslprocessor_params *params)
+    ISequentialStream *stream, const struct xslprocessor_params *params, const struct xslt_permissions *permissions)
 {
     xmlDocPtr sheet_doc, node_doc;
     struct domnode *sheet_domdoc;
+    struct xslt_policy policy;
     IXMLDOMDocument *owner_doc;
     xsltStylesheetPtr xsltSS;
     xmlNodePtr xmlnode;
@@ -3261,13 +3773,16 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
     sheet_doc = create_xmldoc_from_domdoc(sheet_domdoc, &xmlnode);
     node_doc = create_xmldoc_from_domdoc(node, &xmlnode);
 
-    xsltSS = xsltParseStylesheetDoc(sheet_doc);
+    xslt_policy_init(&policy, sheet_domdoc->properties, permissions);
+
+    xsltSS = xslt_parse_stylesheet(sheet_doc, &policy);
     if (xsltSS)
     {
         struct xsl_scripts scripts = { 0 };
         const char **xslparams = NULL;
         xsltTransformContextPtr ctxt;
-        xmlDocPtr result;
+        xsltSecurityPrefsPtr prefs;
+        xmlDocPtr result = NULL;
         unsigned int i;
 
         /* convert our parameter list to libxml2 format */
@@ -3286,23 +3801,35 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
         }
 
         ctxt = xsltNewTransformContext(xsltSS, node_doc);
+        ctxt->_private = &policy;
 
-        node_transform_bind_scripts(ctxt, owner_doc, sheet_doc, &scripts);
+        if (!(prefs = xslt_policy_create_prefs(&policy)) || xsltSetCtxtSecurityPrefs(prefs, ctxt))
+            hr = E_OUTOFMEMORY;
+        else
+            node_transform_bind_scripts(ctxt, owner_doc, sheet_doc, &policy, &scripts);
         ctxt->userData = &scripts;
+        xmlXPathRegisterFuncLookup(ctxt->xpathCtxt, xslt_function_lookup, ctxt);
 
-        if (xslparams)
+        if (FAILED(hr))
+        {
+            /* Nothing is run */
+        }
+        else if (xslparams)
         {
             /* push parameters to user context */
             xsltQuoteUserParams(ctxt, xslparams);
             result = xsltApplyStylesheetUser(xsltSS, node_doc, NULL, NULL, NULL, ctxt);
-
-            for (i = 0; i < params->count*2; i++)
-                free((char*)xslparams[i]);
-            free(xslparams);
         }
         else
         {
             result = xsltApplyStylesheetUser(xsltSS, node_doc, NULL, NULL, NULL, ctxt);
+        }
+
+        if (xslparams)
+        {
+            for (i = 0; i < params->count*2; i++)
+                free((char*)xslparams[i]);
+            free(xslparams);
         }
 
         for (size_t i = 0; i < scripts.count; ++i)
@@ -3312,26 +3839,37 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
         }
         free(scripts.entries);
 
-        ctxt->userData = NULL;
-        xsltFreeTransformContext(ctxt);
+        if (!policy.function_gap && ctxt->xpathCtxt->lastError.code == XML_XPATH_UNKNOWN_FUNC_ERROR)
+            xslt_policy_fail(&policy, E_FAIL);
 
-        if (result)
+        ctxt->userData = NULL;
+        ctxt->_private = NULL;
+        xsltFreeTransformContext(ctxt);
+        xsltFreeSecurityPrefs(prefs);
+
+        /* The functions of a skipped block are not there for the transform */
+        if (!result && policy.script_skipped)
+            xslt_policy_fail(&policy, E_FAIL);
+
+        if (result && SUCCEEDED(policy.hr))
         {
             if (stream)
                 hr = node_transform_write_to_stream(xsltSS, result, stream);
             else
                 hr = node_transform_write_to_bstr(xsltSS, result, p);
-            xmlFreeDoc(result);
         }
+        if (result)
+            xmlFreeDoc(result);
 
         xsltFreeStylesheet(xsltSS);
     }
-    else
-        xmlFreeDoc(sheet_doc);
 
     xmlFreeDoc(node_doc);
 
-    if (p && !*p) *p = SysAllocStringLen(NULL, 0);
+    if (SUCCEEDED(hr))
+        hr = policy.hr;
+
+    if (SUCCEEDED(hr) && p && !*p) *p = SysAllocStringLen(NULL, 0);
 
     IXMLDOMDocument_Release(owner_doc);
 
@@ -3340,7 +3878,7 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
 
 HRESULT node_transform_node(struct domnode *node, IXMLDOMNode *stylesheet, BSTR *p)
 {
-    return node_transform_node_params(node, stylesheet, p, NULL, NULL);
+    return node_transform_node_params(node, stylesheet, p, NULL, NULL, NULL);
 }
 
 HRESULT node_transform_node_to_object(struct domnode *node, IXMLDOMNode *stylesheet, const VARIANT *output)
@@ -3368,7 +3906,7 @@ HRESULT node_transform_node_to_object(struct domnode *node, IXMLDOMNode *stylesh
             if (IUnknown_QueryInterface(V_UNKNOWN(output), &IID_IStream, (void **)&stream) == S_OK
                     || IUnknown_QueryInterface(V_UNKNOWN(output), &IID_ISequentialStream, (void **)&stream) == S_OK)
             {
-                hr = node_transform_node_params(node, stylesheet, NULL, stream, NULL);
+                hr = node_transform_node_params(node, stylesheet, NULL, stream, NULL, NULL);
                 ISequentialStream_Release(stream);
                 return hr;
             }

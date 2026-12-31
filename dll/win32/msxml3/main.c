@@ -163,44 +163,116 @@ static void init_libxslt(void)
         xsltFunctionNodeSet);
 }
 
-static int to_utf8(int cp, unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
+#define CONVERT_SIZE 512
+
+/* 0 if the text does not fit. Nothing is written then. */
+static int convert_wide(int cp, DWORD flags, const WCHAR *text, int count, char *out, int size, BOOL *missing)
 {
-    WCHAR *tmp;
-    int len = 0;
-
-    if (!in || !inlen || !*inlen) goto done;
-
-    len = MultiByteToWideChar(cp, 0, (const char *)in, *inlen, NULL, 0);
-    tmp = malloc(len * sizeof(WCHAR));
-    if (!tmp) return -1;
-    MultiByteToWideChar(cp, 0, (const char *)in, *inlen, tmp, len);
-
-    len = WideCharToMultiByte(CP_UTF8, 0, tmp, len, (char *)out, *outlen, NULL, NULL);
-    free(tmp);
-    if (!len) return -1;
-done:
-    *outlen = len;
-    return len;
+    if (count * 3 > size && WideCharToMultiByte(cp, flags, text, count, NULL, 0, NULL, missing) > size)
+        return 0;
+    return WideCharToMultiByte(cp, flags, text, count, out, size, NULL, missing);
 }
 
-static int from_utf8(int cp, unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
+/* The converters follow the rules of libxml2: *inlen and *outlen are set to what was read and
+   written whatever the result is, only whole characters are read, and what does not fit into the
+   output is left for the next call. */
+static int to_utf8(int cp, unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
 {
-    WCHAR *tmp;
-    int len = 0;
+    int in_max = in ? *inlen : 0, out_max = *outlen;
+    int count, step, chars, len, single_end = 0;
+    WCHAR buffer[CONVERT_SIZE];
+    CPINFO info;
+    BOOL dbcs;
 
-    if (!in || !inlen || !*inlen) goto done;
+    *inlen = *outlen = 0;
+    if (!GetCPInfo(cp, &info)) return XML_ENC_ERR_INTERNAL;
+    dbcs = info.MaxCharSize > 1;
 
-    len = MultiByteToWideChar(CP_UTF8, 0, (const char *)in, *inlen, NULL, 0);
-    tmp = malloc(len * sizeof(WCHAR));
-    if (!tmp) return -1;
-    MultiByteToWideChar(CP_UTF8, 0, (const char *)in, *inlen, tmp, len);
+    while (*inlen < in_max)
+    {
+        /* one character at a time where a block did not fit */
+        int max = *inlen < single_end ? 1 : min(in_max - *inlen, CONVERT_SIZE);
 
-    len = WideCharToMultiByte(cp, 0, tmp, len, (char *)out, *outlen, NULL, NULL);
-    free(tmp);
-    if (!len) return -1;
-done:
-    *outlen = len;
-    return len;
+        for (count = dbcs ? 0 : max; count < max; count += step)
+        {
+            step = IsDBCSLeadByteEx(cp, in[*inlen + count]) ? 2 : 1;
+            if (count && count + step > max) break;
+            if (*inlen + count + step > in_max)
+            {
+                /* The second byte is not there yet. If there is nothing else, it does not come. */
+                if (*inlen) return *outlen;
+                step = 1;
+                if (count) break;
+            }
+        }
+
+        if (!(chars = MultiByteToWideChar(cp, 0, (const char *)in + *inlen, count, buffer, CONVERT_SIZE)))
+            return XML_ENC_ERR_INTERNAL;
+
+        if ((len = convert_wide(CP_UTF8, 0, buffer, chars, (char *)out + *outlen, out_max - *outlen, NULL)))
+        {
+            *inlen += count;
+            *outlen += len;
+        }
+        else if (*inlen < single_end || count == 1)
+            return XML_ENC_ERR_SPACE;
+        else
+            single_end = *inlen + count;
+    }
+
+    return *outlen;
+}
+
+/* Number of bytes of the whole characters at the start of the text, up to max */
+static int utf8_whole_chars(const unsigned char *in, int inlen, int max)
+{
+    int count = 0, step;
+
+    while (count < inlen)
+    {
+        step = in[count] < 0xc0 ? 1 : in[count] < 0xe0 ? 2 : in[count] < 0xf0 ? 3 : 4;
+        if (step > inlen - count || (count && count + step > max)) break;
+        count += step;
+    }
+
+    return count;
+}
+
+/* A character that is not in the code page ends the conversion, libxml2 writes a reference for it.
+   A similar character is not good enough, it can be one that has a meaning in the markup.
+   In plain text there are no references, it gets the conversion of the system. */
+static int from_utf8(int cp, BOOL text, unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
+{
+    int in_max = in ? *inlen : 0, out_max = *outlen;
+    int count, chars, len, single_end = 0;
+    WCHAR buffer[CONVERT_SIZE];
+
+    *inlen = *outlen = 0;
+
+    while (*inlen < in_max)
+    {
+        BOOL single = *inlen < single_end, missing = FALSE;
+
+        if (!(count = utf8_whole_chars(in + *inlen, in_max - *inlen, single ? 1 : CONVERT_SIZE)))
+            break;
+
+        if (!(chars = MultiByteToWideChar(CP_UTF8, 0, (const char *)in + *inlen, count, buffer, CONVERT_SIZE)))
+            return XML_ENC_ERR_INTERNAL;
+
+        len = convert_wide(cp, text ? 0 : WC_NO_BEST_FIT_CHARS, buffer, chars, (char *)out + *outlen,
+                out_max - *outlen, text ? NULL : &missing);
+        if (len && !missing)
+        {
+            *inlen += count;
+            *outlen += len;
+        }
+        else if (single)
+            return missing ? XML_ENC_ERR_INPUT : XML_ENC_ERR_SPACE;
+        else
+            single_end = *inlen + count;
+    }
+
+    return *outlen;
 }
 
 static int gbk_to_utf8(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
@@ -210,7 +282,7 @@ static int gbk_to_utf8(unsigned char *out, int *outlen, const unsigned char *in,
 
 static int utf8_to_gbk(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
 {
-    return from_utf8(936, out, outlen, in, inlen);
+    return from_utf8(936, FALSE, out, outlen, in, inlen);
 }
 
 static int iso8859_1_to_utf8(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
@@ -220,7 +292,7 @@ static int iso8859_1_to_utf8(unsigned char *out, int *outlen, const unsigned cha
 
 static int utf8_to_iso8859_1(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
 {
-    return from_utf8(28591, out, outlen, in, inlen);
+    return from_utf8(28591, FALSE, out, outlen, in, inlen);
 }
 
 static int win1250_to_utf8(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
@@ -230,7 +302,7 @@ static int win1250_to_utf8(unsigned char *out, int *outlen, const unsigned char 
 
 static int utf8_to_win1250(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
 {
-    return from_utf8(1250, out, outlen, in, inlen);
+    return from_utf8(1250, FALSE, out, outlen, in, inlen);
 }
 
 static int win1251_to_utf8(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
@@ -240,7 +312,7 @@ static int win1251_to_utf8(unsigned char *out, int *outlen, const unsigned char 
 
 static int utf8_to_win1251(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
 {
-    return from_utf8(1251, out, outlen, in, inlen);
+    return from_utf8(1251, FALSE, out, outlen, in, inlen);
 }
 
 static int win1252_to_utf8(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
@@ -250,7 +322,7 @@ static int win1252_to_utf8(unsigned char *out, int *outlen, const unsigned char 
 
 static int utf8_to_win1252(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
 {
-    return from_utf8(1252, out, outlen, in, inlen);
+    return from_utf8(1252, FALSE, out, outlen, in, inlen);
 }
 
 static int win1253_to_utf8(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
@@ -260,7 +332,7 @@ static int win1253_to_utf8(unsigned char *out, int *outlen, const unsigned char 
 
 static int utf8_to_win1253(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
 {
-    return from_utf8(1253, out, outlen, in, inlen);
+    return from_utf8(1253, FALSE, out, outlen, in, inlen);
 }
 static int win1254_to_utf8(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
 {
@@ -269,7 +341,7 @@ static int win1254_to_utf8(unsigned char *out, int *outlen, const unsigned char 
 
 static int utf8_to_win1254(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
 {
-    return from_utf8(1254, out, outlen, in, inlen);
+    return from_utf8(1254, FALSE, out, outlen, in, inlen);
 }
 
 static int win1255_to_utf8(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
@@ -279,7 +351,7 @@ static int win1255_to_utf8(unsigned char *out, int *outlen, const unsigned char 
 
 static int utf8_to_win1255(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
 {
-    return from_utf8(1255, out, outlen, in, inlen);
+    return from_utf8(1255, FALSE, out, outlen, in, inlen);
 }
 
 static int win1256_to_utf8(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
@@ -289,7 +361,7 @@ static int win1256_to_utf8(unsigned char *out, int *outlen, const unsigned char 
 
 static int utf8_to_win1256(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
 {
-    return from_utf8(1256, out, outlen, in, inlen);
+    return from_utf8(1256, FALSE, out, outlen, in, inlen);
 }
 
 static int win1257_to_utf8(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
@@ -299,7 +371,7 @@ static int win1257_to_utf8(unsigned char *out, int *outlen, const unsigned char 
 
 static int utf8_to_win1257(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
 {
-    return from_utf8(1257, out, outlen, in, inlen);
+    return from_utf8(1257, FALSE, out, outlen, in, inlen);
 }
 
 static int win1258_to_utf8(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
@@ -309,40 +381,78 @@ static int win1258_to_utf8(unsigned char *out, int *outlen, const unsigned char 
 
 static int utf8_to_win1258(unsigned char *out, int *outlen, const unsigned char *in, int *inlen)
 {
-    return from_utf8(1258, out, outlen, in, inlen);
+    return from_utf8(1258, FALSE, out, outlen, in, inlen);
 }
+
+#define TEXT_CONVERTER(name, cp) \
+static int utf8_to_##name##_text(unsigned char *out, int *outlen, const unsigned char *in, int *inlen) \
+{ \
+    return from_utf8(cp, TRUE, out, outlen, in, inlen); \
+}
+
+TEXT_CONVERTER(gbk, 936)
+TEXT_CONVERTER(iso8859_1, 28591)
+TEXT_CONVERTER(win1250, 1250)
+TEXT_CONVERTER(win1251, 1251)
+TEXT_CONVERTER(win1252, 1252)
+TEXT_CONVERTER(win1253, 1253)
+TEXT_CONVERTER(win1254, 1254)
+TEXT_CONVERTER(win1255, 1255)
+TEXT_CONVERTER(win1256, 1256)
+TEXT_CONVERTER(win1257, 1257)
+TEXT_CONVERTER(win1258, 1258)
+
+static struct
+{
+    const char *encoding;
+    xmlCharEncodingInputFunc input;
+    xmlCharEncodingOutputFunc output;
+    xmlCharEncodingOutputFunc text_output;
+    xmlCharEncodingHandlerPtr handler;
+    xmlCharEncodingHandlerPtr text_handler;
+} char_encoders[] =
+{
+    { "gbk",          gbk_to_utf8,       utf8_to_gbk,       utf8_to_gbk_text },
+    { "iso8859-1",    iso8859_1_to_utf8, utf8_to_iso8859_1, utf8_to_iso8859_1_text },
+    { "windows-1250", win1250_to_utf8,   utf8_to_win1250,   utf8_to_win1250_text },
+    { "windows-1251", win1251_to_utf8,   utf8_to_win1251,   utf8_to_win1251_text },
+    { "windows-1252", win1252_to_utf8,   utf8_to_win1252,   utf8_to_win1252_text },
+    { "windows-1253", win1253_to_utf8,   utf8_to_win1253,   utf8_to_win1253_text },
+    { "windows-1254", win1254_to_utf8,   utf8_to_win1254,   utf8_to_win1254_text },
+    { "windows-1255", win1255_to_utf8,   utf8_to_win1255,   utf8_to_win1255_text },
+    { "windows-1256", win1256_to_utf8,   utf8_to_win1256,   utf8_to_win1256_text },
+    { "windows-1257", win1257_to_utf8,   utf8_to_win1257,   utf8_to_win1257_text },
+    { "windows-1258", win1258_to_utf8,   utf8_to_win1258,   utf8_to_win1258_text }
+};
 
 static void init_char_encoders(void)
 {
-    static const struct
-    {
-        const char *encoding;
-        xmlCharEncodingInputFunc input;
-        xmlCharEncodingOutputFunc output;
-    } encoder[] =
-    {
-        { "gbk",          gbk_to_utf8,       utf8_to_gbk       },
-        { "iso8859-1",    iso8859_1_to_utf8, utf8_to_iso8859_1 },
-        { "windows-1250", win1250_to_utf8,   utf8_to_win1250   },
-        { "windows-1251", win1251_to_utf8,   utf8_to_win1251   },
-        { "windows-1252", win1252_to_utf8,   utf8_to_win1252   },
-        { "windows-1253", win1253_to_utf8,   utf8_to_win1253   },
-        { "windows-1254", win1254_to_utf8,   utf8_to_win1254   },
-        { "windows-1255", win1255_to_utf8,   utf8_to_win1255   },
-        { "windows-1256", win1256_to_utf8,   utf8_to_win1256   },
-        { "windows-1257", win1257_to_utf8,   utf8_to_win1257   },
-        { "windows-1258", win1258_to_utf8,   utf8_to_win1258   }
-    };
     int i;
 
-    for (i = 0; i < ARRAY_SIZE(encoder); i++)
+    for (i = 0; i < ARRAY_SIZE(char_encoders); i++)
     {
-        if (!xmlFindCharEncodingHandler(encoder[i].encoding))
-        {
-            TRACE("Adding %s encoding handler\n", encoder[i].encoding);
-            xmlNewCharEncodingHandler(encoder[i].encoding, encoder[i].input, encoder[i].output);
-        }
+        TRACE("Adding %s encoding handler\n", char_encoders[i].encoding);
+        char_encoders[i].handler = xmlNewCharEncodingHandler(char_encoders[i].encoding,
+                char_encoders[i].input, char_encoders[i].output);
     }
+
+    /* libxml2 frees these with the others and finds the first one of a name */
+    for (i = 0; i < ARRAY_SIZE(char_encoders); i++)
+        char_encoders[i].text_handler = xmlNewCharEncodingHandler(char_encoders[i].encoding,
+                char_encoders[i].input, char_encoders[i].text_output);
+}
+
+xmlCharEncodingHandlerPtr get_output_encoder(const char *encoding, BOOL text)
+{
+    int i;
+
+    for (i = 0; text && i < ARRAY_SIZE(char_encoders); i++)
+    {
+        if (char_encoders[i].text_handler && !xmlStrcasecmp((const xmlChar *)encoding, (const xmlChar *)char_encoders[i].encoding))
+            return char_encoders[i].text_handler;
+    }
+
+    return xmlFindCharEncodingHandler(encoding);
 }
 
 const CLSID* DOMDocument_version(MSXML_VERSION v)
