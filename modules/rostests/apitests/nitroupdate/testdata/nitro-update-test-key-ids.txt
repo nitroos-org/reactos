@@ -1,5 +1,7 @@
 # key ids (first 16 hex of SHA-256 over the DER SubjectPublicKeyInfo) of the TEST keys inside testdata/nitro-update-test-vectors.nuv and testdata/nitro-update-leftout.nuv.
 # TEST MATERIAL: throwaway keys made for these tests; the private halves are not in this repository. The engine honours allow_insecure_transport only for a root whose keys are ALL listed here. Refusing such a root in an image build is planned for the exe step and is NOT done yet.
+49be5d52c9cdd47e
+ad7811d2a739f78f
 071e47425cc044ab
 130557185e194983
 2c8f7e3a1175931a

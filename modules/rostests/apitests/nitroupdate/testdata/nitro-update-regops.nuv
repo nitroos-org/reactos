@@ -1,0 +1,1090 @@
+NUVECTORS 1
+VECTOR regops-1-verifies OK
+FILE 373 origin/channels/test.json
+{
+  "spec": 1,
+  "type": "channel",
+  "channel": "test",
+  "seq": 5,
+  "signed_at": "2026-11-12T10:00:00Z",
+  "expires": "2026-11-26T10:00:00Z",
+  "latest": {
+    "release_seq": 7,
+    "url": "releases/7/release.json",
+    "sha256": "0c44c5b031a2eedfd9cd093ae19f76e798c916bf95fd25cbfd91a242c316bd5b",
+    "size": 799
+  },
+  "revoked_releases": [],
+  "min_release_seq": 0
+}
+
+FILE 606 origin/channels/test.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "FC+1jMpLv5w4exw85x7Lb85cCOTCa/9J/sRDOTiPtS2G7p0F8asxF4FTD1y7vE5OQVaX8NZB/tI2ueihUfq8qZHg0dXiK7jVDbEMr1KUhQyxhL5tXP2kC5m8l8uEg6L9C+LEJ/auRY3FspLLbLLvlyjkm1A07OdLEA8zTKzyCjHoxdyYQmWgTLx/O0IyfavCvfvi28t58OpFoD9rP9YpmsmOYQMSOXq6Qvns7vLQ8ak4WJrmed0EgpWnE5PgLdd8KYq5djsOF2uqrmlhljpoXjPKMxagXHYSFcSLLZnsFx8jKjwLoPbOoSEADiXp8Wpxc2tn42gosHdGNRrMxDwXvFmQjAD+MjeK+uTlnoTFFi/Kco+N3aK/e7SPEvWtPht1/Eh9q66FKqu9M7cLSzOHQrWvFY85lbwtQvlO8fSdrEbPP6TMskVJ68wKGZLEX5+uETKHIo3+NPcapwbeMNZMK1F7v+tFCD/Y30vCtJpkd2lDCmEjFNRS5FzIMqF3DHOj"
+  }
+]
+
+FILE 799 origin/releases/7/release.json
+{
+  "spec": 1,
+  "type": "release",
+  "os_version": "2027.01-test",
+  "build_id": "0123456789a",
+  "seq": 7,
+  "released": "2026-11-12T09:00:00Z",
+  "min_base_seq": 0,
+  "files": [
+    {
+      "dest": "System32/hello.txt",
+      "sha256": "eb0b71ae198028a6f33336216fafb7a0b47e2bc964db357366cd020289bb27ec",
+      "size": 20,
+      "blob": "sha256/b3/b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_sha256": "b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_size": 40,
+      "attrs": "A",
+      "class": "user"
+    }
+  ],
+  "registry_ops": [
+    {
+      "op": "set",
+      "key": "HKLM\\Software\\Example",
+      "name": "v",
+      "value": 1
+    }
+  ],
+  "freeldr": {
+    "template": "NitroOS"
+  },
+  "engine": {
+    "version": "0"
+  }
+}
+
+FILE 606 origin/releases/7/release.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "EOZjP9ZgpxvIhgd8/J39rBAHFJ4iL6lHwsTTYdbFcJ9hqQ8hEoCBlBo3E2jU4ojjLGBqBLFzsAUr67OsHENYwHpxdMZhBR9KPJbWIuDANa91MZfE3XXedLymzysFwPoFWZ9NEXMIkIaHdpCdcctAxywjTuH87VIkf60NU0CQVmx/TEp9UNojaKwSTZv768NWNOBLW73nfly9UOtF5YDU9Gr8s7p0oQpvQflHbKvyZtG6Rnvpcqaf2DNLxEmeslQX6deyvKceSOMPJhgIvpyYB0Kh/fEpsyztV+QzLgSxQdQbX05SekM8RlEMs+UDGNmMcFP2SXA0MtXyBbDdloEaMMowqtkTiMgQbvwiUTR/c6bT5Y/Vl2Q6pumy4fXGVYY0UH8nnWsJG0R/y0dDDGyZd+nQOHOgGVsvqH4xXqsmMwMdztgU3MuPv/WKo1FNiGBSdI4ehA2eCUaXpLbKJQ/OrdIUDVE9lzajEtvRcAzbKls+gVofK8tEqtXOAM8Yu9yZ"
+  }
+]
+
+FILE 1844 pinned-root.json
+{
+  "spec": 1,
+  "type": "root",
+  "version": 1,
+  "expires": "2027-11-12T10:00:00Z",
+  "keys": {
+    "ad7811d2a739f78f": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAnR03kJ1+DLWqpVGbA7Q1\nAfMzXO4T09IGkU1j+1lDqodROC/rAi9cD3YMCHOBHJpY6zySbvmkHEGe+PPs3sTK\njOMwbBoetlItwA6x5Jo2mIlKdWurYNiM3f0J4sbf9Q4mNrwH4Nb+voOzSDanSvQE\nxLEA+zqi/knR4ONZI/tOZ5KlhkOE7EPJhGwCprGAGg69Q+vnrt1cW8s6sP8RLy71\nTxR7yHjV+0opCzKM9qIQQgaOb7vOfO+pzxP1ppNfR+RXy+xV+N3p+hs9FSvEVrdn\nGOwuC7U+cL1Klj3vCMlCMFNeE4XzCkT2/1j6WZMlISw7MmD0LbXDXkk8ee4a1edj\nrayL18qdx75QC/DNWvePtIwI/xl1EhLsAZWxalAsWBDEstQOgPm37UvP97MUk655\n6P6ISQk6+oU3QDoB9TcjvFOdqzLnMBb7WAmDVxa46zwogZtzsVhT52qha4pmMFry\njaRcFV9KjFq+bXPbHB0xggsxpF9QJ7ANw7ZV6u90uemVAgMBAAE=\n-----END PUBLIC KEY-----"
+    },
+    "49be5d52c9cdd47e": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAvG6IqB3mdOjLCwO8FfXM\nP+laFVMXlpIcXLPFtbP8xvWh30eaHA2KncSdA7KXA/s7u68VHAJetaivbmjwbIp2\ntVT3fMTY7LNbBdVHo12Y27jjBngXetjf27ymZGTVmE5p1yFS4tMfZNNLmhGMY1b9\nd1bY3QSOo1izGDEQyTPm7/KE2mGEK39Os+O5VL/fsTa3KzzZXcxJrmxRBEx7f7Eh\nOI274x17IW1+VEzQulDvlGO2OF74ATL50fqarfLtJSyyeRy8KV5VjE3YRZevvTCf\nZOfFq0o3hpYAXMh1syrpPsypDjsUb91EMqzapTKVOyQYTfQtEx7patvqCOfnMR4H\ntEZ4FfIJbMuZqPlefE25PqvAEcjxqBI4IKQiEgt4Ej2FQyFS8By1rNtO848xzDyA\nnaI70euVf+bk6omX/mmmoZuVKGwM8VzDvTd2XMHM8VK+X38V1ekEbE/6s7uorWPg\noSS2l8eb1Xx/MbhdoPOfbm00d9HhuvEO/JtPpvkcYRcvAgMBAAE=\n-----END PUBLIC KEY-----"
+    }
+  },
+  "roles": {
+    "root": {
+      "threshold": 1,
+      "keyids": [
+        "ad7811d2a739f78f"
+      ]
+    },
+    "release": {
+      "threshold": 1,
+      "keyids": [
+        "49be5d52c9cdd47e"
+      ]
+    }
+  },
+  "mirrors": [
+    "https://example.invalid/updates/v1/"
+  ],
+  "min_engine": "0"
+}
+
+FILE 48 request.json
+{"channel":"test","now":"2026-11-12T12:00:00Z"}
+
+FILE 103 state.json
+{"last_root_version":1,"last_channel_seq":4,"installed_seq":6,"last_signed_at":"2026-11-01T00:00:00Z"}
+
+END
+VECTOR regops-2-plan-refuses FAIL:REGISTRY_OPS
+FILE 3 installed.json
+{}
+
+FILE 373 origin/channels/test.json
+{
+  "spec": 1,
+  "type": "channel",
+  "channel": "test",
+  "seq": 5,
+  "signed_at": "2026-11-12T10:00:00Z",
+  "expires": "2026-11-26T10:00:00Z",
+  "latest": {
+    "release_seq": 7,
+    "url": "releases/7/release.json",
+    "sha256": "0c44c5b031a2eedfd9cd093ae19f76e798c916bf95fd25cbfd91a242c316bd5b",
+    "size": 799
+  },
+  "revoked_releases": [],
+  "min_release_seq": 0
+}
+
+FILE 606 origin/channels/test.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "FC+1jMpLv5w4exw85x7Lb85cCOTCa/9J/sRDOTiPtS2G7p0F8asxF4FTD1y7vE5OQVaX8NZB/tI2ueihUfq8qZHg0dXiK7jVDbEMr1KUhQyxhL5tXP2kC5m8l8uEg6L9C+LEJ/auRY3FspLLbLLvlyjkm1A07OdLEA8zTKzyCjHoxdyYQmWgTLx/O0IyfavCvfvi28t58OpFoD9rP9YpmsmOYQMSOXq6Qvns7vLQ8ak4WJrmed0EgpWnE5PgLdd8KYq5djsOF2uqrmlhljpoXjPKMxagXHYSFcSLLZnsFx8jKjwLoPbOoSEADiXp8Wpxc2tn42gosHdGNRrMxDwXvFmQjAD+MjeK+uTlnoTFFi/Kco+N3aK/e7SPEvWtPht1/Eh9q66FKqu9M7cLSzOHQrWvFY85lbwtQvlO8fSdrEbPP6TMskVJ68wKGZLEX5+uETKHIo3+NPcapwbeMNZMK1F7v+tFCD/Y30vCtJpkd2lDCmEjFNRS5FzIMqF3DHOj"
+  }
+]
+
+FILE 799 origin/releases/7/release.json
+{
+  "spec": 1,
+  "type": "release",
+  "os_version": "2027.01-test",
+  "build_id": "0123456789a",
+  "seq": 7,
+  "released": "2026-11-12T09:00:00Z",
+  "min_base_seq": 0,
+  "files": [
+    {
+      "dest": "System32/hello.txt",
+      "sha256": "eb0b71ae198028a6f33336216fafb7a0b47e2bc964db357366cd020289bb27ec",
+      "size": 20,
+      "blob": "sha256/b3/b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_sha256": "b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_size": 40,
+      "attrs": "A",
+      "class": "user"
+    }
+  ],
+  "registry_ops": [
+    {
+      "op": "set",
+      "key": "HKLM\\Software\\Example",
+      "name": "v",
+      "value": 1
+    }
+  ],
+  "freeldr": {
+    "template": "NitroOS"
+  },
+  "engine": {
+    "version": "0"
+  }
+}
+
+FILE 606 origin/releases/7/release.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "EOZjP9ZgpxvIhgd8/J39rBAHFJ4iL6lHwsTTYdbFcJ9hqQ8hEoCBlBo3E2jU4ojjLGBqBLFzsAUr67OsHENYwHpxdMZhBR9KPJbWIuDANa91MZfE3XXedLymzysFwPoFWZ9NEXMIkIaHdpCdcctAxywjTuH87VIkf60NU0CQVmx/TEp9UNojaKwSTZv768NWNOBLW73nfly9UOtF5YDU9Gr8s7p0oQpvQflHbKvyZtG6Rnvpcqaf2DNLxEmeslQX6deyvKceSOMPJhgIvpyYB0Kh/fEpsyztV+QzLgSxQdQbX05SekM8RlEMs+UDGNmMcFP2SXA0MtXyBbDdloEaMMowqtkTiMgQbvwiUTR/c6bT5Y/Vl2Q6pumy4fXGVYY0UH8nnWsJG0R/y0dDDGyZd+nQOHOgGVsvqH4xXqsmMwMdztgU3MuPv/WKo1FNiGBSdI4ehA2eCUaXpLbKJQ/OrdIUDVE9lzajEtvRcAzbKls+gVofK8tEqtXOAM8Yu9yZ"
+  }
+]
+
+FILE 1844 pinned-root.json
+{
+  "spec": 1,
+  "type": "root",
+  "version": 1,
+  "expires": "2027-11-12T10:00:00Z",
+  "keys": {
+    "ad7811d2a739f78f": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAnR03kJ1+DLWqpVGbA7Q1\nAfMzXO4T09IGkU1j+1lDqodROC/rAi9cD3YMCHOBHJpY6zySbvmkHEGe+PPs3sTK\njOMwbBoetlItwA6x5Jo2mIlKdWurYNiM3f0J4sbf9Q4mNrwH4Nb+voOzSDanSvQE\nxLEA+zqi/knR4ONZI/tOZ5KlhkOE7EPJhGwCprGAGg69Q+vnrt1cW8s6sP8RLy71\nTxR7yHjV+0opCzKM9qIQQgaOb7vOfO+pzxP1ppNfR+RXy+xV+N3p+hs9FSvEVrdn\nGOwuC7U+cL1Klj3vCMlCMFNeE4XzCkT2/1j6WZMlISw7MmD0LbXDXkk8ee4a1edj\nrayL18qdx75QC/DNWvePtIwI/xl1EhLsAZWxalAsWBDEstQOgPm37UvP97MUk655\n6P6ISQk6+oU3QDoB9TcjvFOdqzLnMBb7WAmDVxa46zwogZtzsVhT52qha4pmMFry\njaRcFV9KjFq+bXPbHB0xggsxpF9QJ7ANw7ZV6u90uemVAgMBAAE=\n-----END PUBLIC KEY-----"
+    },
+    "49be5d52c9cdd47e": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAvG6IqB3mdOjLCwO8FfXM\nP+laFVMXlpIcXLPFtbP8xvWh30eaHA2KncSdA7KXA/s7u68VHAJetaivbmjwbIp2\ntVT3fMTY7LNbBdVHo12Y27jjBngXetjf27ymZGTVmE5p1yFS4tMfZNNLmhGMY1b9\nd1bY3QSOo1izGDEQyTPm7/KE2mGEK39Os+O5VL/fsTa3KzzZXcxJrmxRBEx7f7Eh\nOI274x17IW1+VEzQulDvlGO2OF74ATL50fqarfLtJSyyeRy8KV5VjE3YRZevvTCf\nZOfFq0o3hpYAXMh1syrpPsypDjsUb91EMqzapTKVOyQYTfQtEx7patvqCOfnMR4H\ntEZ4FfIJbMuZqPlefE25PqvAEcjxqBI4IKQiEgt4Ej2FQyFS8By1rNtO848xzDyA\nnaI70euVf+bk6omX/mmmoZuVKGwM8VzDvTd2XMHM8VK+X38V1ekEbE/6s7uorWPg\noSS2l8eb1Xx/MbhdoPOfbm00d9HhuvEO/JtPpvkcYRcvAgMBAAE=\n-----END PUBLIC KEY-----"
+    }
+  },
+  "roles": {
+    "root": {
+      "threshold": 1,
+      "keyids": [
+        "ad7811d2a739f78f"
+      ]
+    },
+    "release": {
+      "threshold": 1,
+      "keyids": [
+        "49be5d52c9cdd47e"
+      ]
+    }
+  },
+  "mirrors": [
+    "https://example.invalid/updates/v1/"
+  ],
+  "min_engine": "0"
+}
+
+FILE 48 request.json
+{"channel":"test","now":"2026-11-12T12:00:00Z"}
+
+FILE 103 state.json
+{"last_root_version":1,"last_channel_seq":4,"installed_seq":6,"last_signed_at":"2026-11-01T00:00:00Z"}
+
+END
+VECTOR regops-3-bad-signature FAIL:BAD_SIG
+FILE 3 installed.json
+{}
+
+FILE 373 origin/channels/test.json
+{
+  "spec": 1,
+  "type": "channel",
+  "channel": "test",
+  "seq": 5,
+  "signed_at": "2026-11-12T10:00:00Z",
+  "expires": "2026-11-26T10:00:00Z",
+  "latest": {
+    "release_seq": 7,
+    "url": "releases/7/release.json",
+    "sha256": "0c44c5b031a2eedfd9cd093ae19f76e798c916bf95fd25cbfd91a242c316bd5b",
+    "size": 799
+  },
+  "revoked_releases": [],
+  "min_release_seq": 0
+}
+
+FILE 606 origin/channels/test.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "FC+1jMpLv5w4exw85x7Lb85cCOTCa/9J/sRDOTiPtS2G7p0F8asxF4FTD1y7vE5OQVaX8NZB/tI2ueihUfq8qZHg0dXiK7jVDbEMr1KUhQyxhL5tXP2kC5m8l8uEg6L9C+LEJ/auRY3FspLLbLLvlyjkm1A07OdLEA8zTKzyCjHoxdyYQmWgTLx/O0IyfavCvfvi28t58OpFoD9rP9YpmsmOYQMSOXq6Qvns7vLQ8ak4WJrmed0EgpWnE5PgLdd8KYq5djsOF2uqrmlhljpoXjPKMxagXHYSFcSLLZnsFx8jKjwLoPbOoSEADiXp8Wpxc2tn42gosHdGNRrMxDwXvFmQjAD+MjeK+uTlnoTFFi/Kco+N3aK/e7SPEvWtPht1/Eh9q66FKqu9M7cLSzOHQrWvFY85lbwtQvlO8fSdrEbPP6TMskVJ68wKGZLEX5+uETKHIo3+NPcapwbeMNZMK1F7v+tFCD/Y30vCtJpkd2lDCmEjFNRS5FzIMqF3DHOj"
+  }
+]
+
+FILE 799 origin/releases/7/release.json
+{
+  "spec": 1,
+  "type": "release",
+  "os_version": "2027.01-test",
+  "build_id": "0123456789a",
+  "seq": 7,
+  "released": "2026-11-12T09:00:00Z",
+  "min_base_seq": 0,
+  "files": [
+    {
+      "dest": "System32/hello.txt",
+      "sha256": "eb0b71ae198028a6f33336216fafb7a0b47e2bc964db357366cd020289bb27ec",
+      "size": 20,
+      "blob": "sha256/b3/b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_sha256": "b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_size": 40,
+      "attrs": "A",
+      "class": "user"
+    }
+  ],
+  "registry_ops": [
+    {
+      "op": "set",
+      "key": "HKLM\\Software\\Example",
+      "name": "v",
+      "value": 1
+    }
+  ],
+  "freeldr": {
+    "template": "NitroOS"
+  },
+  "engine": {
+    "version": "0"
+  }
+}
+
+FILE 606 origin/releases/7/release.json.sig
+[
+  {
+    "keyid": "cd75dc110ed903c1",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "GWJpe8DatKBeH3SNAs/rMTk/ICE9hIrB3nbu9VIOBZVQrMF9RMEgxEBZkRtBmaew9Bk4Gc6ShRsv/P6J+RznFnAsnshvuA5rToKO5lABxKkGif3ZS+NEmcbbH14ojoptRvOMXpqV6Bb1fge75ErpXNC+aBEuDaQF/FDQ1sRZqs9Ev/SM+8Ix+qzzjs/qC9Iji4SG+yQCJOPCvquVUXHbNPNDkM67HqFyGpdltloAeWB81uJIu2A+VbqX+TEwZfZeCeSPo3fh8kw5pttLoSk3l7reNmCO/lXT1/OMqkWec62motepcmDQidkI0dkmDrePwUxbKhNz2I+tmdFcIdDBfT1aYtGlqYQPA8+Ud06aKxsvUOQB/1rXOFTSBeMKDutXArgl0r7Rmh3IbqcOSpU5PE+JA2fh8owisDDTadkn934giMSqKw1Ar9RR2jvAsrUiVXuT8c2DRU0HB9hURfjJK8zQCUThNT8iZcY8lQ4MqZkHc7ewywuRIEGfx+t+Wap9"
+  }
+]
+
+FILE 1844 pinned-root.json
+{
+  "spec": 1,
+  "type": "root",
+  "version": 1,
+  "expires": "2027-11-12T10:00:00Z",
+  "keys": {
+    "ad7811d2a739f78f": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAnR03kJ1+DLWqpVGbA7Q1\nAfMzXO4T09IGkU1j+1lDqodROC/rAi9cD3YMCHOBHJpY6zySbvmkHEGe+PPs3sTK\njOMwbBoetlItwA6x5Jo2mIlKdWurYNiM3f0J4sbf9Q4mNrwH4Nb+voOzSDanSvQE\nxLEA+zqi/knR4ONZI/tOZ5KlhkOE7EPJhGwCprGAGg69Q+vnrt1cW8s6sP8RLy71\nTxR7yHjV+0opCzKM9qIQQgaOb7vOfO+pzxP1ppNfR+RXy+xV+N3p+hs9FSvEVrdn\nGOwuC7U+cL1Klj3vCMlCMFNeE4XzCkT2/1j6WZMlISw7MmD0LbXDXkk8ee4a1edj\nrayL18qdx75QC/DNWvePtIwI/xl1EhLsAZWxalAsWBDEstQOgPm37UvP97MUk655\n6P6ISQk6+oU3QDoB9TcjvFOdqzLnMBb7WAmDVxa46zwogZtzsVhT52qha4pmMFry\njaRcFV9KjFq+bXPbHB0xggsxpF9QJ7ANw7ZV6u90uemVAgMBAAE=\n-----END PUBLIC KEY-----"
+    },
+    "49be5d52c9cdd47e": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAvG6IqB3mdOjLCwO8FfXM\nP+laFVMXlpIcXLPFtbP8xvWh30eaHA2KncSdA7KXA/s7u68VHAJetaivbmjwbIp2\ntVT3fMTY7LNbBdVHo12Y27jjBngXetjf27ymZGTVmE5p1yFS4tMfZNNLmhGMY1b9\nd1bY3QSOo1izGDEQyTPm7/KE2mGEK39Os+O5VL/fsTa3KzzZXcxJrmxRBEx7f7Eh\nOI274x17IW1+VEzQulDvlGO2OF74ATL50fqarfLtJSyyeRy8KV5VjE3YRZevvTCf\nZOfFq0o3hpYAXMh1syrpPsypDjsUb91EMqzapTKVOyQYTfQtEx7patvqCOfnMR4H\ntEZ4FfIJbMuZqPlefE25PqvAEcjxqBI4IKQiEgt4Ej2FQyFS8By1rNtO848xzDyA\nnaI70euVf+bk6omX/mmmoZuVKGwM8VzDvTd2XMHM8VK+X38V1ekEbE/6s7uorWPg\noSS2l8eb1Xx/MbhdoPOfbm00d9HhuvEO/JtPpvkcYRcvAgMBAAE=\n-----END PUBLIC KEY-----"
+    }
+  },
+  "roles": {
+    "root": {
+      "threshold": 1,
+      "keyids": [
+        "ad7811d2a739f78f"
+      ]
+    },
+    "release": {
+      "threshold": 1,
+      "keyids": [
+        "49be5d52c9cdd47e"
+      ]
+    }
+  },
+  "mirrors": [
+    "https://example.invalid/updates/v1/"
+  ],
+  "min_engine": "0"
+}
+
+FILE 48 request.json
+{"channel":"test","now":"2026-11-12T12:00:00Z"}
+
+FILE 103 state.json
+{"last_root_version":1,"last_channel_seq":4,"installed_seq":6,"last_signed_at":"2026-11-01T00:00:00Z"}
+
+END
+VECTOR regops-4-altered FAIL:HASH_MISMATCH
+FILE 3 installed.json
+{}
+
+FILE 373 origin/channels/test.json
+{
+  "spec": 1,
+  "type": "channel",
+  "channel": "test",
+  "seq": 5,
+  "signed_at": "2026-11-12T10:00:00Z",
+  "expires": "2026-11-26T10:00:00Z",
+  "latest": {
+    "release_seq": 7,
+    "url": "releases/7/release.json",
+    "sha256": "0c44c5b031a2eedfd9cd093ae19f76e798c916bf95fd25cbfd91a242c316bd5b",
+    "size": 799
+  },
+  "revoked_releases": [],
+  "min_release_seq": 0
+}
+
+FILE 606 origin/channels/test.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "FC+1jMpLv5w4exw85x7Lb85cCOTCa/9J/sRDOTiPtS2G7p0F8asxF4FTD1y7vE5OQVaX8NZB/tI2ueihUfq8qZHg0dXiK7jVDbEMr1KUhQyxhL5tXP2kC5m8l8uEg6L9C+LEJ/auRY3FspLLbLLvlyjkm1A07OdLEA8zTKzyCjHoxdyYQmWgTLx/O0IyfavCvfvi28t58OpFoD9rP9YpmsmOYQMSOXq6Qvns7vLQ8ak4WJrmed0EgpWnE5PgLdd8KYq5djsOF2uqrmlhljpoXjPKMxagXHYSFcSLLZnsFx8jKjwLoPbOoSEADiXp8Wpxc2tn42gosHdGNRrMxDwXvFmQjAD+MjeK+uTlnoTFFi/Kco+N3aK/e7SPEvWtPht1/Eh9q66FKqu9M7cLSzOHQrWvFY85lbwtQvlO8fSdrEbPP6TMskVJ68wKGZLEX5+uETKHIo3+NPcapwbeMNZMK1F7v+tFCD/Y30vCtJpkd2lDCmEjFNRS5FzIMqF3DHOj"
+  }
+]
+
+FILE 799 origin/releases/7/release.json
+{
+  "spec": 1,
+  "type": "release",
+  "os_version": "2027.01-test",
+  "build_id": "0123456789a",
+  "seq": 7,
+  "released": "2026-11-12T09:00:00Z",
+  "min_base_seq": 0,
+  "files": [
+    {
+      "dest": "System32/hellp.txt",
+      "sha256": "eb0b71ae198028a6f33336216fafb7a0b47e2bc964db357366cd020289bb27ec",
+      "size": 20,
+      "blob": "sha256/b3/b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_sha256": "b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_size": 40,
+      "attrs": "A",
+      "class": "user"
+    }
+  ],
+  "registry_ops": [
+    {
+      "op": "set",
+      "key": "HKLM\\Software\\Example",
+      "name": "v",
+      "value": 1
+    }
+  ],
+  "freeldr": {
+    "template": "NitroOS"
+  },
+  "engine": {
+    "version": "0"
+  }
+}
+
+FILE 606 origin/releases/7/release.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "EOZjP9ZgpxvIhgd8/J39rBAHFJ4iL6lHwsTTYdbFcJ9hqQ8hEoCBlBo3E2jU4ojjLGBqBLFzsAUr67OsHENYwHpxdMZhBR9KPJbWIuDANa91MZfE3XXedLymzysFwPoFWZ9NEXMIkIaHdpCdcctAxywjTuH87VIkf60NU0CQVmx/TEp9UNojaKwSTZv768NWNOBLW73nfly9UOtF5YDU9Gr8s7p0oQpvQflHbKvyZtG6Rnvpcqaf2DNLxEmeslQX6deyvKceSOMPJhgIvpyYB0Kh/fEpsyztV+QzLgSxQdQbX05SekM8RlEMs+UDGNmMcFP2SXA0MtXyBbDdloEaMMowqtkTiMgQbvwiUTR/c6bT5Y/Vl2Q6pumy4fXGVYY0UH8nnWsJG0R/y0dDDGyZd+nQOHOgGVsvqH4xXqsmMwMdztgU3MuPv/WKo1FNiGBSdI4ehA2eCUaXpLbKJQ/OrdIUDVE9lzajEtvRcAzbKls+gVofK8tEqtXOAM8Yu9yZ"
+  }
+]
+
+FILE 1844 pinned-root.json
+{
+  "spec": 1,
+  "type": "root",
+  "version": 1,
+  "expires": "2027-11-12T10:00:00Z",
+  "keys": {
+    "ad7811d2a739f78f": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAnR03kJ1+DLWqpVGbA7Q1\nAfMzXO4T09IGkU1j+1lDqodROC/rAi9cD3YMCHOBHJpY6zySbvmkHEGe+PPs3sTK\njOMwbBoetlItwA6x5Jo2mIlKdWurYNiM3f0J4sbf9Q4mNrwH4Nb+voOzSDanSvQE\nxLEA+zqi/knR4ONZI/tOZ5KlhkOE7EPJhGwCprGAGg69Q+vnrt1cW8s6sP8RLy71\nTxR7yHjV+0opCzKM9qIQQgaOb7vOfO+pzxP1ppNfR+RXy+xV+N3p+hs9FSvEVrdn\nGOwuC7U+cL1Klj3vCMlCMFNeE4XzCkT2/1j6WZMlISw7MmD0LbXDXkk8ee4a1edj\nrayL18qdx75QC/DNWvePtIwI/xl1EhLsAZWxalAsWBDEstQOgPm37UvP97MUk655\n6P6ISQk6+oU3QDoB9TcjvFOdqzLnMBb7WAmDVxa46zwogZtzsVhT52qha4pmMFry\njaRcFV9KjFq+bXPbHB0xggsxpF9QJ7ANw7ZV6u90uemVAgMBAAE=\n-----END PUBLIC KEY-----"
+    },
+    "49be5d52c9cdd47e": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAvG6IqB3mdOjLCwO8FfXM\nP+laFVMXlpIcXLPFtbP8xvWh30eaHA2KncSdA7KXA/s7u68VHAJetaivbmjwbIp2\ntVT3fMTY7LNbBdVHo12Y27jjBngXetjf27ymZGTVmE5p1yFS4tMfZNNLmhGMY1b9\nd1bY3QSOo1izGDEQyTPm7/KE2mGEK39Os+O5VL/fsTa3KzzZXcxJrmxRBEx7f7Eh\nOI274x17IW1+VEzQulDvlGO2OF74ATL50fqarfLtJSyyeRy8KV5VjE3YRZevvTCf\nZOfFq0o3hpYAXMh1syrpPsypDjsUb91EMqzapTKVOyQYTfQtEx7patvqCOfnMR4H\ntEZ4FfIJbMuZqPlefE25PqvAEcjxqBI4IKQiEgt4Ej2FQyFS8By1rNtO848xzDyA\nnaI70euVf+bk6omX/mmmoZuVKGwM8VzDvTd2XMHM8VK+X38V1ekEbE/6s7uorWPg\noSS2l8eb1Xx/MbhdoPOfbm00d9HhuvEO/JtPpvkcYRcvAgMBAAE=\n-----END PUBLIC KEY-----"
+    }
+  },
+  "roles": {
+    "root": {
+      "threshold": 1,
+      "keyids": [
+        "ad7811d2a739f78f"
+      ]
+    },
+    "release": {
+      "threshold": 1,
+      "keyids": [
+        "49be5d52c9cdd47e"
+      ]
+    }
+  },
+  "mirrors": [
+    "https://example.invalid/updates/v1/"
+  ],
+  "min_engine": "0"
+}
+
+FILE 48 request.json
+{"channel":"test","now":"2026-11-12T12:00:00Z"}
+
+FILE 103 state.json
+{"last_root_version":1,"last_channel_seq":4,"installed_seq":6,"last_signed_at":"2026-11-01T00:00:00Z"}
+
+END
+VECTOR regops-5-revoked FAIL:REVOKED
+FILE 3 installed.json
+{}
+
+FILE 382 origin/channels/test.json
+{
+  "spec": 1,
+  "type": "channel",
+  "channel": "test",
+  "seq": 5,
+  "signed_at": "2026-11-12T10:00:00Z",
+  "expires": "2026-11-26T10:00:00Z",
+  "latest": {
+    "release_seq": 7,
+    "url": "releases/7/release.json",
+    "sha256": "0c44c5b031a2eedfd9cd093ae19f76e798c916bf95fd25cbfd91a242c316bd5b",
+    "size": 799
+  },
+  "revoked_releases": [
+    7
+  ],
+  "min_release_seq": 0
+}
+
+FILE 606 origin/channels/test.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "oDo0PeQRjh1Ihl82UqRCjqYqjMcgKFYWmLpqevordF9p8PQRWZlAdw94fWx05zOSEBVpFtEp4eWIvBp1aEJdeasq0/2T79PXWtpijMnVl5SLXRH7yLhnSQh9Bdn3p6j0sTLCvyuxWi1Y7GzNWT1LXG1BLXpt05L/v5JeYPbEX9Mvif/WTDYKWtji2v0JClZx1hsypPtoPVS/m2QZ0LmCjp96dGF08scQnyAMtJ34o1XO5QznucdjMJX3YZXl3JOgHsUdKVOLU/7hMjoNXgXNuxoN1afh6Mdc1NZwbqB1mPDPiKyeuYfWoy6RpNR2LAIZMY6kWK650SHEjc/injZb0MtGwhw9D1oTH/r9NfCBGZSK9OR2byBVb0JNLRiB8Xlc8zCSSfLDmbluD4mTOml6q5v0AJozJ9HNqHbnFyNieKDj5MvDIFPayMPd+YLfEyCfbct0i40OWgrFzBW0qCWT8Vz9IYytbGKWx763+oUmf3spjGFcR1ogTe/bgu0bDvXs"
+  }
+]
+
+FILE 799 origin/releases/7/release.json
+{
+  "spec": 1,
+  "type": "release",
+  "os_version": "2027.01-test",
+  "build_id": "0123456789a",
+  "seq": 7,
+  "released": "2026-11-12T09:00:00Z",
+  "min_base_seq": 0,
+  "files": [
+    {
+      "dest": "System32/hello.txt",
+      "sha256": "eb0b71ae198028a6f33336216fafb7a0b47e2bc964db357366cd020289bb27ec",
+      "size": 20,
+      "blob": "sha256/b3/b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_sha256": "b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_size": 40,
+      "attrs": "A",
+      "class": "user"
+    }
+  ],
+  "registry_ops": [
+    {
+      "op": "set",
+      "key": "HKLM\\Software\\Example",
+      "name": "v",
+      "value": 1
+    }
+  ],
+  "freeldr": {
+    "template": "NitroOS"
+  },
+  "engine": {
+    "version": "0"
+  }
+}
+
+FILE 606 origin/releases/7/release.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "EOZjP9ZgpxvIhgd8/J39rBAHFJ4iL6lHwsTTYdbFcJ9hqQ8hEoCBlBo3E2jU4ojjLGBqBLFzsAUr67OsHENYwHpxdMZhBR9KPJbWIuDANa91MZfE3XXedLymzysFwPoFWZ9NEXMIkIaHdpCdcctAxywjTuH87VIkf60NU0CQVmx/TEp9UNojaKwSTZv768NWNOBLW73nfly9UOtF5YDU9Gr8s7p0oQpvQflHbKvyZtG6Rnvpcqaf2DNLxEmeslQX6deyvKceSOMPJhgIvpyYB0Kh/fEpsyztV+QzLgSxQdQbX05SekM8RlEMs+UDGNmMcFP2SXA0MtXyBbDdloEaMMowqtkTiMgQbvwiUTR/c6bT5Y/Vl2Q6pumy4fXGVYY0UH8nnWsJG0R/y0dDDGyZd+nQOHOgGVsvqH4xXqsmMwMdztgU3MuPv/WKo1FNiGBSdI4ehA2eCUaXpLbKJQ/OrdIUDVE9lzajEtvRcAzbKls+gVofK8tEqtXOAM8Yu9yZ"
+  }
+]
+
+FILE 1844 pinned-root.json
+{
+  "spec": 1,
+  "type": "root",
+  "version": 1,
+  "expires": "2027-11-12T10:00:00Z",
+  "keys": {
+    "ad7811d2a739f78f": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAnR03kJ1+DLWqpVGbA7Q1\nAfMzXO4T09IGkU1j+1lDqodROC/rAi9cD3YMCHOBHJpY6zySbvmkHEGe+PPs3sTK\njOMwbBoetlItwA6x5Jo2mIlKdWurYNiM3f0J4sbf9Q4mNrwH4Nb+voOzSDanSvQE\nxLEA+zqi/knR4ONZI/tOZ5KlhkOE7EPJhGwCprGAGg69Q+vnrt1cW8s6sP8RLy71\nTxR7yHjV+0opCzKM9qIQQgaOb7vOfO+pzxP1ppNfR+RXy+xV+N3p+hs9FSvEVrdn\nGOwuC7U+cL1Klj3vCMlCMFNeE4XzCkT2/1j6WZMlISw7MmD0LbXDXkk8ee4a1edj\nrayL18qdx75QC/DNWvePtIwI/xl1EhLsAZWxalAsWBDEstQOgPm37UvP97MUk655\n6P6ISQk6+oU3QDoB9TcjvFOdqzLnMBb7WAmDVxa46zwogZtzsVhT52qha4pmMFry\njaRcFV9KjFq+bXPbHB0xggsxpF9QJ7ANw7ZV6u90uemVAgMBAAE=\n-----END PUBLIC KEY-----"
+    },
+    "49be5d52c9cdd47e": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAvG6IqB3mdOjLCwO8FfXM\nP+laFVMXlpIcXLPFtbP8xvWh30eaHA2KncSdA7KXA/s7u68VHAJetaivbmjwbIp2\ntVT3fMTY7LNbBdVHo12Y27jjBngXetjf27ymZGTVmE5p1yFS4tMfZNNLmhGMY1b9\nd1bY3QSOo1izGDEQyTPm7/KE2mGEK39Os+O5VL/fsTa3KzzZXcxJrmxRBEx7f7Eh\nOI274x17IW1+VEzQulDvlGO2OF74ATL50fqarfLtJSyyeRy8KV5VjE3YRZevvTCf\nZOfFq0o3hpYAXMh1syrpPsypDjsUb91EMqzapTKVOyQYTfQtEx7patvqCOfnMR4H\ntEZ4FfIJbMuZqPlefE25PqvAEcjxqBI4IKQiEgt4Ej2FQyFS8By1rNtO848xzDyA\nnaI70euVf+bk6omX/mmmoZuVKGwM8VzDvTd2XMHM8VK+X38V1ekEbE/6s7uorWPg\noSS2l8eb1Xx/MbhdoPOfbm00d9HhuvEO/JtPpvkcYRcvAgMBAAE=\n-----END PUBLIC KEY-----"
+    }
+  },
+  "roles": {
+    "root": {
+      "threshold": 1,
+      "keyids": [
+        "ad7811d2a739f78f"
+      ]
+    },
+    "release": {
+      "threshold": 1,
+      "keyids": [
+        "49be5d52c9cdd47e"
+      ]
+    }
+  },
+  "mirrors": [
+    "https://example.invalid/updates/v1/"
+  ],
+  "min_engine": "0"
+}
+
+FILE 48 request.json
+{"channel":"test","now":"2026-11-12T12:00:00Z"}
+
+FILE 103 state.json
+{"last_root_version":1,"last_channel_seq":4,"installed_seq":6,"last_signed_at":"2026-11-01T00:00:00Z"}
+
+END
+VECTOR regops-6-below-min FAIL:BELOW_MIN
+FILE 3 installed.json
+{}
+
+FILE 373 origin/channels/test.json
+{
+  "spec": 1,
+  "type": "channel",
+  "channel": "test",
+  "seq": 5,
+  "signed_at": "2026-11-12T10:00:00Z",
+  "expires": "2026-11-26T10:00:00Z",
+  "latest": {
+    "release_seq": 7,
+    "url": "releases/7/release.json",
+    "sha256": "0c44c5b031a2eedfd9cd093ae19f76e798c916bf95fd25cbfd91a242c316bd5b",
+    "size": 799
+  },
+  "revoked_releases": [],
+  "min_release_seq": 8
+}
+
+FILE 606 origin/channels/test.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "IC6PJUGTEuh9ZggVNiEPZDietwGr+yfXjMiZT9vENJya1LK7T4qQqcBhMbVcLC5ZxehOxdUdAMj76ZVxJXICHPq/4yQxPMQQthZUVattxS8zupbcJirlDAfSeayfbOugjtWbm6Z218Y86sLe42ca2GlZvcd4rJqCWhwk3jIFgUj8Xu9FneG0t8gfdumsPrFS6dG/tQT8MHjGpoQds7DhYFLTmjHhvB8nZSZqv7x7x3oxNEIa5WZjVUiNYEtEogN98S+ryrNZoTA6WMjXueGIQ+9bdVM/tx9zhP0KgtjlAz4NnVTVNd5L3ZLUKMY9Tl6JOICBZZsXHaqdpqWC4kenzmJQZ7XCtGxsUEiuLH7C/5WEKUJsfLrlXV674lPBOZYO/tH8y0PrDHPFE4YCJjvu3vZ9s46c4wFMvwSJrifkNM8yJ68qd5XhQzHfiMfoHkBbVhlPuHSF3i5KYsEQXi3A6rcbfF0Ws7gre46mwK7JtfkueGjsM66z7/6hohZaSh46"
+  }
+]
+
+FILE 799 origin/releases/7/release.json
+{
+  "spec": 1,
+  "type": "release",
+  "os_version": "2027.01-test",
+  "build_id": "0123456789a",
+  "seq": 7,
+  "released": "2026-11-12T09:00:00Z",
+  "min_base_seq": 0,
+  "files": [
+    {
+      "dest": "System32/hello.txt",
+      "sha256": "eb0b71ae198028a6f33336216fafb7a0b47e2bc964db357366cd020289bb27ec",
+      "size": 20,
+      "blob": "sha256/b3/b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_sha256": "b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_size": 40,
+      "attrs": "A",
+      "class": "user"
+    }
+  ],
+  "registry_ops": [
+    {
+      "op": "set",
+      "key": "HKLM\\Software\\Example",
+      "name": "v",
+      "value": 1
+    }
+  ],
+  "freeldr": {
+    "template": "NitroOS"
+  },
+  "engine": {
+    "version": "0"
+  }
+}
+
+FILE 606 origin/releases/7/release.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "EOZjP9ZgpxvIhgd8/J39rBAHFJ4iL6lHwsTTYdbFcJ9hqQ8hEoCBlBo3E2jU4ojjLGBqBLFzsAUr67OsHENYwHpxdMZhBR9KPJbWIuDANa91MZfE3XXedLymzysFwPoFWZ9NEXMIkIaHdpCdcctAxywjTuH87VIkf60NU0CQVmx/TEp9UNojaKwSTZv768NWNOBLW73nfly9UOtF5YDU9Gr8s7p0oQpvQflHbKvyZtG6Rnvpcqaf2DNLxEmeslQX6deyvKceSOMPJhgIvpyYB0Kh/fEpsyztV+QzLgSxQdQbX05SekM8RlEMs+UDGNmMcFP2SXA0MtXyBbDdloEaMMowqtkTiMgQbvwiUTR/c6bT5Y/Vl2Q6pumy4fXGVYY0UH8nnWsJG0R/y0dDDGyZd+nQOHOgGVsvqH4xXqsmMwMdztgU3MuPv/WKo1FNiGBSdI4ehA2eCUaXpLbKJQ/OrdIUDVE9lzajEtvRcAzbKls+gVofK8tEqtXOAM8Yu9yZ"
+  }
+]
+
+FILE 1844 pinned-root.json
+{
+  "spec": 1,
+  "type": "root",
+  "version": 1,
+  "expires": "2027-11-12T10:00:00Z",
+  "keys": {
+    "ad7811d2a739f78f": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAnR03kJ1+DLWqpVGbA7Q1\nAfMzXO4T09IGkU1j+1lDqodROC/rAi9cD3YMCHOBHJpY6zySbvmkHEGe+PPs3sTK\njOMwbBoetlItwA6x5Jo2mIlKdWurYNiM3f0J4sbf9Q4mNrwH4Nb+voOzSDanSvQE\nxLEA+zqi/knR4ONZI/tOZ5KlhkOE7EPJhGwCprGAGg69Q+vnrt1cW8s6sP8RLy71\nTxR7yHjV+0opCzKM9qIQQgaOb7vOfO+pzxP1ppNfR+RXy+xV+N3p+hs9FSvEVrdn\nGOwuC7U+cL1Klj3vCMlCMFNeE4XzCkT2/1j6WZMlISw7MmD0LbXDXkk8ee4a1edj\nrayL18qdx75QC/DNWvePtIwI/xl1EhLsAZWxalAsWBDEstQOgPm37UvP97MUk655\n6P6ISQk6+oU3QDoB9TcjvFOdqzLnMBb7WAmDVxa46zwogZtzsVhT52qha4pmMFry\njaRcFV9KjFq+bXPbHB0xggsxpF9QJ7ANw7ZV6u90uemVAgMBAAE=\n-----END PUBLIC KEY-----"
+    },
+    "49be5d52c9cdd47e": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAvG6IqB3mdOjLCwO8FfXM\nP+laFVMXlpIcXLPFtbP8xvWh30eaHA2KncSdA7KXA/s7u68VHAJetaivbmjwbIp2\ntVT3fMTY7LNbBdVHo12Y27jjBngXetjf27ymZGTVmE5p1yFS4tMfZNNLmhGMY1b9\nd1bY3QSOo1izGDEQyTPm7/KE2mGEK39Os+O5VL/fsTa3KzzZXcxJrmxRBEx7f7Eh\nOI274x17IW1+VEzQulDvlGO2OF74ATL50fqarfLtJSyyeRy8KV5VjE3YRZevvTCf\nZOfFq0o3hpYAXMh1syrpPsypDjsUb91EMqzapTKVOyQYTfQtEx7patvqCOfnMR4H\ntEZ4FfIJbMuZqPlefE25PqvAEcjxqBI4IKQiEgt4Ej2FQyFS8By1rNtO848xzDyA\nnaI70euVf+bk6omX/mmmoZuVKGwM8VzDvTd2XMHM8VK+X38V1ekEbE/6s7uorWPg\noSS2l8eb1Xx/MbhdoPOfbm00d9HhuvEO/JtPpvkcYRcvAgMBAAE=\n-----END PUBLIC KEY-----"
+    }
+  },
+  "roles": {
+    "root": {
+      "threshold": 1,
+      "keyids": [
+        "ad7811d2a739f78f"
+      ]
+    },
+    "release": {
+      "threshold": 1,
+      "keyids": [
+        "49be5d52c9cdd47e"
+      ]
+    }
+  },
+  "mirrors": [
+    "https://example.invalid/updates/v1/"
+  ],
+  "min_engine": "0"
+}
+
+FILE 48 request.json
+{"channel":"test","now":"2026-11-12T12:00:00Z"}
+
+FILE 103 state.json
+{"last_root_version":1,"last_channel_seq":4,"installed_seq":6,"last_signed_at":"2026-11-01T00:00:00Z"}
+
+END
+VECTOR regops-7-older FAIL:RELEASE_OLDER
+FILE 3 installed.json
+{}
+
+FILE 373 origin/channels/test.json
+{
+  "spec": 1,
+  "type": "channel",
+  "channel": "test",
+  "seq": 5,
+  "signed_at": "2026-11-12T10:00:00Z",
+  "expires": "2026-11-26T10:00:00Z",
+  "latest": {
+    "release_seq": 7,
+    "url": "releases/7/release.json",
+    "sha256": "0c44c5b031a2eedfd9cd093ae19f76e798c916bf95fd25cbfd91a242c316bd5b",
+    "size": 799
+  },
+  "revoked_releases": [],
+  "min_release_seq": 0
+}
+
+FILE 606 origin/channels/test.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "FC+1jMpLv5w4exw85x7Lb85cCOTCa/9J/sRDOTiPtS2G7p0F8asxF4FTD1y7vE5OQVaX8NZB/tI2ueihUfq8qZHg0dXiK7jVDbEMr1KUhQyxhL5tXP2kC5m8l8uEg6L9C+LEJ/auRY3FspLLbLLvlyjkm1A07OdLEA8zTKzyCjHoxdyYQmWgTLx/O0IyfavCvfvi28t58OpFoD9rP9YpmsmOYQMSOXq6Qvns7vLQ8ak4WJrmed0EgpWnE5PgLdd8KYq5djsOF2uqrmlhljpoXjPKMxagXHYSFcSLLZnsFx8jKjwLoPbOoSEADiXp8Wpxc2tn42gosHdGNRrMxDwXvFmQjAD+MjeK+uTlnoTFFi/Kco+N3aK/e7SPEvWtPht1/Eh9q66FKqu9M7cLSzOHQrWvFY85lbwtQvlO8fSdrEbPP6TMskVJ68wKGZLEX5+uETKHIo3+NPcapwbeMNZMK1F7v+tFCD/Y30vCtJpkd2lDCmEjFNRS5FzIMqF3DHOj"
+  }
+]
+
+FILE 799 origin/releases/7/release.json
+{
+  "spec": 1,
+  "type": "release",
+  "os_version": "2027.01-test",
+  "build_id": "0123456789a",
+  "seq": 7,
+  "released": "2026-11-12T09:00:00Z",
+  "min_base_seq": 0,
+  "files": [
+    {
+      "dest": "System32/hello.txt",
+      "sha256": "eb0b71ae198028a6f33336216fafb7a0b47e2bc964db357366cd020289bb27ec",
+      "size": 20,
+      "blob": "sha256/b3/b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_sha256": "b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_size": 40,
+      "attrs": "A",
+      "class": "user"
+    }
+  ],
+  "registry_ops": [
+    {
+      "op": "set",
+      "key": "HKLM\\Software\\Example",
+      "name": "v",
+      "value": 1
+    }
+  ],
+  "freeldr": {
+    "template": "NitroOS"
+  },
+  "engine": {
+    "version": "0"
+  }
+}
+
+FILE 606 origin/releases/7/release.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "EOZjP9ZgpxvIhgd8/J39rBAHFJ4iL6lHwsTTYdbFcJ9hqQ8hEoCBlBo3E2jU4ojjLGBqBLFzsAUr67OsHENYwHpxdMZhBR9KPJbWIuDANa91MZfE3XXedLymzysFwPoFWZ9NEXMIkIaHdpCdcctAxywjTuH87VIkf60NU0CQVmx/TEp9UNojaKwSTZv768NWNOBLW73nfly9UOtF5YDU9Gr8s7p0oQpvQflHbKvyZtG6Rnvpcqaf2DNLxEmeslQX6deyvKceSOMPJhgIvpyYB0Kh/fEpsyztV+QzLgSxQdQbX05SekM8RlEMs+UDGNmMcFP2SXA0MtXyBbDdloEaMMowqtkTiMgQbvwiUTR/c6bT5Y/Vl2Q6pumy4fXGVYY0UH8nnWsJG0R/y0dDDGyZd+nQOHOgGVsvqH4xXqsmMwMdztgU3MuPv/WKo1FNiGBSdI4ehA2eCUaXpLbKJQ/OrdIUDVE9lzajEtvRcAzbKls+gVofK8tEqtXOAM8Yu9yZ"
+  }
+]
+
+FILE 1844 pinned-root.json
+{
+  "spec": 1,
+  "type": "root",
+  "version": 1,
+  "expires": "2027-11-12T10:00:00Z",
+  "keys": {
+    "ad7811d2a739f78f": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAnR03kJ1+DLWqpVGbA7Q1\nAfMzXO4T09IGkU1j+1lDqodROC/rAi9cD3YMCHOBHJpY6zySbvmkHEGe+PPs3sTK\njOMwbBoetlItwA6x5Jo2mIlKdWurYNiM3f0J4sbf9Q4mNrwH4Nb+voOzSDanSvQE\nxLEA+zqi/knR4ONZI/tOZ5KlhkOE7EPJhGwCprGAGg69Q+vnrt1cW8s6sP8RLy71\nTxR7yHjV+0opCzKM9qIQQgaOb7vOfO+pzxP1ppNfR+RXy+xV+N3p+hs9FSvEVrdn\nGOwuC7U+cL1Klj3vCMlCMFNeE4XzCkT2/1j6WZMlISw7MmD0LbXDXkk8ee4a1edj\nrayL18qdx75QC/DNWvePtIwI/xl1EhLsAZWxalAsWBDEstQOgPm37UvP97MUk655\n6P6ISQk6+oU3QDoB9TcjvFOdqzLnMBb7WAmDVxa46zwogZtzsVhT52qha4pmMFry\njaRcFV9KjFq+bXPbHB0xggsxpF9QJ7ANw7ZV6u90uemVAgMBAAE=\n-----END PUBLIC KEY-----"
+    },
+    "49be5d52c9cdd47e": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAvG6IqB3mdOjLCwO8FfXM\nP+laFVMXlpIcXLPFtbP8xvWh30eaHA2KncSdA7KXA/s7u68VHAJetaivbmjwbIp2\ntVT3fMTY7LNbBdVHo12Y27jjBngXetjf27ymZGTVmE5p1yFS4tMfZNNLmhGMY1b9\nd1bY3QSOo1izGDEQyTPm7/KE2mGEK39Os+O5VL/fsTa3KzzZXcxJrmxRBEx7f7Eh\nOI274x17IW1+VEzQulDvlGO2OF74ATL50fqarfLtJSyyeRy8KV5VjE3YRZevvTCf\nZOfFq0o3hpYAXMh1syrpPsypDjsUb91EMqzapTKVOyQYTfQtEx7patvqCOfnMR4H\ntEZ4FfIJbMuZqPlefE25PqvAEcjxqBI4IKQiEgt4Ej2FQyFS8By1rNtO848xzDyA\nnaI70euVf+bk6omX/mmmoZuVKGwM8VzDvTd2XMHM8VK+X38V1ekEbE/6s7uorWPg\noSS2l8eb1Xx/MbhdoPOfbm00d9HhuvEO/JtPpvkcYRcvAgMBAAE=\n-----END PUBLIC KEY-----"
+    }
+  },
+  "roles": {
+    "root": {
+      "threshold": 1,
+      "keyids": [
+        "ad7811d2a739f78f"
+      ]
+    },
+    "release": {
+      "threshold": 1,
+      "keyids": [
+        "49be5d52c9cdd47e"
+      ]
+    }
+  },
+  "mirrors": [
+    "https://example.invalid/updates/v1/"
+  ],
+  "min_engine": "0"
+}
+
+FILE 48 request.json
+{"channel":"test","now":"2026-11-12T12:00:00Z"}
+
+FILE 120 state.json
+{
+  "last_root_version": 1,
+  "last_channel_seq": 4,
+  "installed_seq": 9,
+  "last_signed_at": "2026-11-01T00:00:00Z"
+}
+
+END
+VECTOR regops-8-base-too-old FAIL:BASE_TOO_OLD
+FILE 3 installed.json
+{}
+
+FILE 373 origin/channels/test.json
+{
+  "spec": 1,
+  "type": "channel",
+  "channel": "test",
+  "seq": 5,
+  "signed_at": "2026-11-12T10:00:00Z",
+  "expires": "2026-11-26T10:00:00Z",
+  "latest": {
+    "release_seq": 7,
+    "url": "releases/7/release.json",
+    "sha256": "93f66f2341d7767dab995b3a400dc4eac351a73659bc38056e8dd6fab47799b9",
+    "size": 799
+  },
+  "revoked_releases": [],
+  "min_release_seq": 0
+}
+
+FILE 606 origin/channels/test.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "i5/+hYZKgORv+CBPpNHuq3/k/7ESc5A5KsztwzxlplDWk47YsbDmKRXl0tDBgQ6clx+dYmOmzv/yoc0+NtSsGxwXbk8treOmHGNhQU+Hvg4XOeVhtH5v351d+OVqPQ51lSv9Js9UoeTmJ8jTgnQWg0IUi82Yt3pr7APvx2YWgVN3Z1tBfshHcwD8YItUVOI7gyJhICv7tESaZw+KOT83kI3cpq8dFIlm0rMKctI9VlNVXsPKYnP3iZm9BbgbpGSMWvNHBxJ7hrvZtienh5aPvMQJV/6QvHzk8FjDXR9vrGadSRnf1LWNN3QGFn6OQm4d6Ha/9fEvOR2JfzYL90RigufQM0m1aXQMNYYmxPiRjX8gdes2UlpZVlS7tpOdbqJlenpx51yZMzoRNFSHjehvmlIheTEBkOpyBUou5R9cGoeg4vw5qCDjoEUqvzjKxJh2I+G7l3bSsxbiLxsroD1Tv++xbcRAJqiYXtgm0TKGPSbIIiXbZ9ZmrvEdldGLSM3H"
+  }
+]
+
+FILE 799 origin/releases/7/release.json
+{
+  "spec": 1,
+  "type": "release",
+  "os_version": "2027.01-test",
+  "build_id": "0123456789a",
+  "seq": 7,
+  "released": "2026-11-12T09:00:00Z",
+  "min_base_seq": 7,
+  "files": [
+    {
+      "dest": "System32/hello.txt",
+      "sha256": "eb0b71ae198028a6f33336216fafb7a0b47e2bc964db357366cd020289bb27ec",
+      "size": 20,
+      "blob": "sha256/b3/b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_sha256": "b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_size": 40,
+      "attrs": "A",
+      "class": "user"
+    }
+  ],
+  "registry_ops": [
+    {
+      "op": "set",
+      "key": "HKLM\\Software\\Example",
+      "name": "v",
+      "value": 1
+    }
+  ],
+  "freeldr": {
+    "template": "NitroOS"
+  },
+  "engine": {
+    "version": "0"
+  }
+}
+
+FILE 606 origin/releases/7/release.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "lc4hEhkRs8wbGYjPcCtdh/vXIIdhS3oSlvcnX2qx9vDbcAwtPSUTXYqzyB7cGCtEAcOQMOq0kNfzeXJhQSfgtucmcZkXp8NFNr4602c4O1bpX3+u0U9CB8qINA/oMeXmQXmF6w8XHhAks8iNL2bZO6ZYgeYGdVHZrSvaYUQa2XykzIJQX/VrqlHq2NSdwvtWZJTtQ+DFONifM9sUclE7t3uV8e4IuWOMeMbHpbKVuc7AZ5QITi9KyamN2MGm4OW7DZQTFvfuIToly667eAG1zteZs6afy6Mz/vliw9VzWU9d9PWs2/zrV+JGNXwb0bMTyX1urJw+d/a/5ZiFIxCM+s7oCO7g8KXEiGjHoyU4/FdK5Ac8eysVOHzuBaVvShPkcEdOFJddNkGNnWW9FpchBjbgxp7O5KPsrvMDELtyYII9u1r9QRyybmi4/XtNCBM5MPd/b8izKHf/ek4KZZ37HS7GTez9oS1+ch8U/aWtFxwR/ZX7gY4Uh/aJL+lrO5v+"
+  }
+]
+
+FILE 1844 pinned-root.json
+{
+  "spec": 1,
+  "type": "root",
+  "version": 1,
+  "expires": "2027-11-12T10:00:00Z",
+  "keys": {
+    "ad7811d2a739f78f": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAnR03kJ1+DLWqpVGbA7Q1\nAfMzXO4T09IGkU1j+1lDqodROC/rAi9cD3YMCHOBHJpY6zySbvmkHEGe+PPs3sTK\njOMwbBoetlItwA6x5Jo2mIlKdWurYNiM3f0J4sbf9Q4mNrwH4Nb+voOzSDanSvQE\nxLEA+zqi/knR4ONZI/tOZ5KlhkOE7EPJhGwCprGAGg69Q+vnrt1cW8s6sP8RLy71\nTxR7yHjV+0opCzKM9qIQQgaOb7vOfO+pzxP1ppNfR+RXy+xV+N3p+hs9FSvEVrdn\nGOwuC7U+cL1Klj3vCMlCMFNeE4XzCkT2/1j6WZMlISw7MmD0LbXDXkk8ee4a1edj\nrayL18qdx75QC/DNWvePtIwI/xl1EhLsAZWxalAsWBDEstQOgPm37UvP97MUk655\n6P6ISQk6+oU3QDoB9TcjvFOdqzLnMBb7WAmDVxa46zwogZtzsVhT52qha4pmMFry\njaRcFV9KjFq+bXPbHB0xggsxpF9QJ7ANw7ZV6u90uemVAgMBAAE=\n-----END PUBLIC KEY-----"
+    },
+    "49be5d52c9cdd47e": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAvG6IqB3mdOjLCwO8FfXM\nP+laFVMXlpIcXLPFtbP8xvWh30eaHA2KncSdA7KXA/s7u68VHAJetaivbmjwbIp2\ntVT3fMTY7LNbBdVHo12Y27jjBngXetjf27ymZGTVmE5p1yFS4tMfZNNLmhGMY1b9\nd1bY3QSOo1izGDEQyTPm7/KE2mGEK39Os+O5VL/fsTa3KzzZXcxJrmxRBEx7f7Eh\nOI274x17IW1+VEzQulDvlGO2OF74ATL50fqarfLtJSyyeRy8KV5VjE3YRZevvTCf\nZOfFq0o3hpYAXMh1syrpPsypDjsUb91EMqzapTKVOyQYTfQtEx7patvqCOfnMR4H\ntEZ4FfIJbMuZqPlefE25PqvAEcjxqBI4IKQiEgt4Ej2FQyFS8By1rNtO848xzDyA\nnaI70euVf+bk6omX/mmmoZuVKGwM8VzDvTd2XMHM8VK+X38V1ekEbE/6s7uorWPg\noSS2l8eb1Xx/MbhdoPOfbm00d9HhuvEO/JtPpvkcYRcvAgMBAAE=\n-----END PUBLIC KEY-----"
+    }
+  },
+  "roles": {
+    "root": {
+      "threshold": 1,
+      "keyids": [
+        "ad7811d2a739f78f"
+      ]
+    },
+    "release": {
+      "threshold": 1,
+      "keyids": [
+        "49be5d52c9cdd47e"
+      ]
+    }
+  },
+  "mirrors": [
+    "https://example.invalid/updates/v1/"
+  ],
+  "min_engine": "0"
+}
+
+FILE 48 request.json
+{"channel":"test","now":"2026-11-12T12:00:00Z"}
+
+FILE 103 state.json
+{"last_root_version":1,"last_channel_seq":4,"installed_seq":6,"last_signed_at":"2026-11-01T00:00:00Z"}
+
+END
+VECTOR regops-9-stale-channel FAIL:STALE_CHANNEL
+FILE 3 installed.json
+{}
+
+FILE 373 origin/channels/test.json
+{
+  "spec": 1,
+  "type": "channel",
+  "channel": "test",
+  "seq": 5,
+  "signed_at": "2026-11-12T10:00:00Z",
+  "expires": "2026-11-26T10:00:00Z",
+  "latest": {
+    "release_seq": 7,
+    "url": "releases/7/release.json",
+    "sha256": "0c44c5b031a2eedfd9cd093ae19f76e798c916bf95fd25cbfd91a242c316bd5b",
+    "size": 799
+  },
+  "revoked_releases": [],
+  "min_release_seq": 0
+}
+
+FILE 606 origin/channels/test.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "FC+1jMpLv5w4exw85x7Lb85cCOTCa/9J/sRDOTiPtS2G7p0F8asxF4FTD1y7vE5OQVaX8NZB/tI2ueihUfq8qZHg0dXiK7jVDbEMr1KUhQyxhL5tXP2kC5m8l8uEg6L9C+LEJ/auRY3FspLLbLLvlyjkm1A07OdLEA8zTKzyCjHoxdyYQmWgTLx/O0IyfavCvfvi28t58OpFoD9rP9YpmsmOYQMSOXq6Qvns7vLQ8ak4WJrmed0EgpWnE5PgLdd8KYq5djsOF2uqrmlhljpoXjPKMxagXHYSFcSLLZnsFx8jKjwLoPbOoSEADiXp8Wpxc2tn42gosHdGNRrMxDwXvFmQjAD+MjeK+uTlnoTFFi/Kco+N3aK/e7SPEvWtPht1/Eh9q66FKqu9M7cLSzOHQrWvFY85lbwtQvlO8fSdrEbPP6TMskVJ68wKGZLEX5+uETKHIo3+NPcapwbeMNZMK1F7v+tFCD/Y30vCtJpkd2lDCmEjFNRS5FzIMqF3DHOj"
+  }
+]
+
+FILE 799 origin/releases/7/release.json
+{
+  "spec": 1,
+  "type": "release",
+  "os_version": "2027.01-test",
+  "build_id": "0123456789a",
+  "seq": 7,
+  "released": "2026-11-12T09:00:00Z",
+  "min_base_seq": 0,
+  "files": [
+    {
+      "dest": "System32/hello.txt",
+      "sha256": "eb0b71ae198028a6f33336216fafb7a0b47e2bc964db357366cd020289bb27ec",
+      "size": 20,
+      "blob": "sha256/b3/b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_sha256": "b35e341261291f4099d73454fd0ecc58ec2cbd4c5c969407ef4746e15e5744d4",
+      "blob_size": 40,
+      "attrs": "A",
+      "class": "user"
+    }
+  ],
+  "registry_ops": [
+    {
+      "op": "set",
+      "key": "HKLM\\Software\\Example",
+      "name": "v",
+      "value": 1
+    }
+  ],
+  "freeldr": {
+    "template": "NitroOS"
+  },
+  "engine": {
+    "version": "0"
+  }
+}
+
+FILE 606 origin/releases/7/release.json.sig
+[
+  {
+    "keyid": "49be5d52c9cdd47e",
+    "alg": "rsa3072-pkcs1-sha256",
+    "sig": "EOZjP9ZgpxvIhgd8/J39rBAHFJ4iL6lHwsTTYdbFcJ9hqQ8hEoCBlBo3E2jU4ojjLGBqBLFzsAUr67OsHENYwHpxdMZhBR9KPJbWIuDANa91MZfE3XXedLymzysFwPoFWZ9NEXMIkIaHdpCdcctAxywjTuH87VIkf60NU0CQVmx/TEp9UNojaKwSTZv768NWNOBLW73nfly9UOtF5YDU9Gr8s7p0oQpvQflHbKvyZtG6Rnvpcqaf2DNLxEmeslQX6deyvKceSOMPJhgIvpyYB0Kh/fEpsyztV+QzLgSxQdQbX05SekM8RlEMs+UDGNmMcFP2SXA0MtXyBbDdloEaMMowqtkTiMgQbvwiUTR/c6bT5Y/Vl2Q6pumy4fXGVYY0UH8nnWsJG0R/y0dDDGyZd+nQOHOgGVsvqH4xXqsmMwMdztgU3MuPv/WKo1FNiGBSdI4ehA2eCUaXpLbKJQ/OrdIUDVE9lzajEtvRcAzbKls+gVofK8tEqtXOAM8Yu9yZ"
+  }
+]
+
+FILE 1844 pinned-root.json
+{
+  "spec": 1,
+  "type": "root",
+  "version": 1,
+  "expires": "2027-11-12T10:00:00Z",
+  "keys": {
+    "ad7811d2a739f78f": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAnR03kJ1+DLWqpVGbA7Q1\nAfMzXO4T09IGkU1j+1lDqodROC/rAi9cD3YMCHOBHJpY6zySbvmkHEGe+PPs3sTK\njOMwbBoetlItwA6x5Jo2mIlKdWurYNiM3f0J4sbf9Q4mNrwH4Nb+voOzSDanSvQE\nxLEA+zqi/knR4ONZI/tOZ5KlhkOE7EPJhGwCprGAGg69Q+vnrt1cW8s6sP8RLy71\nTxR7yHjV+0opCzKM9qIQQgaOb7vOfO+pzxP1ppNfR+RXy+xV+N3p+hs9FSvEVrdn\nGOwuC7U+cL1Klj3vCMlCMFNeE4XzCkT2/1j6WZMlISw7MmD0LbXDXkk8ee4a1edj\nrayL18qdx75QC/DNWvePtIwI/xl1EhLsAZWxalAsWBDEstQOgPm37UvP97MUk655\n6P6ISQk6+oU3QDoB9TcjvFOdqzLnMBb7WAmDVxa46zwogZtzsVhT52qha4pmMFry\njaRcFV9KjFq+bXPbHB0xggsxpF9QJ7ANw7ZV6u90uemVAgMBAAE=\n-----END PUBLIC KEY-----"
+    },
+    "49be5d52c9cdd47e": {
+      "alg": "rsa3072-pkcs1-sha256",
+      "public": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAvG6IqB3mdOjLCwO8FfXM\nP+laFVMXlpIcXLPFtbP8xvWh30eaHA2KncSdA7KXA/s7u68VHAJetaivbmjwbIp2\ntVT3fMTY7LNbBdVHo12Y27jjBngXetjf27ymZGTVmE5p1yFS4tMfZNNLmhGMY1b9\nd1bY3QSOo1izGDEQyTPm7/KE2mGEK39Os+O5VL/fsTa3KzzZXcxJrmxRBEx7f7Eh\nOI274x17IW1+VEzQulDvlGO2OF74ATL50fqarfLtJSyyeRy8KV5VjE3YRZevvTCf\nZOfFq0o3hpYAXMh1syrpPsypDjsUb91EMqzapTKVOyQYTfQtEx7patvqCOfnMR4H\ntEZ4FfIJbMuZqPlefE25PqvAEcjxqBI4IKQiEgt4Ej2FQyFS8By1rNtO848xzDyA\nnaI70euVf+bk6omX/mmmoZuVKGwM8VzDvTd2XMHM8VK+X38V1ekEbE/6s7uorWPg\noSS2l8eb1Xx/MbhdoPOfbm00d9HhuvEO/JtPpvkcYRcvAgMBAAE=\n-----END PUBLIC KEY-----"
+    }
+  },
+  "roles": {
+    "root": {
+      "threshold": 1,
+      "keyids": [
+        "ad7811d2a739f78f"
+      ]
+    },
+    "release": {
+      "threshold": 1,
+      "keyids": [
+        "49be5d52c9cdd47e"
+      ]
+    }
+  },
+  "mirrors": [
+    "https://example.invalid/updates/v1/"
+  ],
+  "min_engine": "0"
+}
+
+FILE 48 request.json
+{"channel":"test","now":"2026-11-12T12:00:00Z"}
+
+FILE 120 state.json
+{
+  "last_root_version": 1,
+  "last_channel_seq": 9,
+  "installed_seq": 6,
+  "last_signed_at": "2026-11-01T00:00:00Z"
+}
+
+END

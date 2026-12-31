@@ -20,7 +20,7 @@ static const char *const code_names[NU_E_COUNT] =
     "ROOT_ROLLBACK", "ROOT_EXPIRED", "BAD_SIG", "CHANNEL_MISMATCH", "CHANNEL_EXPIRED", "CLOCK_FUTURE", "CLOCK_BACK",
     "STALE_CHANNEL", "HASH_MISMATCH", "SEQ_MISMATCH", "REVOKED", "BELOW_MIN", "RELEASE_OLDER", "BASE_TOO_OLD", "BLOB_SIZE",
     "BLOB_HASH", "FILE_SIZE", "FILE_HASH", "BAD_DEST", "BOOT_CRITICAL", "INSECURE_URL", "ROOT_CHAIN_LONG", "BOOT_LIST", "DIR_REFUSED", "CONFIG_CLASS", "HELD", "PENDING", "FS", "NOSPACE", "JOURNAL", "STORE", "RACE", "NOTHING", "NOMEM", "UNREACHABLE",
-    "STALE_RECORD", "FORMAT"
+    "STALE_RECORD", "FORMAT", "REGISTRY_OPS"
 };
 
 const char *nu_code_name(int code)
@@ -626,8 +626,8 @@ int nu_release_parse(const uint8_t *buf, size_t len, nu_release **out)
     if (!v || v->type != NU_J_ARR)
         goto bad;
     r->nregops = v->count;
-    if (r->nregops)                                 /* this engine applies no registry operations: a release that needs one is not installed in part */
-        goto bad;
+    /* this engine applies no registry operations: a release that lists one is read, so that it passes the same checks as any release, and every
+     * plan refuses it (NU_E_REGISTRY_OPS): it is never installed in part. Nothing of the list itself is read. */
     v = nu_jget(nu_jget(j, "engine"), "version");
     if (!nu_jstr(v))
         goto bad;

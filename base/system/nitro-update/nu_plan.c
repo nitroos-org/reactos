@@ -398,13 +398,13 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
         }
         plan->change[n++] = f;
     }
-    /* these two only after every file was asked: the answer then says that nothing else refuses the release (see nu_txn_engine_offer) */
-    if (dir || boot)
+    /* these only after every file was asked: the answer then says that nothing else refuses the release (see nu_txn_engine_offer) */
+    if (dir || boot || rel->nregops)
     {
         if (offender)
             *offender = dir ? dir : boot;
         nu_plan_free(plan);
-        return dir ? NU_E_DIR_REFUSED : NU_E_BOOT_CRITICAL;
+        return dir ? NU_E_DIR_REFUSED : boot ? NU_E_BOOT_CRITICAL : NU_E_REGISTRY_OPS;
     }
     plan->nchange = n;
     plan->nkept = nk;
