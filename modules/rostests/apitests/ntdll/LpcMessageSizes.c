@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     LPC messages of 0 bytes, a middle size and the maximum size over a port: connection
+ * PURPOSE:     LPC messages of 0, 1 and 4 bytes, a middle size and the maximum size over a port: connection
  *              request with connection data, datagrams, request/reply and reply-wait-receive. The
  *              server receives each message into a buffer that holds exactly that message and ends
  *              at the end of the accessible memory.
@@ -31,7 +31,9 @@ typedef struct _FULL_MESSAGE
 } FULL_MESSAGE;
 
 static UNICODE_STRING PortName = RTL_CONSTANT_STRING(L"\\NtdllApitestLpcMessageSizesPort");
-static const ULONG Sizes[3] = { 0, MID_DATA, (ULONG)MAX_DATA };
+static const ULONG Sizes[] = { 0, 1, 4, MID_DATA, (ULONG)MAX_DATA };
+#define SIZE_COUNT RTL_NUMBER_OF(Sizes)
+#define LAST_SIZE  (SIZE_COUNT - 1)
 static HANDLE ServerReady;
 
 static UCHAR Pattern(ULONG Kind, ULONG Index)
@@ -50,6 +52,13 @@ static PVOID EdgeBuffer(ULONG Size, PVOID *Region)
         return NULL;
     VirtualProtect(Base + PORT_PAGE, PORT_PAGE, PAGE_NOACCESS, &Old);
     return Base + PORT_PAGE - ALIGN_UP_BY(Size, sizeof(ULONG));
+}
+
+static PCSTR Name(PCSTR Kind, ULONG Index, PCHAR Buffer, SIZE_T BufferSize)
+{
+    _snprintf(Buffer, BufferSize - 1, "%s of %lu bytes", Kind, Sizes[Index]);
+    Buffer[BufferSize - 1] = ANSI_NULL;
+    return Buffer;
 }
 
 static ULONG ExactSize(ULONG DataLength)
@@ -84,6 +93,7 @@ static UINT CALLBACK ServerThread(PVOID Parameter)
     CONN_INFO *Info;
     ULONG i;
     PCSTR What;
+    CHAR NameBuffer[40];
 
     /* Connection request with connection data */
     In = EdgeBuffer(ExactSize(sizeof(CONN_INFO)), &Region);
@@ -108,8 +118,8 @@ static UINT CALLBACK ServerThread(PVOID Parameter)
     Status = NtCompleteConnectPort(Port);
     ok_hex(Status, STATUS_SUCCESS);
 
-    /* Datagrams: 0 bytes, middle, maximum */
-    for (i = 0; i < 3; i++)
+    /* Datagrams of every size */
+    for (i = 0; i < SIZE_COUNT; i++)
     {
         In = EdgeBuffer(ExactSize(Sizes[i]), &Region);
         ok(In != NULL, "no buffer\n");
@@ -118,7 +128,7 @@ static UINT CALLBACK ServerThread(PVOID Parameter)
         Status = NtReplyWaitReceivePort(Port, NULL, NULL, In);
         ok_hex(Status, STATUS_SUCCESS);
         ok(In->u2.s2.Type == LPC_DATAGRAM, "Type = %x\n", In->u2.s2.Type);
-        What = i == 0 ? "datagram 0" : i == 1 ? "datagram mid" : "datagram max";
+        What = Name("datagram", i, NameBuffer, sizeof(NameBuffer));
         CheckData(What, In, 1 + i, Sizes[i]);
         VirtualFree(Region, 0, MEM_RELEASE);
     }
@@ -129,22 +139,22 @@ static UINT CALLBACK ServerThread(PVOID Parameter)
         return 0;
     Status = NtReplyWaitReceivePort(Port, NULL, NULL, In);
     ok_hex(Status, STATUS_SUCCESS);
-    for (i = 0; i < 3; i++)
+    for (i = 0; i < SIZE_COUNT; i++)
     {
         ULONG j;
 
-        What = i == 0 ? "request 0" : i == 1 ? "request mid" : "request max";
+        What = Name("request", i, NameBuffer, sizeof(NameBuffer));
         ok(In->u2.s2.Type == LPC_REQUEST, "Type = %x\n", In->u2.s2.Type);
-        CheckData(What, In, 4 + i, Sizes[i]);
+        CheckData(What, In, 11 + i, Sizes[i]);
 
         RtlZeroMemory(&Reply, sizeof(Reply));
         Reply.Header = *In;
         Reply.Header.u1.s1.DataLength = (CSHORT)Sizes[i];
         Reply.Header.u1.s1.TotalLength = (CSHORT)ExactSize(Sizes[i]);
         for (j = 0; j < Sizes[i]; j++)
-            Reply.Data[j] = Pattern(7 + i, j);
+            Reply.Data[j] = Pattern(21 + i, j);
 
-        if (i < 2)
+        if (i < LAST_SIZE)
         {
             Next = EdgeBuffer(ExactSize(Sizes[i + 1]), &Region2);
             if (!Next)
@@ -176,6 +186,7 @@ static UINT CALLBACK ClientThread(PVOID Parameter)
     ULONG InfoLength = sizeof(Info), i, j;
     FULL_MESSAGE Request, Reply;
     PCSTR What;
+    CHAR NameBuffer[40];
 
     WaitForSingleObject(ServerReady, 10000);
 
@@ -192,7 +203,7 @@ static UINT CALLBACK ClientThread(PVOID Parameter)
     if (!NT_SUCCESS(Status))
         return 0;
 
-    for (i = 0; i < 3; i++)
+    for (i = 0; i < SIZE_COUNT; i++)
     {
         RtlZeroMemory(&Request, sizeof(Request));
         Request.Header.u1.s1.DataLength = (CSHORT)Sizes[i];
@@ -203,21 +214,21 @@ static UINT CALLBACK ClientThread(PVOID Parameter)
         ok_hex(Status, STATUS_SUCCESS);
     }
 
-    for (i = 0; i < 3; i++)
+    for (i = 0; i < SIZE_COUNT; i++)
     {
-        What = i == 0 ? "reply 0" : i == 1 ? "reply mid" : "reply max";
+        What = Name("reply", i, NameBuffer, sizeof(NameBuffer));
         RtlZeroMemory(&Request, sizeof(Request));
         RtlZeroMemory(&Reply, sizeof(Reply));
         Request.Header.u1.s1.DataLength = (CSHORT)Sizes[i];
         Request.Header.u1.s1.TotalLength = (CSHORT)ExactSize(Sizes[i]);
         for (j = 0; j < Sizes[i]; j++)
-            Request.Data[j] = Pattern(4 + i, j);
+            Request.Data[j] = Pattern(11 + i, j);
         Status = NtRequestWaitReplyPort(Port, &Request.Header, &Reply.Header);
         ok_hex(Status, STATUS_SUCCESS);
         if (NT_SUCCESS(Status))
         {
             ok(Reply.Header.u2.s2.Type == LPC_REPLY, "%s: Type = %x\n", What, Reply.Header.u2.s2.Type);
-            CheckData(What, &Reply.Header, 7 + i, Sizes[i]);
+            CheckData(What, &Reply.Header, 21 + i, Sizes[i]);
         }
     }
 
