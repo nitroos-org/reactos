@@ -2217,6 +2217,7 @@ IntGetConsoleTitle(LPVOID lpConsoleTitle, DWORD dwNumChars, BOOLEAN bUnicode)
     CONSOLE_API_MESSAGE ApiMessage;
     PCONSOLE_GETSETCONSOLETITLE TitleRequest = &ApiMessage.Data.TitleRequest;
     PCSR_CAPTURE_BUFFER CaptureBuffer;
+    DWORD Size;
 
     if (dwNumChars == 0) return 0;
 
@@ -2240,6 +2241,13 @@ IntGetConsoleTitle(LPVOID lpConsoleTitle, DWORD dwNumChars, BOOLEAN bUnicode)
                         CaptureBuffer,
                         CSR_CREATE_API_NUMBER(CONSRV_SERVERDLL_INDEX, ConsolepGetTitle),
                         sizeof(*TitleRequest));
+    if (!bUnicode && ApiMessage.Status == STATUS_BUFFER_TOO_SMALL)
+    {
+        /* That is no error, the caller gets an empty text */
+        CsrFreeCaptureBuffer(CaptureBuffer);
+        ((LPSTR)lpConsoleTitle)[0] = ANSI_NULL;
+        return 0;
+    }
     if (!NT_SUCCESS(ApiMessage.Status))
     {
         CsrFreeCaptureBuffer(CaptureBuffer);
@@ -2247,6 +2255,7 @@ IntGetConsoleTitle(LPVOID lpConsoleTitle, DWORD dwNumChars, BOOLEAN bUnicode)
         return 0;
     }
 
+    Size = dwNumChars;
     dwNumChars = TitleRequest->Length / (bUnicode ? sizeof(WCHAR) : sizeof(CHAR));
 
     if (dwNumChars > 0)
@@ -2255,7 +2264,7 @@ IntGetConsoleTitle(LPVOID lpConsoleTitle, DWORD dwNumChars, BOOLEAN bUnicode)
 
         if (bUnicode)
             ((LPWSTR)lpConsoleTitle)[dwNumChars] = UNICODE_NULL;
-        else
+        else if (dwNumChars < Size)
             ((LPSTR)lpConsoleTitle)[dwNumChars] = ANSI_NULL;
     }
 

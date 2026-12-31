@@ -2574,12 +2574,16 @@ CON_API(SrvGetConsoleTitle,
     {
         if (TitleRequest->Length >= sizeof(CHAR))
         {
-            Length = min(TitleRequest->Length - sizeof(CHAR), Console->Title.Length / sizeof(WCHAR));
+            /* The title comes as a whole or not at all, and needs no room for a terminator */
             Length = WideCharToMultiByte(Console->InputCodePage, 0,
-                                         Console->Title.Buffer, Length,
-                                         TitleRequest->Title, Length,
-                                         NULL, NULL);
-            ((PCHAR)TitleRequest->Title)[Length] = ANSI_NULL;
+                                         Console->Title.Buffer, Console->Title.Length / sizeof(WCHAR),
+                                         NULL, 0, NULL, NULL);
+            if (Length > TitleRequest->Length)
+                return STATUS_BUFFER_TOO_SMALL;
+
+            Length = WideCharToMultiByte(Console->InputCodePage, 0,
+                                         Console->Title.Buffer, Console->Title.Length / sizeof(WCHAR),
+                                         TitleRequest->Title, TitleRequest->Length, NULL, NULL);
             TitleRequest->Length = Length;
         }
         else
