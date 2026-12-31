@@ -214,8 +214,11 @@ PdoHandleQueryProperty(
             {
                 // buffer too small
                 PSTORAGE_DESCRIPTOR_HEADER DescriptorHeader = Irp->AssociatedIrp.SystemBuffer;
-                ASSERT(ioStack->Parameters.DeviceIoControl.OutputBufferLength >=
-                       sizeof(STORAGE_DESCRIPTOR_HEADER));
+                if (ioStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(STORAGE_DESCRIPTOR_HEADER))
+                {
+                    status = STATUS_BUFFER_TOO_SMALL;
+                    goto completeIrp;
+                }
 
                 // return required size
                 DescriptorHeader->Version = TotalLength;
@@ -402,8 +405,11 @@ FdoHandleQueryProperty(
     {
         // buffer too small
         PSTORAGE_DESCRIPTOR_HEADER DescriptorHeader = Irp->AssociatedIrp.SystemBuffer;
-        ASSERT(ioStack->Parameters.DeviceIoControl.OutputBufferLength
-               >= sizeof(STORAGE_DESCRIPTOR_HEADER));
+        if (ioStack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(STORAGE_DESCRIPTOR_HEADER))
+        {
+            status = STATUS_BUFFER_TOO_SMALL;
+            goto completeIrp;
+        }
 
         // return required size
         DescriptorHeader->Version = sizeof(STORAGE_ADAPTER_DESCRIPTOR_WIN8);
@@ -531,6 +537,13 @@ ScsiPortDeviceControl(
         case IOCTL_SCSI_GET_DUMP_POINTERS:
         {
             DPRINT("  IOCTL_SCSI_GET_DUMP_POINTERS\n");
+
+            /* The answer holds kernel addresses, for the crash dump code only */
+            if (Irp->RequestorMode != KernelMode)
+            {
+                status = STATUS_INVALID_DEVICE_REQUEST;
+                break;
+            }
 
             if (!comExt->IsFDO)
             {

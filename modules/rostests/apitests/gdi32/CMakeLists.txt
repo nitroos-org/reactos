@@ -159,6 +159,7 @@ list(APPEND SOURCE
     PaletteIndexBrush.c
     PaletteIndexDcColors.c
     PaintRgn.c
+    PathPointCounts.c
     DbgEscapePrivilege.c
     DeleteSelectedFont.c
     PatBlt.c

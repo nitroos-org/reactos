@@ -16,12 +16,23 @@ LONG TimerDpcCount;
 
 /* FUNCTIONS ******************************************************************/
 
+/* None of the requests is implemented yet: each one ends here */
+static
+NTSTATUS
+CompleteNotImplemented(IN PIRP Irp)
+{
+    Irp->IoStatus.Status = STATUS_NOT_IMPLEMENTED;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_NOT_IMPLEMENTED;
+}
+
 NTSTATUS
 NTAPI
 DispatchDeviceControl(IN PDEVICE_OBJECT DeviceObject,
                       IN PIRP Irp)
 {
-    return STATUS_NOT_IMPLEMENTED;
+    return CompleteNotImplemented(Irp);
 }
 
 NTSTATUS
@@ -29,7 +40,7 @@ NTAPI
 DispatchShutdownControl(IN PDEVICE_OBJECT DeviceObject,
                         IN PIRP Irp)
 {
-    return STATUS_NOT_IMPLEMENTED;
+    return CompleteNotImplemented(Irp);
 }
 
 NTSTATUS
@@ -37,7 +48,7 @@ NTAPI
 DispatchCreate(IN PSAC_DEVICE_EXTENSION DeviceExtension,
                IN PIRP Irp)
 {
-    return STATUS_NOT_IMPLEMENTED;
+    return CompleteNotImplemented(Irp);
 }
 
 NTSTATUS
@@ -45,7 +56,7 @@ NTAPI
 DispatchClose(IN PSAC_DEVICE_EXTENSION DeviceExtension,
               IN PIRP Irp)
 {
-    return STATUS_NOT_IMPLEMENTED;
+    return CompleteNotImplemented(Irp);
 }
 
 NTSTATUS
@@ -53,7 +64,7 @@ NTAPI
 Dispatch(IN PDEVICE_OBJECT DeviceObject,
          IN PIRP Irp)
 {
-    return STATUS_NOT_IMPLEMENTED;
+    return CompleteNotImplemented(Irp);
 }
 
 VOID

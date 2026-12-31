@@ -60,6 +60,7 @@ list(APPEND KMTEST_DRV_SOURCE
     hal/HalDma.c
     hal/HalDmaBounce.c
     hal/HalDmaSgWait.c
+    hal/HalPciBridge.c
     hal/HalSystemInfo.c
     npfs/NpfsConnect.c
     npfs/NpfsCreate.c
@@ -116,9 +117,11 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/IoInterrupt.c
     ntos_io/IoIrp.c
     ntos_io/KsCapture.c
+    ntos_io/IoAssignResources.c
     ntos_io/IoMdl.c
     ntos_io/IoNonFileName.c
     ntos_io/IoPartitionTable.c
+    ntos_io/IoQueryDirectory.c
     ntos_io/IoCreateDeviceSecure.c
     ntos_io/IoCreateSystemThread.c
     ntos_io/IoValidateDeviceIoControlAccess.c

@@ -2406,6 +2406,22 @@ tcp_get_next_optbyte(void)
 }
 
 /**
+ * NitroOS: tells whether the segment being processed is the SYN that this connection is set up with: for a connection
+ * we opened the SYN|ACK that acknowledges our SYN, for one from a listener the SYN that created it (or that SYN again).
+ */
+static int
+tcp_is_handshake_syn(const struct tcp_pcb *pcb)
+{
+  if (!(flags & TCP_SYN)) {
+    return 0;
+  }
+  if (pcb->state == SYN_SENT) {
+    return (flags & TCP_ACK) && (ackno == pcb->lastack + 1);
+  }
+  return (pcb->state == SYN_RCVD) && (seqno == pcb->rcv_nxt - 1);
+}
+
+/**
  * Parses the options contained in the incoming segment.
  *
  * Called from tcp_listen_input() and tcp_process().
@@ -2447,8 +2463,16 @@ tcp_parseopt(struct tcp_pcb *pcb)
           /* An MSS option with the right option length. */
           mss = (u16_t)(tcp_get_next_optbyte() << 8);
           mss |= tcp_get_next_optbyte();
-          /* Limit the mss to the configured TCP_MSS_LIMIT and prevent division by zero */
-          pcb->mss = ((mss > TCP_MSS_LIMIT) || (mss == 0)) ? TCP_MSS_LIMIT : mss;
+          /* NitroOS: the segment size is agreed in the handshake (RFC 9293 3.7.1), data may be queued in segments of
+             that size: the option means nothing in any other segment */
+          if (tcp_is_handshake_syn(pcb)) {
+            /* Limit the mss to the configured TCP_MSS_LIMIT and prevent division by zero */
+            pcb->mss = ((mss > TCP_MSS_LIMIT) || (mss == 0)) ? TCP_MSS_LIMIT : mss;
+#if TCP_CALCULATE_EFF_SEND_MSS
+            /* a SYN that comes again gets the same limit as the first one */
+            pcb->mss = tcp_eff_send_mss(pcb->mss, &pcb->local_ip, &pcb->remote_ip);
+#endif /* TCP_CALCULATE_EFF_SEND_MSS */
+          }
           break;
 #if LWIP_WND_SCALE
         case LWIP_TCP_OPT_WS:
@@ -2462,7 +2486,7 @@ tcp_parseopt(struct tcp_pcb *pcb)
           data = tcp_get_next_optbyte();
           /* If syn was received with wnd scale option,
              activate wnd scale opt, but only if this is not a retransmission */
-          if ((flags & TCP_SYN) && !(pcb->flags & TF_WND_SCALE)) {
+          if (tcp_is_handshake_syn(pcb) && !(pcb->flags & TF_WND_SCALE)) {
             pcb->snd_scale = data;
             if (pcb->snd_scale > 14U) {
               pcb->snd_scale = 14U;
@@ -2489,12 +2513,12 @@ tcp_parseopt(struct tcp_pcb *pcb)
           tsval |= (tcp_get_next_optbyte() << 8);
           tsval |= (tcp_get_next_optbyte() << 16);
           tsval |= (tcp_get_next_optbyte() << 24);
-          if (flags & TCP_SYN) {
+          if (tcp_is_handshake_syn(pcb)) {
             pcb->ts_recent = lwip_ntohl(tsval);
             /* Enable sending timestamps in every segment now that we know
                the remote host supports it. */
             tcp_set_flags(pcb, TF_TIMESTAMP);
-          } else if (TCP_SEQ_BETWEEN(pcb->ts_lastacksent, seqno, seqno + tcplen)) {
+          } else if (!(flags & TCP_SYN) && TCP_SEQ_BETWEEN(pcb->ts_lastacksent, seqno, seqno + tcplen)) {
             pcb->ts_recent = lwip_ntohl(tsval);
           }
           /* Advance to next option (6 bytes already read) */
@@ -2510,7 +2534,7 @@ tcp_parseopt(struct tcp_pcb *pcb)
             return;
           }
           /* TCP SACK_PERM option with valid length */
-          if (flags & TCP_SYN) {
+          if (tcp_is_handshake_syn(pcb)) {
             /* We only set it if we receive it in a SYN (or SYN+ACK) packet */
             tcp_set_flags(pcb, TF_SACK);
           }

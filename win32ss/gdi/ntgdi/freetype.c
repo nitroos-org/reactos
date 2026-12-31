@@ -1564,16 +1564,6 @@ IntLoadSystemFonts(VOID)
     PFILE_DIRECTORY_INFORMATION DirInfo;
     BOOLEAN bRestartScan = TRUE;
     NTSTATUS Status;
-    INT i;
-    static UNICODE_STRING SearchPatterns[] =
-    {
-        RTL_CONSTANT_STRING(L"*.ttf"),
-        RTL_CONSTANT_STRING(L"*.ttc"),
-        RTL_CONSTANT_STRING(L"*.otf"),
-        RTL_CONSTANT_STRING(L"*.otc"),
-        RTL_CONSTANT_STRING(L"*.fon"),
-        RTL_CONSTANT_STRING(L"*.fnt")
-    };
     static UNICODE_STRING IgnoreFiles[] =
     {
         RTL_CONSTANT_STRING(L"."),
@@ -1599,82 +1589,81 @@ IntLoadSystemFonts(VOID)
 
     if (NT_SUCCESS(Status))
     {
-        for (i = 0; i < _countof(SearchPatterns); ++i)
+        DirInfoBuffer = ExAllocatePoolWithTag(PagedPool, 0x4000, TAG_FONT);
+        if (DirInfoBuffer == NULL)
         {
-            DirInfoBuffer = ExAllocatePoolWithTag(PagedPool, 0x4000, TAG_FONT);
-            if (DirInfoBuffer == NULL)
+            ZwClose(hDirectory);
+            return;
+        }
+
+        FileName.Buffer = ExAllocatePoolWithTag(PagedPool, MAX_PATH * sizeof(WCHAR), TAG_FONT);
+        if (FileName.Buffer == NULL)
+        {
+            ExFreePoolWithTag(DirInfoBuffer, TAG_FONT);
+            ZwClose(hDirectory);
+            return;
+        }
+        FileName.Length = 0;
+        FileName.MaximumLength = MAX_PATH * sizeof(WCHAR);
+
+        /* One pass over all names: the first pattern of a handle stays its pattern, so it cannot list
+         * one font extension after the other. A file that is no font does not load. */
+        while (1)
+        {
+            Status = ZwQueryDirectoryFile(
+                         hDirectory,
+                         NULL,
+                         NULL,
+                         NULL,
+                         &Iosb,
+                         DirInfoBuffer,
+                         0x4000,
+                         FileDirectoryInformation,
+                         FALSE,
+                         NULL,
+                         bRestartScan);
+
+            if (!NT_SUCCESS(Status) || Status == STATUS_NO_MORE_FILES)
             {
-                ZwClose(hDirectory);
-                return;
+                break;
             }
 
-            FileName.Buffer = ExAllocatePoolWithTag(PagedPool, MAX_PATH * sizeof(WCHAR), TAG_FONT);
-            if (FileName.Buffer == NULL)
-            {
-                ExFreePoolWithTag(DirInfoBuffer, TAG_FONT);
-                ZwClose(hDirectory);
-                return;
-            }
-            FileName.Length = 0;
-            FileName.MaximumLength = MAX_PATH * sizeof(WCHAR);
-
+            DirInfo = (PFILE_DIRECTORY_INFORMATION)DirInfoBuffer;
             while (1)
             {
-                Status = ZwQueryDirectoryFile(
-                             hDirectory,
-                             NULL,
-                             NULL,
-                             NULL,
-                             &Iosb,
-                             DirInfoBuffer,
-                             0x4000,
-                             FileDirectoryInformation,
-                             FALSE,
-                             &SearchPatterns[i],
-                             bRestartScan);
+                SIZE_T ign;
 
-                if (!NT_SUCCESS(Status) || Status == STATUS_NO_MORE_FILES)
+                TempString.Buffer = DirInfo->FileName;
+                TempString.Length = TempString.MaximumLength = DirInfo->FileNameLength;
+
+                /* Should we ignore this file? */
+                for (ign = 0; ign < _countof(IgnoreFiles); ++ign)
                 {
-                    break;
-                }
-
-                DirInfo = (PFILE_DIRECTORY_INFORMATION)DirInfoBuffer;
-                while (1)
-                {
-                    SIZE_T ign;
-
-                    TempString.Buffer = DirInfo->FileName;
-                    TempString.Length = TempString.MaximumLength = DirInfo->FileNameLength;
-
-                    /* Should we ignore this file? */
-                    for (ign = 0; ign < _countof(IgnoreFiles); ++ign)
-                    {
-                        /* Yes.. */
-                        if (RtlEqualUnicodeString(IgnoreFiles + ign, &TempString, FALSE))
-                            break;
-                    }
-
-                    /* If we tried all Ignore patterns and there was no match, try to create a font */
-                    if (ign == _countof(IgnoreFiles))
-                    {
-                        RtlCopyUnicodeString(&FileName, &Directory);
-                        RtlAppendUnicodeStringToString(&FileName, &TempString);
-                        if (!IntGdiAddFontResourceEx(&FileName, 1, 0, AFRX_WRITE_REGISTRY))
-                            DPRINT1("ERR: Failed to load %wZ\n", &FileName);
-                    }
-
-                    if (DirInfo->NextEntryOffset == 0)
+                    /* Yes.. */
+                    if (RtlEqualUnicodeString(IgnoreFiles + ign, &TempString, FALSE))
                         break;
-
-                    DirInfo = (PFILE_DIRECTORY_INFORMATION)((ULONG_PTR)DirInfo + DirInfo->NextEntryOffset);
                 }
 
-                bRestartScan = FALSE;
+                /* If we tried all Ignore patterns and there was no match, try to create a font */
+                if (ign == _countof(IgnoreFiles))
+                {
+                    RtlCopyUnicodeString(&FileName, &Directory);
+                    RtlAppendUnicodeStringToString(&FileName, &TempString);
+                    if (!IntGdiAddFontResourceEx(&FileName, 1, 0, AFRX_WRITE_REGISTRY))
+                        DPRINT1("ERR: Failed to load %wZ\n", &FileName);
+                }
+
+                if (DirInfo->NextEntryOffset == 0)
+                    break;
+
+                DirInfo = (PFILE_DIRECTORY_INFORMATION)((ULONG_PTR)DirInfo + DirInfo->NextEntryOffset);
             }
 
-            ExFreePoolWithTag(FileName.Buffer, TAG_FONT);
-            ExFreePoolWithTag(DirInfoBuffer, TAG_FONT);
+            bRestartScan = FALSE;
         }
+
+        ExFreePoolWithTag(FileName.Buffer, TAG_FONT);
+        ExFreePoolWithTag(DirInfoBuffer, TAG_FONT);
         ZwClose(hDirectory);
     }
 }

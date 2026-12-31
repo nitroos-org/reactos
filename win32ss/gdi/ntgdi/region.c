@@ -2384,7 +2384,11 @@ REGION_bXformRgn(
     }
     else
     {
-        /* Allocate a buffer for the polygons */
+        /* Allocate a buffer for the polygons: four points and a count for every rect */
+        if (prgn->rdh.nCount > MAXLONG / (4 * sizeof(POINT) + sizeof(ULONG)))
+        {
+            return FALSE;
+        }
         cjSize = prgn->rdh.nCount * (4 * sizeof(POINT) + sizeof(ULONG));
         ppt = ExAllocatePoolWithTag(PagedPool, cjSize, GDITAG_REGION);
         if (ppt == NULL)

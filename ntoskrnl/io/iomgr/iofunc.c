@@ -2053,7 +2053,11 @@ NtLockFile(IN HANDLE FileHandle,
                                            PreviousMode,
                                            (PVOID *)&Event,
                                            NULL);
-        if (Status != STATUS_SUCCESS) return Status;
+        if (Status != STATUS_SUCCESS)
+        {
+            ObDereferenceObject(FileObject);
+            return Status;
+        }
         KeClearEvent(Event);
     }
 
@@ -2233,22 +2237,25 @@ IopQueryDirectoryFile(IN HANDLE FileHandle,
     PAGED_CODE();
     IOTRACE(IO_API_DEBUG, "FileHandle: %p\n", FileHandle);
 
-    /* Check if we came from user mode */
-    if (PreviousMode != KernelMode)
+    /* Enter SEH for probing and capturing */
+    _SEH2_TRY
     {
-        /* Enter SEH for probing */
-        _SEH2_TRY
+        /* Check if we came from user mode */
+        if (PreviousMode != KernelMode)
         {
             /* Probe the I/O Status Block */
             ProbeForWriteIoStatusBlock(IoStatusBlock);
 
             /* Probe the file information */
             ProbeForWrite(FileInformation, Length, sizeof(ULONG));
+        }
 
-            /* Check if we have a file name */
-            if (FileName)
+        /* Check if we have a file name */
+        if (FileName)
+        {
+            /* Capture it */
+            if (PreviousMode != KernelMode)
             {
-                /* Capture it */
                 CapturedFileName = ProbeForReadUnicodeString(FileName);
                 if (CapturedFileName.Length)
                 {
@@ -2257,33 +2264,38 @@ IopQueryDirectoryFile(IN HANDLE FileHandle,
                                  CapturedFileName.Length,
                                  1);
                 }
-
-                /* Allocate the auxiliary buffer */
-                AuxBuffer = ExAllocatePoolWithTag(NonPagedPool,
-                                                  CapturedFileName.Length +
-                                                  sizeof(UNICODE_STRING),
-                                                  TAG_IOBUF);
-                RtlCopyMemory((PVOID)((ULONG_PTR)AuxBuffer +
-                                      sizeof(UNICODE_STRING)),
-                              CapturedFileName.Buffer,
-                              CapturedFileName.Length);
-
-                /* Setup the search pattern */
-                SearchPattern = (PUNICODE_STRING)AuxBuffer;
-                SearchPattern->Buffer = (PWCHAR)((ULONG_PTR)AuxBuffer +
-                                                 sizeof(UNICODE_STRING));
-                SearchPattern->Length = CapturedFileName.Length;
-                SearchPattern->MaximumLength = CapturedFileName.Length;
             }
+            else
+            {
+                CapturedFileName = *FileName;
+            }
+
+            /* Allocate the auxiliary buffer */
+            AuxBuffer = ExAllocatePoolWithTag(NonPagedPool,
+                                              CapturedFileName.Length +
+                                              sizeof(UNICODE_STRING),
+                                              TAG_IOBUF);
+            if (!AuxBuffer) ExRaiseStatus(STATUS_INSUFFICIENT_RESOURCES);
+            RtlCopyMemory((PVOID)((ULONG_PTR)AuxBuffer +
+                                  sizeof(UNICODE_STRING)),
+                          CapturedFileName.Buffer,
+                          CapturedFileName.Length);
+
+            /* Setup the search pattern */
+            SearchPattern = (PUNICODE_STRING)AuxBuffer;
+            SearchPattern->Buffer = (PWCHAR)((ULONG_PTR)AuxBuffer +
+                                             sizeof(UNICODE_STRING));
+            SearchPattern->Length = CapturedFileName.Length;
+            SearchPattern->MaximumLength = CapturedFileName.Length;
         }
-        _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
-        {
-            /* Free buffer and return the exception code */
-            if (AuxBuffer) ExFreePoolWithTag(AuxBuffer, TAG_IOBUF);
-            _SEH2_YIELD(return _SEH2_GetExceptionCode());
-        }
-        _SEH2_END;
     }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        /* Free buffer and return the exception code */
+        if (AuxBuffer) ExFreePoolWithTag(AuxBuffer, TAG_IOBUF);
+        _SEH2_YIELD(return _SEH2_GetExceptionCode());
+    }
+    _SEH2_END;
 
     /* Check input parameters */
 
@@ -2291,8 +2303,11 @@ IopQueryDirectoryFile(IN HANDLE FileHandle,
     {
 #define CHECK_LENGTH(class, struct)                      \
         case class:                                 \
-            if (Length < sizeof(struct))                         \
+            if (Length < sizeof(struct))            \
+            {                                       \
+                if (AuxBuffer) ExFreePoolWithTag(AuxBuffer, TAG_IOBUF); \
                 return STATUS_INFO_LENGTH_MISMATCH; \
+            }                                       \
             break
         CHECK_LENGTH(FileDirectoryInformation, FILE_DIRECTORY_INFORMATION);
         CHECK_LENGTH(FileFullDirectoryInformation, FILE_FULL_DIR_INFORMATION);
@@ -2374,7 +2389,7 @@ IopQueryDirectoryFile(IN HANDLE FileHandle,
 
     /* Allocate the IRP */
     Irp = IoAllocateIrp(DeviceObject->StackSize, TRUE);
-    if (!Irp) return IopCleanupFailedIrp(FileObject, EventHandle, AuxBuffer);
+    if (!Irp) return IopCleanupFailedIrp(FileObject, Event, AuxBuffer);
 
     /* Set up the IRP */
     Irp->RequestorMode = PreviousMode;
@@ -2428,6 +2443,7 @@ IopQueryDirectoryFile(IN HANDLE FileHandle,
         {
             /* Allocating failed, clean up and return the exception code */
             IopCleanupAfterException(FileObject, Irp, Event, NULL);
+            if (AuxBuffer) ExFreePoolWithTag(AuxBuffer, TAG_IOBUF);
             _SEH2_YIELD(return _SEH2_GetExceptionCode());
         }
         _SEH2_END;

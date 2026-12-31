@@ -156,3 +156,38 @@ NTSTATUS NgCheckDeleteEntry(PSECURITY_DESCRIPTOR Sd, PSECURITY_DESCRIPTOR DirSd)
     SeReleaseSubjectContext(&Subject);
     return Ok ? STATUS_SUCCESS : STATUS_ACCESS_DENIED;
 }
+
+/* Right for the caller of the request, not the one who opened the handle.  The restore privilege gives it, too. */
+static NTSTATUS NgCheckCallerRight(PSECURITY_DESCRIPTOR Sd, ACCESS_MASK Right)
+{
+    SECURITY_SUBJECT_CONTEXT Subject;
+    BOOLEAN Ok;
+
+    SeCaptureSubjectContext(&Subject);
+    SeLockSubjectContext(&Subject);
+    Ok = NgSdGrants(Sd, &Subject, Right);
+    SeUnlockSubjectContext(&Subject);
+    SeReleaseSubjectContext(&Subject);
+    if (!Ok)
+        Ok = SeSinglePrivilegeCheck(RtlConvertLongToLuid(SE_RESTORE_PRIVILEGE), UserMode);
+    return Ok ? STATUS_SUCCESS : STATUS_ACCESS_DENIED;
+}
+
+/*
+ * The right to add an entry to a directory for a rename or link by a bare name: the same as when the I/O manager opens
+ * the target directory (with backup intent) for a full path.
+ */
+NTSTATUS NgCheckAddEntry(PSECURITY_DESCRIPTOR DirSd, BOOLEAN IsDir)
+{
+    return NgCheckCallerRight(DirSd, IsDir ? FILE_ADD_SUBDIRECTORY : FILE_ADD_FILE);
+}
+
+/*
+ * The right to give a file another name with a link.  Windows 10 (build 19045), measured as a standard user: a file that
+ * grants FILE_WRITE_ATTRIBUTES is linked, one that grants only FILE_READ_ATTRIBUTES or FILE_GENERIC_READ is refused with
+ * STATUS_ACCESS_DENIED, whatever the directory grants.
+ */
+NTSTATUS NgCheckLinkSource(PSECURITY_DESCRIPTOR Sd)
+{
+    return NgCheckCallerRight(Sd, FILE_WRITE_ATTRIBUTES);
+}

@@ -369,6 +369,7 @@ extern void func_StackOverflowDispatch(void);
 extern void func_StackOverflowHeap(void);
 extern void func_NtFlushBuffersFileEx(void);
 extern void func_NtGetCurrentProcessorNumberEx(void);
+extern void func_RamdiskAccess(void);
 extern void func_RtlCrc64(void);
 extern void func_RtlExtractBitMap(void);
 extern void func_RtlFls(void);
@@ -379,6 +380,7 @@ extern void func_RtlWow64GetProcessMachines(void);
 extern void func_ZwQuerySystemInformationEx(void);
 extern void func_ZeroedPageList(void);
 extern void func_RtlMapSecurityErrorToNtStatus(void);
+extern void func_SacDevice(void);
 
 const struct test winetest_testlist[] =
 {
@@ -746,6 +748,7 @@ const struct test winetest_testlist[] =
     { "StackOverflowHeap",              func_StackOverflowHeap },
     { "NtFlushBuffersFileEx",           func_NtFlushBuffersFileEx },
     { "NtGetCurrentProcessorNumberEx",  func_NtGetCurrentProcessorNumberEx },
+    { "RamdiskAccess",                  func_RamdiskAccess },
     { "RtlCrc64",                       func_RtlCrc64 },
     { "RtlExtractBitMap",               func_RtlExtractBitMap },
     { "RtlFls",                         func_RtlFls },
@@ -765,5 +768,6 @@ const struct test winetest_testlist[] =
 #endif
 
     { "RtlMapSecurityErrorToNtStatus",  func_RtlMapSecurityErrorToNtStatus },
+    { "SacDevice",                      func_SacDevice },
     { 0, 0 }
 };

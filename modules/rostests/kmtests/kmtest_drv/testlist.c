@@ -63,6 +63,7 @@ KMT_TESTFUNC Test_HalDmaSgWait;
 KMT_TESTFUNC Test_HalDmaSgWaitNoItem;
 KMT_TESTFUNC Test_HalDmaSgWaitFlaky;
 KMT_TESTFUNC Test_HalIoApic;
+KMT_TESTFUNC Test_HalPciBridge;
 KMT_TESTFUNC Test_HalPortIo;
 #endif
 KMT_TESTFUNC Test_HalSystemInfo;
@@ -80,9 +81,11 @@ KMT_TESTFUNC Test_IoMdl;
 KMT_TESTFUNC Test_IoCreateDeviceSecure;
 KMT_TESTFUNC Test_KeProcessorGroups;
 KMT_TESTFUNC Test_ObWithTag;
+KMT_TESTFUNC Test_IoAssignResources;
 KMT_TESTFUNC Test_IoCreateSystemThread;
 KMT_TESTFUNC Test_IoNonFileName;
 KMT_TESTFUNC Test_IoPartitionTable;
+KMT_TESTFUNC Test_IoQueryDirectory;
 KMT_TESTFUNC Test_IoValidateDeviceIoControlAccess;
 KMT_TESTFUNC Test_IoWMINotification;
 KMT_TESTFUNC Test_IoPnpEventQueue;
@@ -277,6 +280,7 @@ const KMT_TEST TestList[] =
     { "HalDmaSgWait",                       Test_HalDmaSgWait },
     { "HalDmaSgWaitNoItem",                 Test_HalDmaSgWaitNoItem },
     { "HalDmaSgWaitFlaky",                  Test_HalDmaSgWaitFlaky },
+    { "HalPciBridge",                       Test_HalPciBridge },
     { "HalPortIo",                          Test_HalPortIo },
 #endif
     { "HalSystemInfo",                      Test_HalSystemInfo },
@@ -294,9 +298,11 @@ const KMT_TEST TestList[] =
     { "IoCreateDeviceSecure",               Test_IoCreateDeviceSecure },
     { "KeProcessorGroups",                  Test_KeProcessorGroups },
     { "ObWithTag",                          Test_ObWithTag },
+    { "IoAssignResources",                  Test_IoAssignResources },
     { "IoCreateSystemThread",               Test_IoCreateSystemThread },
     { "IoNonFileName",                      Test_IoNonFileName },
     { "IoPartitionTable",                   Test_IoPartitionTable },
+    { "IoQueryDirectory",                   Test_IoQueryDirectory },
     { "IoValidateDeviceIoControlAccess",    Test_IoValidateDeviceIoControlAccess },
     { "IoWMINotification",                  Test_IoWMINotification },
     { "IoPnpEventQueue",                    Test_IoPnpEventQueue },

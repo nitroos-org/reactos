@@ -600,10 +600,22 @@ NtUserGetIconInfo(
             }
             else
             {
+                WCHAR awcModule[256]; /* atom names have at most 255 characters */
+
+                /* The atom table is locked while the query copies the name: it copies into a buffer
+                   of the kernel, and the caller's memory is written afterwards. The room is taken in
+                   whole characters, so that every byte copied out is one the query wrote */
                 ProbeForWrite(ustrCaller.Buffer, ustrCaller.MaximumLength, 1);
-                BufLen = ustrCaller.MaximumLength;
-                RtlQueryAtomInAtomTable(gAtomTable, CurIcon->atomModName, NULL, NULL, ustrCaller.Buffer, &BufLen);
-                lpModule->Length = BufLen;
+                BufLen = min((ULONG)ustrCaller.MaximumLength, sizeof(awcModule)) & ~(ULONG)(sizeof(WCHAR) - 1);
+                if (NT_SUCCESS(RtlQueryAtomInAtomTable(gAtomTable, CurIcon->atomModName, NULL, NULL, awcModule, &BufLen)))
+                {
+                    RtlCopyMemory(ustrCaller.Buffer, awcModule, BufLen + sizeof(WCHAR));
+                    lpModule->Length = BufLen;
+                }
+                else
+                {
+                    lpModule->Length = 0;
+                }
             }
         }
         _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)

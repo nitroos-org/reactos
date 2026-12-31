@@ -90,6 +90,7 @@ extern void func_NtUserGetClassInfo(void);
 extern void func_NtUserGetCursorInfo(void);
 //extern void func_NtUserGetIconInfo(void);
 extern void func_NtUserGetIconInfoProbe(void);
+extern void func_NtUserNameRooms(void);
 extern void func_NtUserUserMemoryIcon(void);
 extern void func_NtUserGetKeyboardLayoutName(void);
 extern void func_NtUserLoadKeyboardLayoutEx(void);
@@ -105,6 +106,7 @@ extern void func_NtUserSBGetParms(void);
 extern void func_NtUserScrollDC(void);
 extern void func_NtUserSelectPalette(void);
 extern void func_NtUserListCounts(void);
+extern void func_NtUserDeferPosLists(void);
 extern void func_NtUserSetTimer(void);
 extern void func_NtUserUmSimpleCall(void);
 extern void func_NtUserLogonProcess(void);
@@ -218,6 +220,7 @@ const struct test winetest_testlist[] =
     { "NtUserGetCursorInfo", func_NtUserGetCursorInfo },
     //{ "NtUserGetIconInfo", func_NtUserGetIconInfo },
     { "NtUserGetIconInfoProbe", func_NtUserGetIconInfoProbe },
+    { "NtUserNameRooms", func_NtUserNameRooms },
     { "NtUserUserMemoryIcon", func_NtUserUserMemoryIcon },
     { "NtUserGetKeyboardLayoutName", func_NtUserGetKeyboardLayoutName },
     { "NtUserLoadKeyboardLayoutEx", func_NtUserLoadKeyboardLayoutEx },
@@ -233,6 +236,7 @@ const struct test winetest_testlist[] =
     { "NtUserScrollDC", func_NtUserScrollDC },
     { "NtUserSelectPalette", func_NtUserSelectPalette },
     { "NtUserListCounts", func_NtUserListCounts },
+    { "NtUserDeferPosLists", func_NtUserDeferPosLists },
     { "NtUserSetTimer", func_NtUserSetTimer },
     { "NtUserUmSimpleCall", func_NtUserUmSimpleCall },
     { "NtUserLogonProcess", func_NtUserLogonProcess },
