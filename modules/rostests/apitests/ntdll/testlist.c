@@ -7,6 +7,7 @@ extern void func_RtlCreateUserStack(void);
 extern void func_ZeroBits(void);
 extern void func_JobObjectInfoPadding(void);
 extern void func_ImagePlacement(void);
+extern void func_InputClassAccess(void);
 
 extern void func__snprintf(void);
 extern void func__snwprintf(void);
@@ -385,6 +386,7 @@ const struct test winetest_testlist[] =
     { "ZeroBits", func_ZeroBits },
     { "JobObjectInfoPadding", func_JobObjectInfoPadding },
     { "ImagePlacement", func_ImagePlacement },
+    { "InputClassAccess", func_InputClassAccess },
     // CRT tests from ../crt
     { "_snprintf", func__snprintf },
     { "_snwprintf", func__snwprintf },

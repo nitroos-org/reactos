@@ -192,7 +192,6 @@ ClassDeviceControl(
         default:
             WARN_(CLASS_NAME, "IRP_MJ_DEVICE_CONTROL / unknown I/O control code 0x%lx\n",
                 IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.IoControlCode);
-            ASSERT(FALSE);
             break;
     }
 
@@ -321,6 +320,7 @@ CreateClassDeviceObject(
     IN PDRIVER_OBJECT DriverObject,
     OUT PDEVICE_OBJECT *ClassDO OPTIONAL)
 {
+    DECLARE_CONST_UNICODE_STRING(SddlString, SDDL_DEVOBJ_SYS_ALL_ADM_ALL);
     PCLASS_DRIVER_EXTENSION DriverExtension;
     ULONG DeviceId = 0;
     ULONG PrefixLength;
@@ -363,13 +363,16 @@ CreateClassDeviceObject(
     while (DeviceId < 9999)
     {
         DeviceNameU.Length = (USHORT)(PrefixLength + _swprintf(DeviceIdW, L"%lu", DeviceId) * sizeof(WCHAR));
-        Status = IoCreateDevice(
+        /* Whoever opens this device reads the input of every user: the system and administrators only */
+        Status = IoCreateDeviceSecure(
             DriverObject,
             sizeof(CLASS_DEVICE_EXTENSION),
             &DeviceNameU,
             FILE_DEVICE_MOUSE,
             FILE_DEVICE_SECURE_OPEN,
             FALSE,
+            &SddlString,
+            NULL,
             &Fdo);
         if (NT_SUCCESS(Status))
             goto cleanup;
@@ -636,6 +639,49 @@ DestroyPortDriver(
     IoDeleteDevice(PortDO);
 }
 
+/*
+ * An open of the mouse's own device (its interfaces lead there) ends at the device object attached here,
+ * and a read of that one returns the input of the class device. The descriptor of every device object
+ * of the stack is set: full access for the system and administrators; everybody else may only ask for
+ * the attributes of the device.
+ */
+static NTSTATUS
+ProtectPortDevice(
+    IN PDEVICE_OBJECT PortDO)
+{
+    SECURITY_DESCRIPTOR SecurityDescriptor;
+    PACL Dacl;
+    ULONG Length;
+    NTSTATUS Status;
+
+    Length = sizeof(ACL) + 3 * FIELD_OFFSET(ACCESS_ALLOWED_ACE, SidStart) +
+             RtlLengthSid(SeExports->SeLocalSystemSid) +
+             RtlLengthSid(SeExports->SeAliasAdminsSid) +
+             RtlLengthSid(SeExports->SeWorldSid);
+    Dacl = ExAllocatePoolWithTag(PagedPool, Length, CLASS_TAG);
+    if (!Dacl)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = RtlCreateAcl(Dacl, Length, ACL_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, FILE_ALL_ACCESS, SeExports->SeLocalSystemSid);
+    if (NT_SUCCESS(Status))
+        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, FILE_ALL_ACCESS, SeExports->SeAliasAdminsSid);
+    if (NT_SUCCESS(Status))
+        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION,
+                                        FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
+                                        SeExports->SeWorldSid);
+    if (NT_SUCCESS(Status))
+        Status = RtlCreateSecurityDescriptor(&SecurityDescriptor, SECURITY_DESCRIPTOR_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = RtlSetDaclSecurityDescriptor(&SecurityDescriptor, TRUE, Dacl, FALSE);
+    if (NT_SUCCESS(Status))
+        Status = ObSetSecurityObjectByPointer(PortDO, DACL_SECURITY_INFORMATION, &SecurityDescriptor);
+
+    ExFreePoolWithTag(Dacl, CLASS_TAG);
+    return Status;
+}
+
 static NTSTATUS NTAPI
 ClassAddDevice(
     IN PDRIVER_OBJECT DriverObject,
@@ -660,7 +706,7 @@ ClassAddDevice(
         sizeof(PORT_DEVICE_EXTENSION),
         NULL,
         Pdo->DeviceType,
-        Pdo->Characteristics & FILE_DEVICE_SECURE_OPEN ? FILE_DEVICE_SECURE_OPEN : 0,
+        FILE_DEVICE_SECURE_OPEN,
         FALSE,
         &Fdo);
     if (!NT_SUCCESS(Status))
@@ -679,6 +725,12 @@ ClassAddDevice(
     if (!NT_SUCCESS(Status))
     {
         WARN_(CLASS_NAME, "IoAttachDeviceToDeviceStackSafe() failed with status 0x%08lx\n", Status);
+        goto cleanup;
+    }
+    Status = ProtectPortDevice(Fdo);
+    if (!NT_SUCCESS(Status))
+    {
+        WARN_(CLASS_NAME, "ProtectPortDevice() failed with status 0x%08lx\n", Status);
         goto cleanup;
     }
     if (DeviceExtension->LowerDevice->Flags & DO_POWER_PAGABLE)
