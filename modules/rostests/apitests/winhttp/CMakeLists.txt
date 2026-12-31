@@ -10,3 +10,5 @@ add_rostests_file(TARGET winhttp_apitest)
 target_sources(winhttp_apitest PRIVATE WinHttpCertErrors.c)
 target_include_directories(winhttp_apitest PRIVATE ${REACTOS_SOURCE_DIR}/dll/win32/winhttp)
 add_importlibs(winhttp_apitest crypt32 advapi32)
+
+target_sources(winhttp_apitest PRIVATE WinHttpRedirectLogon.c)

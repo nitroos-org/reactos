@@ -3,6 +3,7 @@
 #include <apitest.h>
 
 extern void func_WinHttpConnectionHeader(void);
+extern void func_WinHttpRedirectLogon(void);
 extern void func_WinHttpOpen(void);
 extern void func_WinHttpRequest(void);
 extern void func_WinHttpCloseStress(void);
@@ -16,6 +17,7 @@ extern void func_WinHttpCookies(void);
 const struct test winetest_testlist[] =
 {
     { "WinHttpConnectionHeader", func_WinHttpConnectionHeader },
+    { "WinHttpRedirectLogon", func_WinHttpRedirectLogon },
     { "WinHttpOpen", func_WinHttpOpen },
     { "WinHttpRequest", func_WinHttpRequest },
     { "WinHttpCloseStress", func_WinHttpCloseStress },
