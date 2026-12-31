@@ -1005,6 +1005,13 @@ static BOOL apd_copyfile( WCHAR *pathname, WCHAR *file_part, apd_data_t *apd )
         return TRUE;
     }
 
+    if (apd->srclen + lstrlenW(file_part) >= ARRAYSIZE(apd->src) ||
+        apd->dstlen + lstrlenW(file_part) >= ARRAYSIZE(apd->dst))
+    {
+        SetLastError(ERROR_FILENAME_EXCED_RANGE);
+        return FALSE;
+    }
+
     if (apd->copyflags & APD_COPY_FROM_DIRECTORY)
         srcname = pathname;
     else
@@ -1039,6 +1046,12 @@ static HMODULE driver_load(const PRINTENV_T * env, LPWSTR dllname)
     DWORD len;
 
     FIXME("(%p, %s)\n", env, debugstr_w(dllname));
+
+    if (lstrlenW(env->versionsubdir) + 1 + lstrlenW(dllname) + 1 >= ARRAYSIZE(fullname))
+    {
+        SetLastError(ERROR_BUFFER_OVERFLOW);
+        return NULL;
+    }
 
     /* build the driverdir */
     len = sizeof(fullname) - (lstrlenW(env->versionsubdir) + 1 + lstrlenW(dllname) + 1) * sizeof(WCHAR);
@@ -1113,6 +1126,20 @@ BOOL myAddPrinterDriverEx(DWORD level, LPBYTE pDriverInfo, DWORD dwFileCopyFlags
     /* check environment */
     env = validate_envW(di.pEnvironment);
     if (env == NULL) return FALSE;        /* ERROR_INVALID_ENVIRONMENT */
+
+    lres = CheckServerAccess(SERVER_ACCESS_ADMINISTER);
+    if (lres != ERROR_SUCCESS)
+    {
+        SetLastError(lres);
+        return FALSE;
+    }
+
+    /* these are required at every level */
+    if (!di.pName || !di.pName[0] || !di.pDriverPath || !di.pDataFile || !di.pConfigFile)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
 
     /* fill the copy-data / get the driverdir */
     len = sizeof(apd.src) - sizeof(version3_subdirW) - sizeof(WCHAR);

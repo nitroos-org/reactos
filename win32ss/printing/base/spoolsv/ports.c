@@ -41,10 +41,20 @@ _RpcAddPortEx(WINSPOOL_HANDLE pName, WINSPOOL_PORT_CONTAINER* pPortContainer, WI
     switch (Level)
     {
         case 1:
+           if (!pPortContainer->PortInfo.pPortInfo1)
+               return ERROR_INVALID_PARAMETER;
+
            lpBuffer = (PBYTE)pPortContainer->PortInfo.pPortInfo1;
            break;
 
         case 0xFFFFFFFF:
+           if (!pPortContainer->PortInfo.pPortInfoFF || !pPortVarContainer)
+               return ERROR_INVALID_PARAMETER;
+
+           // A monitor reads as many bytes as it is told.
+           if (pPortVarContainer->cbMonitorData && !pPortVarContainer->pMonitorData)
+               return ERROR_INVALID_PARAMETER;
+
            PortInfoFF.pPortName = pPortContainer->PortInfo.pPortInfoFF->pPortName;
            PortInfoFF.cbMonitorData = pPortVarContainer->cbMonitorData;
            PortInfoFF.pMonitorData =  pPortVarContainer->pMonitorData;
@@ -144,6 +154,9 @@ DWORD
 _RpcSetPort(WINSPOOL_HANDLE pName, WCHAR* pPortName, WINSPOOL_PORT_CONTAINER* pPortContainer)
 {
     DWORD dwErrorCode;
+
+    if (!pPortContainer->PortInfo.pPortInfo3)
+        return ERROR_INVALID_PARAMETER;
 
     dwErrorCode = RpcImpersonateClient(NULL);
     if (dwErrorCode != ERROR_SUCCESS)

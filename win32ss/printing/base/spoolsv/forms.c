@@ -13,6 +13,10 @@ _RpcAddForm(WINSPOOL_PRINTER_HANDLE hPrinter, WINSPOOL_FORM_CONTAINER* pFormInfo
 {
     DWORD dwErrorCode;
 
+    // FormInfo is a union of pointers, so checking one of them checks the form of any level.
+    if (!pFormInfoContainer->FormInfo.pFormInfo1)
+        return ERROR_INVALID_PARAMETER;
+
     dwErrorCode = RpcImpersonateClient(NULL);
     if (dwErrorCode != ERROR_SUCCESS)
     {
@@ -114,6 +118,9 @@ DWORD
 _RpcSetForm(WINSPOOL_PRINTER_HANDLE hPrinter, WCHAR* pFormName, WINSPOOL_FORM_CONTAINER* pFormInfoContainer)
 {
     DWORD dwErrorCode;
+
+    if (!pFormInfoContainer->FormInfo.pFormInfo1)
+        return ERROR_INVALID_PARAMETER;
 
     dwErrorCode = RpcImpersonateClient(NULL);
     if (dwErrorCode != ERROR_SUCCESS)

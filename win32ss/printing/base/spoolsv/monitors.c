@@ -13,6 +13,9 @@ _RpcAddMonitor(WINSPOOL_HANDLE pName, WINSPOOL_MONITOR_CONTAINER* pMonitorContai
 {
     DWORD dwErrorCode;
 
+    if (!pMonitorContainer->MonitorInfo.pMonitorInfo2)
+        return ERROR_INVALID_PARAMETER;
+
     dwErrorCode = RpcImpersonateClient(NULL);
     if (dwErrorCode != ERROR_SUCCESS)
     {

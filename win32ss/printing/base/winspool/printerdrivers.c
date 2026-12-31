@@ -316,9 +316,9 @@ AddPrinterDriverExW(PWSTR pName, DWORD Level, PBYTE pDriverInfo, DWORD dwFileCop
 
             pdi->pszzPreviousNames = pdi4w->pszzPreviousNames;
             pdi->cchPreviousNames  = 0;
-            if ( pdi4w->pDependentFiles && *pdi4w->pDependentFiles )
+            if ( pdi4w->pszzPreviousNames && *pdi4w->pszzPreviousNames )
             {
-               pdi->cchPreviousNames = multi_sz_lenW( pdi4w->pDependentFiles );
+               pdi->cchPreviousNames = multi_sz_lenW( pdi4w->pszzPreviousNames );
             }
         }
         case 3:
