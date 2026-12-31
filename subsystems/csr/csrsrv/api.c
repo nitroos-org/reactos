@@ -613,6 +613,29 @@ CsrApiRequestThread(
             }
             else if (MessageType == LPC_DATAGRAM)
             {
+                /*
+                 * The API functions run here with this thread as their client, so only this process may ask for them
+                 * in this way: win32k does, when one of our own threads needs a system thread (UserpCreateSystemThreads).
+                 * The kernel has set the client ID. There is no view of a client that a capture buffer could be
+                 * checked against, and none is sent.
+                 */
+                if (ReceiveMsg.Header.ClientId.UniqueProcess != Teb->ClientId.UniqueProcess ||
+                    ReceiveMsg.CsrCaptureData)
+                {
+#ifdef CSR_DBG
+                    if (CsrDebug & 2)
+                    {
+                        DPRINT1("CSRSS: datagram for API %lx from [%p,%p] ignored\n",
+                                ReceiveMsg.ApiNumber,
+                                ReceiveMsg.Header.ClientId.UniqueProcess,
+                                ReceiveMsg.Header.ClientId.UniqueThread);
+                    }
+#endif
+                    ReplyMsg = NULL;
+                    ReplyPort = CsrApiPort;
+                    continue;
+                }
+
                 /* This is an API call, get the Server ID */
                 ServerId = CSR_API_NUMBER_TO_SERVER_ID(ReceiveMsg.ApiNumber);
 
