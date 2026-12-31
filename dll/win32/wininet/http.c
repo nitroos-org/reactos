@@ -54,6 +54,7 @@
 #include "sspi.h"
 #include "wincrypt.h"
 #include "winuser.h"
+#include "urlmon.h"
 
 #include "internet.h"
 #include "resource.h"
@@ -1042,6 +1043,44 @@ void free_authorization_cache(void)
     LeaveCriticalSection(&authcache_cs);
 }
 
+/* Tells if a server may get the credentials of the logged on user without a question. The logon
+ * setting of the security zone decides, and a proxy in between means that it may not. */
+static BOOL is_default_logon_allowed(http_request_t *request)
+{
+    BOOL secure = (request->hdr.dwFlags & INTERNET_FLAG_SECURE) != 0;
+    DWORD policy = URLPOLICY_CREDENTIALS_ANONYMOUS_ONLY, zone = URLZONE_INVALID;
+    const WCHAR *host = request->server->canon_host_port;
+    IInternetSecurityManager *manager;
+    BOOL ret = FALSE;
+    WCHAR *url;
+    DWORD len;
+
+    if (request->proxy && !secure)
+        return FALSE;
+
+    len = lstrlenW(host) + ARRAY_SIZE(L"https:///");
+    if (!(url = malloc(len * sizeof(WCHAR))))
+        return FALSE;
+    swprintf(url, len, L"%s://%s/", secure ? L"https" : L"http", host);
+
+    if (SUCCEEDED(CoInternetCreateSecurityManager(NULL, &manager, 0)))
+    {
+        if (SUCCEEDED(manager->lpVtbl->ProcessUrlAction(manager, url, URLACTION_CREDENTIALS_USE, (BYTE *)&policy,
+                                                        sizeof(policy), NULL, 0, PUAF_NOUI, 0)))
+        {
+            if (policy == URLPOLICY_CREDENTIALS_SILENT_LOGON_OK)
+                ret = TRUE;
+            else if (policy == URLPOLICY_CREDENTIALS_CONDITIONAL_PROMPT)
+                ret = SUCCEEDED(manager->lpVtbl->MapUrlToZone(manager, url, &zone, 0)) && zone == URLZONE_INTRANET;
+        }
+        manager->lpVtbl->Release(manager);
+    }
+
+    TRACE("%s policy %#lx zone %ld: %d\n", debugstr_w(url), policy, zone, ret);
+    free(url);
+    return ret;
+}
+
 static BOOL HTTP_DoAuthorization( http_request_t *request, LPCWSTR pszAuthValue,
                                   struct HttpAuthInfo **ppAuthInfo,
                                   LPWSTR domain_and_username, LPWSTR password,
@@ -1120,9 +1159,16 @@ static BOOL HTTP_DoAuthorization( http_request_t *request, LPCWSTR pszAuthValue,
             }
             else if(retrieve_cached_authorization(host, pAuthInfo->scheme, &nt_auth_identity))
                 pAuthData = &nt_auth_identity;
-            else
+            else if (ppAuthInfo == &request->proxyAuthInfo || is_default_logon_allowed(request))
                 /* use default credentials */
                 pAuthData = NULL;
+            else
+            {
+                TRACE("no default credentials for this server\n");
+                free(pAuthInfo->scheme);
+                free(pAuthInfo);
+                return FALSE;
+            }
 
             sec_status = AcquireCredentialsHandleW(NULL, pAuthInfo->scheme,
                                                    SECPKG_CRED_OUTBOUND, NULL,
