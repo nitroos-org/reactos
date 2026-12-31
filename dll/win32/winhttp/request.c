@@ -485,6 +485,19 @@ DWORD process_header( struct request *request, const WCHAR *field, const WCHAR *
     return ERROR_SUCCESS;
 }
 
+/* Each request on the handle may go to another host, the cookies for it are chosen anew */
+static DWORD remove_session_cookies( struct request *request )
+{
+    int index;
+
+    if (!request->cookies_added) return ERROR_SUCCESS;
+    request->cookies_added = FALSE;
+
+    if ((index = get_header_index( request, L"Cookie", 0, TRUE )) >= 0) delete_header( request, index );
+    if (!request->caller_cookies) return ERROR_SUCCESS;
+    return process_header( request, L"Cookie", request->caller_cookies, WINHTTP_ADDREQ_FLAG_ADD, TRUE );
+}
+
 DWORD add_request_headers( struct request *request, const WCHAR *headers, DWORD len, DWORD flags )
 {
     DWORD ret = ERROR_WINHTTP_INVALID_HEADER;
@@ -545,7 +558,8 @@ BOOL WINAPI WinHttpAddRequestHeaders( HINTERNET hrequest, const WCHAR *headers, 
         return FALSE;
     }
 
-    ret = add_request_headers( request, headers, len, flags );
+    /* The program changes its own headers, not the cookies that an earlier send put into them */
+    if (!(ret = remove_session_cookies( request ))) ret = add_request_headers( request, headers, len, flags );
 
     release_object( &request->hdr );
     SetLastError( ret );
@@ -1389,6 +1403,12 @@ static BOOL do_authorization( struct request *request, DWORD target, DWORD schem
     return ret;
 }
 
+/* The proxy reads the CONNECT request in plain text, so the cookies and the logon of the server are not in it */
+static BOOL is_connect_header( const struct header *header )
+{
+    return header->is_request && wcsicmp( header->field, L"Cookie" ) && wcsicmp( header->field, L"Authorization" );
+}
+
 static WCHAR *build_proxy_connect_string( struct request *request )
 {
     WCHAR *ret, *host, *name;
@@ -1406,7 +1426,7 @@ static WCHAR *build_proxy_connect_string( struct request *request )
 
     for (i = 0; i < request->num_headers; i++)
     {
-        if (request->headers[i].is_request)
+        if (is_connect_header( &request->headers[i] ))
             len += lstrlenW( request->headers[i].field ) + lstrlenW( request->headers[i].value ) + 4; /* '\r\n: ' */
     }
     len += 4; /* '\r\n\r\n' */
@@ -1421,7 +1441,7 @@ static WCHAR *build_proxy_connect_string( struct request *request )
 
         for (i = 0; i < request->num_headers; i++)
         {
-            if (request->headers[i].is_request)
+            if (is_connect_header( &request->headers[i] ))
             {
                 lstrcatW( ret, L"\r\n" );
                 lstrcatW( ret, request->headers[i].field );
@@ -2418,6 +2438,19 @@ static DWORD add_websocket_key_header( struct request *request )
     return ERROR_SUCCESS;
 }
 
+static DWORD add_session_cookies( struct request *request )
+{
+    int index = get_header_index( request, L"Cookie", 0, TRUE );
+    WCHAR *caller_cookies = NULL;
+
+    if (index >= 0 && !(caller_cookies = wcsdup( request->headers[index].value ))) return ERROR_OUTOFMEMORY;
+    free( request->caller_cookies );
+    request->caller_cookies = caller_cookies;
+    request->cookies_added = TRUE;
+
+    return add_cookie_headers( request );
+}
+
 static DWORD send_request( struct request *request, const WCHAR *headers, DWORD headers_len, void *optional,
                            DWORD optional_len, DWORD total_len, DWORD_PTR context, BOOL async )
 {
@@ -2445,6 +2478,7 @@ static DWORD send_request( struct request *request, const WCHAR *headers, DWORD 
 
     drain_content( request );
     clear_response_headers( request );
+    if ((ret = remove_session_cookies( request ))) goto end;
 
     if (session->agent)
         process_header( request, L"User-Agent", session->agent, WINHTTP_ADDREQ_FLAG_ADD_IF_NEW, TRUE );
@@ -2488,7 +2522,7 @@ static DWORD send_request( struct request *request, const WCHAR *headers, DWORD 
         TRACE( "failed to add request headers: %lu\n", ret );
         return ret;
     }
-    if (!(request->hdr.disable_flags & WINHTTP_DISABLE_COOKIES) && (ret = add_cookie_headers( request )))
+    if (!(request->hdr.disable_flags & WINHTTP_DISABLE_COOKIES) && (ret = add_session_cookies( request )))
     {
         WARN( "failed to add cookie headers: %lu\n", ret );
         return ret;

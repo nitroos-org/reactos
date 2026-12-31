@@ -716,6 +716,7 @@ static void request_destroy( struct object_header *hdr )
         free( request->headers[i].value );
     }
     free( request->headers );
+    free( request->caller_cookies );
     for (i = 0; i < TARGET_MAX; i++)
     {
         for (j = 0; j < SCHEME_MAX; j++)
