@@ -23,6 +23,18 @@
 #define PM_CREATE_CONSOLE     (WM_APP + 1)
 #define PM_DESTROY_CONSOLE    (WM_APP + 2)
 
+/* The window of each console input thread that PM_CREATE_CONSOLE and PM_DESTROY_CONSOLE are posted to */
+#define GUI_NOTIFY_CLASS      L"ConsoleNotifyWindow"
+#define GUI_NOTIFY_TIMER      1
+#define GUI_NOTIFY_RETRY      20    /* ms between two looks at a window that cannot end yet */
+
+/* How long the end of a console waits for its input thread, in ms (see GuiDeinitFrontEnd) */
+#define GUI_DEINIT_TIMEOUT    10000
+#define GUI_DEINIT_LATE       1000  /* the same while the thread has not taken the end of an earlier console yet */
+
+/* How long the creation waits for the thread to take it, and then for the window, in ms (see GuiWaitForWindow) */
+#define GUI_INIT_TIMEOUT      10000
+
 
 /* GLOBALS ********************************************************************/
 
@@ -73,7 +85,15 @@ typedef struct _GUI_INPUT_THREAD
     volatile LONG Failed;   // The thread did not start, or has left (set before Ready)
     BOOLEAN Listed;         // Still in GuiInputThreads (lock)
     HANDLE Ready;           // Manual-reset: the thread runs (or Failed)
+    HWND hNotify;           // The thread's notification window, valid once Ready is signalled
     WCHAR Key[GUI_DESKTOP_KEY_CCH];
+
+    /* Used by the thread itself only */
+    HANDLE hWakeEvent;
+    LIST_ENTRY WindowList;  // GUI_CONSOLE_DATA.InputThreadLink
+    LONG WindowCount;
+    BOOLEAN LastWindowGone; // WindowCount went to zero: the main loop decides whether the thread leaves
+    BOOLEAN RetryTimer;     // GUI_NOTIFY_TIMER runs
 } GUI_INPUT_THREAD, *PGUI_INPUT_THREAD;
 
 static RTL_SRWLOCK GuiInputThreadLock = RTL_SRWLOCK_INIT;
@@ -81,9 +101,10 @@ static LIST_ENTRY GuiInputThreads = { &GuiInputThreads, &GuiInputThreads };
 
 /*
  * csrss's own records of window data (GUI_CONSOLE_DATA.OwnLink): csrss has posted PM_CREATE_CONSOLE or
- * PM_DESTROY_CONSOLE for it to an input thread, or that thread is creating a window for it. A value that arrives in
- * a message is compared with the records by address and is used only when it is one of them, so a value another
- * process puts into a message is never read as window data.
+ * PM_DESTROY_CONSOLE for it to an input thread, or that thread is creating a window for it. The two messages carry
+ * nothing: the thread takes the window data from here. The creation parameter of WM_NCCREATE is compared with the
+ * records by address and is used only when it is one of them, so a value another process puts into a message is never
+ * read as window data.
  */
 static RTL_SRWLOCK GuiOwnLock = RTL_SRWLOCK_INIT;
 static LIST_ENTRY GuiOwnRecords = { &GuiOwnRecords, &GuiOwnRecords };
@@ -140,30 +161,144 @@ GuiFindOwnRecord(IN PVOID Param, IN UINT State)
 }
 
 /*
- * The window data of a thread message csrss posted to this input thread: Param must have a record in State for this
- * thread. The record then moves to NewState (0 removes it). NULL if there is no such record: the message is not one
- * csrss posted and is ignored.
+ * The window data of the next console whose creation is posted to this thread, NULL if there is none. The record stays,
+ * as GUI_OWN_CREATING, for WM_NCCREATE: it takes the window data only while it is there.
  */
 static
 PGUI_CONSOLE_DATA
-GuiTakeOwnRecord(IN PVOID Param, IN UINT State, IN UINT NewState)
+GuiTakePostedCreation(VOID)
 {
-    PGUI_CONSOLE_DATA GuiData;
+    ULONG_PTR ThreadId = HandleToUlong(NtCurrentTeb()->ClientId.UniqueThread);
+    PGUI_CONSOLE_DATA Found = NULL;
+    PLIST_ENTRY Entry;
 
-    if (Param == NULL) return NULL;
     RtlAcquireSRWLockExclusive(&GuiOwnLock);
-    GuiData = GuiFindOwnRecord(Param, State);
-    if (GuiData)
+    for (Entry = GuiOwnRecords.Flink; Entry != &GuiOwnRecords && !Found; Entry = Entry->Flink)
     {
-        if (NewState == 0)
-        {
-            RemoveEntryList(&GuiData->OwnLink);
-            GuiData->OwnThread = 0;
-        }
-        GuiData->OwnState = NewState;
+        PGUI_CONSOLE_DATA GuiData = CONTAINING_RECORD(Entry, GUI_CONSOLE_DATA, OwnLink);
+
+        if (GuiData->OwnState != GUI_OWN_CREATE_POSTED || GuiData->OwnThread != ThreadId) continue;
+        GuiData->OwnState = GUI_OWN_CREATING;
+        Found = GuiData;
     }
     RtlReleaseSRWLockExclusive(&GuiOwnLock);
-    return GuiData;
+    return Found;
+}
+
+/*
+ * Take a posted creation back. TRUE: the input thread has not taken it, and never will: the window data is the caller's
+ * again. FALSE: the thread has it, and sets hGuiInitEvent.
+ */
+static
+BOOLEAN
+GuiWithdrawCreation(IN PGUI_CONSOLE_DATA GuiData)
+{
+    BOOLEAN Withdrawn;
+
+    RtlAcquireSRWLockExclusive(&GuiOwnLock);
+    Withdrawn = (GuiData->OwnState == GUI_OWN_CREATE_POSTED);
+    if (Withdrawn)
+    {
+        RemoveEntryList(&GuiData->OwnLink);
+        GuiData->OwnState = 0;
+        GuiData->OwnThread = 0;
+    }
+    RtlReleaseSRWLockExclusive(&GuiOwnLock);
+    return Withdrawn;
+}
+
+/* Whether a creation or an end is posted to this thread and not taken yet */
+static
+BOOLEAN
+GuiIsWorkPosted(VOID)
+{
+    ULONG_PTR ThreadId = HandleToUlong(NtCurrentTeb()->ClientId.UniqueThread);
+    PLIST_ENTRY Entry;
+    BOOLEAN Found = FALSE;
+
+    RtlAcquireSRWLockShared(&GuiOwnLock);
+    for (Entry = GuiOwnRecords.Flink; Entry != &GuiOwnRecords && !Found; Entry = Entry->Flink)
+    {
+        PGUI_CONSOLE_DATA GuiData = CONTAINING_RECORD(Entry, GUI_CONSOLE_DATA, OwnLink);
+        Found = (GuiData->OwnThread == ThreadId && GuiData->OwnState != GUI_OWN_CREATING);
+    }
+    RtlReleaseSRWLockShared(&GuiOwnLock);
+    return Found;
+}
+
+/*
+ * The window data of the next console of this thread whose end is posted and whose window data no call of this thread
+ * is using: the record is removed. NULL if there is none; *Busy tells whether one has to wait for such a call.
+ */
+static
+PGUI_CONSOLE_DATA
+GuiTakeEndingConsole(OUT PBOOLEAN Busy)
+{
+    ULONG_PTR ThreadId = HandleToUlong(NtCurrentTeb()->ClientId.UniqueThread);
+    PGUI_CONSOLE_DATA Found = NULL;
+    PLIST_ENTRY Entry;
+
+    *Busy = FALSE;
+    RtlAcquireSRWLockExclusive(&GuiOwnLock);
+    for (Entry = GuiOwnRecords.Flink; Entry != &GuiOwnRecords; Entry = Entry->Flink)
+    {
+        PGUI_CONSOLE_DATA GuiData = CONTAINING_RECORD(Entry, GUI_CONSOLE_DATA, OwnLink);
+
+        if (GuiData->OwnState != GUI_OWN_DESTROY_POSTED || GuiData->OwnThread != ThreadId) continue;
+        if (GuiData->InputThreadUse != 0)
+        {
+            *Busy = TRUE;
+            continue;
+        }
+        RemoveEntryList(&GuiData->OwnLink);
+        GuiData->OwnState = 0;
+        GuiData->OwnThread = 0;
+        Found = GuiData;
+        break;
+    }
+    RtlReleaseSRWLockExclusive(&GuiOwnLock);
+    return Found;
+}
+
+/*
+ * The input thread has made the window, or failed to: it removes its record. The front end goes on from WM_NCCREATE on,
+ * so the end of this console can be posted by now: that record stays. FALSE: the front end gave the creation up
+ * (GuiWaitForWindow), nobody else ends the window.
+ */
+static
+BOOLEAN
+GuiEndCreation(IN PGUI_CONSOLE_DATA GuiData)
+{
+    BOOLEAN Wanted = TRUE;
+
+    RtlAcquireSRWLockExclusive(&GuiOwnLock);
+    if (GuiData->OwnState == GUI_OWN_CREATING)
+    {
+        RemoveEntryList(&GuiData->OwnLink);
+        GuiData->OwnState = 0;
+        GuiData->OwnThread = 0;
+        Wanted = !GuiData->Abandoned;
+    }
+    RtlReleaseSRWLockExclusive(&GuiOwnLock);
+    return Wanted;
+}
+
+/* Whether the end of a console already waited in vain for this input thread, and the thread has not taken it since */
+static
+BOOLEAN
+GuiIsInputThreadLate(IN ULONG_PTR ThreadId)
+{
+    PLIST_ENTRY Entry;
+    BOOLEAN Late = FALSE;
+
+    RtlAcquireSRWLockShared(&GuiOwnLock);
+    for (Entry = GuiOwnRecords.Flink; Entry != &GuiOwnRecords && !Late; Entry = Entry->Flink)
+    {
+        PGUI_CONSOLE_DATA GuiData = CONTAINING_RECORD(Entry, GUI_CONSOLE_DATA, OwnLink);
+        Late = (GuiData->OwnThread == ThreadId && GuiData->Abandoned);
+    }
+    RtlReleaseSRWLockShared(&GuiOwnLock);
+    return Late;
 }
 
 BOOLEAN
@@ -180,8 +315,9 @@ GuiIsCreatingWindowHere(PVOID Param)
 
 /*
  * win32k marks the message a thread is handling as sent only when it comes from its queue of messages sent by other
- * threads (SendMessage, SendNotifyMessage, SendMessageCallback). The messages USER sends to a window while its own
- * thread creates or destroys it are calls on that thread and are not marked.
+ * threads (SendMessage, SendNotifyMessage, SendMessageCallback). The mark stays until that message returns, so it is
+ * also there for all that the loop of a menu opened by such a message dispatches. The messages USER sends to a window while
+ * its own thread creates or destroys it are calls on that thread and are not marked.
  */
 BOOLEAN
 GuiInForeignSend(VOID)
@@ -664,10 +800,270 @@ GuiProcessAllWork(PLIST_ENTRY WindowList, PDWORD Deadline)
         }
 
         GuiData->WorkDeferred = FALSE;
+        GuiData->InputThreadUse++;
         GuiProcessWork(GuiData, FALSE);
+        GuiData->InputThreadUse--;
     }
 
     return Deferred;
+}
+
+/* The record of the calling input thread. Only the thread itself ends it, so it stays valid here without the lock */
+static
+PGUI_INPUT_THREAD
+GuiGetCurrentInputThread(VOID)
+{
+    HANDLE ThreadId = NtCurrentTeb()->ClientId.UniqueThread;
+    PGUI_INPUT_THREAD Found = NULL;
+    PLIST_ENTRY Entry;
+
+    RtlAcquireSRWLockShared(&GuiInputThreadLock);
+    for (Entry = GuiInputThreads.Flink; Entry != &GuiInputThreads && !Found; Entry = Entry->Flink)
+    {
+        PGUI_INPUT_THREAD Thread = CONTAINING_RECORD(Entry, GUI_INPUT_THREAD, Entry);
+        if (Thread->ThreadId == (ULONG_PTR)ThreadId) Found = Thread;
+    }
+    RtlReleaseSRWLockShared(&GuiInputThreadLock);
+    return Found;
+}
+
+/* Create the window of a console */
+static
+VOID
+GuiCreateConsoleWindow(IN PGUI_INPUT_THREAD InputThread, IN PGUI_CONSOLE_DATA GuiData)
+{
+    PCONSRV_CONSOLE Console = GuiData->Console;
+    HWND NewWindow;
+    RECT rcWnd;
+
+    GuiData->InputThreadUse++;
+
+    DPRINT("PM_CREATE_CONSOLE -- creating window\n");
+
+    GuiData->hWakeEvent = InputThread->hWakeEvent;
+
+    NewWindow = CreateWindowExW(WS_EX_CLIENTEDGE,
+                                GUI_CONWND_CLASS,
+                                Console->Title.Buffer,
+                                WS_OVERLAPPEDWINDOW,
+                                CW_USEDEFAULT,
+                                CW_USEDEFAULT,
+                                CW_USEDEFAULT,
+                                CW_USEDEFAULT,
+                                GuiData->IsWindowVisible ? HWND_DESKTOP : HWND_MESSAGE,
+                                NULL,
+                                ConSrvDllInstance,
+                                (PVOID)GuiData);
+    if (!GuiEndCreation(GuiData))
+    {
+        DPRINT1("CONSRV: The window of console 0x%p came too late\n", Console);
+        if (NewWindow != NULL)
+        {
+            GuiData->WindowDestroying = TRUE;
+            DestroyWindow(NewWindow);
+            GuiData->WindowDestroying = FALSE;
+        }
+        if (InputThread->WindowCount == 0) InputThread->LastWindowGone = TRUE;
+        GuiReleaseInputThread(InputThread);
+        GuiData->InputThreadUse--;
+        return;
+    }
+    if (NewWindow == NULL)
+    {
+        DPRINT1("Failed to create a new console window\n");
+        /* GuiInitFrontEnd waits for this and then sees hWindow == NULL */
+        GuiData->hWindow = NULL;
+        GuiData->hWakeEvent = NULL;
+        if (!GuiData->InitEventSet)
+        {
+            GuiData->InitEventSet = TRUE;
+            NtSetEvent(GuiData->hGuiInitEvent, NULL);
+        }
+        GuiReleaseInputThread(InputThread);
+        GuiData->InputThreadUse--;
+        return;
+    }
+
+    ASSERT(NewWindow == GuiData->hWindow);
+
+    InputThread->WindowCount++;
+    InsertTailList(&InputThread->WindowList, &GuiData->InputThreadLink);
+
+    /* The console is accounted for in WindowCount: the thread no longer needs to be held for it */
+    GuiReleaseInputThread(InputThread);
+
+    //
+    // FIXME: TODO: Move everything there into conwnd.c!OnNcCreate()
+    //
+
+    /* Retrieve our real position */
+    // See conwnd.c!OnMove()
+    GetWindowRect(GuiData->hWindow, &rcWnd);
+    GuiData->GuiInfo.WindowOrigin.x = rcWnd.left;
+    GuiData->GuiInfo.WindowOrigin.y = rcWnd.top;
+
+    if (GuiData->IsWindowVisible)
+    {
+        /* Move and resize the window to the user's values */
+        /* CAN WE DEADLOCK ?? */
+        GuiConsoleMoveWindow(GuiData); // FIXME: This MUST be done via the CreateWindowExW call.
+        SendMessageW(GuiData->hWindow, PM_RESIZE_TERMINAL, 0, 0);
+    }
+
+    // FIXME: HACK: Potential HACK for CORE-8129; see revision 63595.
+    CreateSysMenu(GuiData->hWindow);
+
+    if (GuiData->IsWindowVisible)
+    {
+        /* Switch to full-screen mode if necessary */
+        // FIXME: Move elsewhere, it cause misdrawings of the window.
+        if (GuiData->GuiInfo.FullScreen) SwitchFullScreen(GuiData, TRUE);
+
+        DPRINT("PM_CREATE_CONSOLE -- showing window\n");
+        ShowWindowAsync(NewWindow, (int)GuiData->GuiInfo.ShowWindow);
+    }
+    else
+    {
+        DPRINT("PM_CREATE_CONSOLE -- hidden window\n");
+        ShowWindowAsync(NewWindow, SW_HIDE);
+    }
+
+    GuiData->InputThreadUse--;
+}
+
+/* Destroy the window of a console and let GuiDeinitFrontEnd go on: GuiData is not valid afterwards */
+static
+VOID
+GuiEndConsoleWindow(IN PGUI_INPUT_THREAD InputThread, IN PGUI_CONSOLE_DATA GuiData)
+{
+    /* The creation failed: there is no window, and GuiInitFrontEnd waits for the end of its own console */
+    if (GuiData->hWindow == NULL)
+    {
+        NtSetEvent(GuiData->hGuiTermEvent, NULL);
+        return;
+    }
+
+    /* Exit the full screen mode if it was already set */
+    // LeaveFullScreen(GuiData);
+
+    RemoveEntryList(&GuiData->InputThreadLink);
+    InitializeListHead(&GuiData->InputThreadLink);
+
+    /* The last events (the end of the last program) go out while the window is still there */
+    GuiFlushWinEvents(GuiData);
+
+    /* WM_NCDESTROY ends the window's data only during this call */
+    GuiData->WindowDestroying = TRUE;
+    DestroyWindow(GuiData->hWindow);
+    GuiData->WindowDestroying = FALSE;
+
+    GuiData->hWakeEvent = NULL;
+    NtSetEvent(GuiData->hGuiTermEvent, NULL);
+
+    if (--InputThread->WindowCount == 0) InputThread->LastWindowGone = TRUE;
+}
+
+/* End the menu, or the move or size of a window, that this thread is in the loop of */
+static
+VOID
+GuiEndModalLoop(VOID)
+{
+    GUITHREADINFO Info;
+
+    Info.cbSize = sizeof(Info);
+    if (!GetGUIThreadInfo(GetCurrentThreadId(), &Info)) return;
+
+    if (Info.flags & GUI_INMENUMODE)
+        EndMenu();
+    else if ((Info.flags & GUI_INMOVESIZE) && Info.hwndMoveSize)
+        PostMessageW(Info.hwndMoveSize, WM_KEYDOWN, VK_ESCAPE, 0);
+}
+
+/*
+ * PM_CREATE_CONSOLE, PM_DESTROY_CONSOLE: create and destroy the windows whose creation and end are posted. This can run
+ * inside a menu, or a move or size, of a window of this thread: USER dispatches the messages of the thread from a loop
+ * of its own then. Two cases have to wait until the calls below this one have returned; the loop is ended for them, and
+ * a timer looks again:
+ * - the window with the menu ends: its window procedure is still to return and uses the window data. The other
+ *   windows end at once.
+ * - the thread is handling a message another thread sent (the taskbar opens the system menu of a window with one).
+ *   Windows are made and destroyed only outside of these, so that a message someone else sends to a console window can
+ *   be told from the ones USER sends for the creation and the destruction (see ConWndProc).
+ */
+static
+VOID
+GuiRunPostedWork(IN PGUI_INPUT_THREAD InputThread)
+{
+    PGUI_CONSOLE_DATA GuiData;
+    BOOLEAN Busy;
+
+    if (GuiInForeignSend())
+    {
+        Busy = GuiIsWorkPosted();
+    }
+    else
+    {
+        while ((GuiData = GuiTakePostedCreation()) != NULL)
+            GuiCreateConsoleWindow(InputThread, GuiData);
+
+        while ((GuiData = GuiTakeEndingConsole(&Busy)) != NULL)
+            GuiEndConsoleWindow(InputThread, GuiData);
+    }
+
+    if (Busy)
+    {
+        GuiEndModalLoop();
+        if (!InputThread->RetryTimer)
+            InputThread->RetryTimer = (SetTimer(InputThread->hNotify, GUI_NOTIFY_TIMER, GUI_NOTIFY_RETRY, NULL) != 0);
+    }
+    else if (InputThread->RetryTimer)
+    {
+        KillTimer(InputThread->hNotify, GUI_NOTIFY_TIMER);
+        InputThread->RetryTimer = FALSE;
+    }
+}
+
+/*
+ * The notification window of an input thread. The creation and the end of a console are posted to a window, not to the
+ * thread: the loop of a menu, and that of the move or size of a window, take every message of the thread, and a message
+ * without a window is lost there, with the thread that posted it waiting for the answer.
+ */
+static LRESULT CALLBACK
+GuiConsoleNotifyWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    PGUI_INPUT_THREAD InputThread;
+
+    switch (msg)
+    {
+        case PM_CREATE_CONSOLE:
+        case PM_DESTROY_CONSOLE:
+        case WM_TIMER:
+            /* Nothing in the message is used: the posted work is in csrss's own records */
+            InputThread = GuiGetCurrentInputThread();
+            if (InputThread == NULL || InputThread->hNotify != hWnd) return 0;
+
+            GuiRunPostedWork(InputThread);
+            return 0;
+
+        /* The window ends with its thread only */
+        case WM_CLOSE:
+            return 0;
+    }
+
+    return DefWindowProcW(hWnd, msg, wParam, lParam);
+}
+
+static BOOLEAN
+RegisterNotifyWndClass(IN HINSTANCE hInstance)
+{
+    WNDCLASSEXW WndClass;
+
+    RtlZeroMemory(&WndClass, sizeof(WndClass));
+    WndClass.cbSize = sizeof(WndClass);
+    WndClass.lpszClassName = GUI_NOTIFY_CLASS;
+    WndClass.lpfnWndProc = GuiConsoleNotifyWndProc;
+    WndClass.hInstance = hInstance;
+    return (RegisterClassExW(&WndClass) != 0);
 }
 
 static ULONG NTAPI
@@ -679,14 +1075,11 @@ GuiConsoleInputThread(PVOID Param)
     DESKTOP_CONSOLE_THREAD DesktopConsoleThreadInfo;
     ULONG_PTR InputThreadId = HandleToUlong(NtCurrentTeb()->ClientId.UniqueThread);
     HANDLE hThread = NULL;
-    HANDLE hWakeEvent = NULL;
     PGUI_INPUT_THREAD InputThread = GuiInitInfo->InputThread;
     BOOLEAN StartupSignalled = FALSE, Unregistered = FALSE;
-    LIST_ENTRY WindowList;
     BOOLEAN Deferred = FALSE;
     DWORD Deadline = 0;
-
-    LONG WindowCount = 0;
+    HANDLE hWakeEvent;
     MSG msg;
 
     /*
@@ -695,14 +1088,15 @@ GuiConsoleInputThread(PVOID Param)
      * in a given desktop in a window station.
      */
 
-    InitializeListHead(&WindowList);
+    InitializeListHead(&InputThread->WindowList);
 
     /*
      * Writers set this event when they record work for one of our windows.
      * Without it the windows still update from their blink timer.
      */
-    if (!NT_SUCCESS(NtCreateEvent(&hWakeEvent, EVENT_ALL_ACCESS, NULL, SynchronizationEvent, FALSE)))
-        hWakeEvent = NULL;
+    if (!NT_SUCCESS(NtCreateEvent(&InputThread->hWakeEvent, EVENT_ALL_ACCESS, NULL, SynchronizationEvent, FALSE)))
+        InputThread->hWakeEvent = NULL;
+    hWakeEvent = InputThread->hWakeEvent;
 
     /* Assign this console input thread to this desktop */
     DesktopConsoleThreadInfo.DesktopHandle = GuiInitInfo->Desktop; // Duplicated desktop handle
@@ -722,6 +1116,16 @@ GuiConsoleInputThread(PVOID Param)
 #ifdef CONSRV_TEST_FAIL_INPUT_THREAD_START
     goto Quit; /* test knob: the thread fails to start */
 #endif
+
+    /* The consoles of this desktop post their creation and their end to this window */
+    InputThread->hNotify = CreateWindowExW(0, GUI_NOTIFY_CLASS, NULL, 0, 0, 0, 0, 0,
+                                           HWND_MESSAGE, NULL, ConSrvDllInstance, NULL);
+    if (InputThread->hNotify == NULL)
+    {
+        DPRINT1("CONSRV: Cannot create the notification window, error %lu\n", GetLastError());
+        Status = STATUS_UNSUCCESSFUL;
+        goto Quit;
+    }
 
     /* The thread has been initialized, set the event */
     NtSetEvent(InputThread->Ready, NULL);
@@ -745,7 +1149,7 @@ GuiConsoleInputThread(PVOID Param)
             Result = MsgWaitForMultipleObjectsEx(hWakeEvent ? 1 : 0, &hWakeEvent, Timeout,
                                                  QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             if ((Result == WAIT_OBJECT_0 && hWakeEvent) || Result == WAIT_TIMEOUT)
-                Deferred = GuiProcessAllWork(&WindowList, &Deadline);
+                Deferred = GuiProcessAllWork(&InputThread->WindowList, &Deadline);
             continue;
         }
 
@@ -754,187 +1158,53 @@ GuiConsoleInputThread(PVOID Param)
         if ((hWakeEvent && WaitForSingleObject(hWakeEvent, 0) == WAIT_OBJECT_0) ||
             (Deferred && (LONG)(GetTickCount() - Deadline) >= 0))
         {
-            Deferred = GuiProcessAllWork(&WindowList, &Deadline);
+            Deferred = GuiProcessAllWork(&InputThread->WindowList, &Deadline);
         }
 
         /*
          * This thread serves the windows of every console of its desktop and ends only when
-         * the last of them is gone (see PM_DESTROY_CONSOLE); a quit posted to its queue does
+         * the last of them is gone (see below); a quit posted to its queue does
          * not end it.
          */
         if (msg.message == WM_QUIT) continue;
 
-        switch (msg.message)
-        {
-            case PM_CREATE_CONSOLE:
-            {
-                /*
-                 * Only window data GuiInitFrontEnd posted to this thread; anything else is ignored. The record
-                 * stays, as GUI_OWN_CREATING, for WM_NCCREATE: it takes the window data only while it is there.
-                 */
-                PGUI_CONSOLE_DATA GuiData = GuiTakeOwnRecord((PVOID)msg.lParam, GUI_OWN_CREATE_POSTED,
-                                                             GUI_OWN_CREATING);
-                PCONSRV_CONSOLE Console;
-                HWND NewWindow;
-                RECT rcWnd;
-
-                if (GuiData == NULL) continue;
-                Console = GuiData->Console;
-
-                DPRINT("PM_CREATE_CONSOLE -- creating window\n");
-
-                GuiData->hWakeEvent = hWakeEvent;
-
-                NewWindow = CreateWindowExW(WS_EX_CLIENTEDGE,
-                                            GUI_CONWND_CLASS,
-                                            Console->Title.Buffer,
-                                            WS_OVERLAPPEDWINDOW,
-                                            CW_USEDEFAULT,
-                                            CW_USEDEFAULT,
-                                            CW_USEDEFAULT,
-                                            CW_USEDEFAULT,
-                                            GuiData->IsWindowVisible ? HWND_DESKTOP : HWND_MESSAGE,
-                                            NULL,
-                                            ConSrvDllInstance,
-                                            (PVOID)GuiData);
-                GuiRemoveOwnRecord(GuiData);
-                if (NewWindow == NULL)
-                {
-                    DPRINT1("Failed to create a new console window\n");
-                    /* GuiInitFrontEnd waits for this and then sees hWindow == NULL */
-                    GuiData->hWindow = NULL;
-                    GuiData->hWakeEvent = NULL;
-                    if (!GuiData->InitEventSet)
-                    {
-                        GuiData->InitEventSet = TRUE;
-                        NtSetEvent(GuiData->hGuiInitEvent, NULL);
-                    }
-                    GuiReleaseInputThread(InputThread);
-                    continue;
-                }
-
-                ASSERT(NewWindow == GuiData->hWindow);
-
-                _InterlockedIncrement(&WindowCount);
-                InsertTailList(&WindowList, &GuiData->InputThreadLink);
-
-                /* The console is accounted for in WindowCount: the thread no longer needs to be held for it */
-                GuiReleaseInputThread(InputThread);
-
-                //
-                // FIXME: TODO: Move everything there into conwnd.c!OnNcCreate()
-                //
-
-                /* Retrieve our real position */
-                // See conwnd.c!OnMove()
-                GetWindowRect(GuiData->hWindow, &rcWnd);
-                GuiData->GuiInfo.WindowOrigin.x = rcWnd.left;
-                GuiData->GuiInfo.WindowOrigin.y = rcWnd.top;
-
-                if (GuiData->IsWindowVisible)
-                {
-                    /* Move and resize the window to the user's values */
-                    /* CAN WE DEADLOCK ?? */
-                    GuiConsoleMoveWindow(GuiData); // FIXME: This MUST be done via the CreateWindowExW call.
-                    SendMessageW(GuiData->hWindow, PM_RESIZE_TERMINAL, 0, 0);
-                }
-
-                // FIXME: HACK: Potential HACK for CORE-8129; see revision 63595.
-                CreateSysMenu(GuiData->hWindow);
-
-                if (GuiData->IsWindowVisible)
-                {
-                    /* Switch to full-screen mode if necessary */
-                    // FIXME: Move elsewhere, it cause misdrawings of the window.
-                    if (GuiData->GuiInfo.FullScreen) SwitchFullScreen(GuiData, TRUE);
-
-                    DPRINT("PM_CREATE_CONSOLE -- showing window\n");
-                    ShowWindowAsync(NewWindow, (int)GuiData->GuiInfo.ShowWindow);
-                }
-                else
-                {
-                    DPRINT("PM_CREATE_CONSOLE -- hidden window\n");
-                    ShowWindowAsync(NewWindow, SW_HIDE);
-                }
-
-                continue;
-            }
-
-            case PM_DESTROY_CONSOLE:
-            {
-                /* Only window data GuiDeinitFrontEnd posted to this thread; anything else is ignored */
-                PGUI_CONSOLE_DATA GuiData = GuiTakeOwnRecord((PVOID)msg.lParam, GUI_OWN_DESTROY_POSTED, 0);
-
-                if (GuiData == NULL) continue;
-
-                /* Exit the full screen mode if it was already set */
-                // LeaveFullScreen(GuiData);
-
-                /*
-                 * PM_CREATE_CONSOLE for this console was handled before:
-                 * GuiInitFrontEnd waits for it. Do not empty the queue here:
-                 * DispatchMessage drops thread messages, so the creation or
-                 * destruction of another console would be lost and its
-                 * caller would wait forever.
-                 */
-                if (GuiData->hWindow == NULL)
-                {
-                    NtSetEvent(GuiData->hGuiTermEvent, NULL);
-                    continue;
-                }
-
-                RemoveEntryList(&GuiData->InputThreadLink);
-                InitializeListHead(&GuiData->InputThreadLink);
-
-                /* The last events (the end of the last program) go out while the window is still there */
-                GuiFlushWinEvents(GuiData);
-
-                /* WM_NCDESTROY ends the window's data only during this call */
-                GuiData->WindowDestroying = TRUE;
-                DestroyWindow(GuiData->hWindow);
-                GuiData->WindowDestroying = FALSE;
-
-                GuiData->hWakeEvent = NULL;
-                NtSetEvent(GuiData->hGuiTermEvent, NULL);
-
-                if (_InterlockedDecrement(&WindowCount) == 0)
-                {
-                    BOOLEAN Leave;
-
-                    /*
-                     * Leave only if no console has been handed this thread and is still to create
-                     * its window; the decision and the removal from the desktop are atomic with
-                     * GuiInit's lookup
-                     */
-                    RtlAcquireSRWLockExclusive(&GuiInputThreadLock);
-                    Leave = (InputThread->Pending == 0);
-                    if (Leave)
-                    {
-                        RemoveEntryList(&InputThread->Entry);
-                        InputThread->Listed = FALSE;
-                        DesktopConsoleThreadInfo.ThreadId = 0;
-                        NtUserConsoleControl(ConsoleCtrlDesktopConsoleThread,
-                                             &DesktopConsoleThreadInfo,
-                                             sizeof(DesktopConsoleThreadInfo));
-                        Unregistered = TRUE;
-                    }
-                    RtlReleaseSRWLockExclusive(&GuiInputThreadLock);
-
-                    if (Leave)
-                    {
-                        DPRINT("CONSRV: Going to quit the Input Thread 0x%p\n", InputThreadId);
-                        GuiFreeInputThread(InputThread);
-                        InputThread = NULL;
-                        goto Quit;
-                    }
-                }
-
-                continue;
-            }
-        }
-
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
+
+        if (InputThread->LastWindowGone)
+        {
+            BOOLEAN Leave;
+
+            InputThread->LastWindowGone = FALSE;
+
+            /*
+             * Leave only if no console has been handed this thread and is still to create
+             * its window; the decision and the removal from the desktop are atomic with
+             * GuiInit's lookup
+             */
+            RtlAcquireSRWLockExclusive(&GuiInputThreadLock);
+            Leave = (InputThread->WindowCount == 0 && InputThread->Pending == 0);
+            if (Leave)
+            {
+                RemoveEntryList(&InputThread->Entry);
+                InputThread->Listed = FALSE;
+                DesktopConsoleThreadInfo.ThreadId = 0;
+                NtUserConsoleControl(ConsoleCtrlDesktopConsoleThread,
+                                     &DesktopConsoleThreadInfo,
+                                     sizeof(DesktopConsoleThreadInfo));
+                Unregistered = TRUE;
+            }
+            RtlReleaseSRWLockExclusive(&GuiInputThreadLock);
+
+            if (Leave)
+            {
+                DPRINT("CONSRV: Going to quit the Input Thread 0x%p\n", InputThreadId);
+                DestroyWindow(InputThread->hNotify);
+                GuiFreeInputThread(InputThread);
+                InputThread = NULL;
+                goto Quit;
+            }
+        }
     }
 
 Quit:
@@ -1046,6 +1316,15 @@ GuiInit(IN PCONSOLE_INIT_INFO ConsoleInitInfo,
             /* Initialize and register the console window class */
             if (!RegisterConWndClass(ConSrvDllInstance))
             {
+                RtlReleaseSRWLockExclusive(&ConsInitLock);
+                return STATUS_UNSUCCESSFUL;
+            }
+
+            /* And the class of the notification windows of the input threads */
+            if (!RegisterNotifyWndClass(ConSrvDllInstance))
+            {
+                DPRINT1("CONSRV: Failed to register the notification window class\n");
+                UnRegisterConWndClass(ConSrvDllInstance);
                 RtlReleaseSRWLockExclusive(&ConsInitLock);
                 return STATUS_UNSUCCESSFUL;
             }
@@ -1273,6 +1552,59 @@ Quit:
 static VOID NTAPI
 GuiDeinitFrontEnd(IN OUT PFRONTEND This);
 
+static VOID
+GuiFreeConsoleData(IN OUT PFRONTEND This);
+
+static VOID
+GuiCloseDesktopHandles(IN OUT PGUI_CONSOLE_DATA GuiData);
+
+typedef enum _GUI_WINDOW_WAIT
+{
+    GuiWindowAnswered,  /* The input thread has answered: hWindow, or NULL if the creation failed */
+    GuiWindowNotTaken,  /* It did not take the creation and never will: the data is the caller's again */
+    GuiWindowLeft       /* It is still creating the window and uses the data and the console: both are left to it */
+} GUI_WINDOW_WAIT;
+
+/*
+ * Wait for the window of a new console. The input thread gets GUI_INIT_TIMEOUT to take the creation. If it did, it is
+ * alive, and gets the same time once more to finish. After that the program is refused its console.
+ */
+static GUI_WINDOW_WAIT
+GuiWaitForWindow(IN PGUI_CONSOLE_DATA GuiData)
+{
+    GUI_WINDOW_WAIT Result = GuiWindowAnswered;
+    BOOLEAN Taken = FALSE;
+    LARGE_INTEGER Timeout;
+
+    Timeout.QuadPart = GUI_INIT_TIMEOUT * -10000LL;
+    while (Result == GuiWindowAnswered &&
+           NtWaitForSingleObject(GuiData->hGuiInitEvent, FALSE, &Timeout) != STATUS_SUCCESS)
+    {
+        RtlAcquireSRWLockExclusive(&GuiOwnLock);
+        if (GuiData->OwnState == GUI_OWN_CREATE_POSTED)
+        {
+            /* Without the record the thread does not know the window data */
+            RemoveEntryList(&GuiData->OwnLink);
+            GuiData->OwnState = 0;
+            GuiData->OwnThread = 0;
+            Result = GuiWindowNotTaken;
+        }
+        else if (GuiData->OwnState == GUI_OWN_CREATING && Taken)
+        {
+            GuiData->Abandoned = TRUE;
+            Result = GuiWindowLeft;
+        }
+        /* Otherwise it is creating the window, or done with it and about to set the event */
+        Taken = TRUE;
+        RtlReleaseSRWLockExclusive(&GuiOwnLock);
+    }
+
+    if (Result != GuiWindowAnswered)
+        DPRINT1("CONSRV: Input thread 0x%p does not create the window of console 0x%p (%s)\n", GuiData->InputThreadId,
+                GuiData->Console, Result == GuiWindowLeft ? "started, both are left" : "not started");
+    return Result;
+}
+
 static NTSTATUS NTAPI
 GuiInitFrontEnd(IN OUT PFRONTEND This,
                 IN PCONSRV_CONSOLE Console)
@@ -1350,6 +1682,7 @@ GuiInitFrontEnd(IN OUT PFRONTEND This,
 
     GuiData->InputThreadId = GuiInitInfo->InputThreadId;
     InputThread = GuiInitInfo->InputThread;
+    GuiData->hNotify = InputThread->hNotify;
     GuiData->WinSta  = GuiInitInfo->WinSta;
     GuiData->Desktop = GuiInitInfo->Desktop;
 
@@ -1378,19 +1711,36 @@ GuiInitFrontEnd(IN OUT PFRONTEND This,
 
     /* Create the terminal window; the input thread sets hGuiInitEvent. It takes GuiData only with this record. */
     GuiAddOwnRecord(GuiData, GUI_OWN_CREATE_POSTED, GuiData->InputThreadId);
-    if (PostThreadMessageW(GuiData->InputThreadId, PM_CREATE_CONSOLE, 0, (LPARAM)GuiData))
-    {
-        /* Wait until initialization has finished */
-        NtWaitForSingleObject(GuiData->hGuiInitEvent, FALSE, NULL);
-        DPRINT("OK we created the console window\n");
-    }
-    else
+    if (!PostMessageW(GuiData->hNotify, PM_CREATE_CONSOLE, 0, 0))
     {
         DPRINT1("CONSRV: Cannot post PM_CREATE_CONSOLE to the input thread, error %lu\n", GetLastError());
-        GuiRemoveOwnRecord(GuiData);
-        GuiData->hWindow = NULL;
-        GuiReleaseInputThread(InputThread);
+
+        /* Another message or the timer may have made the thread take the record: then it uses GuiData, and answers */
+        if (GuiWithdrawCreation(GuiData))
+        {
+            GuiReleaseInputThread(InputThread);
+            GuiFreeConsoleData(This);
+            return STATUS_UNSUCCESSFUL;
+        }
     }
+
+    /* Wait until initialization has finished */
+    switch (GuiWaitForWindow(GuiData))
+    {
+        case GuiWindowAnswered:
+            break;
+
+        case GuiWindowNotTaken:
+            GuiReleaseInputThread(InputThread);
+            GuiFreeConsoleData(This);
+            return STATUS_IO_TIMEOUT;
+
+        case GuiWindowLeft:
+            GuiCloseDesktopHandles(GuiData);
+            Console->TerminalLeft = TRUE;
+            return STATUS_IO_TIMEOUT;
+    }
+    DPRINT("OK we created the console window\n");
     NtClose(GuiData->hGuiInitEvent);
     GuiData->hGuiInitEvent = NULL;
 
@@ -1409,27 +1759,71 @@ static VOID NTAPI
 GuiDeinitFrontEnd(IN OUT PFRONTEND This)
 {
     PGUI_CONSOLE_DATA GuiData = This->Context;
+    LARGE_INTEGER Timeout;
+    BOOL Posted;
+
+    /* One console waited for this thread already, and it still did not answer: do not add up the long waits */
+    Timeout.QuadPart = (GuiIsInputThreadLate(GuiData->InputThreadId) ? GUI_DEINIT_LATE : GUI_DEINIT_TIMEOUT) * -10000LL;
 
     DPRINT("Send PM_DESTROY_CONSOLE message and wait on hGuiTermEvent...\n");
     /* The input thread takes GuiData only with this record */
     GuiAddOwnRecord(GuiData, GUI_OWN_DESTROY_POSTED, GuiData->InputThreadId);
-    if (PostThreadMessageW(GuiData->InputThreadId, PM_DESTROY_CONSOLE, 0, (LPARAM)GuiData))
-    {
-        NtWaitForSingleObject(GuiData->hGuiTermEvent, FALSE, NULL);
-        DPRINT("hGuiTermEvent set\n");
-    }
-    else
-    {
+    Posted = PostMessageW(GuiData->hNotify, PM_DESTROY_CONSOLE, 0, 0);
+    if (!Posted)
         DPRINT1("CONSRV: Cannot post PM_DESTROY_CONSOLE to the input thread, error %lu\n", GetLastError());
-        GuiRemoveOwnRecord(GuiData);
+
+    if (!Posted || NtWaitForSingleObject(GuiData->hGuiTermEvent, FALSE, &Timeout) != STATUS_SUCCESS)
+    {
+        /*
+         * The input thread does not answer. The program, or the shutdown, that ends the console goes on without
+         * it. The thread can still be using the window data and the console, and it destroys the window when it
+         * takes the message after all: both stay allocated for good.
+         */
+        DPRINT1("CONSRV: Input thread 0x%p does not end the window of console 0x%p, both are left\n",
+                GuiData->InputThreadId, GuiData->Console);
+        RtlAcquireSRWLockExclusive(&GuiOwnLock);
+        GuiData->Abandoned = TRUE;
+        RtlReleaseSRWLockExclusive(&GuiOwnLock);
+        GuiCloseDesktopHandles(GuiData);
+
+        if (GuiData->hWindow != NULL)
+            GuiData->Console->TerminalLeft = TRUE;
+        else
+            This->Context = NULL; /* the creation failed: nothing uses the console */
+        return;
     }
+    GuiFreeConsoleData(This);
+
+    DPRINT("Quit GuiDeinitFrontEnd\n");
+}
+
+/* The handles of the console. The input thread has its own and never uses these */
+static VOID
+GuiCloseDesktopHandles(IN OUT PGUI_CONSOLE_DATA GuiData)
+{
+    if (GuiData->Desktop) CloseDesktop(GuiData->Desktop); // NtUserCloseDesktop
+    if (GuiData->WinSta) CloseWindowStation(GuiData->WinSta); // NtUserCloseWindowStation
+    GuiData->Desktop = NULL;
+    GuiData->WinSta = NULL;
+}
+
+/* Free the window data. The input thread does not know it, or no longer */
+static VOID
+GuiFreeConsoleData(IN OUT PFRONTEND This)
+{
+    PGUI_CONSOLE_DATA GuiData = This->Context;
+
+    /* No record of freed window data stays in the list */
+    GuiRemoveOwnRecord(GuiData);
+
+    if (GuiData->hGuiInitEvent) NtClose(GuiData->hGuiInitEvent);
+    GuiData->hGuiInitEvent = NULL;
     NtClose(GuiData->hGuiTermEvent);
     GuiData->hGuiTermEvent = NULL;
     if (GuiData->hDisplayModeEvent) NtClose(GuiData->hDisplayModeEvent);
     GuiData->hDisplayModeEvent = NULL;
 
-    CloseDesktop(GuiData->Desktop); // NtUserCloseDesktop
-    CloseWindowStation(GuiData->WinSta); // NtUserCloseWindowStation
+    GuiCloseDesktopHandles(GuiData);
 
     DPRINT("Destroying icons !! - GuiData->hIcon = 0x%p ; ghDefaultIcon = 0x%p ; GuiData->hIconSm = 0x%p ; ghDefaultIconSm = 0x%p\n",
             GuiData->hIcon, ghDefaultIcon, GuiData->hIconSm, ghDefaultIconSm);
@@ -1445,12 +1839,8 @@ GuiDeinitFrontEnd(IN OUT PFRONTEND This)
     }
 
     This->Context = NULL;
-    /* No record of freed window data stays in the list */
-    GuiRemoveOwnRecord(GuiData);
     DeleteCriticalSection(&GuiData->Lock);
     ConsoleFreeHeap(GuiData);
-
-    DPRINT("Quit GuiDeinitFrontEnd\n");
 }
 
 static VOID NTAPI
