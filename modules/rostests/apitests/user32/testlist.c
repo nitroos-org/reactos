@@ -206,6 +206,7 @@ extern void func_SetCursorParentDestroys(void);
 extern void func_SetWindowPosLastError(void);
 extern void func_WmCancelModeLastError(void);
 extern void func_KeyStateQueued(void);
+extern void func_KeyWindowGone(void);
 extern void func_LastInputInfo(void);
 extern void func_WmGetDlgCode(void);
 extern void func_WmDdeml(void);
@@ -625,6 +626,7 @@ const struct test winetest_testlist[] =
     { "SetCursorParentDestroys", func_SetCursorParentDestroys },
     { "SetWindowPosLastError", func_SetWindowPosLastError },
     { "KeyStateQueued", func_KeyStateQueued },
+    { "KeyWindowGone", func_KeyWindowGone },
     { "LastInputInfo", func_LastInputInfo },
     { "WmCancelModeLastError", func_WmCancelModeLastError },
     { "WmGetDlgCode", func_WmGetDlgCode },
