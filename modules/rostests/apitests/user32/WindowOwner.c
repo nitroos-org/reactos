@@ -10,9 +10,13 @@
  *                - the extra bytes, GWLP_USERDATA, DWLP_USER and DWLP_MSGRESULT of the other
  *                  process's window are read and written; DWLP_DLGPROC of its dialog is neither
  *                  (0, ERROR_ACCESS_DENIED),
+ *                - not measured on Windows, checked on ReactOS only: a write of any size that reaches a
+ *                  byte of that procedure is refused in the same way, every other write is served,
  *                - for a window of another thread of the caller everything works and a timer
  *                  procedure runs in the window's thread.
  *              Every value written is the value the owner has, so nothing changes.
+ *              "WindowOwner with PROGRAM" runs the part about the dialog procedure with PROGRAM as the
+ *              other process: this test built for the other pointer size.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -35,6 +39,7 @@ typedef struct _SHARED
     LONG WithAddress;               /* ... of them with a procedure address */
     LONG ProcRan;                   /* calls of ChildTimerProc */
     ULONG64 Extra0, Extra1, UserData, DlgProc, DlgUser, DlgResult;  /* as the child reads its own windows */
+    ULONG PointerSize;              /* of the child */
 } SHARED;
 
 static SHARED *Sh;
@@ -106,6 +111,7 @@ static void ChildProcess(const char *Name)
     SetTimer(hWnd, ID_OWN, 50, NULL);
 
     Sh->ChildPid = GetCurrentProcessId();
+    Sh->PointerSize = sizeof(PVOID);
     Sh->Wnd = (ULONG64)(ULONG_PTR)hWnd;
     Sh->Dlg = (ULONG64)(ULONG_PTR)hDlg;
     Sh->ProcAddr = (ULONG64)(ULONG_PTR)ChildTimerProc;
@@ -231,6 +237,57 @@ static void TestValuesOtherProcess(HWND hWnd, HWND hDlg)
     ok(Sh->DlgProc != 0 && Sh->DlgUser == (ULONG64)USERVAL, "The dialog values of the other process changed\n");
 }
 
+/* Every write of 2, 4 and 8 bytes in the message result, the procedure and the user value of the dialog. What is
+   written is what the owner has there, so nothing changes, whatever the answer is. */
+static void TestDialogProcBytes(HWND hDlg)
+{
+    const ULONG PtrSize = Sh->PointerSize;
+    UCHAR Bytes[3 * sizeof(ULONG64)];
+    ULONG64 Proc, Value, Ret;
+    ULONG Index, Size;
+    DWORD Error;
+    BOOL Reaches;
+
+    if (!is_reactos())
+    {
+        skip("Parts of the dialog procedure: not measured\n");
+        return;
+    }
+
+    WaitSnapshot();
+    Proc = Sh->DlgProc;
+    ok(Proc != 0, "The dialog of the other process has no procedure\n");
+    CopyMemory(Bytes, &Sh->DlgResult, PtrSize);
+    CopyMemory(Bytes + PtrSize, &Sh->DlgProc, PtrSize);
+    CopyMemory(Bytes + 2 * PtrSize, &Sh->DlgUser, PtrSize);
+
+    for (Size = sizeof(WORD); Size <= sizeof(LONG_PTR); Size *= 2)
+    {
+        for (Index = 0; Index + Size <= 3 * PtrSize; Index++)
+        {
+            Value = 0;
+            CopyMemory(&Value, Bytes + Index, Size);
+            SetLastError(NO_ERROR_SET);
+            if (Size == sizeof(WORD))
+                Ret = SetWindowWord(hDlg, Index, (WORD)Value);
+            else if (Size == sizeof(LONG))
+                Ret = (ULONG)SetWindowLongW(hDlg, Index, (LONG)Value);
+            else
+                Ret = (ULONG_PTR)SetWindowLongPtrW(hDlg, Index, (LONG_PTR)Value);
+            Error = GetLastError();
+
+            Reaches = Index < 2 * PtrSize && Index + Size > PtrSize;
+            ok(Ret == (Reaches ? 0 : Value), "index %lu, %lu bytes: returned %I64x, expected %I64x\n",
+               Index, Size, Ret, Reaches ? 0 : Value);
+            ok(Error == (Reaches ? ERROR_ACCESS_DENIED : NO_ERROR_SET), "index %lu, %lu bytes: error %lu\n",
+               Index, Size, Error);
+        }
+    }
+
+    WaitSnapshot();
+    ok(Sh->DlgProc == Proc && Sh->DlgUser == (ULONG64)USERVAL, "The dialog values of the other process changed\n");
+}
+
 /* ---- another thread of this process ---- */
 
 static HWND ThreadWnd, ThreadDlg;
@@ -315,6 +372,7 @@ START_TEST(WindowOwner)
     PROCESS_INFORMATION pi;
     HANDLE hMap;
     DWORD Start;
+    BOOL OtherProgram;
 
     argc = winetest_get_mainargs(&argv);
     if (argc >= 4 && !strcmp(argv[2], "child"))
@@ -333,7 +391,11 @@ START_TEST(WindowOwner)
     }
     ZeroMemory(Sh, sizeof(*Sh));
 
-    GetModuleFileNameA(NULL, Path, ARRAYSIZE(Path));
+    OtherProgram = (argc >= 4 && !strcmp(argv[2], "with"));
+    if (OtherProgram)
+        lstrcpynA(Path, argv[3], ARRAYSIZE(Path));
+    else
+        GetModuleFileNameA(NULL, Path, ARRAYSIZE(Path));
     sprintf(CmdLine, "\"%s\" WindowOwner child %s", Path, Name);
     if (!CreateProcessA(NULL, CmdLine, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
     {
@@ -349,8 +411,13 @@ START_TEST(WindowOwner)
         return;
     }
 
-    TestTimersOtherProcess((HWND)(ULONG_PTR)Sh->Wnd, (TIMERPROC)(ULONG_PTR)Sh->ProcAddr);
-    TestValuesOtherProcess((HWND)(ULONG_PTR)Sh->Wnd, (HWND)(ULONG_PTR)Sh->Dlg);
+    trace("pointer size %u, the other process %lu\n", (UINT)sizeof(PVOID), Sh->PointerSize);
+    if (!OtherProgram)
+    {
+        TestTimersOtherProcess((HWND)(ULONG_PTR)Sh->Wnd, (TIMERPROC)(ULONG_PTR)Sh->ProcAddr);
+        TestValuesOtherProcess((HWND)(ULONG_PTR)Sh->Wnd, (HWND)(ULONG_PTR)Sh->Dlg);
+    }
+    TestDialogProcBytes((HWND)(ULONG_PTR)Sh->Dlg);
 
     InterlockedExchange(&Sh->Quit, 1);
     if (WaitForSingleObject(pi.hProcess, 5000) != WAIT_OBJECT_0)
@@ -361,5 +428,6 @@ START_TEST(WindowOwner)
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
 
-    TestOtherThread();
+    if (!OtherProgram)
+        TestOtherThread();
 }
