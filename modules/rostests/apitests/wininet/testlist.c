@@ -12,6 +12,7 @@ extern void func_HttpGzip(void);
 extern void func_InternetOpen(void);
 extern void func_ProxyBypass(void);
 extern void func_RedirectCredentials(void);
+extern void func_RedirectScheme(void);
 extern void func_UrlZoneNames(void);
 
 const struct test winetest_testlist[] =
@@ -26,6 +27,7 @@ const struct test winetest_testlist[] =
     { "InternetOpen", func_InternetOpen },
     { "ProxyBypass", func_ProxyBypass },
     { "RedirectCredentials", func_RedirectCredentials },
+    { "RedirectScheme", func_RedirectScheme },
     { "UrlZoneNames", func_UrlZoneNames },
 
     { 0, 0 }
