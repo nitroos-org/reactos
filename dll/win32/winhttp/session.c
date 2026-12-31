@@ -376,8 +376,6 @@ static void connect_destroy( struct object_header *hdr )
 
     free( connect->hostname );
     free( connect->servername );
-    free( connect->username );
-    free( connect->password );
     free( connect );
 }
 
@@ -704,6 +702,8 @@ static void request_destroy( struct object_header *hdr )
 
     destroy_authinfo( request->authinfo );
     destroy_authinfo( request->proxy_authinfo );
+    free( request->username );
+    free( request->password );
 
     free( request->verb );
     free( request->path );
@@ -799,10 +799,6 @@ static WCHAR *build_url( struct request *request )
     uc.lpszHostName = request->connect->hostname;
     uc.dwHostNameLength = wcslen( uc.lpszHostName );
     uc.nPort = request->connect->hostport;
-    uc.lpszUserName = request->connect->username;
-    uc.dwUserNameLength = request->connect->username ? wcslen( request->connect->username ) : 0;
-    uc.lpszPassword = request->connect->password;
-    uc.dwPasswordLength = request->connect->password ? wcslen( request->connect->password ) : 0;
     uc.lpszUrlPath = request->path;
     uc.dwUrlPathLength = wcslen( uc.lpszUrlPath );
 
@@ -976,10 +972,10 @@ static BOOL request_query_option( struct object_header *hdr, DWORD option, void 
         return TRUE;
 
     case WINHTTP_OPTION_USERNAME:
-        return return_string_option( buffer, request->connect->username, buflen );
+        return return_string_option( buffer, request->username, buflen );
 
     case WINHTTP_OPTION_PASSWORD:
-        return return_string_option( buffer, request->connect->password, buflen );
+        return return_string_option( buffer, request->password, buflen );
 
     case WINHTTP_OPTION_PROXY_USERNAME:
         return return_string_option( buffer, request->connect->session->proxy_username, buflen );
@@ -1149,21 +1145,15 @@ static BOOL request_set_option( struct object_header *hdr, DWORD option, void *b
         return TRUE;
 
     case WINHTTP_OPTION_USERNAME:
-    {
-        struct connect *connect = request->connect;
-
-        free( connect->username );
-        if (!(connect->username = buffer_to_str( buffer, buflen ))) return FALSE;
+        free( request->username );
+        if (!(request->username = buffer_to_str( buffer, buflen ))) return FALSE;
         return TRUE;
-    }
+
     case WINHTTP_OPTION_PASSWORD:
-    {
-        struct connect *connect = request->connect;
-
-        free( connect->password );
-        if (!(connect->password = buffer_to_str( buffer, buflen ))) return FALSE;
+        free( request->password );
+        if (!(request->password = buffer_to_str( buffer, buflen ))) return FALSE;
         return TRUE;
-    }
+
     case WINHTTP_OPTION_PROXY_USERNAME:
     {
         struct session *session = request->connect->session;
