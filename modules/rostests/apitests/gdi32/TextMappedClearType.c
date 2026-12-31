@@ -10,9 +10,17 @@
 #define CX 265
 #define CY 100
 
+typedef enum
+{
+    ScaleNone,
+    ScaleMapped,
+    ScaleMappedAdvanced,
+    ScaleWorld
+} SCALE;
+
 /* The number of pixels that are not a shade of gray */
 static int
-DrawAndCount(int quality, int height, BOOL mapped)
+DrawAndCount(int quality, int height, SCALE scale)
 {
     static const WCHAR text[] = L"1,234,567.50 Item 4,321,098.75";
     BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), CX, CY, 1, 32, BI_RGB } };
@@ -25,7 +33,15 @@ DrawAndCount(int quality, int height, BOOL mapped)
 
     SelectObject(hdc, bitmap);
     PatBlt(hdc, 0, 0, CX, CY, WHITENESS);
-    if (mapped)
+    if (scale == ScaleMappedAdvanced || scale == ScaleWorld)
+        SetGraphicsMode(hdc, GM_ADVANCED);
+    if (scale == ScaleWorld)
+    {
+        XFORM xform = { 265.0f / 1275, 0, 0, 343.0f / 1650, 0, 0 };
+
+        ok(SetWorldTransform(hdc, &xform), "SetWorldTransform failed: %lu\n", GetLastError());
+    }
+    if (scale == ScaleMapped || scale == ScaleMappedAdvanced)
     {
         SetMapMode(hdc, MM_ANISOTROPIC);
         SetWindowExtEx(hdc, 1275, 1650, NULL);
@@ -33,7 +49,7 @@ DrawAndCount(int quality, int height, BOOL mapped)
     }
     SelectObject(hdc, font);
     SetBkMode(hdc, TRANSPARENT);
-    ok(ExtTextOutW(hdc, mapped ? 71 : 15, mapped ? 73 : 15, 0, NULL, text, lstrlenW(text), NULL),
+    ok(ExtTextOutW(hdc, scale ? 71 : 15, scale ? 73 : 15, 0, NULL, text, lstrlenW(text), NULL),
        "ExtTextOutW failed: %lu\n", GetLastError());
     GdiFlush();
 
@@ -58,7 +74,7 @@ START_TEST(TextMappedClearType)
 {
     int colored;
 
-    colored = DrawAndCount(CLEARTYPE_QUALITY, -9, FALSE);
+    colored = DrawAndCount(CLEARTYPE_QUALITY, -9, ScaleNone);
     if (colored == 0)
     {
         skip("No ClearType text here\n");
@@ -66,9 +82,15 @@ START_TEST(TextMappedClearType)
     }
 
     /* 41 logical units through 265:1275 are 9 pixels again */
-    colored = DrawAndCount(CLEARTYPE_QUALITY, -41, TRUE);
+    colored = DrawAndCount(CLEARTYPE_QUALITY, -41, ScaleMapped);
     ok(colored != 0, "mapped text is gray\n");
 
-    colored = DrawAndCount(ANTIALIASED_QUALITY, -41, TRUE);
+    colored = DrawAndCount(CLEARTYPE_QUALITY, -41, ScaleMappedAdvanced);
+    ok(colored != 0, "mapped text of the advanced mode is gray\n");
+
+    colored = DrawAndCount(CLEARTYPE_QUALITY, -41, ScaleWorld);
+    ok(colored != 0, "text under a world transform is gray\n");
+
+    colored = DrawAndCount(ANTIALIASED_QUALITY, -41, ScaleMapped);
     ok(colored == 0, "antialiased text has %d colored pixels\n", colored);
 }
