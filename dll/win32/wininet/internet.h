@@ -92,6 +92,8 @@ typedef struct
     BOOL mask_errors;
     const CERT_CONTEXT *cert;   /* the certificate of the server */
     DWORD ignored_errors;       /* its errors that were accepted (SECURITY_FLAG_IGNORE_*) */
+    const CERT_CONTEXT *send_cert; /* during the handshake: errors that are accepted for this certificate only */
+    DWORD send_flags;
     LONG request_id;            /* the request that made the connection */
 
     BOOL keep_alive;
@@ -339,6 +341,8 @@ typedef struct
     DWORD last_flags;           /* security, strength and certificate errors of the last connection */
     const CERT_CONTEXT *cert_question; /* the last handshake failed with an error of this certificate */
     DWORD unasked_flags;        /* what was accepted already when the client was first asked about that certificate */
+    const CERT_CONTEXT *send_cert; /* the certificate of the last TLS connection that this send has made */
+    DWORD send_flags;           /* what was accepted for it */
     BOOL flags_used;            /* the accepted errors were for a TLS connection that has been made */
     DWORD open_flags;           /* the certificate errors that INTERNET_FLAG_IGNORE_CERT_* accepts */
     LPWSTR version;

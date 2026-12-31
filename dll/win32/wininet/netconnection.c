@@ -144,6 +144,8 @@ static DWORD netconn_verify_cert(netconn_t *conn, PCCERT_CONTEXT cert, HCERTSTOR
     conn->cert = CertDuplicateCertificateContext(cert);
     conn->ignored_errors = 0;
     conn->security_flags |= answered_errors_for(conn->server, cert);
+    if(NETCON_is_same_cert(cert, conn->send_cert))
+        conn->security_flags |= conn->send_flags;
 
     chainPara.RequestedUsage.Usage.cUsageIdentifier = 1;
     chainPara.RequestedUsage.Usage.rgpszUsageIdentifier = server_auth;
