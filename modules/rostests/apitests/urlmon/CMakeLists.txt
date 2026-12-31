@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     ControlInstall.c
     HttpError.c
+    RedirectedPost.c
     RefusedRedirect.c
     TaskQueue.c
     testlist.c)
