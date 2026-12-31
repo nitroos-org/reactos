@@ -62,7 +62,7 @@ START_TEST(NtQueryInformationProcess_DebugObject)
         }
         ok(i == 20, "query %lu failed, Status = 0x%lx, handle %p\n", i, Status, Queried);
 
-        /* Newer versions of Windows count references they keep ahead for a handle: only the own count is exact */
+        /* The count that other systems report here is not known: compare it on this system only */
         if (is_reactos())
             ok_eq_ulong(PointerCount(Debug), Before);
 
