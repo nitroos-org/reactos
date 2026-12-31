@@ -54,6 +54,7 @@
 #include "sspi.h"
 #include "wincrypt.h"
 #include "winuser.h"
+#include "urlmon.h"
 
 #include "internet.h"
 #include "resource.h"
@@ -89,6 +90,7 @@ typedef struct _basicAuthorizationData
     LPWSTR realm;
     LPSTR  authorization;
     UINT   authorizationLen;
+    BOOL   secure; /* sent over https: not for http requests */
 } basicAuthorizationData;
 
 typedef struct _authorizationData
@@ -393,6 +395,15 @@ static void remove_header( http_request_t *request, const WCHAR *str, BOOL from_
     LeaveCriticalSection( &request->headers_section );
 }
 
+/* An application can add several headers of one name */
+static void remove_all_request_headers( http_request_t *request, const WCHAR *str )
+{
+    int index;
+    EnterCriticalSection( &request->headers_section );
+    while ((index = HTTP_GetCustomHeaderIndex( request, str, 0, TRUE )) != -1 && HTTP_DeleteCustomHeader( request, index ));
+    LeaveCriticalSection( &request->headers_section );
+}
+
 typedef struct {
     data_stream_t stream;
     data_stream_t *parent_stream;
@@ -613,8 +624,10 @@ static void HTTP_FixURL(http_request_t *request)
     }
 }
 
+/* 'tunnel' is TRUE for the CONNECT request to a proxy. It is sent in plain text and is not for the
+ * server, so the headers with the cookies and the credentials for the server are left out of it. */
 static WCHAR* build_request_header(http_request_t *request, const WCHAR *verb,
-        const WCHAR *path, const WCHAR *version, BOOL use_cr)
+        const WCHAR *path, const WCHAR *version, BOOL use_cr, BOOL tunnel)
 {
     LPWSTR requestString;
     DWORD len, n;
@@ -647,6 +660,10 @@ static WCHAR* build_request_header(http_request_t *request, const WCHAR *verb,
     {
         if (request->custHeaders[i].wFlags & HDR_ISREQUEST)
         {
+            if (tunnel && (!wcsicmp(request->custHeaders[i].lpszField, L"Cookie") ||
+                           !wcsicmp(request->custHeaders[i].lpszField, L"Authorization")))
+                continue;
+
             req[n++] = request->custHeaders[i].lpszField;
             req[n++] = L": ";
             req[n++] = request->custHeaders[i].lpszValue;
@@ -835,6 +852,9 @@ static UINT retrieve_cached_basic_authorization(http_request_t *req, const WCHAR
     EnterCriticalSection(&authcache_cs);
     LIST_FOR_EACH_ENTRY(ad, &basicAuthorizationCache, basicAuthorizationData, entry)
     {
+        if (ad->secure && !(req->hdr.dwFlags & INTERNET_FLAG_SECURE))
+            continue;
+
         if (!wcsicmp(host, ad->host) && (!realm || !wcscmp(realm, ad->realm)))
         {
             char *colon;
@@ -862,7 +882,7 @@ static UINT retrieve_cached_basic_authorization(http_request_t *req, const WCHAR
     return rc;
 }
 
-static void cache_basic_authorization(LPWSTR host, LPWSTR realm, LPSTR auth_data, UINT auth_data_len)
+static void cache_basic_authorization(LPWSTR host, LPWSTR realm, LPSTR auth_data, UINT auth_data_len, BOOL secure)
 {
     struct list *cursor;
     basicAuthorizationData* ad = NULL;
@@ -873,7 +893,7 @@ static void cache_basic_authorization(LPWSTR host, LPWSTR realm, LPSTR auth_data
     LIST_FOR_EACH(cursor, &basicAuthorizationCache)
     {
         basicAuthorizationData *check = LIST_ENTRY(cursor,basicAuthorizationData,entry);
-        if (!wcsicmp(host,check->host) && !wcscmp(realm,check->realm))
+        if (!wcsicmp(host,check->host) && !wcscmp(realm,check->realm) && check->secure == secure)
         {
             ad = check;
             break;
@@ -896,6 +916,7 @@ static void cache_basic_authorization(LPWSTR host, LPWSTR realm, LPSTR auth_data
         ad->authorization = malloc(auth_data_len);
         memcpy(ad->authorization, auth_data, auth_data_len);
         ad->authorizationLen = auth_data_len;
+        ad->secure = secure;
         list_add_head(&basicAuthorizationCache,&ad->entry);
         TRACE("authorization cached\n");
     }
@@ -1022,6 +1043,44 @@ void free_authorization_cache(void)
     LeaveCriticalSection(&authcache_cs);
 }
 
+/* Tells if a server may get the credentials of the logged on user without a question. The logon
+ * setting of the security zone decides, and a proxy in between means that it may not. */
+static BOOL is_default_logon_allowed(http_request_t *request)
+{
+    BOOL secure = (request->hdr.dwFlags & INTERNET_FLAG_SECURE) != 0;
+    DWORD policy = URLPOLICY_CREDENTIALS_ANONYMOUS_ONLY, zone = URLZONE_INVALID;
+    const WCHAR *host = request->server->canon_host_port;
+    IInternetSecurityManager *manager;
+    BOOL ret = FALSE;
+    WCHAR *url;
+    DWORD len;
+
+    if (request->proxy && !secure)
+        return FALSE;
+
+    len = lstrlenW(host) + ARRAY_SIZE(L"https:///");
+    if (!(url = malloc(len * sizeof(WCHAR))))
+        return FALSE;
+    swprintf(url, len, L"%s://%s/", secure ? L"https" : L"http", host);
+
+    if (SUCCEEDED(CoInternetCreateSecurityManager(NULL, &manager, 0)))
+    {
+        if (SUCCEEDED(manager->lpVtbl->ProcessUrlAction(manager, url, URLACTION_CREDENTIALS_USE, (BYTE *)&policy,
+                                                        sizeof(policy), NULL, 0, PUAF_NOUI, 0)))
+        {
+            if (policy == URLPOLICY_CREDENTIALS_SILENT_LOGON_OK)
+                ret = TRUE;
+            else if (policy == URLPOLICY_CREDENTIALS_CONDITIONAL_PROMPT)
+                ret = SUCCEEDED(manager->lpVtbl->MapUrlToZone(manager, url, &zone, 0)) && zone == URLZONE_INTRANET;
+        }
+        manager->lpVtbl->Release(manager);
+    }
+
+    TRACE("%s policy %#lx zone %ld: %d\n", debugstr_w(url), policy, zone, ret);
+    free(url);
+    return ret;
+}
+
 static BOOL HTTP_DoAuthorization( http_request_t *request, LPCWSTR pszAuthValue,
                                   struct HttpAuthInfo **ppAuthInfo,
                                   LPWSTR domain_and_username, LPWSTR password,
@@ -1100,9 +1159,16 @@ static BOOL HTTP_DoAuthorization( http_request_t *request, LPCWSTR pszAuthValue,
             }
             else if(retrieve_cached_authorization(host, pAuthInfo->scheme, &nt_auth_identity))
                 pAuthData = &nt_auth_identity;
-            else
+            else if (ppAuthInfo == &request->proxyAuthInfo || is_default_logon_allowed(request))
                 /* use default credentials */
                 pAuthData = NULL;
+            else
+            {
+                TRACE("no default credentials for this server\n");
+                free(pAuthInfo->scheme);
+                free(pAuthInfo);
+                return FALSE;
+            }
 
             sec_status = AcquireCredentialsHandleW(NULL, pAuthInfo->scheme,
                                                    SECPKG_CRED_OUTBOUND, NULL,
@@ -1185,7 +1251,8 @@ static BOOL HTTP_DoAuthorization( http_request_t *request, LPCWSTR pszAuthValue,
             WideCharToMultiByte(CP_UTF8, 0, password, -1, &auth_data[userlen+1], passlen, NULL, NULL);
             auth_data_len = userlen + 1 + passlen;
             if (host && szRealm)
-                cache_basic_authorization(host, szRealm, auth_data, auth_data_len);
+                cache_basic_authorization(host, szRealm, auth_data, auth_data_len,
+                                          (request->hdr.dwFlags & INTERNET_FLAG_SECURE) != 0);
         }
 
         pAuthInfo->auth_data = auth_data;
@@ -1975,6 +2042,8 @@ static void HTTPREQ_Destroy(object_header_t *hdr)
     }
     destroy_data_stream(request->data_stream);
     free(request->custHeaders);
+    free(request->stored_cookies);
+    free(request->app_cookies);
 }
 
 static void http_release_netconn(http_request_t *req, BOOL reuse)
@@ -3820,7 +3889,7 @@ static DWORD HTTP_HttpQueryInfoW(http_request_t *request, DWORD dwInfoLevel,
             DWORD res = ERROR_INVALID_PARAMETER;
 
             if (request_only)
-                headers = build_request_header(request, request->verb, request->path, request->version, TRUE);
+                headers = build_request_header(request, request->verb, request->path, request->version, TRUE, FALSE);
             else
                 headers = build_response_header(request, TRUE);
             if (!headers)
@@ -3853,7 +3922,7 @@ static DWORD HTTP_HttpQueryInfoW(http_request_t *request, DWORD dwInfoLevel,
             DWORD len;
 
             if (request_only)
-                headers = build_request_header(request, request->verb, request->path, request->version, FALSE);
+                headers = build_request_header(request, request->verb, request->path, request->version, FALSE, FALSE);
             else
                 headers = build_response_header(request, FALSE);
 
@@ -4336,6 +4405,22 @@ static WCHAR *get_redirect_url(http_request_t *request)
 }
 
 
+/* The change from http to https on the default ports of a host is not a change of the server. */
+static BOOL is_redirect_to_same_server(http_request_t *request, const URL_COMPONENTSW *url)
+{
+    BOOL secure = (request->hdr.dwFlags & INTERNET_FLAG_SECURE) != 0;
+    server_t *server = request->server;
+
+    if(url->dwHostNameLength != lstrlenW(server->name) ||
+       wcsnicmp(server->name, url->lpszHostName, url->dwHostNameLength))
+        return FALSE;
+
+    if(secure == (url->nScheme == INTERNET_SCHEME_HTTPS))
+        return url->nPort == server->port;
+
+    return !secure && server->port == INTERNET_DEFAULT_HTTP_PORT && url->nPort == INTERNET_DEFAULT_HTTPS_PORT;
+}
+
 /***********************************************************************
  *           HTTP_HandleRedirect (internal)
  */
@@ -4367,8 +4452,23 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
                           url, (url_len + 1) * sizeof(WCHAR));
 
     if(urlComponents.dwHostNameLength) {
+        BOOL same_server = is_redirect_to_same_server(request, &urlComponents);
         BOOL custom_port = FALSE;
         substr_t host;
+
+        if(!same_server) {
+            /* The credentials and the application's cookies were given for the redirecting server */
+            TRACE("dropping the credentials\n");
+            destroy_authinfo(request->authInfo);
+            request->authInfo = NULL;
+            free(session->password);
+            session->password = NULL;
+
+            remove_all_request_headers(request, L"Cookie");
+            free(request->stored_cookies);
+            free(request->app_cookies);
+            request->stored_cookies = request->app_cookies = NULL;
+        }
 
         if(urlComponents.nScheme == INTERNET_SCHEME_HTTP) {
             if(request->hdr.dwFlags & INTERNET_FLAG_SECURE) {
@@ -4395,7 +4495,8 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
 
         free(session->userName);
         session->userName = NULL;
-        if (urlComponents.dwUserNameLength)
+        /* There is no password for a user name that another server gives */
+        if (same_server && urlComponents.dwUserNameLength)
             session->userName = strndupW(urlComponents.lpszUserName, urlComponents.dwUserNameLength);
 
         reset_data_stream(request);
@@ -4447,6 +4548,10 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
     remove_header(request, L"Content-Type", TRUE);
     remove_header(request, L"Content-Length", TRUE);
 
+    /* The application's own header is for its request only. The credentials that the request
+     * authenticated with are in authInfo. */
+    remove_all_request_headers(request, L"Authorization");
+
     return ERROR_SUCCESS;
 }
 
@@ -4475,16 +4580,44 @@ static LPWSTR HTTP_build_req( LPCWSTR *list, int len )
 
 static void HTTP_InsertCookies(http_request_t *request)
 {
+    HTTPHEADERW *header;
     WCHAR *cookies;
     DWORD res;
 
-    res = get_cookie_header(request->server->name, request->path, &cookies);
-    if(res != ERROR_SUCCESS || !cookies)
-        return;
+    EnterCriticalSection(&request->headers_section);
 
-    HTTP_HttpAddRequestHeadersW(request, cookies, lstrlenW(cookies),
-                                HTTP_ADDREQ_FLAG_REPLACE | HTTP_ADDREQ_FLAG_ADD);
-    free(cookies);
+    /* The cookies of the previous request may not be valid for this one (it may go to another host,
+     * path or scheme): put the application's own header back before they are chosen again. */
+    if(request->stored_cookies) {
+        header = HTTP_GetHeader(request, L"Cookie");
+        if(header && !wcscmp(header->lpszValue, request->stored_cookies)) {
+            remove_header(request, L"Cookie", TRUE);
+            if(request->app_cookies)
+                HTTP_ProcessHeader(request, L"Cookie", request->app_cookies,
+                                   HTTP_ADDREQ_FLAG_ADD | HTTP_ADDHDR_FLAG_REQ);
+        }
+        free(request->stored_cookies);
+        free(request->app_cookies);
+        request->stored_cookies = request->app_cookies = NULL;
+    }
+
+    res = get_cookie_header(request->server->name, request->path,
+                            (request->hdr.dwFlags & INTERNET_FLAG_SECURE) != 0, &cookies);
+    if(res == ERROR_SUCCESS && cookies) {
+        header = HTTP_GetHeader(request, L"Cookie");
+        if(header)
+            request->app_cookies = wcsdup(header->lpszValue);
+
+        HTTP_HttpAddRequestHeadersW(request, cookies, lstrlenW(cookies),
+                                    HTTP_ADDREQ_FLAG_REPLACE | HTTP_ADDREQ_FLAG_ADD);
+        free(cookies);
+
+        header = HTTP_GetHeader(request, L"Cookie");
+        if(header)
+            request->stored_cookies = wcsdup(header->lpszValue);
+    }
+
+    LeaveCriticalSection(&request->headers_section);
 }
 
 static WORD HTTP_ParseWkday(LPCWSTR day)
@@ -5241,12 +5374,12 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
                 set_content_length_header(request, 0, HTTP_ADDREQ_FLAG_REPLACE);
 
             /* The tunnel request is HTTP/1.0, as Windows sends it (the proxy's answer may be either) */
-            request_header = build_request_header(request, L"CONNECT", target, L"HTTP/1.0", TRUE);
+            request_header = build_request_header(request, L"CONNECT", target, L"HTTP/1.0", TRUE, TRUE);
         }
         else if (request->proxy && !(request->hdr.dwFlags & INTERNET_FLAG_SECURE))
         {
             WCHAR *url = build_proxy_path_url(request);
-            request_header = build_request_header(request, request->verb, url, request->version, TRUE);
+            request_header = build_request_header(request, request->verb, url, request->version, TRUE, FALSE);
             free(url);
         }
         else
@@ -5254,7 +5387,7 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
             if (request->proxy && HTTP_GetCustomHeaderIndex(request, L"Content-Length", 0, TRUE) >= 0)
                 set_content_length_header(request, dwContentLength, HTTP_ADDREQ_FLAG_REPLACE);
 
-            request_header = build_request_header(request, request->verb, request->path, request->version, TRUE);
+            request_header = build_request_header(request, request->verb, request->path, request->version, TRUE, FALSE);
         }
 
         TRACE("Request header -> %s\n", debugstr_w(request_header) );

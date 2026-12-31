@@ -27,6 +27,7 @@
 #include <dhcpcsdk.h>
 #include <shlobj.h>
 #include <shellapi.h>
+#include <urlmon.h>
 
 #include <cryptuiapi.h>
 

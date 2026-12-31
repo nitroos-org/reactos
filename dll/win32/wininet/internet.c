@@ -2158,8 +2158,15 @@ static BOOL crack_url(const WCHAR *lpszUrl, DWORD dwUrlLength, DWORD dwFlags, UR
         free(url_tmp);
         return ret;
     }
+
+    if (dwUrlLength == 7 && !wcsnicmp(lpszUrl, L"file://", 7))
+    {
+        SetLastError(ERROR_INTERNET_UNRECOGNIZED_SCHEME);
+        return FALSE;
+    }
+
     lpszap = lpszUrl;
-    
+
     /* Determine if the URI is absolute. */
     while (lpszap - lpszUrl < dwUrlLength)
     {
@@ -2368,15 +2375,41 @@ static BOOL crack_url(const WCHAR *lpszUrl, DWORD dwUrlLength, DWORD dwFlags, UR
         if (lpUC->dwUrlPathLength && lpUC->lpszUrlPath &&
                 lpUC->nScheme == INTERNET_SCHEME_FILE)
         {
-            WCHAR tmppath[MAX_PATH];
+            WCHAR buffer[MAX_PATH], *tmppath = buffer;
+            BOOL ret;
+
             if (*lpszcp == '/')
             {
+                HRESULT hr;
+
                 len = MAX_PATH;
-                PathCreateFromUrlW(lpszUrl, tmppath, &len, 0);
+                hr = PathCreateFromUrlW(lpszUrl, tmppath, &len, 0);
+                if (hr == E_POINTER)
+                {
+                    /* the path is longer than the buffer, len is the size that it needs */
+                    if (!(tmppath = malloc(len * sizeof(WCHAR))))
+                    {
+                        SetLastError(ERROR_OUTOFMEMORY);
+                        return FALSE;
+                    }
+                    hr = PathCreateFromUrlW(lpszUrl, tmppath, &len, 0);
+                }
+                if (FAILED(hr))
+                {
+                    if (tmppath != buffer) free(tmppath);
+                    SetLastError(ERROR_INTERNET_INVALID_URL);
+                    return FALSE;
+                }
             }
             else
             {
                 WCHAR *iter;
+
+                if (len >= MAX_PATH && !(tmppath = malloc((len + 1) * sizeof(WCHAR))))
+                {
+                    SetLastError(ERROR_OUTOFMEMORY);
+                    return FALSE;
+                }
                 memcpy(tmppath, lpszcp, len * sizeof(WCHAR));
                 tmppath[len] = '\0';
 
@@ -2388,9 +2421,9 @@ static BOOL crack_url(const WCHAR *lpszUrl, DWORD dwUrlLength, DWORD dwFlags, UR
                 }
             }
             /* if ends in \. or \.. append a backslash */
-            if (tmppath[len - 1] == '.' &&
+            if (len >= 2 && tmppath[len - 1] == '.' &&
                     (tmppath[len - 2] == '\\' ||
-                     (tmppath[len - 2] == '.' && tmppath[len - 3] == '\\')))
+                     (len >= 3 && tmppath[len - 2] == '.' && tmppath[len - 3] == '\\')))
             {
                 if (len < MAX_PATH - 1)
                 {
@@ -2399,7 +2432,9 @@ static BOOL crack_url(const WCHAR *lpszUrl, DWORD dwUrlLength, DWORD dwFlags, UR
                     ++len;
                 }
             }
-            if(!set_url_component(&lpUC->lpszUrlPath, &lpUC->dwUrlPathLength, tmppath, len))
+            ret = set_url_component(&lpUC->lpszUrlPath, &lpUC->dwUrlPathLength, tmppath, len);
+            if (tmppath != buffer) free(tmppath);
+            if (!ret)
                 return FALSE;
         }
         else if(!set_url_component(&lpUC->lpszUrlPath, &lpUC->dwUrlPathLength, lpszcp, len))

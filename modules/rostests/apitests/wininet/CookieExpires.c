@@ -25,13 +25,15 @@ BuildCookie(char *Out, const char *Expires, const char *Path)
     strcpy(Out + Length + FILLER_LENGTH, "; secure");
 }
 
+/* The cookies have the secure attribute, so only the https address of the host shows them */
 static void
-Check(const char *Url, BOOL Stored)
+Check(const char *HttpUrl, BOOL Stored)
 {
-    char Data[64] = "";
+    char Data[64] = "", Url[130];
     DWORD Size = sizeof(Data);
     BOOL Ret;
 
+    sprintf(Url, "https%s", HttpUrl + 4);
     SetLastError(0xdeadbeef);
     Ret = pInternetGetCookieA(Url, NULL, Data, &Size);
     if (Stored)

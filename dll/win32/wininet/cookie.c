@@ -532,7 +532,8 @@ typedef struct {
     unsigned string_len;
 } cookie_set_t;
 
-static DWORD get_cookie(substr_t host, substr_t path, DWORD flags, cookie_set_t *res)
+/* Cookies with the Secure attribute are left out when 'secure' is FALSE. */
+static DWORD get_cookie(substr_t host, substr_t path, DWORD flags, BOOL secure, cookie_set_t *res)
 {
     const WCHAR *p;
     cookie_domain_t *domain;
@@ -584,6 +585,9 @@ static DWORD get_cookie(substr_t host, substr_t path, DWORD flags, cookie_set_t 
                 }
 
                 if((cookie_iter->flags & INTERNET_COOKIE_HTTPONLY) && !(flags & INTERNET_COOKIE_HTTPONLY))
+                    continue;
+
+                if((cookie_iter->flags & INTERNET_COOKIE_IS_SECURE) && !secure)
                     continue;
 
                 if(!res->size) {
@@ -643,7 +647,7 @@ static void cookie_set_to_string(const cookie_set_t *cookie_set, WCHAR *str)
     TRACE("%s\n", debugstr_wn(str, ptr-str));
 }
 
-DWORD get_cookie_header(const WCHAR *host, const WCHAR *path, WCHAR **ret)
+DWORD get_cookie_header(const WCHAR *host, const WCHAR *path, BOOL secure, WCHAR **ret)
 {
     cookie_set_t cookie_set = {0};
     DWORD res;
@@ -652,7 +656,7 @@ DWORD get_cookie_header(const WCHAR *host, const WCHAR *path, WCHAR **ret)
 
     EnterCriticalSection(&cookie_cs);
 
-    res = get_cookie(substrz(host), substrz(path), INTERNET_COOKIE_HTTPONLY, &cookie_set);
+    res = get_cookie(substrz(host), substrz(path), INTERNET_COOKIE_HTTPONLY, secure, &cookie_set);
     if(res != ERROR_SUCCESS) {
         LeaveCriticalSection(&cookie_cs);
         return res;
@@ -753,7 +757,7 @@ BOOL WINAPI InternetGetCookieExW(LPCWSTR lpszUrl, LPCWSTR lpszCookieName,
 
     EnterCriticalSection(&cookie_cs);
 
-    res = get_cookie(host, path, flags, &cookie_set);
+    res = get_cookie(host, path, flags, !wcsnicmp(lpszUrl, L"https:", 6), &cookie_set);
     if(res != ERROR_SUCCESS) {
         LeaveCriticalSection(&cookie_cs);
         SetLastError(res);
@@ -818,7 +822,7 @@ DWORD WINAPI InternetGetCookieEx2(const WCHAR *url, const WCHAR *name, DWORD fla
 
     EnterCriticalSection(&cookie_cs);
 
-    res = get_cookie(host, path, flags, &cookie_set);
+    res = get_cookie(host, path, flags, TRUE, &cookie_set);
     if (res == ERROR_SUCCESS && cookie_set.cnt)
     {
         match = malloc(cookie_set.cnt * sizeof(*match));
@@ -1101,7 +1105,7 @@ DWORD set_cookie(substr_t domain, substr_t path, substr_t name, substr_t data, D
             }
         }else if(data.len >= (len = ARRAY_SIZE(szSecure)) && !wcsnicmp(data.str, szSecure, len)) {
             substr_skip(&data, len);
-            FIXME("secure not handled\n");
+            cookie_flags |= INTERNET_COOKIE_IS_SECURE;
         }else if(data.len >= (len = ARRAY_SIZE(szHttpOnly)) && !wcsnicmp(data.str, szHttpOnly, len)) {
             substr_skip(&data, len);
 

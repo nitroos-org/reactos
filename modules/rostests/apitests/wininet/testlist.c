@@ -4,17 +4,27 @@
 
 extern void func_CookieEx2(void);
 extern void func_CookieExpires(void);
+extern void func_CookieSecure(void);
+extern void func_CrackFileUrl(void);
+extern void func_FtpListing(void);
 extern void func_HttpGzip(void);
 extern void func_InternetOpen(void);
 extern void func_ProxyBypass(void);
+extern void func_RedirectCredentials(void);
+extern void func_UrlZoneNames(void);
 
 const struct test winetest_testlist[] =
 {
     { "CookieEx2", func_CookieEx2 },
     { "CookieExpires", func_CookieExpires },
+    { "CookieSecure", func_CookieSecure },
+    { "CrackFileUrl", func_CrackFileUrl },
+    { "FtpListing", func_FtpListing },
     { "HttpGzip", func_HttpGzip },
     { "InternetOpen", func_InternetOpen },
     { "ProxyBypass", func_ProxyBypass },
+    { "RedirectCredentials", func_RedirectCredentials },
+    { "UrlZoneNames", func_UrlZoneNames },
 
     { 0, 0 }
 };

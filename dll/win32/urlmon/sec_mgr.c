@@ -488,6 +488,49 @@ static HRESULT get_zone_from_domains(IUri *uri, DWORD *zone)
     return hres;
 }
 
+/* A server that is addressed by a name without a dot is in the local intranet */
+static BOOL is_intranet_name(IUri *uri)
+{
+    DWORD scheme, type, enabled = 0;
+    HKEY hkcu = NULL, hklm = NULL;
+    const WCHAR *value;
+    BSTR host;
+    BOOL ret;
+
+    if(IUri_GetScheme(uri, &scheme) != S_OK)
+        return FALSE;
+    switch(scheme) {
+    case URL_SCHEME_HTTP:
+    case URL_SCHEME_HTTPS:
+    case URL_SCHEME_FTP:
+    case URL_SCHEME_TELNET:
+    case URL_SCHEME_NEWS:
+        value = L"IntranetName";
+        break;
+    case URL_SCHEME_FILE:
+        value = L"UNCAsIntranet";
+        break;
+    default:
+        return FALSE;
+    }
+
+    if(IUri_GetHostType(uri, &type) != S_OK || type != Uri_HOST_DNS || IUri_GetHost(uri, &host) != S_OK)
+        return FALSE;
+    ret = *host && !wcschr(host, '.') && !wcsstr(host, L"%00");
+    SysFreeString(host);
+    if(!ret)
+        return FALSE;
+
+    RegOpenKeyExW(HKEY_CURRENT_USER, zone_map_keyW, 0, KEY_QUERY_VALUE, &hkcu);
+    RegOpenKeyExW(HKEY_LOCAL_MACHINE, zone_map_keyW, 0, KEY_QUERY_VALUE, &hklm);
+    get_dword_from_reg(hkcu, hklm, value, &enabled);
+    if(hkcu)
+        RegCloseKey(hkcu);
+    if(hklm)
+        RegCloseKey(hklm);
+    return enabled != 0;
+}
+
 static HRESULT map_security_uri_to_zone(IUri *uri, DWORD *zone)
 {
     HRESULT hres;
@@ -546,8 +589,13 @@ static HRESULT map_security_uri_to_zone(IUri *uri, DWORD *zone)
 
     if(*zone == URLZONE_INVALID) {
         hres = get_zone_from_domains(uri, zone);
-        if(hres == S_FALSE)
-            hres = get_zone_from_reg(scheme, zone);
+        if(hres == S_FALSE) {
+            if(is_intranet_name(uri)) {
+                *zone = URLZONE_INTRANET;
+                hres = S_OK;
+            } else
+                hres = get_zone_from_reg(scheme, zone);
+        }
     }
 
     SysFreeString(scheme);
@@ -564,7 +612,7 @@ static HRESULT map_url_to_zone(LPCWSTR url, DWORD *zone, LPWSTR *ret_url)
 
     hres = CoInternetGetSecurityUrl(url, &secur_url, PSU_SECURITY_URL_ONLY, 0);
     if(hres != S_OK) {
-        DWORD size = lstrlenW(url)*sizeof(WCHAR);
+        DWORD size = (lstrlenW(url)+1)*sizeof(WCHAR);
 
         secur_url = CoTaskMemAlloc(size);
         if(!secur_url)

@@ -337,6 +337,8 @@ typedef struct
     CRITICAL_SECTION headers_section;  /* section to protect the headers array */
     HTTPHEADERW *custHeaders;
     DWORD nCustHeaders;
+    WCHAR *stored_cookies;  /* Cookie header value that was set from the cookie store */
+    WCHAR *app_cookies;     /* Cookie header value of the application that it replaced */
 
     FILETIME last_modified;
     HANDLE hCacheFile;
@@ -396,7 +398,7 @@ BOOL is_bad_bracketed_host(const WCHAR*);
 void address_to_string(const struct sockaddr_storage*,char*);
 void set_server_addresses(server_t*,const struct sockaddr_storage*,const int*,int);
 
-DWORD get_cookie_header(const WCHAR*,const WCHAR*,WCHAR**);
+DWORD get_cookie_header(const WCHAR*,const WCHAR*,BOOL,WCHAR**);
 DWORD set_cookie(substr_t,substr_t,substr_t,substr_t,DWORD);
 
 void INTERNET_SetLastError(DWORD dwError);

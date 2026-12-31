@@ -47,7 +47,7 @@ add_dependencies(wininet winineterror)
 add_message_rc_deps(rsrc.rc winineterror)
 target_link_libraries(wininet wine ${PSEH_LIB} oldnames)
 
-add_delay_importlibs(wininet secur32 cryptui iphlpapi dhcpcsvc)
+add_delay_importlibs(wininet secur32 cryptui iphlpapi dhcpcsvc urlmon)
 add_importlibs(wininet crypt32 mpr shlwapi shell32 user32 advapi32 ws2_32 normaliz kernel32_vista msvcrt kernel32 ntdll)
 add_pch(wininet precomp.h "${PCH_SKIP_SOURCE}")
 add_cd_file(TARGET wininet DESTINATION reactos/system32 FOR all)

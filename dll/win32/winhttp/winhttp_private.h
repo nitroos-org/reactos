@@ -212,6 +212,7 @@ struct request
     enum request_flags flags;
     WCHAR *verb;
     WCHAR *path;
+    BOOL keep_hash; /* do not escape '#' in the path */
     WCHAR *version;
     WCHAR *raw_headers;
     void *optional;
@@ -243,6 +244,8 @@ struct request
     char  read_buf[8192]; /* buffer for already read but not returned data */
     struct header *headers;
     DWORD num_headers;
+    WCHAR *caller_cookies; /* the application's own Cookie header, without the cookies of the session */
+    BOOL  cookies_added;   /* the Cookie header holds cookies of the session */
     struct authinfo *authinfo;
     struct authinfo *proxy_authinfo;
     HANDLE task_wait;

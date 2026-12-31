@@ -485,6 +485,19 @@ DWORD process_header( struct request *request, const WCHAR *field, const WCHAR *
     return ERROR_SUCCESS;
 }
 
+/* Each request on the handle may go to another host, the cookies for it are chosen anew */
+static DWORD remove_session_cookies( struct request *request )
+{
+    int index;
+
+    if (!request->cookies_added) return ERROR_SUCCESS;
+    request->cookies_added = FALSE;
+
+    if ((index = get_header_index( request, L"Cookie", 0, TRUE )) >= 0) delete_header( request, index );
+    if (!request->caller_cookies) return ERROR_SUCCESS;
+    return process_header( request, L"Cookie", request->caller_cookies, WINHTTP_ADDREQ_FLAG_ADD, TRUE );
+}
+
 DWORD add_request_headers( struct request *request, const WCHAR *headers, DWORD len, DWORD flags )
 {
     DWORD ret = ERROR_WINHTTP_INVALID_HEADER;
@@ -545,7 +558,8 @@ BOOL WINAPI WinHttpAddRequestHeaders( HINTERNET hrequest, const WCHAR *headers, 
         return FALSE;
     }
 
-    ret = add_request_headers( request, headers, len, flags );
+    /* The program changes its own headers, not the cookies that an earlier send put into them */
+    if (!(ret = remove_session_cookies( request ))) ret = add_request_headers( request, headers, len, flags );
 
     release_object( &request->hdr );
     SetLastError( ret );
@@ -1389,6 +1403,12 @@ static BOOL do_authorization( struct request *request, DWORD target, DWORD schem
     return ret;
 }
 
+/* The proxy reads the CONNECT request in plain text, so the cookies and the logon of the server are not in it */
+static BOOL is_connect_header( const struct header *header )
+{
+    return header->is_request && wcsicmp( header->field, L"Cookie" ) && wcsicmp( header->field, L"Authorization" );
+}
+
 static WCHAR *build_proxy_connect_string( struct request *request )
 {
     WCHAR *ret, *host, *name;
@@ -1406,7 +1426,7 @@ static WCHAR *build_proxy_connect_string( struct request *request )
 
     for (i = 0; i < request->num_headers; i++)
     {
-        if (request->headers[i].is_request)
+        if (is_connect_header( &request->headers[i] ))
             len += lstrlenW( request->headers[i].field ) + lstrlenW( request->headers[i].value ) + 4; /* '\r\n: ' */
     }
     len += 4; /* '\r\n\r\n' */
@@ -1421,7 +1441,7 @@ static WCHAR *build_proxy_connect_string( struct request *request )
 
         for (i = 0; i < request->num_headers; i++)
         {
-            if (request->headers[i].is_request)
+            if (is_connect_header( &request->headers[i] ))
             {
                 lstrcatW( ret, L"\r\n" );
                 lstrcatW( ret, request->headers[i].field );
@@ -2238,6 +2258,7 @@ enum escape_flags
     ESCAPE_FLAG_DEL           = 0x10,
     ESCAPE_FLAG_8BIT          = 0x20,
     ESCAPE_FLAG_STRIP_CRLF    = 0x40,
+    ESCAPE_FLAG_KEEP_HASH     = 0x80,
 };
 
 #define ESCAPE_MASK_DEFAULT (ESCAPE_FLAG_NON_PRINTABLE | ESCAPE_FLAG_SPACE | ESCAPE_FLAG_UNSAFE |\
@@ -2250,6 +2271,7 @@ static inline BOOL need_escape( char ch, enum escape_flags flags )
     static const char unsafe[] = "\"#<>[\\]^`{|}";
     const char *ptr = unsafe;
 
+    if ((flags & ESCAPE_FLAG_KEEP_HASH) && ch == '#') return FALSE;
     if ((flags & ESCAPE_FLAG_SPACE) && ch == ' ') return TRUE;
     if ((flags & ESCAPE_FLAG_PERCENT) && ch == '%') return TRUE;
     if ((flags & ESCAPE_FLAG_NON_PRINTABLE) && ch < 0x20) return TRUE;
@@ -2335,6 +2357,12 @@ static char *build_wire_path( struct request *request, DWORD *ret_len )
     if (request->hdr.flags & WINHTTP_FLAG_ESCAPE_DISABLE_QUERY) query_flags = ESCAPE_MASK_DISABLE;
     else query_flags = path_flags;
 
+    if (request->keep_hash)
+    {
+        path_flags |= ESCAPE_FLAG_KEEP_HASH;
+        query_flags |= ESCAPE_FLAG_KEEP_HASH;
+    }
+
     *ret_len = str_to_wire( full_path, len - len_path - len_query, NULL, 0 );
     if (path) *ret_len += str_to_wire( path, len_path, NULL, path_flags );
     if (query) *ret_len += str_to_wire( query, len_query, NULL, query_flags );
@@ -2418,6 +2446,19 @@ static DWORD add_websocket_key_header( struct request *request )
     return ERROR_SUCCESS;
 }
 
+static DWORD add_session_cookies( struct request *request )
+{
+    int index = get_header_index( request, L"Cookie", 0, TRUE );
+    WCHAR *caller_cookies = NULL;
+
+    if (index >= 0 && !(caller_cookies = wcsdup( request->headers[index].value ))) return ERROR_OUTOFMEMORY;
+    free( request->caller_cookies );
+    request->caller_cookies = caller_cookies;
+    request->cookies_added = TRUE;
+
+    return add_cookie_headers( request );
+}
+
 static DWORD send_request( struct request *request, const WCHAR *headers, DWORD headers_len, void *optional,
                            DWORD optional_len, DWORD total_len, DWORD_PTR context, BOOL async )
 {
@@ -2445,6 +2486,7 @@ static DWORD send_request( struct request *request, const WCHAR *headers, DWORD 
 
     drain_content( request );
     clear_response_headers( request );
+    if ((ret = remove_session_cookies( request ))) goto end;
 
     if (session->agent)
         process_header( request, L"User-Agent", session->agent, WINHTTP_ADDREQ_FLAG_ADD_IF_NEW, TRUE );
@@ -2488,7 +2530,7 @@ static DWORD send_request( struct request *request, const WCHAR *headers, DWORD 
         TRACE( "failed to add request headers: %lu\n", ret );
         return ret;
     }
-    if (!(request->hdr.disable_flags & WINHTTP_DISABLE_COOKIES) && (ret = add_cookie_headers( request )))
+    if (!(request->hdr.disable_flags & WINHTTP_DISABLE_COOKIES) && (ret = add_session_cookies( request )))
     {
         WARN( "failed to add cookie headers: %lu\n", ret );
         return ret;
@@ -2963,46 +3005,164 @@ static DWORD get_redirect_url( struct request *request, WCHAR **ret_url, DWORD *
     return ERROR_SUCCESS;
 }
 
+/* whether a URL reference starts with a scheme */
+static BOOL has_scheme( const WCHAR *url )
+{
+    const WCHAR *p;
+
+    for (p = url; *p; p++)
+    {
+        if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z')) continue;
+        if (p == url) return FALSE;
+        if ((*p >= '0' && *p <= '9') || *p == '+' || *p == '-' || *p == '.') continue;
+        return *p == ':';
+    }
+    return FALSE;
+}
+
+/* remove the "." and ".." segments of a path that starts with '/', returns the new length */
+static DWORD remove_dot_segments( WCHAR *path, DWORD len )
+{
+    DWORD in = 0, out = 0, end;
+
+    while (in < len)
+    {
+        for (end = in + 1; end < len && path[end] != '/'; end++) ;
+        if (end - in == 2 && path[in + 1] == '.')
+        {
+            if (end == len) path[out++] = '/';
+        }
+        else if (end - in == 3 && path[in + 1] == '.' && path[in + 2] == '.')
+        {
+            while (out && path[--out] != '/') ;
+            if (end == len) path[out++] = '/';
+        }
+        else
+        {
+            memmove( path + out, path + in, (end - in) * sizeof(WCHAR) );
+            out += end - in;
+        }
+        in = end;
+    }
+    return out;
+}
+
+/* request target for a relative reference, without its fragment */
+static WCHAR *resolve_relative_path( const WCHAR *base, const WCHAR *ref )
+{
+    DWORD len_base = wcscspn( base, L"?#" ), len_ref = wcscspn( ref, L"#" ), len_path = wcscspn( ref, L"?#" );
+    DWORD dir, len = 0;
+    WCHAR *ret;
+
+    if (!(ret = malloc( (lstrlenW( base ) + len_ref + 2) * sizeof(WCHAR) ))) return NULL;
+
+    if (ref[0] != '/')
+    {
+        if (!len_path) /* only a query or a fragment: same path */
+        {
+            len = (ref[0] == '?') ? len_base : wcscspn( base, L"#" );
+            memcpy( ret, base, len * sizeof(WCHAR) );
+        }
+        else
+        {
+            for (dir = len_base; dir && base[dir - 1] != '/'; dir--) ;
+            if (dir) memcpy( ret, base, dir * sizeof(WCHAR) );
+            else ret[dir++] = '/';
+            memcpy( ret + dir, ref, len_path * sizeof(WCHAR) );
+            len = remove_dot_segments( ret, dir + len_path );
+            ref += len_path;
+            len_ref -= len_path;
+        }
+    }
+    memcpy( ret + len, ref, len_ref * sizeof(WCHAR) );
+    ret[len + len_ref] = 0;
+    return ret;
+}
+
+/* send the redirect status callback with the absolute URL of a relative redirect */
+static DWORD send_relative_redirect_callback( struct request *request, const WCHAR *path, const WCHAR *fragment )
+{
+    BOOL secure = (request->hdr.flags & WINHTTP_FLAG_SECURE) != 0;
+    INTERNET_PORT port = request->connect->hostport;
+    WCHAR *hostname, *url;
+    int len, offset;
+
+    if (!(hostname = host_for_header( request->connect->hostname ))) return ERROR_OUTOFMEMORY;
+    len = lstrlenW( hostname ) + lstrlenW( path ) + lstrlenW( fragment ) + 16; /* "https://", ":65535", nul */
+    if (!(url = malloc( len * sizeof(WCHAR) )))
+    {
+        free( hostname );
+        return ERROR_OUTOFMEMORY;
+    }
+    offset = swprintf( url, len, L"%s://%s", secure ? L"https" : L"http", hostname );
+    if (port && port != (secure ? 443 : 80)) offset += swprintf( url + offset, len - offset, L":%u", port );
+    lstrcpyW( url + offset, path );
+    lstrcatW( url, fragment );
+
+    send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_REDIRECT, url, lstrlenW( url ) + 1 );
+    free( url );
+    free( hostname );
+    return ERROR_SUCCESS;
+}
+
 static DWORD handle_redirect( struct request *request, DWORD status )
 {
     DWORD ret, len, len_loc = 0;
     URL_COMPONENTS uc;
+    const WCHAR *fragment;
     struct connect *connect = request->connect;
     INTERNET_PORT port;
     WCHAR *hostname = NULL, *location = NULL;
 
     if ((ret = get_redirect_url( request, &location, &len_loc ))) return ret;
+    if (!len_loc)
+    {
+        ret = ERROR_WINHTTP_REDIRECT_FAILED;
+        goto end;
+    }
+
+    if (location[0] == '/' && location[1] == '/') /* only the scheme is left out */
+    {
+        const WCHAR *scheme = (request->hdr.flags & WINHTTP_FLAG_SECURE) ? L"https:" : L"http:";
+        WCHAR *url;
+
+        len = lstrlenW( scheme ) + len_loc;
+        if (!(url = malloc( (len + 1) * sizeof(WCHAR) )))
+        {
+            ret = ERROR_OUTOFMEMORY;
+            goto end;
+        }
+        lstrcpyW( url, scheme );
+        lstrcatW( url, location );
+        free( location );
+        location = url;
+        len_loc = len;
+    }
 
     memset( &uc, 0, sizeof(uc) );
     uc.dwStructSize = sizeof(uc);
     uc.dwSchemeLength = uc.dwHostNameLength = uc.dwUrlPathLength = uc.dwExtraInfoLength = ~0u;
 
-    if (!WinHttpCrackUrl( location, len_loc, 0, &uc )) /* assume relative redirect */
+    if (!WinHttpCrackUrl( location, len_loc, 0, &uc )) /* relative redirect */
     {
-        WCHAR *path, *p;
+        WCHAR *path;
 
-        ret = ERROR_OUTOFMEMORY;
-        if (location[0] == '/')
+        if (has_scheme( location ))
         {
-            if (!(path = malloc( (len_loc + 1) * sizeof(WCHAR) ))) goto end;
-            memcpy( path, location, len_loc * sizeof(WCHAR) );
-            path[len_loc] = 0;
+            ret = ERROR_WINHTTP_REDIRECT_FAILED;
+            goto end;
         }
-        else
+        if (!(path = resolve_relative_path( request->path, location )))
         {
-            if ((p = wcsrchr( request->path, '/' ))) *p = 0;
-            len = lstrlenW( request->path ) + 1 + len_loc;
-            if (!(path = malloc( (len + 1) * sizeof(WCHAR) ))) goto end;
-            lstrcpyW( path, request->path );
-            lstrcatW( path, L"/" );
-            memcpy( path + lstrlenW(path), location, len_loc * sizeof(WCHAR) );
-            path[len_loc] = 0;
+            ret = ERROR_OUTOFMEMORY;
+            goto end;
         }
         free( request->path );
         request->path = path;
-        ret = ERROR_SUCCESS;
+        request->keep_hash = FALSE;
 
-        send_callback( &request->hdr, WINHTTP_CALLBACK_STATUS_REDIRECT, location, len_loc + 1 );
+        fragment = location + wcscspn( location, L"#" );
+        if ((ret = send_relative_redirect_callback( request, path, fragment ))) goto end;
     }
     else
     {
@@ -3064,6 +3224,8 @@ static DWORD handle_redirect( struct request *request, DWORD status )
             request->path[len] = 0;
         }
         else request->path = wcsdup( L"/" );
+        /* the fragment of a full URL is sent as it is */
+        request->keep_hash = TRUE;
     }
 
     if (status != HTTP_STATUS_REDIRECT_KEEP_VERB && !wcscmp( request->verb, L"POST" ))
