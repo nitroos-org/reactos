@@ -41,6 +41,8 @@
 
 #ifdef __REACTOS__
 #include <reactos/undocshell.h> /* CWM_GETISHELLBROWSER */
+#include <reactos/explorerplaces.h>
+#include "resource.h"
 
 #ifndef FWF_NONE
 #define FWF_NONE 0
@@ -75,6 +77,12 @@ typedef struct _ExplorerBrowserImpl {
     IObjectWithSite   IObjectWithSite_iface;
     INameSpaceTreeControlEvents INameSpaceTreeControlEvents_iface;
     IInputObject      IInputObject_iface;
+#ifdef __REACTOS__
+    IServiceProvider  IServiceProvider_iface;
+    IExplorerBrowserPlaces IExplorerBrowserPlaces_iface;
+    /* the folders of AddPlace the pane lists, and how many of them came with FDAP_TOP */
+    UINT places, top_places;
+#endif
     LONG ref;
     BOOL destroyed;
 
@@ -565,6 +573,32 @@ static LRESULT navpane_splitter_endresize(ExplorerBrowserImpl *This, HWND hwnd, 
     return TRUE;
 }
 
+#ifdef __REACTOS__
+/* the places listed under Favorites: those of the user's folders that exist */
+static void navpane_add_favorites(INameSpaceTreeControl2 *pnstc2)
+{
+    const KNOWNFOLDERID *folders[] = { &FOLDERID_Desktop, &FOLDERID_Downloads, &FOLDERID_Documents,
+                                       &FOLDERID_Pictures };
+    IShellItem *places[ARRAYSIZE(folders)];
+    LPITEMIDLIST pidl;
+    UINT i, count = 0;
+
+    for(i = 0; i < ARRAYSIZE(folders); i++)
+    {
+        if(FAILED(SHGetKnownFolderIDList(folders[i], 0, NULL, &pidl)))
+            continue;
+        if(SUCCEEDED(SHCreateShellItem(NULL, NULL, pidl, &places[count])))
+            count++;
+        ILFree(pidl);
+    }
+
+    nstc_fill_last_root(pnstc2, places, count);
+
+    while(count)
+        IShellItem_Release(places[--count]);
+}
+#endif
+
 static LRESULT navpane_on_wm_create(HWND hwnd, CREATESTRUCTW *crs)
 {
     ExplorerBrowserImpl *This = crs->lpCreateParams;
@@ -576,8 +610,13 @@ static LRESULT navpane_on_wm_create(HWND hwnd, CREATESTRUCTW *crs)
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LPARAM)This);
     This->navpane.hwnd_splitter = hwnd;
 
+#ifdef __REACTOS__
+    /* our own tree, not whatever the class is registered as: the pane reaches into it */
+    hr = NamespaceTreeControl_Constructor(NULL, &IID_INameSpaceTreeControl2, (void**)&pnstc2);
+#else
     hr = CoCreateInstance(&CLSID_NamespaceTreeControl, NULL, CLSCTX_INPROC_SERVER,
                           &IID_INameSpaceTreeControl2, (void**)&pnstc2);
+#endif
 
     if(SUCCEEDED(hr))
     {
@@ -622,6 +661,10 @@ static LRESULT navpane_on_wm_create(HWND hwnd, CREATESTRUCTW *crs)
                 if(SUCCEEDED(hr))
                 {
                     hr = INameSpaceTreeControl2_AppendRoot(pnstc2, psi, SHCONTF_NONFOLDERS, NSTCRS_VISIBLE, NULL);
+#ifdef __REACTOS__
+                    if(SUCCEEDED(hr))
+                        navpane_add_favorites(pnstc2);
+#endif
                     IShellItem_Release(psi);
                 }
                 ILFree(pidl);
@@ -811,6 +854,16 @@ static HRESULT WINAPI IExplorerBrowser_fnQueryInterface(IExplorerBrowser *iface,
     {
         *ppvObject = &This->IInputObject_iface;
     }
+#ifdef __REACTOS__
+    else if(IsEqualIID(riid, &IID_IServiceProvider))
+    {
+        *ppvObject = &This->IServiceProvider_iface;
+    }
+    else if(IsEqualIID(riid, &IID_IExplorerBrowserPlaces))
+    {
+        *ppvObject = &This->IExplorerBrowserPlaces_iface;
+    }
+#endif
 
     if(*ppvObject)
     {
@@ -2119,6 +2172,109 @@ static IInputObjectVtbl vt_IInputObject = {
     IInputObject_fnTranslateAcceleratorIO
 };
 
+#ifdef __REACTOS__
+/**************************************************************************
+ * IServiceProvider Implementation: the host's way to the navigation tree
+ */
+
+static inline ExplorerBrowserImpl *impl_from_IServiceProvider(IServiceProvider *iface)
+{
+    return CONTAINING_RECORD(iface, ExplorerBrowserImpl, IServiceProvider_iface);
+}
+
+static HRESULT WINAPI IServiceProvider_fnQueryInterface(IServiceProvider *iface, REFIID riid, void **ppvObject)
+{
+    ExplorerBrowserImpl *This = impl_from_IServiceProvider(iface);
+    return IExplorerBrowser_QueryInterface(&This->IExplorerBrowser_iface, riid, ppvObject);
+}
+
+static ULONG WINAPI IServiceProvider_fnAddRef(IServiceProvider *iface)
+{
+    ExplorerBrowserImpl *This = impl_from_IServiceProvider(iface);
+    return IExplorerBrowser_AddRef(&This->IExplorerBrowser_iface);
+}
+
+static ULONG WINAPI IServiceProvider_fnRelease(IServiceProvider *iface)
+{
+    ExplorerBrowserImpl *This = impl_from_IServiceProvider(iface);
+    return IExplorerBrowser_Release(&This->IExplorerBrowser_iface);
+}
+
+static HRESULT WINAPI IServiceProvider_fnQueryService(IServiceProvider *iface, REFGUID guidService,
+                                                      REFIID riid, void **ppv)
+{
+    ExplorerBrowserImpl *This = impl_from_IServiceProvider(iface);
+    TRACE("%p (%s, %s, %p)\n", This, debugstr_guid(guidService), debugstr_guid(riid), ppv);
+
+    *ppv = NULL;
+    if(!IsEqualGUID(guidService, &IID_INameSpaceTreeControl) || !This->navpane.pnstc2)
+        return E_NOINTERFACE;
+    return INameSpaceTreeControl2_QueryInterface(This->navpane.pnstc2, riid, ppv);
+}
+
+static IServiceProviderVtbl vt_IServiceProvider = {
+    IServiceProvider_fnQueryInterface,
+    IServiceProvider_fnAddRef,
+    IServiceProvider_fnRelease,
+    IServiceProvider_fnQueryService
+};
+
+/**************************************************************************
+ * IExplorerBrowserPlaces Implementation: the host's folders in the navigation pane
+ */
+
+static inline ExplorerBrowserImpl *impl_from_IExplorerBrowserPlaces(IExplorerBrowserPlaces *iface)
+{
+    return CONTAINING_RECORD(iface, ExplorerBrowserImpl, IExplorerBrowserPlaces_iface);
+}
+
+static HRESULT WINAPI IExplorerBrowserPlaces_fnQueryInterface(IExplorerBrowserPlaces *iface, REFIID riid,
+                                                              void **ppvObject)
+{
+    ExplorerBrowserImpl *This = impl_from_IExplorerBrowserPlaces(iface);
+    return IExplorerBrowser_QueryInterface(&This->IExplorerBrowser_iface, riid, ppvObject);
+}
+
+static ULONG WINAPI IExplorerBrowserPlaces_fnAddRef(IExplorerBrowserPlaces *iface)
+{
+    ExplorerBrowserImpl *This = impl_from_IExplorerBrowserPlaces(iface);
+    return IExplorerBrowser_AddRef(&This->IExplorerBrowser_iface);
+}
+
+static ULONG WINAPI IExplorerBrowserPlaces_fnRelease(IExplorerBrowserPlaces *iface)
+{
+    ExplorerBrowserImpl *This = impl_from_IExplorerBrowserPlaces(iface);
+    return IExplorerBrowser_Release(&This->IExplorerBrowser_iface);
+}
+
+static HRESULT WINAPI IExplorerBrowserPlaces_fnAddPlace(IExplorerBrowserPlaces *iface, IShellItem *item, FDAP place)
+{
+    ExplorerBrowserImpl *This = impl_from_IExplorerBrowserPlaces(iface);
+    WCHAR label[64];
+    HRESULT hr;
+    TRACE("%p (%p, %d)\n", This, item, place);
+
+    if(!This->navpane.pnstc2 || !LoadStringW(explorerframe_hinstance, IDS_PROGRAM_PLACES, label, ARRAYSIZE(label)))
+        return E_FAIL;
+
+    hr = nstc_add_group_place(This->navpane.pnstc2, label, item, place == FDAP_TOP ? This->top_places : This->places);
+    if(SUCCEEDED(hr))
+    {
+        This->places++;
+        if(place == FDAP_TOP)
+            This->top_places++;
+    }
+    return hr;
+}
+
+static IExplorerBrowserPlacesVtbl vt_IExplorerBrowserPlaces = {
+    IExplorerBrowserPlaces_fnQueryInterface,
+    IExplorerBrowserPlaces_fnAddRef,
+    IExplorerBrowserPlaces_fnRelease,
+    IExplorerBrowserPlaces_fnAddPlace
+};
+#endif
+
 HRESULT ExplorerBrowser_Constructor(IUnknown *pUnkOuter, REFIID riid, void **ppv)
 {
     ExplorerBrowserImpl *eb;
@@ -2144,6 +2300,10 @@ HRESULT ExplorerBrowser_Constructor(IUnknown *pUnkOuter, REFIID riid, void **ppv
     eb->IObjectWithSite_iface.lpVtbl  = &vt_IObjectWithSite;
     eb->INameSpaceTreeControlEvents_iface.lpVtbl = &vt_INameSpaceTreeControlEvents;
     eb->IInputObject_iface.lpVtbl     = &vt_IInputObject;
+#ifdef __REACTOS__
+    eb->IServiceProvider_iface.lpVtbl = &vt_IServiceProvider;
+    eb->IExplorerBrowserPlaces_iface.lpVtbl = &vt_IExplorerBrowserPlaces;
+#endif
 
     /* Default settings */
     eb->navpane.show = TRUE;

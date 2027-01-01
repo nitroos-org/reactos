@@ -34,6 +34,8 @@ static inline void EFRAME_UnlockModule(void) { InterlockedDecrement( &EFRAME_ref
 HRESULT NamespaceTreeControl_Constructor(IUnknown *pUnkOuter, REFIID riid, void **ppv);
 #ifdef __REACTOS__
 HRESULT ExplorerBrowser_Constructor(IUnknown *pUnkOuter, REFIID riid, void **ppv);
+void nstc_fill_last_root(INameSpaceTreeControl2 *iface, IShellItem **places, UINT count);
+HRESULT nstc_add_group_place(INameSpaceTreeControl2 *iface, WCHAR *label, IShellItem *place, UINT index);
 #else
 HRESULT TaskbarList_Constructor(IUnknown*,REFIID,void**);
 #endif

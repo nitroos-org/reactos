@@ -149,6 +149,25 @@ DWORD WINAPI CommDlgExtendedError(void)
 	  return 0; /* we never set an error, so there isn't one */
 }
 
+#ifdef __REACTOS__
+/***********************************************************************
+ * A file dialog appears with its own top left corner at the top left corner of its owner's client area, moved
+ * onto the screen if need be. (The dialog manager puts the client area of a template at 0,0 there, which leaves
+ * the frame and the caption above and left of it.)
+ */
+void COMDLG32_MoveToOwnerClientOrigin(HWND hwnd)
+{
+    HWND owner = GetWindow(hwnd, GW_OWNER);
+    POINT origin = { 0, 0 };
+
+    if (!owner || IsIconic(owner) || !ClientToScreen(owner, &origin))
+        return;
+
+    SetWindowPos(hwnd, NULL, origin.x, origin.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    SendMessageW(hwnd, DM_REPOSITION, 0, 0);
+}
+#endif
+
 /*************************************************************************
  * Implement the CommDlg32 class factory
  *

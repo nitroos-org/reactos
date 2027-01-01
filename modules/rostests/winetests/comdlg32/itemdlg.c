@@ -814,14 +814,20 @@ static void test_basics(void)
     }
 
     hr = IFileOpenDialog_AddPlace(pfod, psidesktop, FDAP_TOP + 1);
-    todo_wine ok(hr == E_INVALIDARG, "got 0x%08lx\n", hr);
+#ifndef __REACTOS__
+    todo_wine
+#endif
+    ok(hr == E_INVALIDARG, "got 0x%08lx\n", hr);
     hr = IFileOpenDialog_AddPlace(pfod, psidesktop, FDAP_BOTTOM);
     ok(hr == S_OK, "got 0x%08lx\n", hr);
     hr = IFileOpenDialog_AddPlace(pfod, psidesktop, FDAP_TOP);
     ok(hr == S_OK, "got 0x%08lx\n", hr);
 
     hr = IFileSaveDialog_AddPlace(pfsd, psidesktop, FDAP_TOP + 1);
-    todo_wine ok(hr == E_INVALIDARG, "got 0x%08lx\n", hr);
+#ifndef __REACTOS__
+    todo_wine
+#endif
+    ok(hr == E_INVALIDARG, "got 0x%08lx\n", hr);
     hr = IFileSaveDialog_AddPlace(pfsd, psidesktop, FDAP_BOTTOM);
     ok(hr == S_OK, "got 0x%08lx\n", hr);
     hr = IFileSaveDialog_AddPlace(pfsd, psidesktop, FDAP_TOP);
