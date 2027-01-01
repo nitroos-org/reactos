@@ -327,6 +327,56 @@ static void TestDirect(void)
     }
 }
 
+static PCCERT_CONTEXT Context(const char *Text)
+{
+    BYTE Data[2048];
+    DWORD Size;
+
+    if (!Text || !Decode(Text, Data, sizeof(Data), &Size))
+        return NULL;
+    return CertCreateCertificateContext(X509_ASN_ENCODING, Data, Size);
+}
+
+/* A direct call with the flags of a chain. The store has the CRLs of all issuers, and the intermediate has revoked the leaf.
+   ReactOS: not measured. A CRL of the issuer that the caller gives tells nothing of a certificate from another one */
+static void TestDirectChain(void)
+{
+    static const struct
+    {
+        const char *Name, *Cert, *Cert2, *Issuer;
+        DWORD Error;
+    } Direct[] =
+    {
+        { "leaf and CA, issuer of the CA", cs_pair_leaf, cs_pair_ca, cs_pair_root, CRYPT_E_REVOCATION_OFFLINE },
+        { "leaf, issuer of the CA",        cs_pair_leaf, NULL,       cs_pair_root, CRYPT_E_REVOCATION_OFFLINE },
+        { "leaf, issuer of the same name", cs_pair_leaf, NULL,       cs_pair_same, CRYPT_E_REVOCATION_OFFLINE },
+        { "leaf, its issuer",              cs_pair_leaf, NULL,       cs_pair_ca,   CRYPT_E_REVOKED },
+    };
+    HCERTSTORE Store = CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
+    int i;
+
+    AddCrl(Store, cs_pair_crl_root);
+    AddCrl(Store, cs_pair_crl_ca);
+    AddCrl(Store, cs_pair_crl_same);
+    for (i = 0; i < _countof(Direct); i++)
+    {
+        PCCERT_CONTEXT Certs[2] = { Context(Direct[i].Cert), Context(Direct[i].Cert2) }, Issuer = Context(Direct[i].Issuer);
+        CERT_REVOCATION_PARA Para = { sizeof(Para), Issuer, 0, NULL, Store };
+        CERT_REVOCATION_STATUS Status = { sizeof(Status) };
+        BOOL Ret;
+
+        ok(Certs[0] && Issuer && !Certs[1] == !Direct[i].Cert2, "%s: no certificates\n", Direct[i].Name);
+        Ret = CertVerifyRevocation(X509_ASN_ENCODING, CERT_CONTEXT_REVOCATION_TYPE, Certs[1] ? 2 : 1, (PVOID *)Certs,
+                                   CERT_VERIFY_REV_CHAIN_FLAG | CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION, &Para, &Status);
+        ok(!Ret && Status.dwError == Direct[i].Error && !Status.dwIndex, "%s: returned %d, error %lx, index %lu, not %lx\n",
+           Direct[i].Name, Ret, Status.dwError, Status.dwIndex, Direct[i].Error);
+        CertFreeCertificateContext(Certs[0]);
+        CertFreeCertificateContext(Certs[1]);
+        CertFreeCertificateContext(Issuer);
+    }
+    CertCloseStore(Store, 0);
+}
+
 START_TEST(ChainSources)
 {
     SOCKET Listener = INVALID_SOCKET;
@@ -355,6 +405,7 @@ START_TEST(ChainSources)
     }
 
     TestDirect();
+    TestDirectChain();
 
     closesocket(Listener);
     if (Thread)

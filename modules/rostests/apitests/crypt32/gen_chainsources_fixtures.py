@@ -92,3 +92,14 @@ emit('crl_ca_old', crl('source ca', ik, [], d.datetime(2021, 1, 1)))
 # It names another list, with what has changed since
 emit('crl_ca_newer', crl('source ca', ik, [],
                          ext=x509.FreshestCRL([x509.DistributionPoint([url('newer.crl')], None, None, None)])))
+
+# A chain with keys of its own; the intermediate has revoked the leaf
+prk, pik, plk, sk = key(), key(), key(), key()
+emit('pair_root', cert('pair root', prk, 'pair root', prk, CA))
+emit('pair_ca', cert('pair ca', pik, 'pair root', prk, CA))
+leaf = emit('pair_leaf', cert('host.test', plk, 'pair ca', pik, EE))
+emit('pair_crl_root', crl('pair root', prk, []))
+emit('pair_crl_ca', crl('pair ca', pik, [leaf]))
+# Another issuer with the name of the intermediate
+emit('pair_same', cert('pair ca', sk, 'pair ca', sk, CA))
+emit('pair_crl_same', crl('pair ca', sk, []))
