@@ -90,6 +90,7 @@ extern void func_Wow64FloatState(void);
 extern void func_Wow64QuerySystemTime(void);
 extern void func_NtCreateDirectoryObject(void);
 extern void func_NtCreateFile(void);
+extern void func_NtCreateFileReplace(void);
 extern void func_NtCreateKey(void);
 extern void func_NtCreateLowBoxToken(void);
 extern void func_NtCreateProfile(void);
@@ -478,6 +479,7 @@ const struct test winetest_testlist[] =
     { "Wow64QuerySystemTime",           func_Wow64QuerySystemTime },
     { "NtCreateDirectoryObject",        func_NtCreateDirectoryObject },
     { "NtCreateFile",                   func_NtCreateFile },
+    { "NtCreateFileReplace",            func_NtCreateFileReplace },
     { "NtCreateKey",                    func_NtCreateKey },
     { "NtCreateLowBoxToken",            func_NtCreateLowBoxToken },
     { "NtCreateProfile",                func_NtCreateProfile },
