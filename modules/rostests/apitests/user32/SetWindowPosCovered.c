@@ -11,9 +11,18 @@
 #define UPPER_COLOR  RGB(0, 200, 0)
 #define LOWER_COLOR  RGB(0, 0, 200)
 
+static int s_minimizedPaints, s_minimizedNcPaints;
+
 static LRESULT CALLBACK
 CoveredWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
+    if (IsIconic(hwnd))
+    {
+        if (message == WM_PAINT)
+            s_minimizedPaints++;
+        if (message == WM_NCPAINT)
+            s_minimizedNcPaints++;
+    }
     if (message == WM_PAINT)
     {
         PAINTSTRUCT ps;
@@ -190,6 +199,52 @@ TestOffScreen(const char *what, BOOL below, UINT flags)
     Pump();
 }
 
+static DWORD WINAPI
+MinimizeThread(LPVOID param)
+{
+    ShowWindow((HWND)param, SW_MINIMIZE);
+    return 0;
+}
+
+/* A window that another thread minimizes is not painted while it is minimized, and is right when it is restored
+   (not measured on Windows) */
+static void
+TestMinimizedByThread(void)
+{
+    HWND hwnd = Create(NULL, WS_OVERLAPPEDWINDOW, LOWER_COLOR, 100, 50, 400, 300);
+    HANDLE thread;
+    DWORD wait = WAIT_TIMEOUT;
+    int i;
+
+    Pump();
+    s_minimizedPaints = s_minimizedNcPaints = 0;
+    thread = CreateThread(NULL, 0, MinimizeThread, hwnd, 0, NULL);
+    ok(thread != NULL, "CreateThread failed: %lu\n", GetLastError());
+    if (thread != NULL)
+    {
+        /* The thread sends messages to the window */
+        for (i = 0; i < 25; i++)
+        {
+            Pump();
+            wait = WaitForSingleObject(thread, 0);
+            if (wait == WAIT_OBJECT_0)
+                break;
+        }
+        ok(wait == WAIT_OBJECT_0, "ShowWindow in the other thread did not return\n");
+        CloseHandle(thread);
+        Pump();
+        ok(IsIconic(hwnd), "the window is not minimized\n");
+        ok(s_minimizedPaints == 0, "%d WM_PAINT while minimized\n", s_minimizedPaints);
+        ok(s_minimizedNcPaints == 0, "%d WM_NCPAINT while minimized\n", s_minimizedNcPaints);
+
+        ShowWindow(hwnd, SW_RESTORE);
+        Pump();
+        CheckArea(hwnd, 5, 195, LOWER_COLOR, "window restored");
+    }
+    DestroyWindow(hwnd);
+    Pump();
+}
+
 START_TEST(SetWindowPosCovered)
 {
     WNDCLASSW wc = { 0 };
@@ -209,6 +264,7 @@ START_TEST(SetWindowPosCovered)
     TestOffScreen("window grows to the right of the screen", FALSE, 0);
     TestOffScreen("window grows below the screen", TRUE, 0);
     TestOffScreen("window grows to the right of the screen, new frame", FALSE, SWP_FRAMECHANGED);
+    TestMinimizedByThread();
 
     UnregisterClassW(L"CoveredTest", GetModuleHandleW(NULL));
 }
