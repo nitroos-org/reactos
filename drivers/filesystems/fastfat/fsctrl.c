@@ -2570,6 +2570,9 @@ Return Value:
 {
     BOOLEAN Result;
     BIOS_PARAMETER_BLOCK Bpb = {0};
+#ifdef __REACTOS__
+    ULONGLONG SectorsPerFat;
+#endif
 
     DebugTrace(+1, Dbg, "FatIsBootSectorFat, BootSector = %p\n", BootSector);
 
@@ -2585,6 +2588,10 @@ Return Value:
 
     FatUnpackBios( &Bpb, &BootSector->PackedBpb );
     if (Bpb.Sectors != 0) { Bpb.LargeSectors = 0; }
+
+#ifdef __REACTOS__
+    SectorsPerFat = IsBpbFat32( &Bpb ) ? Bpb.LargeSectorsPerFat : Bpb.SectorsPerFat;
+#endif
 
     if ((BootSector->Jump[0] != 0xe9) &&
         (BootSector->Jump[0] != 0xeb) &&
@@ -2690,6 +2697,20 @@ Return Value:
     } else if (Bpb.SectorsPerFat == 0 && Bpb.MirrorDisabled) {
 
         Result = FALSE;
+
+#ifdef __REACTOS__
+    //
+    //  Offsets into the volume file and the start of the file area are 32 bit
+    //  values, also when rounded up to a page.  A FAT for all the 28 bit
+    //  cluster numbers of FAT32 has 1 GB, so this leaves room for three of
+    //  them.  It also bounds the number of clusters a FAT can describe.
+    //
+
+    } else if ((Bpb.ReservedSectors + Bpb.Fats * SectorsPerFat) * Bpb.BytesPerSector +
+               Bpb.RootEntries * sizeof(DIRENT) > MAXULONG - PAGE_SIZE) {
+
+        Result = FALSE;
+#endif
     }
 
     DebugTrace(-1, Dbg, "FatIsBootSectorFat -> %08lx\n", Result);

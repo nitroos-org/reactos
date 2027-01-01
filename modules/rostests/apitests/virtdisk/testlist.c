@@ -6,6 +6,7 @@ extern void func_BtrfsRequests(void);
 extern void func_DriverAccess(void);
 extern void func_OpenValidation(void);
 extern void func_DamagedIso(void);
+extern void func_FatBootSector(void);
 extern void func_AttachDetach(void);
 extern void func_MountCycles(void);
 extern void func_ShellEject(void);
@@ -28,6 +29,7 @@ const struct test winetest_testlist[] =
     { "DriverAccess", func_DriverAccess },
     { "OpenValidation", func_OpenValidation },
     { "DamagedIso", func_DamagedIso },
+    { "FatBootSector", func_FatBootSector },
     { "AttachDetach", func_AttachDetach },
     { "MountCycles", func_MountCycles },
     { "ShellEject", func_ShellEject },
