@@ -131,6 +131,12 @@ GetRemoteDatabaseEntry(IN HANDLE Database,
     LARGE_INTEGER ByteOffset;
     IO_STATUS_BLOCK IoStatusBlock;
 
+    /* A volume without a database has no entries */
+    if (Database == 0)
+    {
+        return NULL;
+    }
+
     /* Get the entry at the given position */
     ByteOffset.QuadPart = StartingOffset;
     Status = ZwReadFile(Database,
@@ -553,6 +559,29 @@ WriteUniqueIdToMaster(IN PDEVICE_EXTENSION DeviceExtension,
 }
 
 /*
+ * Call with the device lock held
+ */
+static
+BOOLEAN
+IsDeviceListed(IN PDEVICE_EXTENSION DeviceExtension,
+               IN PDEVICE_INFORMATION DeviceInformation)
+{
+    PLIST_ENTRY Entry;
+
+    for (Entry = DeviceExtension->DeviceListHead.Flink;
+         Entry != &DeviceExtension->DeviceListHead;
+         Entry = Entry->Flink)
+    {
+        if (CONTAINING_RECORD(Entry, DEVICE_INFORMATION, DeviceListEntry) == DeviceInformation)
+        {
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
+/*
  * @implemented
  */
 VOID
@@ -637,8 +666,8 @@ ReconcileThisDatabaseWithMasterWorker(IN PVOID Parameter)
     DeviceInformation->NoDatabase = TRUE;
     FailedFinding = FALSE;
 
-    /* Open the remote database */
-    DatabaseHandle = OpenRemoteDatabase(DeviceInformation, FALSE);
+    /* Open the remote database, if the volume has one */
+    OpenRemoteDatabase(DeviceInformation, FALSE, &DatabaseHandle);
 
     /* Prepare a string with reparse point index */
     ReparseFile.Length = 0;
@@ -743,19 +772,6 @@ ReconcileThisDatabaseWithMasterWorker(IN PVOID Parameter)
         }
         KeReleaseSemaphore(&DeviceExtension->DeviceLock, IO_NO_INCREMENT, 1, FALSE);
         goto ReleaseRDS;
-    }
-
-    /* If we failed to open the remote DB previously,
-     * retry this time allowing migration (and thus, creation if required)
-     */
-    if (DatabaseHandle == 0)
-    {
-        DatabaseHandle = OpenRemoteDatabase(DeviceInformation, TRUE);
-        if (DatabaseHandle == 0)
-        {
-            KeReleaseSemaphore(&DeviceExtension->DeviceLock, IO_NO_INCREMENT, 1, FALSE);
-            goto ReleaseRDS;
-        }
     }
 
     KeReleaseSemaphore(&DeviceExtension->DeviceLock, IO_NO_INCREMENT, 1, FALSE);
@@ -988,6 +1004,18 @@ ReconcileThisDatabaseWithMasterWorker(IN PVOID Parameter)
             KeWaitForSingleObject(&DeviceExtension->DeviceLock, Executive, KernelMode, FALSE, NULL);
             /* To be able to do so, we need the device Unique ID, ask master */
             Status = QueryUniqueIdFromMaster(DeviceExtension, &SymbolicName, &UniqueId);
+            /* Now there is an entry to write: if the volume has no database yet, this makes it.
+             * The mount point tag alone does not, the folder links of Windows have it, too */
+            if (NT_SUCCESS(Status) && DatabaseHandle == 0)
+            {
+                if (!IsDeviceListed(DeviceExtension, DeviceInformation) ||
+                    !NT_SUCCESS(OpenRemoteDatabase(DeviceInformation, TRUE, &DatabaseHandle)))
+                {
+                    KeReleaseSemaphore(&DeviceExtension->DeviceLock, IO_NO_INCREMENT, 1, FALSE);
+                    FreePool(UniqueId);
+                    goto FreeVolume;
+                }
+            }
             KeReleaseSemaphore(&DeviceExtension->DeviceLock, IO_NO_INCREMENT, 1, FALSE);
             if (NT_SUCCESS(Status))
             {
@@ -1114,7 +1142,7 @@ ReconcileThisDatabaseWithMasterWorker(IN PVOID Parameter)
         FreePool(DatabaseEntry);
     }
 
-    /* We do have a DB now :-) */
+    /* We do have a DB now, or no mount point that needs one :-) */
     if (ListDeviceInfo != NULL && !FailedFinding)
     {
         DeviceInformation->NoDatabase = FALSE;
@@ -1135,7 +1163,10 @@ FreeVolume:
 CloseReparse:
     ZwClose(Handle);
 CloseRDB:
-    CloseRemoteDatabase(DatabaseHandle);
+    if (DatabaseHandle != 0)
+    {
+        CloseRemoteDatabase(DatabaseHandle);
+    }
 ReleaseRDS:
     ReleaseRemoteDatabaseSemaphore(DeviceExtension);
     return;
@@ -1768,15 +1799,6 @@ Cleanup:
         FreePool(DatabaseName.Buffer);
     }
 
-    if (NT_SUCCESS(Status))
-    {
-        DeviceInformation->Migrated = 1;
-    }
-    else if (Database != 0)
-    {
-        ZwClose(Database);
-    }
-
     IoFreeWorkItem(WorkItem->WorkItem);
 
     WorkItem->WorkItem = NULL;
@@ -1834,20 +1856,21 @@ CreateRemoteDatabase(IN PDEVICE_INFORMATION DeviceInformation,
 }
 
 /*
- * @implemented
+ * Opens the database of a volume. CreateIfMissing is for a caller that has an entry to write: one that
+ * only looks, or removes an entry, leaves a volume without a database as it is.
  */
-HANDLE
+NTSTATUS
 OpenRemoteDatabase(IN PDEVICE_INFORMATION DeviceInformation,
-                   IN BOOLEAN MigrateDatabase)
+                   IN BOOLEAN CreateIfMissing,
+                   OUT PHANDLE Database)
 {
-    HANDLE Database;
     NTSTATUS Status;
-    BOOLEAN PreviousMode, CreateIfMissing;
+    BOOLEAN PreviousMode;
     IO_STATUS_BLOCK IoStatusBlock;
     OBJECT_ATTRIBUTES ObjectAttributes;
     UNICODE_STRING DeviceRemoteDatabase;
 
-    Database = 0;
+    *Database = 0;
 
     /* Get database name */
     DeviceRemoteDatabase.Length = 0;
@@ -1857,7 +1880,7 @@ OpenRemoteDatabase(IN PDEVICE_INFORMATION DeviceInformation,
     DeviceRemoteDatabase.Buffer = AllocatePool(DeviceRemoteDatabase.MaximumLength);
     if (!DeviceRemoteDatabase.Buffer)
     {
-        return 0;
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
 
     RtlAppendUnicodeStringToString(&DeviceRemoteDatabase, &DeviceInformation->DeviceName);
@@ -1874,8 +1897,7 @@ OpenRemoteDatabase(IN PDEVICE_INFORMATION DeviceInformation,
     /* Disable hard errors */
     PreviousMode = IoSetThreadHardErrorMode(FALSE);
 
-    CreateIfMissing = (!MigrateDatabase || DeviceInformation->Migrated == 0);
-    Status = IoCreateFile(&Database,
+    Status = IoCreateFile(Database,
                           SYNCHRONIZE | READ_CONTROL | FILE_WRITE_ATTRIBUTES |
                           FILE_READ_ATTRIBUTES | FILE_WRITE_EA | FILE_READ_EA |
                           FILE_APPEND_DATA | FILE_WRITE_DATA | FILE_READ_DATA,
@@ -1897,29 +1919,22 @@ OpenRemoteDatabase(IN PDEVICE_INFORMATION DeviceInformation,
     }
 
     /* A volume that Windows did not format has no "System Volume Information" folder to keep the
-     * database in: when a mount point is being recorded (not when the volume arrives, which would make the
-     * folder on every volume at every start), make the folder (SYSTEM only, hidden) and the file */
-    if (MigrateDatabase && CreateIfMissing &&
+     * database in: when a mount point is being recorded, make the folder (SYSTEM only, hidden) and the file */
+    if (CreateIfMissing &&
         (Status == STATUS_OBJECT_PATH_NOT_FOUND || Status == STATUS_OBJECT_NAME_NOT_FOUND))
     {
-        Status = CreateRemoteDatabase(DeviceInformation, &Database);
+        Status = CreateRemoteDatabase(DeviceInformation, Database);
     }
 
-    /* The database is there: later calls open it as it is (this used to create the file a second time,
-     * which failed on every call and took the handle of the opened file away) */
-    if (MigrateDatabase && NT_SUCCESS(Status))
+    if (!NT_SUCCESS(Status))
     {
-        DeviceInformation->Migrated = 1;
-    }
-    else if (!NT_SUCCESS(Status))
-    {
-        Database = 0;
+        *Database = 0;
     }
 
     IoSetThreadHardErrorMode(PreviousMode);
     FreePool(DeviceRemoteDatabase.Buffer);
 
-    return Database;
+    return Status;
 }
 
 /*
@@ -1933,11 +1948,11 @@ ChangeRemoteDatabaseUniqueId(IN PDEVICE_INFORMATION DeviceInformation,
     LONG Offset = 0;
     HANDLE Database;
     PDATABASE_ENTRY Entry, NewEntry;
-    NTSTATUS Status = STATUS_SUCCESS;
+    NTSTATUS Status;
 
     /* Open the remote database */
-    Database = OpenRemoteDatabase(DeviceInformation, FALSE);
-    if (!Database)
+    Status = OpenRemoteDatabase(DeviceInformation, FALSE, &Database);
+    if (!NT_SUCCESS(Status))
     {
         return;
     }

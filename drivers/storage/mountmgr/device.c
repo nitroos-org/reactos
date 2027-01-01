@@ -2389,8 +2389,8 @@ MountMgrVolumeMountPointCreated(IN PDEVICE_EXTENSION DeviceExtension,
     }
 
     /* Open the remote database */
-    RemoteDatabase = OpenRemoteDatabase(DeviceInformation, TRUE);
-    if (RemoteDatabase == 0)
+    Status = OpenRemoteDatabase(DeviceInformation, TRUE, &RemoteDatabase);
+    if (!NT_SUCCESS(Status))
     {
         FreePool(SourceSymbolicName.Buffer);
         return STATUS_INSUFFICIENT_RESOURCES;
@@ -2622,10 +2622,17 @@ MountMgrVolumeMountPointDeleted(IN PDEVICE_EXTENSION DeviceExtension,
     }
 
     /* Open the remote database */
-    RemoteDatabase = OpenRemoteDatabase(DeviceInformation, TRUE);
-    if (RemoteDatabase == 0)
+    Status = OpenRemoteDatabase(DeviceInformation, FALSE, &RemoteDatabase);
+    if (!NT_SUCCESS(Status))
     {
         FreePool(SourceSymbolicName.Buffer);
+
+        /* Without a database, there is no entry to remove */
+        if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND)
+        {
+            return STATUS_INVALID_PARAMETER;
+        }
+
         return STATUS_INSUFFICIENT_RESOURCES;
     }
 

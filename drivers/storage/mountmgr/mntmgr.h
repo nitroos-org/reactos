@@ -56,7 +56,6 @@ typedef struct _DEVICE_INFORMATION
     BOOLEAN NeedsReconcile;
     BOOLEAN NoDatabase;
     BOOLEAN SkipNotifications;
-    ULONG Migrated;
     LONG MountState;
     PVOID TargetDeviceNotificationEntry;
     PDEVICE_EXTENSION DeviceExtension;
@@ -297,10 +296,11 @@ QueryVolumeName(
     OUT PUNICODE_STRING VolumeName
 );
 
-HANDLE
+NTSTATUS
 OpenRemoteDatabase(
     IN PDEVICE_INFORMATION DeviceInformation,
-    IN BOOLEAN MigrateDatabase
+    IN BOOLEAN CreateIfMissing,
+    OUT PHANDLE Database
 );
 
 PDATABASE_ENTRY
