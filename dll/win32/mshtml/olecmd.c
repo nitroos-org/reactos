@@ -736,6 +736,41 @@ static HRESULT exec_respectvisibility_indesign(HTMLDocumentNode *doc, DWORD cmde
     return S_OK;
 }
 
+static HRESULT query_supported(HTMLDocumentNode *doc, OLECMD *cmd)
+{
+    TRACE("(%p)->(%p)\n", doc, cmd);
+
+    cmd->cmdf = OLECMDF_SUPPORTED;
+    return S_OK;
+}
+
+/* The tag of a new block. It is only kept, the engine makes the blocks that it likes */
+static HRESULT exec_defaultblock(HTMLDocumentNode *doc, DWORD cmdexecopt, VARIANT *in, VARIANT *out)
+{
+    TRACE("(%p)->(%lx %s %p)\n", doc, cmdexecopt, debugstr_variant(in), out);
+
+    if(out && !in) {
+        V_BSTR(out) = SysAllocString(doc->default_block_div ? L"DIV" : L"P");
+        if(!V_BSTR(out))
+            return E_OUTOFMEMORY;
+        V_VT(out) = VT_BSTR;
+        return S_OK;
+    }
+
+    if(!in || out || V_VT(in) != VT_BSTR) {
+        FIXME("Unsupported arguments\n");
+        return OLECMDERR_E_NOTSUPPORTED;
+    }
+
+    if(!V_BSTR(in) || (wcsicmp(V_BSTR(in), L"DIV") && wcsicmp(V_BSTR(in), L"P")))
+        return E_INVALIDARG;
+
+    doc->default_block_div = !wcsicmp(V_BSTR(in), L"DIV");
+    if(doc->default_block_div)
+        FIXME("DIV is not used\n");
+    return S_OK;
+}
+
 static HRESULT query_enabled_stub(HTMLDocumentNode *doc, OLECMD *cmd)
 {
     switch(cmd->cmdID) {
@@ -817,6 +852,8 @@ static const cmdtable_t base_cmds[] = {
     {IDM_BLOCKDIRLTR,      query_enabled_stub,    NULL},
     {IDM_BLOCKDIRRTL,      query_enabled_stub,    NULL},
     {IDM_RESPECTVISIBILITY_INDESIGN, NULL,        exec_respectvisibility_indesign},
+    {IDM_DEFAULTBLOCK,     query_supported,       exec_defaultblock},
+    {IDM_LIVERESIZE,       query_supported,       NULL},
     {0,NULL,NULL}
 };
 

@@ -1180,6 +1180,8 @@ struct HTMLDocumentNode {
     HTMLInnerWindow *script_global;
     struct list script_global_entry;
 
+    BOOL default_block_div; /* the tag of a new block, P if not set */
+
     compat_mode_t document_mode;
     BOOL document_mode_locked;
 

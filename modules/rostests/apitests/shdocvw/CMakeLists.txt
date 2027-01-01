@@ -4,6 +4,7 @@ include_directories(${REACTOS_SOURCE_DIR}/dll/win32/ieframe)
 list(APPEND SOURCE
     AttachEvent.c
     AttachmentExecute.cpp
+    CommandQueries.c
     DownloadNames.c
     FileDownload.c
     StyleNames.c
