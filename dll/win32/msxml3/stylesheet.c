@@ -71,6 +71,7 @@ typedef struct
 
     xsltemplate *template;
     IXMLDOMNode *input;
+    struct domnode *node;   /* of the input, which can be an object of the application */
 
     struct
     {
@@ -364,7 +365,11 @@ static ULONG WINAPI xslprocessor_Release( IXSLProcessor *iface )
         struct xslprocessor_object *object, *object2;
         struct xslprocessor_par *par, *par2;
 
-        if (This->input) IXMLDOMNode_Release(This->input);
+        if (This->input)
+        {
+            IXMLDOMNode_Release(This->input);
+            domnode_release(This->node);
+        }
         if (This->output.object.obj)
             IUnknown_Release(This->output.object.obj);
         if (This->output.output)
@@ -423,7 +428,9 @@ static HRESULT WINAPI xslprocessor_Invoke(
 static HRESULT WINAPI xslprocessor_put_input( IXSLProcessor *iface, VARIANT input )
 {
     xslprocessor *This = impl_from_IXSLProcessor( iface );
-    IXMLDOMNode *input_node;
+    IXMLDOMNode *input_node, *old_input;
+    struct domnode *sheet, *old_node;
+    struct caller_node caller;
     HRESULT hr;
 
     TRACE("(%p)->(%s)\n", This, debugstr_variant(&input));
@@ -449,14 +456,30 @@ static HRESULT WINAPI xslprocessor_put_input( IXSLProcessor *iface, VARIANT inpu
         }
     }
 
-    if (hr == S_OK)
+    if (hr != S_OK)
+        return hr;
+
+    sheet = This->template->node ? get_node_obj(This->template->node) : NULL;
+    caller_node_init(&caller, sheet, input_node);
+    if (!caller.node)
     {
-        if (This->input) IXMLDOMNode_Release(This->input);
-        This->input = input_node;
-        This->ready_state = READYSTATE_LOADED;
+        IXMLDOMNode_Release(input_node);
+        return E_INVALIDARG;
     }
 
-    return hr;
+    old_input = This->input;
+    old_node = This->node;
+    This->input = input_node;
+    /* The processor takes the reference */
+    This->node = caller.node;
+    This->ready_state = READYSTATE_LOADED;
+    if (old_input)
+    {
+        domnode_release(old_node);
+        IXMLDOMNode_Release(old_input);
+    }
+
+    return S_OK;
 }
 
 static HRESULT WINAPI xslprocessor_get_input( IXSLProcessor *iface, VARIANT *input )
@@ -646,11 +669,9 @@ static HRESULT WINAPI xslprocessor_transform(
 {
     xslprocessor *This = impl_from_IXSLProcessor( iface );
     ISequentialStream *stream = NULL;
-    struct caller_node caller;
     union typed_output output;
-    struct domnode *sheet;
     enum output_type type;
-    IXMLDOMNode *input;
+    struct domnode *node;
     BSTR str = NULL;
     BOOL failed;
     HRESULT hr;
@@ -659,6 +680,14 @@ static HRESULT WINAPI xslprocessor_transform(
 
     if (!ret)
         return E_INVALIDARG;
+
+    if (!This->input)
+    {
+        SysFreeString(This->outstr);
+        This->outstr = SysAllocStringLen(NULL, 0);
+        *ret = VARIANT_FALSE;
+        return E_FAIL;
+    }
 
     /* Typed output instance is released after each transformation */
     if (This->output.output && This->output.type == PROCESSOR_OUTPUT_NOT_SET)
@@ -686,21 +715,14 @@ static HRESULT WINAPI xslprocessor_transform(
     output = This->output.object;
     This->output.type = PROCESSOR_OUTPUT_NOT_SET;
     This->output.object.obj = NULL;
-    if ((input = This->input))
-        IXMLDOMNode_AddRef(input);
+    node = domnode_addref(This->node);
     IXSLProcessor_AddRef(iface);
 
     SysFreeString(This->outstr);
     This->outstr = NULL;
 
-    sheet = This->template->node ? get_node_obj(This->template->node) : NULL;
-    caller_node_init(&caller, sheet, input);
-    if (This->template->node && !caller.node)
-        hr = E_FAIL;
-    else
-        hr = node_transform_node_params(caller.node, This->template->node,
-                &str, stream, &This->params, &This->template->permissions);
-    caller_node_cleanup(&caller);
+    hr = node_transform_node_params(node, This->template->node,
+            &str, stream, &This->params, &This->template->permissions);
     SysFreeString(This->outstr);
     This->outstr = str;
     This->ready_state = READYSTATE_COMPLETE;
@@ -766,8 +788,7 @@ static HRESULT WINAPI xslprocessor_transform(
 
     if (output.obj)
         IUnknown_Release(output.obj);
-    if (input)
-        IXMLDOMNode_Release(input);
+    domnode_release(node);
 
     *ret = hr == S_OK ? VARIANT_TRUE : VARIANT_FALSE;
     if (failed && !stream)
@@ -805,12 +826,6 @@ static HRESULT WINAPI xslprocessor_get_readyState(
 
     if (!state)
         return E_INVALIDARG;
-
-    if (!This->input)
-    {
-        FIXME("no input is set\n");
-        return E_NOTIMPL;
-    }
 
     *state = This->ready_state;
     return S_OK;

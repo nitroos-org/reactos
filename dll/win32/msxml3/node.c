@@ -287,7 +287,8 @@ struct domnode *get_node_obj(void *node)
 /*
  * An application can pass an object of its own around a node. Such an object hands QueryService() on to the
  * node inside, but does not give the node away. So the node is found by the question: while the object is
- * asked, the first node of this module that the question reaches in this thread is noted. That is not
+ * asked, the first node of this module that the question reaches in this thread is noted. The stream that
+ * the object returns has to hand Read() on to the stream of that node, other objects are refused. That is not
  * exact when the object waits for another apartment, and a call that arrives meanwhile asks a node too.
  */
 struct node_question
@@ -295,6 +296,7 @@ struct node_question
     struct list entry;
     DWORD thread;
     IUnknown *node;
+    bool read;
 };
 
 struct node_provider
@@ -314,6 +316,19 @@ static CRITICAL_SECTION_DEBUG node_questions_lock_debug =
     0, 0, { (DWORD_PTR)(__FILE__ ": node_questions_lock") }
 };
 static CRITICAL_SECTION node_questions_lock = { &node_questions_lock_debug, -1, 0, 0, 0, 0 };
+
+/* Called with the lock */
+static struct node_question *node_get_question(void)
+{
+    struct node_question *question;
+
+    LIST_FOR_EACH_ENTRY(question, &node_questions, struct node_question, entry)
+    {
+        if (question->thread == GetCurrentThreadId())
+            return question;
+    }
+    return NULL;
+}
 
 static HRESULT node_provider_query(struct node_provider *provider, REFIID riid, void **obj)
 {
@@ -373,17 +388,10 @@ static HRESULT WINAPI node_provider_QueryService(IServiceProvider *iface, REFGUI
         return E_NOINTERFACE;
 
     EnterCriticalSection(&node_questions_lock);
-    LIST_FOR_EACH_ENTRY(question, &node_questions, struct node_question, entry)
+    if ((question = node_get_question()) && !question->node)
     {
-        if (question->thread == GetCurrentThreadId())
-        {
-            if (!question->node)
-            {
-                question->node = provider->node;
-                IUnknown_AddRef(question->node);
-            }
-            break;
-        }
+        question->node = provider->node;
+        IUnknown_AddRef(question->node);
     }
     LeaveCriticalSection(&node_questions_lock);
 
@@ -421,6 +429,13 @@ static ULONG WINAPI node_stream_Release(ISequentialStream *iface)
 
 static HRESULT WINAPI node_stream_Read(ISequentialStream *iface, void *buffer, ULONG size, ULONG *read)
 {
+    struct node_question *question;
+
+    EnterCriticalSection(&node_questions_lock);
+    if ((question = node_get_question()) && question->node == impl_from_stream(iface)->node)
+        question->read = true;
+    LeaveCriticalSection(&node_questions_lock);
+
     if (read)
         *read = 0;
     return E_FAIL;
@@ -466,7 +481,9 @@ static struct domnode *get_node_of_caller(const struct domnode *node, void *ifac
     struct node_question question = { .thread = GetCurrentThreadId() };
     IServiceProvider *provider = NULL;
     ISequentialStream *stream = NULL;
+    BYTE data[sizeof(void *) == 8 ? 24 : 20];
     struct domnode *obj;
+    ULONG read;
     HRESULT hr;
 
     if ((obj = get_node_obj(iface)))
@@ -483,14 +500,17 @@ static struct domnode *get_node_of_caller(const struct domnode *node, void *ifac
     LeaveCriticalSection(&node_questions_lock);
 
     hr = IServiceProvider_QueryService(provider, &IID_msxml6_node, &IID_ISequentialStream, (void **)&stream);
+    /* An object that returns the stream of the node as it is gets refused, it has to have one of its own.
+     * What Read() returns does not matter, only whether the node gets the call */
+    question.read = false;
+    if (SUCCEEDED(hr) && stream && stream->lpVtbl != &node_stream_vtbl)
+        ISequentialStream_Read(stream, data, sizeof(data), &read);
 
     EnterCriticalSection(&node_questions_lock);
     list_remove(&question.entry);
     LeaveCriticalSection(&node_questions_lock);
 
-    /* An object that returns the stream of the node as it is gets refused, it has to have one of its own */
-    if (question.node && SUCCEEDED(hr) && stream && stream->lpVtbl != &node_stream_vtbl
-            && (obj = get_node_obj(question.node)))
+    if (question.read && (obj = get_node_obj(question.node)))
         domnode_addref(obj);
 
     if (SUCCEEDED(hr) && stream)

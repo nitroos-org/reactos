@@ -406,7 +406,7 @@ static HRESULT WINAPI domselection_putref_context(IXMLDOMSelection *iface, IXMLD
 
     caller_node_init(&caller, selection->node, node);
     if (!(context = caller.node))
-        return get_properties(selection->node)->version < MSXML6 ? E_FAIL : E_INVALIDARG;
+        return E_INVALIDARG;
 
     hr = selection_evaluate(selection, context, selection->query, &list);
     if (FAILED(hr) && get_properties(context)->version < MSXML6)
@@ -548,7 +548,7 @@ static HRESULT WINAPI domselection_matches(IXMLDOMSelection *iface, IXMLDOMNode 
 
     caller_node_init(&caller, selection->node, node);
     if (!(domnode = caller.node))
-        return get_properties(selection->node)->version < MSXML6 ? E_FAIL : E_INVALIDARG;
+        return E_INVALIDARG;
 
     for (query = selection->query; (end = get_pattern_end(query)) && *end; query = end + 1)
         ;
