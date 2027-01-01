@@ -1,0 +1,154 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     Test moving and hiding child windows while a popup covers them
+ * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+
+#include "precomp.h"
+
+#define PARENT_COLOR RGB(200, 0, 0)
+#define UPPER_COLOR  RGB(0, 200, 0)
+#define LOWER_COLOR  RGB(0, 0, 200)
+
+static LRESULT CALLBACK
+CoveredWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    if (message == WM_PAINT)
+    {
+        PAINTSTRUCT ps;
+        RECT rect;
+        HDC hdc = BeginPaint(hwnd, &ps);
+        HBRUSH brush = CreateSolidBrush((COLORREF)GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+
+        GetClientRect(hwnd, &rect);
+        FillRect(hdc, &rect, brush);
+        DeleteObject(brush);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (message == WM_ERASEBKGND)
+        return 1;
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+static HWND
+Create(HWND parent, DWORD style, COLORREF color, int x, int y, int cx, int cy)
+{
+    HWND hwnd = CreateWindowExW(0, L"CoveredTest", L"", style, x, y, cx, cy, parent, NULL,
+                                GetModuleHandleW(NULL), NULL);
+
+    ok(hwnd != NULL, "CreateWindowExW failed: %lu\n", GetLastError());
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, color);
+    ShowWindow(hwnd, SW_SHOWNA);
+    InvalidateRect(hwnd, NULL, FALSE);
+    return hwnd;
+}
+
+static void
+Pump(void)
+{
+    DWORD end = GetTickCount() + 200;
+    MSG msg;
+
+    do
+    {
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&msg);
+        Sleep(10);
+    } while ((LONG)(GetTickCount() - end) < 0);
+}
+
+/* Every sample of the rows y1 to y2 of the parent's client area has the color */
+static void
+CheckArea(HWND parent, int y1, int y2, COLORREF color, const char *what)
+{
+    HDC screen = GetDC(NULL);
+    int x, y, wrong = 0;
+    COLORREF found = 0;
+
+    for (y = y1; y < y2; y += 3)
+    {
+        for (x = 5; x < 290; x += 15)
+        {
+            POINT pt = { x, y };
+            COLORREF pixel;
+
+            ClientToScreen(parent, &pt);
+            pixel = GetPixel(screen, pt.x, pt.y);
+            if (pixel != color)
+            {
+                found = pixel;
+                wrong++;
+            }
+        }
+    }
+    ReleaseDC(NULL, screen);
+    ok(wrong == 0, "%s: %d samples are not %06lx, one is %06lx\n", what, wrong, color, found);
+}
+
+static void
+TestCase(const char *what, BOOL defer, BOOL hide)
+{
+    HWND parent, upper, inner, lower, popup;
+    DWORD child = WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+    POINT pt = { 30, 90 };
+
+    parent = Create(NULL, WS_POPUP | WS_CLIPCHILDREN, PARENT_COLOR, 100, 50, 300, 400);
+    SetForegroundWindow(parent);
+    upper = Create(parent, child, UPPER_COLOR, 0, 100, 300, 34);
+    inner = Create(upper, child, UPPER_COLOR, 0, 0, 300, 34);
+    lower = Create(parent, child, LOWER_COLOR, 0, 134, 300, 200);
+    SetWindowPos(upper, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    Pump();
+
+    ClientToScreen(parent, &pt);
+    popup = Create(parent, WS_POPUP, RGB(200, 200, 0), pt.x, pt.y, 200, 150);
+    Pump();
+
+    if (hide)
+    {
+        ShowWindow(upper, SW_HIDE);
+    }
+    else if (defer)
+    {
+        HDWP hdwp = BeginDeferWindowPos(1);
+
+        hdwp = DeferWindowPos(hdwp, upper, NULL, 0, 129, 300, 34, SWP_NOZORDER | SWP_NOACTIVATE);
+        ok(EndDeferWindowPos(hdwp), "EndDeferWindowPos failed: %lu\n", GetLastError());
+    }
+    else
+    {
+        SetWindowPos(upper, NULL, 0, 129, 300, 34, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
+    DestroyWindow(popup);
+    Pump();
+
+    if (hide)
+        CheckArea(parent, 100, 134, PARENT_COLOR, what);
+    else
+        CheckArea(parent, 129, 163, UPPER_COLOR, what);
+    CheckArea(parent, 163, 334, LOWER_COLOR, what);
+
+    ok(IsWindow(inner) && IsWindow(lower), "%s: a child window is gone\n", what);
+    DestroyWindow(parent);
+    Pump();
+}
+
+START_TEST(SetWindowPosCovered)
+{
+    WNDCLASSW wc = { 0 };
+
+    wc.lpfnWndProc = CoveredWndProc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    wc.lpszClassName = L"CoveredTest";
+    ok(RegisterClassW(&wc) != 0, "RegisterClassW failed: %lu\n", GetLastError());
+
+    TestCase("moved", FALSE, FALSE);
+    TestCase("moved in a batch", TRUE, FALSE);
+    TestCase("hidden", FALSE, TRUE);
+
+    UnregisterClassW(L"CoveredTest", GetModuleHandleW(NULL));
+}
