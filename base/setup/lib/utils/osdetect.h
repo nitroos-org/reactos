@@ -218,6 +218,13 @@ CheckUpgradeTarget(
     _In_ USHORT SetupMachine,
     _In_ PCSTR MediumRelease);
 
+/* The release of an installation: the NITRO_RELEASE resource of its winver.exe, empty when there is none */
+VOID
+ReadInstalledRelease(
+    _In_ HANDLE SystemRootDirectory,
+    _Out_writes_(Size) PSTR Release,
+    _In_ ULONG Size);
+
 // EnumerateNTOSInstallations
 PGENERIC_LIST
 NTAPI

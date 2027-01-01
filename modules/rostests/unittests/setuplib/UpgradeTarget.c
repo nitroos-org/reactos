@@ -81,9 +81,60 @@ TestReleaseResource(void)
     ok(!Release[0], "ntoskrnl.exe carries the release '%s'\n", Release);
 }
 
+/* Setup's reader on the winver.exe of this system, whole and cut short */
+static void
+TestInstalledReleaseReader(void)
+{
+    static const DWORD Cuts[] = { 0, 1, 64, 512, 4096, 2, 1, 0 };
+    WCHAR Source[MAX_PATH], Root[MAX_PATH], Directory[MAX_PATH], File[MAX_PATH];
+    char Release[32];
+    HANDLE Handle, RootHandle;
+    DWORD Size, Keep, i;
+
+    GetSystemDirectoryW(Source, MAX_PATH);
+    wcscat(Source, L"\\winver.exe");
+    GetTempPathW(MAX_PATH, Root);
+    wcscat(Root, L"setuplib_release");
+    wcscpy(Directory, Root);
+    wcscat(Directory, L"\\System32");
+    wcscpy(File, Directory);
+    wcscat(File, L"\\winver.exe");
+    CreateDirectoryW(Root, NULL);
+    CreateDirectoryW(Directory, NULL);
+    RootHandle = CreateFileW(Root, FILE_LIST_DIRECTORY | FILE_TRAVERSE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                             OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    ok(RootHandle != INVALID_HANDLE_VALUE, "Cannot open the test directory: %lu\n", GetLastError());
+
+    for (i = 0; i < ARRAYSIZE(Cuts); ++i)
+    {
+        ok(CopyFileW(Source, File, FALSE), "CopyFileW failed: %lu\n", GetLastError());
+        Handle = CreateFileW(File, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        ok(Handle != INVALID_HANDLE_VALUE, "Cannot open the copy: %lu\n", GetLastError());
+        Size = GetFileSize(Handle, NULL);
+        /* the first five are lengths, then half the file, one byte less than the file, the whole file */
+        Keep = (i < 5) ? Cuts[i] : (i == 5) ? Size / 2 : (i == 6) ? Size - 1 : Size;
+        SetFilePointer(Handle, Keep, NULL, FILE_BEGIN);
+        ok(SetEndOfFile(Handle), "SetEndOfFile failed: %lu\n", GetLastError());
+        CloseHandle(Handle);
+
+        memset(Release, 'x', sizeof(Release));
+        ReadInstalledRelease(RootHandle, Release, sizeof(Release));
+        if (Keep == Size)
+            ok(!strcmp(Release, NITRO_VERSION_STR), "Whole file: '%s'\n", Release);
+        else
+            ok(!strncmp(Release, NITRO_VERSION_STR, strlen(Release)), "Cut to %lu bytes: '%s'\n", Keep, Release);
+    }
+
+    CloseHandle(RootHandle);
+    DeleteFileW(File);
+    RemoveDirectoryW(Directory);
+    RemoveDirectoryW(Root);
+}
+
 START_TEST(UpgradeTarget)
 {
     TestReleaseResource();
+    TestInstalledReleaseReader();
 
     /* Ours: the releases made so far carry no release resource */
     Test(__LINE__, AMD64, OURS, AMD64, OURS, "", "2027.01-1", UpgradeTargetAllowed);

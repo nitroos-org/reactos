@@ -21,6 +21,7 @@
 
 #include <ndk/ldrtypes.h>
 #include <ndk/ldrfuncs.h>
+#include <pseh/pseh2.h>
 #include <reactos/buildno.h>
 
 #define RESOURCE_TYPE_RCDATA    10  // RT_RCDATA, psdk/winuser.h
@@ -1159,7 +1160,7 @@ CheckUpgradeTarget(
 }
 
 /* The release of an installation: the NITRO_RELEASE resource of its winver.exe, empty when there is none */
-static VOID
+VOID
 ReadInstalledRelease(
     _In_ HANDLE SystemRootDirectory,
     _Out_writes_(Size) PSTR Release,
@@ -1180,29 +1181,39 @@ ReadInstalledRelease(
     if (!NT_SUCCESS(Status))
         return;
 
-    if (RtlImageNtHeader(ViewBase))
+    /* A page of the file that cannot be read raises an exception: the installation then names no release */
+    _SEH2_TRY
     {
-        ResourceInfo.Type = RESOURCE_TYPE_RCDATA;
-        ResourceInfo.Name = (ULONG_PTR)L"NITRO_RELEASE";
-        ResourceInfo.Language = MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL);
-
-        /* The image is mapped as a data file */
-        Status = LdrFindResource_U((PVOID)((ULONG_PTR)ViewBase | 1), &ResourceInfo,
-                                   RESOURCE_DATA_LEVEL, &DataEntry);
-        if (NT_SUCCESS(Status))
-            Status = LdrAccessResource((PVOID)((ULONG_PTR)ViewBase | 1), DataEntry, &Data, &Length);
-
-        /* The resource is read only within the file */
-        if (NT_SUCCESS(Status) &&
-            (ULONG_PTR)Data >= (ULONG_PTR)ViewBase &&
-            (ULONG_PTR)Data - (ULONG_PTR)ViewBase < FileSize)
+        if (RtlImageNtHeader(ViewBase))
         {
-            Length = min(Length, FileSize - (ULONG)((ULONG_PTR)Data - (ULONG_PTR)ViewBase));
-            Length = min(Length, Size - 1);
-            RtlCopyMemory(Release, Data, Length);
-            Release[Length] = ANSI_NULL;
+            ResourceInfo.Type = RESOURCE_TYPE_RCDATA;
+            ResourceInfo.Name = (ULONG_PTR)L"NITRO_RELEASE";
+            ResourceInfo.Language = MAKELANGID(LANG_NEUTRAL, SUBLANG_NEUTRAL);
+
+            /* The image is mapped as a data file */
+            Status = LdrFindResource_U((PVOID)((ULONG_PTR)ViewBase | 1), &ResourceInfo,
+                                       RESOURCE_DATA_LEVEL, &DataEntry);
+            if (NT_SUCCESS(Status))
+                Status = LdrAccessResource((PVOID)((ULONG_PTR)ViewBase | 1), DataEntry, &Data, &Length);
+
+            /* The resource is read only within the file */
+            if (NT_SUCCESS(Status) &&
+                (ULONG_PTR)Data >= (ULONG_PTR)ViewBase &&
+                (ULONG_PTR)Data - (ULONG_PTR)ViewBase < FileSize)
+            {
+                Length = min(Length, FileSize - (ULONG)((ULONG_PTR)Data - (ULONG_PTR)ViewBase));
+                Length = min(Length, Size - 1);
+                RtlCopyMemory(Release, Data, Length);
+                Release[Length] = ANSI_NULL;
+            }
         }
     }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        DPRINT1("winver.exe cannot be read (0x%lx)\n", _SEH2_GetExceptionCode());
+        *Release = ANSI_NULL;
+    }
+    _SEH2_END;
 
     UnMapAndCloseFile(FileHandle, SectionHandle, ViewBase);
 }
