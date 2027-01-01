@@ -37,6 +37,7 @@
 @ cdecl -ret64 RoundingDivide(int64 int64)
 ;;;;
 @ cdecl IsPartitionActive(ptr)          ## -private
+@ cdecl FindFreeSpaceOnDisk(ptr long long)
 @ cdecl SelectPartition(ptr long long)
 @ cdecl SelectPartitionByTableNumber(ptr long long)
 @ cdecl IsMbrDiskUnusableForUefi(ptr)
