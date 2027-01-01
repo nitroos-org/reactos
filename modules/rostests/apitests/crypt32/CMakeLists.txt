@@ -15,6 +15,7 @@ list(APPEND SOURCE
     CryptProtectMemory.c
     CryptTimeStamp.c
     CryptStringToBinaryStrict.c
+    DecodeLengths.c
     testlist.c)
 
 add_executable(crypt32_apitest ${SOURCE})

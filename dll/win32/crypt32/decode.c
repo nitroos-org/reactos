@@ -133,7 +133,7 @@ static BOOL CRYPT_GetLengthIndefinite(const BYTE *pbEncoded, DWORD cbEncoded,
     }
     else if (pbEncoded[1] <= 0x7f)
     {
-        if (pbEncoded[1] + 1 > cbEncoded)
+        if (pbEncoded[1] > cbEncoded - 2)
         {
             SetLastError(CRYPT_E_ASN1_EOD);
             ret = FALSE;
@@ -167,13 +167,15 @@ static BOOL CRYPT_GetLengthIndefinite(const BYTE *pbEncoded, DWORD cbEncoded,
         {
             DWORD out = 0;
 
+            /* What follows the tag and the length */
+            cbEncoded -= 1 + lenLen;
             pbEncoded += 2;
             while (--lenLen)
             {
                 out <<= 8;
                 out |= *pbEncoded++;
             }
-            if (out + lenLen + 1 > cbEncoded)
+            if (out > cbEncoded)
             {
                 SetLastError(CRYPT_E_ASN1_EOD);
                 ret = FALSE;
@@ -2626,7 +2628,7 @@ static BOOL CRYPT_AsnDecodeUnicodeString(const BYTE *pbEncoded,
                 {
                     int len = MultiByteToWideChar(CP_UTF8, 0,
                      (LPCSTR)pbEncoded + 1 + lenBytes, dataLen,
-                     str, bytesNeeded - sizeof(CERT_NAME_VALUE)) * 2;
+                     str, (bytesNeeded - sizeof(LPWSTR)) / sizeof(WCHAR));
                     str[len] = 0;
                     break;
                 }
@@ -2993,7 +2995,7 @@ static BOOL CRYPT_AsnDecodeAltNameEntry(const BYTE *pbEncoded, DWORD cbEncoded,
  DWORD dwFlags, void *pvStructInfo, DWORD *pcbStructInfo, DWORD *pcbDecoded)
 {
     PCERT_ALT_NAME_ENTRY entry = pvStructInfo;
-    DWORD dataLen, lenBytes, bytesNeeded = sizeof(CERT_ALT_NAME_ENTRY);
+    DWORD dataLen, lenBytes, oidSize, bytesNeeded = sizeof(CERT_ALT_NAME_ENTRY);
     BOOL ret;
 
     TRACE("%p, %ld, %08lx, %p, %ld\n", pbEncoded, cbEncoded, dwFlags,
@@ -3031,13 +3033,13 @@ static BOOL CRYPT_AsnDecodeAltNameEntry(const BYTE *pbEncoded, DWORD cbEncoded,
             break;
         case 8: /* registeredID */
             ret = CRYPT_AsnDecodeOidIgnoreTag(pbEncoded, cbEncoded, 0, NULL,
-             &dataLen, NULL);
+             &oidSize, NULL);
             if (ret)
             {
                 /* FIXME: ugly, shouldn't need to know internals of OID decode
                  * function to use it.
                  */
-                bytesNeeded += dataLen - sizeof(LPSTR);
+                bytesNeeded += oidSize - sizeof(LPSTR);
             }
             break;
         case 0: /* otherName */
@@ -3103,7 +3105,7 @@ static BOOL CRYPT_AsnDecodeAltNameEntry(const BYTE *pbEncoded, DWORD cbEncoded,
                     break;
                 case 8: /* registeredID */
                     ret = CRYPT_AsnDecodeOidIgnoreTag(pbEncoded, cbEncoded, 0,
-                     &entry->pszRegisteredID, &dataLen, NULL);
+                     &entry->pszRegisteredID, &oidSize, NULL);
                     break;
                 }
             }
@@ -3276,7 +3278,14 @@ static BOOL CRYPT_AsnDecodePKCSContent(const BYTE *pbEncoded, DWORD cbEncoded,
         pbEncoded += 1 + lenBytes;
         cbEncoded -= 1 + lenBytes;
         if (dataLen == CMSG_INDEFINITE_LENGTH)
+        {
+            if (cbEncoded < 2)
+            {
+                SetLastError(CRYPT_E_ASN1_EOD);
+                return FALSE;
+            }
             cbEncoded -= 2; /* space for 0 TLV */
+        }
         /* Check the inner length is valid: */
         if ((ret = CRYPT_GetLengthIndefinite(pbEncoded, cbEncoded, &innerLen)))
         {
@@ -4378,6 +4387,12 @@ static BOOL CRYPT_AsnDecodeBitsInternal(const BYTE *pbEncoded, DWORD cbEncoded,
 
     if ((ret = CRYPT_GetLen(pbEncoded, cbEncoded, &dataLen)))
     {
+        /* The content starts with the count of unused bits */
+        if (!dataLen)
+        {
+            SetLastError(CRYPT_E_ASN1_CORRUPT);
+            return FALSE;
+        }
         if (dwFlags & CRYPT_DECODE_NOCOPY_FLAG)
             bytesNeeded = sizeof(CRYPT_BIT_BLOB);
         else
@@ -4800,6 +4815,11 @@ static BOOL WINAPI CRYPT_AsnDecodeEnumerated(DWORD dwCertEncodingType,
                     SetLastError(CRYPT_E_ASN1_LARGE);
                     return FALSE;
                 }
+                if (pbEncoded[1] > cbEncoded - 2)
+                {
+                    SetLastError(CRYPT_E_ASN1_EOD);
+                    return FALSE;
+                }
                 for (i = 0; i < pbEncoded[1]; i++)
                 {
                     val <<= 8;
@@ -4924,6 +4944,8 @@ static BOOL CRYPT_AsnDecodeUtcTimeInternal(const BYTE *pbEncoded,
             /* long-form date strings really can't be valid */
             SetLastError(CRYPT_E_ASN1_CORRUPT);
         }
+        else if (pbEncoded[1] > cbEncoded - 2)
+            SetLastError(CRYPT_E_ASN1_EOD);
         else
         {
             SYSTEMTIME sysTime = { 0 };
@@ -5027,6 +5049,8 @@ static BOOL CRYPT_AsnDecodeGeneralizedTime(const BYTE *pbEncoded,
             /* long-form date strings really can't be valid */
             SetLastError(CRYPT_E_ASN1_CORRUPT);
         }
+        else if (pbEncoded[1] > cbEncoded - 2)
+            SetLastError(CRYPT_E_ASN1_EOD);
         else
         {
             BYTE len = pbEncoded[1];

@@ -3064,8 +3064,10 @@ NTSTRSAFEAPI RtlpStringVPrintfExWorkerW(
             else
             {
                 size_t cchDestNewLen = 0;
+                /* Only a counted string, whose new length is asked for, can fill the whole buffer */
+                size_t cchMax = pcchDestNewLen ? cchDest : cchDest - 1;
 
-                Status = RtlpArrayVPrintfWorkerW(pszDest, cchDest, pszFormat, &cchDestNewLen, argList);
+                Status = RtlpArrayVPrintfWorkerW(pszDest, cchMax, pszFormat, &cchDestNewLen, argList);
                 pszDestEnd = pszDest + cchDestNewLen;
                 cchRemaining = cchDest - cchDestNewLen;
 
@@ -3076,6 +3078,8 @@ NTSTRSAFEAPI RtlpStringVPrintfExWorkerW(
 
                 if (pcchDestNewLen)
                     *pcchDestNewLen = cchDestNewLen;
+                else
+                    *pszDestEnd = L'\0';
             }
         }
     }

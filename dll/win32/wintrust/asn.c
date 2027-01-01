@@ -1115,7 +1115,7 @@ static BOOL CRYPT_GetLen(const BYTE *pbEncoded, DWORD cbEncoded, DWORD *len)
     }
     else if (pbEncoded[1] <= 0x7f)
     {
-        if (pbEncoded[1] + 1 > cbEncoded)
+        if (pbEncoded[1] > cbEncoded - 2)
         {
             SetLastError(CRYPT_E_ASN1_EOD);
             ret = FALSE;
@@ -1150,13 +1150,15 @@ static BOOL CRYPT_GetLen(const BYTE *pbEncoded, DWORD cbEncoded, DWORD *len)
         {
             DWORD out = 0;
 
+            /* What follows the tag and the length */
+            cbEncoded -= 1 + lenLen;
             pbEncoded += 2;
             while (--lenLen)
             {
                 out <<= 8;
                 out |= *pbEncoded++;
             }
-            if (out + lenLen + 1 > cbEncoded)
+            if (out > cbEncoded)
             {
                 SetLastError(CRYPT_E_ASN1_EOD);
                 ret = FALSE;
@@ -1697,6 +1699,12 @@ static BOOL WINAPI CRYPT_AsnDecodeBitsInternal(DWORD dwCertEncodingType,
 
         if ((ret = CRYPT_GetLen(pbEncoded, cbEncoded, &dataLen)))
         {
+            /* The content starts with the count of unused bits */
+            if (!dataLen)
+            {
+                SetLastError(CRYPT_E_ASN1_CORRUPT);
+                return FALSE;
+            }
             if (dwFlags & CRYPT_DECODE_NOCOPY_FLAG)
                 bytesNeeded = sizeof(CRYPT_BIT_BLOB);
             else
@@ -1852,8 +1860,8 @@ static BOOL WINAPI CRYPT_AsnDecodeOidIgnoreTag(DWORD dwCertEncodingType,
             for (ptr = pbEncoded + 2 + lenBytes; ret &&
              ptr - pbEncoded - 1 - lenBytes < dataLen; )
             {
-                /* large enough for ".4000000" */
-                char str[9];
+                /* large enough for a dot and any int */
+                char str[16];
                 int val = 0;
 
                 while (ptr - pbEncoded - 1 - lenBytes < dataLen &&
