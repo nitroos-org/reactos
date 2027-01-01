@@ -522,14 +522,38 @@ ReaderThread(PVOID Parameter)
     return 0;
 }
 
+/* Creates the mailslot whose handle was closed under a reader before. The name is free when the
+   last reference to the closed file object is gone. If the read of the other thread held it, the
+   object is deleted by a system worker thread, which can be later than the end of the reader:
+   a name that is still in use is tried again for 5 seconds */
+static HANDLE
+RecreateSlot(PDWORD Error, PULONG Retries)
+{
+    HANDLE hSlot;
+    DWORD Start = GetTickCount();
+
+    for (;;)
+    {
+        hSlot = CreateMailslotW(SLOT_NAME, 0, FOREVER, NULL);
+        if (hSlot != INVALID_HANDLE_VALUE)
+            return hSlot;
+        *Error = GetLastError();
+        if (*Error != ERROR_ALREADY_EXISTS || GetTickCount() - Start >= 5000)
+            return INVALID_HANDLE_VALUE;
+        (*Retries)++;
+        Sleep(1);
+    }
+}
+
 /* The handle of the mailslot is closed while another thread reads from it without a time limit:
-   every read of that thread ends, and the name of the mailslot is free again */
+   every read of that thread ends, and the name of the mailslot becomes free again */
 static void
 TestCloseMeetsRead(void)
 {
     HANDLE hSlot, hClient, hThread;
     READER Reader;
-    ULONG i, j, Ended = 0, Recreated = 0, Messages = 0, Cancelled = 0;
+    ULONG i, j, Ended = 0, Recreated = 0, Messages = 0, Cancelled = 0, Retries = 0;
+    DWORD Error = ERROR_SUCCESS;
     NTSTATUS LastStuck = STATUS_SUCCESS;
 
     Reader.Event = CreateEventW(NULL, TRUE, FALSE, NULL);
@@ -539,9 +563,12 @@ TestCloseMeetsRead(void)
 
     for (i = 0; i < ROUNDS; i++)
     {
-        hSlot = CreateMailslotW(SLOT_NAME, 0, FOREVER, NULL);
+        hSlot = RecreateSlot(&Error, &Retries);
         if (hSlot == INVALID_HANDLE_VALUE)
-            continue;
+        {
+            ok(FALSE, "Round %lu: CreateMailslot failed, error %lu\n", i, Error);
+            break;
+        }
         Recreated++;
         hClient = OpenClient();
 
@@ -574,9 +601,9 @@ TestCloseMeetsRead(void)
         Cancelled += Reader.Cancelled;
     }
 
-    trace("%lu messages read, %lu reads cancelled by the close\n", Messages, Cancelled);
+    trace("%lu messages read, %lu reads cancelled by the close, %lu waits for the name\n", Messages, Cancelled, Retries);
     ok(Recreated == ROUNDS, "The mailslot was created %lu of %u times\n", Recreated, ROUNDS);
-    ok(Ended == ROUNDS, "The reads ended in %lu of %u rounds (0x%08lx)\n", Ended, ROUNDS, LastStuck);
+    ok(Ended == Recreated, "The reads ended in %lu of %lu rounds (0x%08lx)\n", Ended, Recreated, LastStuck);
     CloseHandle(Reader.Event);
 }
 

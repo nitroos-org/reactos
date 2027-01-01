@@ -403,6 +403,18 @@ extern HRESULT node_create_provider(const struct domnode *node, void *iface, voi
 extern void node_init_unknown(struct node_unknown *unknown, void *outer);
 extern bool node_is_msxml6_interface(const struct domnode *node, REFIID riid);
 extern struct domnode *get_node_obj(void *iface);
+
+/*
+ * Stands for an object of the caller while a method runs. It has the node that was found for the object, so that
+ * every part of the method works on the same node, and the node stays. It lives on the stack.
+ */
+struct caller_node
+{
+    IUnknown IUnknown_iface;
+    struct domnode *node;
+};
+extern void *caller_node_init(struct caller_node *caller, const struct domnode *node, void *iface);
+extern void caller_node_cleanup(struct caller_node *caller);
 extern bool parser_is_valid_qualified_name(const WCHAR *name);
 extern HRESULT parse_xml_decl_body(const WCHAR *text, BSTR *version, BSTR *encoding, BSTR *standalone);
 

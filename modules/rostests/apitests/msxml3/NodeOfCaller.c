@@ -16,6 +16,10 @@
 
 static const CLSID CLSID_Document60 = { 0x88D96A05, 0xF192, 0x11D4, { 0xA6, 0x5F, 0x00, 0x40, 0x96, 0x32, 0x51, 0xE5 } };
 static const CLSID CLSID_Document30 = { 0xF5078F32, 0xC551, 0x11D3, { 0x89, 0xB9, 0x00, 0x00, 0xF8, 0x1F, 0xE2, 0x21 } };
+static const CLSID CLSID_FreeThreaded60 = { 0x88D96A06, 0xF192, 0x11D4, { 0xA6, 0x5F, 0x00, 0x40, 0x96, 0x32, 0x51, 0xE5 } };
+static const CLSID CLSID_FreeThreaded30 = { 0xF5078F33, 0xC551, 0x11D3, { 0x89, 0xB9, 0x00, 0x00, 0xF8, 0x1F, 0xE2, 0x21 } };
+static const CLSID CLSID_Template30 = { 0xF5078F36, 0xC551, 0x11D3, { 0x89, 0xB9, 0x00, 0x00, 0xF8, 0x1F, 0xE2, 0x21 } };
+static const CLSID CLSID_Template60 = { 0x88D96A08, 0xF192, 0x11D4, { 0xA6, 0x5F, 0x00, 0x40, 0x96, 0x32, 0x51, 0xE5 } };
 /* made for this test, nobody has it */
 static const GUID SID_Nobody = { 0x5B0F3C61, 0x7D2E, 0x4A95, { 0x8E, 0x13, 0x42, 0xC7, 0x90, 0x6A, 0x1F, 0xD8 } };
 
@@ -44,6 +48,9 @@ typedef struct WRAPPER
     IXMLDOMDocument *Document;
     IXMLDOMNode *Later;         /* the node inside after the first question, if there is one */
     struct WRAPPER *LetsGo;     /* an object whose node is released by the question, if there is one */
+    IXMLDOMSelection *Selection;/* gets another context when the object is asked for the first time, if there is one */
+    IXSLTemplate *Template;     /* gets another stylesheet then, if there is one */
+    IXMLDOMNode *Other;         /* the other context or stylesheet */
 } WRAPPER;
 
 static WRAPPER *FromProvider(IServiceProvider *This)
@@ -59,8 +66,23 @@ static WRAPPER *FromStream(ISequentialStream *This)
 static HRESULT WINAPI Wrapper_QueryInterface(IXMLDOMNode *This, REFIID Iid, void **Out)
 {
     WRAPPER *Wrapper = (WRAPPER *)This;
+    IXMLDOMSelection *Selection = Wrapper->Selection;
+    IXSLTemplate *Template = Wrapper->Template;
+    HRESULT hr;
 
     *Out = NULL;
+    Wrapper->Selection = NULL;
+    Wrapper->Template = NULL;
+    if (Selection)
+    {
+        hr = IXMLDOMSelection_putref_context(Selection, Wrapper->Other);
+        ok(hr == S_OK, "the other context gave 0x%lx\n", hr);
+    }
+    if (Template)
+    {
+        hr = IXSLTemplate_putref_stylesheet(Template, Wrapper->Other);
+        ok(hr == S_OK, "the other stylesheet gave 0x%lx\n", hr);
+    }
     if (IsEqualIID(Iid, &IID_IUnknown) || IsEqualIID(Iid, &IID_IDispatch) || IsEqualIID(Iid, &IID_IXMLDOMNode))
         *Out = This;
     else if (IsEqualIID(Iid, &IID_IServiceProvider) && Wrapper->Mode != NO_PROVIDER)
@@ -555,9 +577,400 @@ static void Test_Document30(void)
         IXMLDOMDocument_Release(Document);
 }
 
+/* The context and the node that is matched are found as the nodes that change the tree. Version 3.0 asks nobody */
+static void Test_Selection(UINT Mode, BOOL Version3)
+{
+    WRAPPER Context = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, Mode };
+    WRAPPER Matched = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, Mode };
+    IXMLDOMDocument *Document = NewDocument(Version3 ? &CLSID_Document30 : &CLSID_Document60, L"<r><a/><b><c/><c/><c/></b></r>");
+    BOOL Taken = Mode == OWN_STREAM && !Version3, Asks = Mode != NO_PROVIDER && !Version3;
+    IXMLDOMNode *Root = NULL, *Result = NULL, *Node = NULL;
+    IXMLDOMSelection *Selection = NULL;
+    IXMLDOMNodeList *List = NULL;
+    LONG Length = -1;
+    BSTR Text;
+    HRESULT hr;
+
+    if (!Document)
+        return;
+    IXMLDOMDocument_get_documentElement(Document, (IXMLDOMElement **)&Root);
+    Context.Document = Matched.Document = Document;
+    IXMLDOMNode_get_lastChild(Root, &Context.Inside);
+    IXMLDOMNode_get_firstChild(Context.Inside, &Matched.Inside);
+    Text = SysAllocString(L"*");
+    hr = IXMLDOMNode_selectNodes(Root, Text, &List);
+    SysFreeString(Text);
+    ok(hr == S_OK, "selectNodes gave 0x%lx\n", hr);
+    hr = IXMLDOMNodeList_QueryInterface(List, &IID_IXMLDOMSelection, (void **)&Selection);
+    ok(hr == S_OK, "no IXMLDOMSelection, 0x%lx\n", hr);
+    IXMLDOMNodeList_Release(List);
+    if (hr == S_OK)
+    {
+        hr = IXMLDOMSelection_matches(Selection, &Matched.IXMLDOMNode_iface, &Result);
+        ok(Taken ? hr == S_OK && Result : FAILED(hr) && !Result, "%s, %d, matches: 0x%lx, %p\n", s_Modes[Mode], Version3, hr, Result);
+        if (Mode == HANDS_ON && !Version3)
+            ok(hr == E_INVALIDARG, "matches: 0x%lx\n", hr);
+        ok(Matched.Asked == Asks, "%s, %d, matches: asked %ld times\n", s_Modes[Mode], Version3, Matched.Asked);
+        if (Result)
+            IXMLDOMNode_Release(Result);
+
+        hr = IXMLDOMSelection_putref_context(Selection, &Context.IXMLDOMNode_iface);
+        ok(Taken ? hr == S_OK : FAILED(hr), "%s, %d, context: 0x%lx\n", s_Modes[Mode], Version3, hr);
+        if (Mode == HANDS_ON && !Version3)
+            ok(hr == E_INVALIDARG, "context: 0x%lx\n", hr);
+        ok(Context.Asked == Asks, "%s, %d, context: asked %ld times\n", s_Modes[Mode], Version3, Context.Asked);
+
+        /* An object that is refused changes nothing */
+        IXMLDOMSelection_get_length(Selection, &Length);
+        ok(Length == (Taken ? 3 : 2), "%s, %d, context: %ld nodes\n", s_Modes[Mode], Version3, Length);
+        hr = IXMLDOMSelection_get_context(Selection, &Node);
+        ok(hr == S_OK && Node, "%s, %d, get_context gave 0x%lx\n", s_Modes[Mode], Version3, hr);
+        if (Node)
+        {
+            IXMLDOMNode_get_nodeName(Node, &Text);
+            ok(!lstrcmpW(Text, Taken ? L"b" : L"r"), "%s, %d, the context is %S\n", s_Modes[Mode], Version3, Text);
+            SysFreeString(Text);
+            IXMLDOMNode_Release(Node);
+        }
+        IXMLDOMSelection_Release(Selection);
+    }
+    IXMLDOMNode_Release(Matched.Inside);
+    IXMLDOMNode_Release(Context.Inside);
+    IXMLDOMNode_Release(Root);
+    ok(IXMLDOMDocument_Release(Document) == 0, "%s, %d, selection: the document is still there\n", s_Modes[Mode], Version3);
+    ok(Context.Refs == 1 && Matched.Refs == 1, "%s, %d, selection: %ld and %ld references are left\n",
+       s_Modes[Mode], Version3, Context.Refs, Matched.Refs);
+}
+
+/* For a stylesheet: node() returns the object, drop() releases the node inside, name() reads the first node of its argument */
+typedef struct
+{
+    IDispatch IDispatch_iface;
+    LONG Refs;
+    WRAPPER *Wrapper;
+} FUNCTIONS;
+
+static HRESULT WINAPI Functions_QueryInterface(IDispatch *This, REFIID Iid, void **Out)
+{
+    *Out = NULL;
+    if (!IsEqualIID(Iid, &IID_IUnknown) && !IsEqualIID(Iid, &IID_IDispatch))
+        return E_NOINTERFACE;
+    *Out = This;
+    ((FUNCTIONS *)This)->Refs++;
+    return S_OK;
+}
+
+static ULONG WINAPI Functions_AddRef(IDispatch *This)
+{
+    return ++((FUNCTIONS *)This)->Refs;
+}
+
+static ULONG WINAPI Functions_Release(IDispatch *This)
+{
+    return --((FUNCTIONS *)This)->Refs;
+}
+
+static HRESULT WINAPI Functions_GetTypeInfoCount(IDispatch *This, UINT *Count)
+{
+    *Count = 0;
+    return S_OK;
+}
+
+static HRESULT WINAPI Functions_GetTypeInfo(IDispatch *This, UINT Index, LCID Lcid, ITypeInfo **Info)
+{
+    *Info = NULL;
+    return DISP_E_BADINDEX;
+}
+
+static HRESULT WINAPI Functions_GetIDsOfNames(IDispatch *This, REFIID Iid, LPOLESTR *Names, UINT Count, LCID Lcid, DISPID *Ids)
+{
+    static const PCWSTR Known[] = { L"node", L"drop", L"name" };
+    UINT i;
+
+    for (i = 0; i < _countof(Known) && Count == 1; i++)
+    {
+        if (!lstrcmpW(Names[0], Known[i]))
+        {
+            Ids[0] = i + 1;
+            return S_OK;
+        }
+    }
+    Ids[0] = DISPID_UNKNOWN;
+    return DISP_E_UNKNOWNNAME;
+}
+
+static HRESULT WINAPI Functions_Invoke(IDispatch *This, DISPID Id, REFIID Iid, LCID Lcid, WORD Flags, DISPPARAMS *Params,
+                                       VARIANT *Result, EXCEPINFO *Info, UINT *Error)
+{
+    WRAPPER *Wrapper = ((FUNCTIONS *)This)->Wrapper;
+    IXMLDOMNodeList *List = NULL;
+    IXMLDOMNode *Node = NULL;
+
+    if (!Result)
+        return S_OK;
+    V_VT(Result) = VT_BSTR;
+    V_BSTR(Result) = NULL;
+    switch (Id)
+    {
+        case 1:
+            V_VT(Result) = VT_DISPATCH;
+            V_DISPATCH(Result) = (IDispatch *)&Wrapper->IXMLDOMNode_iface;
+            Wrapper->Refs++;
+            break;
+        case 2:
+            if (Wrapper->Inside)
+                IXMLDOMNode_Release(Wrapper->Inside);
+            Wrapper->Inside = NULL;
+            break;
+        case 3:
+            if (Params->cArgs == 1 && V_VT(&Params->rgvarg[0]) == VT_DISPATCH)
+                IDispatch_QueryInterface(V_DISPATCH(&Params->rgvarg[0]), &IID_IXMLDOMNodeList, (void **)&List);
+            if (List)
+            {
+                IXMLDOMNodeList_get_item(List, 0, &Node);
+                IXMLDOMNodeList_Release(List);
+            }
+            if (Node)
+            {
+                IXMLDOMNode_get_nodeName(Node, &V_BSTR(Result));
+                IXMLDOMNode_Release(Node);
+            }
+            break;
+    }
+    return S_OK;
+}
+
+static IDispatchVtbl s_FunctionsVtbl =
+{
+    Functions_QueryInterface, Functions_AddRef, Functions_Release, Functions_GetTypeInfoCount, Functions_GetTypeInfo,
+    Functions_GetIDsOfNames, Functions_Invoke
+};
+
+/* The object is the input of a processor, or what a function of a stylesheet returns. Version 3.0 asks nobody */
+static void Test_Processor(UINT Mode, BOOL Returned, BOOL Version3)
+{
+    static const WCHAR Sheet[] =
+        L"<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' xmlns:o='urn:o' exclude-result-prefixes='o'>"
+        L"<xsl:output omit-xml-declaration='yes'/><xsl:param name='returned'/>"
+        L"<xsl:template match='/'><xsl:choose><xsl:when test='$returned'><xsl:variable name='v' select='o:node()'/>"
+        L"<t><xsl:copy-of select='$v'/><xsl:value-of select='o:drop()'/><xsl:value-of select='o:name($v)'/></t></xsl:when>"
+        L"<xsl:otherwise><t><xsl:value-of select='count(//a)'/></t></xsl:otherwise></xsl:choose></xsl:template></xsl:stylesheet>";
+    WRAPPER Wrapper = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, Mode };
+    FUNCTIONS Functions = { { &s_FunctionsVtbl }, 1, &Wrapper };
+    IXMLDOMDocument *Style = NewDocument(Version3 ? &CLSID_FreeThreaded30 : &CLSID_FreeThreaded60, Sheet);
+    const CLSID *Class = Version3 ? &CLSID_Document30 : &CLSID_Document60;
+    IXMLDOMDocument *Document = NewDocument(Class, L"<r><a/><a/></r>"), *Other;
+    BOOL Taken = Mode == OWN_STREAM && !Version3, Asks = Mode != NO_PROVIDER && !Version3;
+    IXSLTemplate *Template = NULL;
+    IXSLProcessor *Processor = NULL;
+    VARIANT_BOOL Done = VARIANT_FALSE;
+    PCSTR Name = Returned ? "returned" : "input";
+    BSTR Text, Uri;
+    VARIANT Value;
+    HRESULT hr;
+
+    hr = CoCreateInstance(Version3 ? &CLSID_Template30 : &CLSID_Template60, NULL, CLSCTX_INPROC_SERVER, &IID_IXSLTemplate, (void **)&Template);
+    ok(hr == S_OK, "CoCreateInstance gave 0x%lx\n", hr);
+    if (!Style || !Document || hr != S_OK)
+        return;
+    hr = IXSLTemplate_putref_stylesheet(Template, (IXMLDOMNode *)Style);
+    ok(hr == S_OK, "putref_stylesheet gave 0x%lx\n", hr);
+    hr = IXSLTemplate_createProcessor(Template, &Processor);
+    ok(hr == S_OK, "createProcessor gave 0x%lx\n", hr);
+
+    Wrapper.Document = Document;
+    if (Returned)
+    {
+        /* Only the object keeps this node and its document */
+        Other = NewDocument(Class, L"<n/>");
+        IXMLDOMDocument_get_documentElement(Other, (IXMLDOMElement **)&Wrapper.Inside);
+        IXMLDOMDocument_Release(Other);
+    }
+    else
+    {
+        Wrapper.Inside = (IXMLDOMNode *)Document;
+        IXMLDOMNode_AddRef(Wrapper.Inside);
+    }
+    V_VT(&Value) = VT_UNKNOWN;
+    V_UNKNOWN(&Value) = Returned ? (IUnknown *)Document : (IUnknown *)&Wrapper.IXMLDOMNode_iface;
+    hr = IXSLProcessor_put_input(Processor, Value);
+    ok(hr == S_OK, "%s, %d, %s: put_input gave 0x%lx\n", s_Modes[Mode], Version3, Name, hr);
+    Uri = SysAllocString(L"urn:o");
+    hr = IXSLProcessor_addObject(Processor, &Functions.IDispatch_iface, Uri);
+    ok(hr == S_OK, "addObject gave 0x%lx\n", hr);
+    SysFreeString(Uri);
+    if (Returned)
+    {
+        Text = SysAllocString(L"returned");
+        V_VT(&Value) = VT_BSTR;
+        V_BSTR(&Value) = SysAllocString(L"1");
+        hr = IXSLProcessor_addParameter(Processor, Text, Value, NULL);
+        ok(hr == S_OK, "addParameter gave 0x%lx\n", hr);
+        VariantClear(&Value);
+        SysFreeString(Text);
+    }
+
+    hr = IXSLProcessor_transform(Processor, &Done);
+    ok(Taken ? hr == S_OK : FAILED(hr), "%s, %d, %s: transform gave 0x%lx\n", s_Modes[Mode], Version3, Name, hr);
+    ok(Wrapper.Asked == Asks, "%s, %d, %s: asked %ld times\n", s_Modes[Mode], Version3, Name, Wrapper.Asked);
+    if (hr == S_OK)
+    {
+        VariantInit(&Value);
+        IXSLProcessor_get_output(Processor, &Value);
+        ok(V_VT(&Value) == VT_BSTR && V_BSTR(&Value) &&
+           !lstrcmpW(V_BSTR(&Value), Returned ? L"<t><n/>n</t>" : L"<t>2</t>"),
+           "%s, %d, %s: output %S\n", s_Modes[Mode], Version3, Name, V_VT(&Value) == VT_BSTR ? V_BSTR(&Value) : L"none");
+        VariantClear(&Value);
+    }
+
+    IXSLProcessor_Release(Processor);
+    IXSLTemplate_Release(Template);
+    IXMLDOMDocument_Release(Style);
+    if (Wrapper.Inside)
+        IXMLDOMNode_Release(Wrapper.Inside);
+    ok(IXMLDOMDocument_Release(Document) == 0, "%s, %d, %s: the document is still there\n", s_Modes[Mode], Version3, Name);
+    ok(Wrapper.Refs == 1 && Functions.Refs == 1, "%s, %d, %s: %ld and %ld references are left\n",
+       s_Modes[Mode], Version3, Name, Wrapper.Refs, Functions.Refs);
+}
+
+/* A processor without an input */
+static void Test_NoInput(void)
+{
+    IXMLDOMDocument *Style = NewDocument(&CLSID_FreeThreaded60,
+        L"<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><t/></xsl:template></xsl:stylesheet>");
+    IXSLTemplate *Template = NULL;
+    IXSLProcessor *Processor = NULL;
+    VARIANT_BOOL Done;
+    HRESULT hr;
+
+    hr = CoCreateInstance(&CLSID_Template60, NULL, CLSCTX_INPROC_SERVER, &IID_IXSLTemplate, (void **)&Template);
+    ok(hr == S_OK, "CoCreateInstance gave 0x%lx\n", hr);
+    if (!Style || hr != S_OK)
+        return;
+    IXSLTemplate_putref_stylesheet(Template, (IXMLDOMNode *)Style);
+    hr = IXSLTemplate_createProcessor(Template, &Processor);
+    ok(hr == S_OK, "createProcessor gave 0x%lx\n", hr);
+    if (hr == S_OK)
+    {
+        hr = IXSLProcessor_transform(Processor, &Done);
+        ok(FAILED(hr), "no input: transform gave 0x%lx\n", hr);
+        IXSLProcessor_Release(Processor);
+    }
+    IXSLTemplate_Release(Template);
+    IXMLDOMDocument_Release(Style);
+}
+
+/* The object gives the selection another context while it is asked. Nobody else has the document of the old one */
+static void Test_ContextChanges(BOOL Matches)
+{
+    WRAPPER Wrapper = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, OWN_STREAM };
+    IXMLDOMDocument *Old = NewDocument(&CLSID_Document60, L"<r><a/><b/></r>");
+    IXMLDOMDocument *Document = NewDocument(&CLSID_Document60, L"<r><a/><b><c/><c/><c/></b></r>");
+    IXMLDOMNode *Root = NULL, *Result = NULL;
+    IXMLDOMSelection *Selection = NULL;
+    IXMLDOMNodeList *List = NULL;
+    LONG Length = -1;
+    HRESULT hr;
+    BSTR Text;
+
+    if (!Old || !Document)
+        return;
+    IXMLDOMDocument_get_documentElement(Old, (IXMLDOMElement **)&Root);
+    Text = SysAllocString(L"*");
+    hr = IXMLDOMNode_selectNodes(Root, Text, &List);
+    SysFreeString(Text);
+    ok(hr == S_OK, "selectNodes gave 0x%lx\n", hr);
+    hr = IXMLDOMNodeList_QueryInterface(List, &IID_IXMLDOMSelection, (void **)&Selection);
+    ok(hr == S_OK, "no IXMLDOMSelection, 0x%lx\n", hr);
+    IXMLDOMNodeList_Release(List);
+    IXMLDOMNode_Release(Root);
+    IXMLDOMDocument_Release(Old);
+
+    Wrapper.Document = Document;
+    IXMLDOMDocument_get_documentElement(Document, (IXMLDOMElement **)&Wrapper.Other);
+    IXMLDOMNode_get_lastChild(Wrapper.Other, &Wrapper.Inside);
+    Wrapper.Selection = Selection;
+    if (Matches)
+    {
+        hr = IXMLDOMSelection_matches(Selection, &Wrapper.IXMLDOMNode_iface, &Result);
+        ok(hr == S_OK && Result, "other context, matches: 0x%lx, %p\n", hr, Result);
+        if (Result)
+            IXMLDOMNode_Release(Result);
+    }
+    else
+    {
+        hr = IXMLDOMSelection_putref_context(Selection, &Wrapper.IXMLDOMNode_iface);
+        ok(hr == S_OK, "other context, context: 0x%lx\n", hr);
+    }
+    ok(!Wrapper.Selection && Wrapper.Asked == 1, "other context, %d: asked %ld times\n", Matches, Wrapper.Asked);
+    IXMLDOMSelection_get_length(Selection, &Length);
+    ok(Length == (Matches ? 2 : 3), "other context, %d: %ld nodes\n", Matches, Length);
+
+    IXMLDOMSelection_Release(Selection);
+    IXMLDOMNode_Release(Wrapper.Inside);
+    IXMLDOMNode_Release(Wrapper.Other);
+    ok(IXMLDOMDocument_Release(Document) == 0, "other context, %d: the document is still there\n", Matches);
+    ok(Wrapper.Refs == 1, "other context, %d: %ld references are left\n", Matches, Wrapper.Refs);
+}
+
+/* The input gives the template another stylesheet while it is asked. Nobody else has the old one */
+static void Test_StylesheetChanges(void)
+{
+#define SHEET(Name) L"<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>" \
+                    L"<xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><" Name L"/></xsl:template></xsl:stylesheet>"
+    WRAPPER Wrapper = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, OWN_STREAM };
+    IXMLDOMDocument *Old = NewDocument(&CLSID_FreeThreaded60, SHEET(L"old"));
+    IXMLDOMDocument *New = NewDocument(&CLSID_FreeThreaded60, SHEET(L"new"));
+    IXMLDOMDocument *Document = NewDocument(&CLSID_Document60, L"<r/>");
+#undef SHEET
+    IXSLTemplate *Template = NULL;
+    IXSLProcessor *Processor = NULL;
+    VARIANT_BOOL Done = VARIANT_FALSE;
+    VARIANT Value;
+    HRESULT hr;
+
+    hr = CoCreateInstance(&CLSID_Template60, NULL, CLSCTX_INPROC_SERVER, &IID_IXSLTemplate, (void **)&Template);
+    ok(hr == S_OK, "CoCreateInstance gave 0x%lx\n", hr);
+    if (!Old || !New || !Document || hr != S_OK)
+        return;
+    hr = IXSLTemplate_putref_stylesheet(Template, (IXMLDOMNode *)Old);
+    ok(hr == S_OK, "putref_stylesheet gave 0x%lx\n", hr);
+    IXMLDOMDocument_Release(Old);
+    hr = IXSLTemplate_createProcessor(Template, &Processor);
+    ok(hr == S_OK, "createProcessor gave 0x%lx\n", hr);
+
+    Wrapper.Document = Document;
+    Wrapper.Inside = (IXMLDOMNode *)Document;
+    Wrapper.Other = (IXMLDOMNode *)New;
+    V_VT(&Value) = VT_UNKNOWN;
+    V_UNKNOWN(&Value) = (IUnknown *)&Wrapper.IXMLDOMNode_iface;
+    hr = IXSLProcessor_put_input(Processor, Value);
+    ok(hr == S_OK, "other stylesheet: put_input gave 0x%lx\n", hr);
+    Wrapper.Template = Template;
+    hr = IXSLProcessor_transform(Processor, &Done);
+    ok(hr == S_OK, "other stylesheet: transform gave 0x%lx\n", hr);
+    ok(!Wrapper.Template && Wrapper.Asked == 1, "other stylesheet: asked %ld times\n", Wrapper.Asked);
+    if (hr == S_OK)
+    {
+        /* Which of the two it is does not matter here */
+        VariantInit(&Value);
+        IXSLProcessor_get_output(Processor, &Value);
+        ok(V_VT(&Value) == VT_BSTR && V_BSTR(&Value) && (!lstrcmpW(V_BSTR(&Value), L"<new/>") || !lstrcmpW(V_BSTR(&Value), L"<old/>")),
+           "other stylesheet: output %S\n", V_VT(&Value) == VT_BSTR ? V_BSTR(&Value) : L"none");
+        VariantClear(&Value);
+    }
+
+    IXSLProcessor_Release(Processor);
+    IXSLTemplate_Release(Template);
+    ok(IXMLDOMDocument_Release(New) == 0, "other stylesheet: it is still there\n");
+    ok(IXMLDOMDocument_Release(Document) == 0, "other stylesheet: the document is still there\n");
+    ok(Wrapper.Refs == 1, "other stylesheet: %ld references are left\n", Wrapper.Refs);
+}
+
 START_TEST(NodeOfCaller)
 {
     UINT Mode, Call;
+    BOOL Version3;
 
     CoInitialize(NULL);
     Test_Provider();
@@ -567,6 +980,19 @@ START_TEST(NodeOfCaller)
     for (Mode = 0; Mode < MODES; Mode++)
         if (Mode != HANDS_ON)
             Test_Validate(Mode);
+    for (Mode = 0; Mode < MODES; Mode++)
+    {
+        for (Version3 = FALSE; Version3 <= TRUE; Version3++)
+        {
+            Test_Selection(Mode, Version3);
+            Test_Processor(Mode, TRUE, Version3);
+            Test_Processor(Mode, FALSE, Version3);
+        }
+    }
+    Test_NoInput();
+    Test_ContextChanges(FALSE);
+    Test_ContextChanges(TRUE);
+    Test_StylesheetChanges();
     Test_OtherNodeLater();
     Test_NodeReleasedMeanwhile(FALSE);
     Test_NodeReleasedMeanwhile(TRUE);
