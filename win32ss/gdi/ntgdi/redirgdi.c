@@ -19,20 +19,20 @@
 #include <debug.h>
 
 /*
- * A new surface of cx x cy, referenced for the caller (GreRedirDeleteSurface lets it go). Its bits are a
- * paging-file-backed section (not pool), zeroed. With psurfOld, the part both have in common is copied
- * over (a resize keeps what the window drew).
+ * A new 32 bpp top-down surface for pixels of windows or of the screen, which only win32k reaches, by this pointer.
+ * It is referenced for the caller (GreRedirDeleteSurface lets it go). fjBitmap: where its bits are and whether they
+ * are zeroed (BMF_KMSECTION, BMF_NOZEROINIT; 0: zeroed paged pool).
  */
 PSURFACE
 NTAPI
-GreRedirCreateSurface(
+GreRedirAllocSurface(
     _In_ LONG cx,
     _In_ LONG cy,
-    _In_opt_ PSURFACE psurfOld)
+    _In_ ULONG fjBitmap)
 {
     PSURFACE psurf;
 
-    psurf = SURFACE_AllocSurface(STYPE_BITMAP, cx, cy, BMF_32BPP, BMF_TOPDOWN | BMF_KMSECTION, 0, 0, NULL);
+    psurf = SURFACE_AllocSurface(STYPE_BITMAP, cx, cy, BMF_32BPP, BMF_TOPDOWN | fjBitmap, 0, 0, NULL);
     if (!psurf)
         return NULL;
 
@@ -48,6 +48,26 @@ GreRedirCreateSurface(
     GDIOBJ_vSetObjectOwner(&psurf->BaseObject, HandleToUlong(PsGetProcessId(PsInitialSystemProcess)));
     GDIOBJ_vReferenceObjectByPointer(&psurf->BaseObject);
     SURFACE_UnlockSurface(psurf);
+    return psurf;
+}
+
+/*
+ * A new surface of cx x cy, referenced for the caller (GreRedirDeleteSurface lets it go). Its bits are a
+ * paging-file-backed section (not pool), zeroed. With psurfOld, the part both have in common is copied
+ * over (a resize keeps what the window drew).
+ */
+PSURFACE
+NTAPI
+GreRedirCreateSurface(
+    _In_ LONG cx,
+    _In_ LONG cy,
+    _In_opt_ PSURFACE psurfOld)
+{
+    PSURFACE psurf;
+
+    psurf = GreRedirAllocSurface(cx, cy, BMF_KMSECTION);
+    if (!psurf)
+        return NULL;
 
     if (psurfOld)
     {
@@ -63,7 +83,7 @@ GreRedirCreateSurface(
     return psurf;
 }
 
-/* Lets go of the reference GreRedirCreateSurface gave; the surface goes when no DC holds it any more */
+/* Lets go of the reference GreRedirAllocSurface or GreRedirCreateSurface gave; the surface goes when no DC holds it any more */
 VOID
 NTAPI
 GreRedirDeleteSurface(

@@ -52,7 +52,7 @@ typedef struct _GLASS_BACKDROP
     LIST_ENTRY Entry;
     HWND hwnd;
     RECTL rcWnd;        /* the window, in screen coordinates */
-    HBITMAP hbm;        /* BMF_32BPP, the size of rcWnd, top-down; NULL for a mark that the window is hidden */
+    SURFACE *psurf;     /* the size of rcWnd (GreRedirAllocSurface: no process can use its handle); NULL for a mark that the window is hidden */
 } GLASS_BACKDROP, *PGLASS_BACKDROP;
 
 /*
@@ -85,8 +85,8 @@ VOID
 GlassFreeEntry(PGLASS_BACKDROP pbk)
 {
     RemoveEntryList(&pbk->Entry);
-    if (pbk->hbm)
-        EngDeleteSurface((HSURF)pbk->hbm);
+    if (pbk->psurf)
+        GreRedirDeleteSurface(pbk->psurf);
     ExFreePoolWithTag(pbk, GLASS_TAG);
 }
 
@@ -166,7 +166,7 @@ GlassIsHidden(HWND hwnd)
         PGLASS_BACKDROP pbk = CONTAINING_RECORD(pe, GLASS_BACKDROP, Entry);
 
         if (pbk->hwnd == hwnd)
-            return pbk->hbm == NULL;
+            return pbk->psurf == NULL;
     }
     return FALSE;
 }
@@ -205,14 +205,13 @@ GlassGetBackdrop(
     SIZEL sizl;
     RECTL rcCopy, rcDst, rcScreen, rcKeep;
     POINTL ptlSrc;
-    HBITMAP hbm;
     SURFACE *psurfBk;
     BOOL bOk;
 
     for (pe = gGlassList.Flink; pe != &gGlassList; pe = pe->Flink)
     {
         PGLASS_BACKDROP p = CONTAINING_RECORD(pe, GLASS_BACKDROP, Entry);
-        if (p->hwnd == hwnd && p->hbm == NULL)
+        if (p->hwnd == hwnd && p->psurf == NULL)
         {
             /* The mark of a hidden window: this caller wants a snapshot anyway (GlassBlendSource does not ask) */
             GlassFreeEntry(p);
@@ -246,15 +245,9 @@ GlassGetBackdrop(
     if (sizl.cx <= 0 || sizl.cy <= 0 || (ULONGLONG)sizl.cx * sizl.cy > GLASS_MAX_PIXELS)
         goto fail;
 
-    hbm = EngCreateBitmap(sizl, 0, BMF_32BPP, BMF_TOPDOWN, NULL);
-    if (!hbm)
-        goto fail;
-    psurfBk = SURFACE_ShareLockSurface(hbm);
+    psurfBk = GreRedirAllocSurface(sizl.cx, sizl.cy, 0);
     if (!psurfBk)
-    {
-        EngDeleteSurface((HSURF)hbm);
         goto fail;
-    }
 
     if (bSolid)
     {
@@ -285,7 +278,6 @@ GlassGetBackdrop(
                 break;
             }
         }
-        SURFACE_ShareUnlockSurface(psurfBk);
         goto have_bitmap;
     }
 
@@ -310,24 +302,17 @@ GlassGetBackdrop(
     /* Overlay the part that the previous snapshot covers (same screen coordinates) */
     if (bOk && pbkOld && RECTL_bIntersectRect(&rcKeep, &pbkOld->rcWnd, prcWnd))
     {
-        SURFACE *psurfOld = SURFACE_ShareLockSurface(pbkOld->hbm);
-
-        if (psurfOld)
-        {
-            rcDst.left = rcKeep.left - prcWnd->left;
-            rcDst.top = rcKeep.top - prcWnd->top;
-            rcDst.right = rcKeep.right - prcWnd->left;
-            rcDst.bottom = rcKeep.bottom - prcWnd->top;
-            ptlSrc.x = rcKeep.left - pbkOld->rcWnd.left;
-            ptlSrc.y = rcKeep.top - pbkOld->rcWnd.top;
-            EngCopyBits(&psurfBk->SurfObj, &psurfOld->SurfObj, NULL, NULL, &rcDst, &ptlSrc);
-            SURFACE_ShareUnlockSurface(psurfOld);
-        }
+        rcDst.left = rcKeep.left - prcWnd->left;
+        rcDst.top = rcKeep.top - prcWnd->top;
+        rcDst.right = rcKeep.right - prcWnd->left;
+        rcDst.bottom = rcKeep.bottom - prcWnd->top;
+        ptlSrc.x = rcKeep.left - pbkOld->rcWnd.left;
+        ptlSrc.y = rcKeep.top - pbkOld->rcWnd.top;
+        EngCopyBits(&psurfBk->SurfObj, &pbkOld->psurf->SurfObj, NULL, NULL, &rcDst, &ptlSrc);
     }
-    SURFACE_ShareUnlockSurface(psurfBk);
     if (!bOk)
     {
-        EngDeleteSurface((HSURF)hbm);
+        GreRedirDeleteSurface(psurfBk);
         goto fail;
     }
 
@@ -335,16 +320,16 @@ have_bitmap:
     pbk = ExAllocatePoolWithTag(PagedPool, sizeof(*pbk), GLASS_TAG);
     if (!pbk)
     {
-        EngDeleteSurface((HSURF)hbm);
+        GreRedirDeleteSurface(psurfBk);
         goto fail;
     }
     pbk->hwnd = hwnd;
     pbk->rcWnd = *prcWnd;
-    pbk->hbm = hbm;
+    pbk->psurf = psurfBk;
     InsertHeadList(&gGlassList, &pbk->Entry);
     if (pbkOld)
     {
-        EngDeleteSurface((HSURF)pbkOld->hbm);
+        GreRedirDeleteSurface(pbkOld->psurf);
         ExFreePoolWithTag(pbkOld, GLASS_TAG);
     }
     return pbk;
@@ -352,7 +337,7 @@ have_bitmap:
 fail:
     if (pbkOld)
     {
-        EngDeleteSurface((HSURF)pbkOld->hbm);
+        GreRedirDeleteSurface(pbkOld->psurf);
         ExFreePoolWithTag(pbkOld, GLASS_TAG);
     }
     return NULL;
@@ -390,9 +375,7 @@ GlassBlendSource(
     LONG cx = prcDest->right - prcDest->left, cy = prcDest->bottom - prcDest->top, x, y;
     BOOL bTranslucent = FALSE;
     PGLASS_BACKDROP pbk;
-    SURFACE *psurfBk = NULL, *psurfOut;
-    HBITMAP hbmOut;
-    SIZEL sizl;
+    SURFACE *psurfBk, *psurfOut;
     RECTL rcBl, rcGlass;
     BOOL bStrip = pdc->bGlassStrip;
 
@@ -448,23 +431,16 @@ GlassBlendSource(
         return FALSE;
     }
     pbk = GlassGetBackdrop(pdc->hwndGlass, &rcGlass, pdc->ppdev, psurfDest, pdc->bGlassStrip);
-    if (pbk)
-        psurfBk = SURFACE_ShareLockSurface(pbk->hbm);
-    if (!psurfBk)
+    if (!pbk)
     {
         ExReleaseFastMutex(&gGlassLock);
         return FALSE;
     }
+    psurfBk = pbk->psurf;
 
-    sizl.cx = cx;
-    sizl.cy = cy;
-    hbmOut = EngCreateBitmap(sizl, 0, BMF_32BPP, BMF_TOPDOWN | BMF_NOZEROINIT, NULL);
-    psurfOut = hbmOut ? SURFACE_ShareLockSurface(hbmOut) : NULL;
+    psurfOut = GreRedirAllocSurface(cx, cy, BMF_NOZEROINIT);
     if (!psurfOut)
     {
-        if (hbmOut)
-            EngDeleteSurface((HSURF)hbmOut);
-        SURFACE_ShareUnlockSurface(psurfBk);
         ExReleaseFastMutex(&gGlassLock);
         return FALSE;
     }
@@ -511,7 +487,6 @@ GlassBlendSource(
             pjOut[x * 4 + 3] = 0xFF;
         }
     }
-    SURFACE_ShareUnlockSurface(psurfBk);
     ExReleaseFastMutex(&gGlassLock);
 
     /* The pixels have the layout of the source: the palette that describes it goes with them */
@@ -542,9 +517,7 @@ GlassBackdropFill(
 {
     LONG cx = prcDest->right - prcDest->left, cy = prcDest->bottom - prcDest->top;
     PGLASS_BACKDROP pbk;
-    SURFACE *psurfBk = NULL, *psurfOut;
-    HBITMAP hbmOut;
-    SIZEL sizl;
+    SURFACE *psurfBk, *psurfOut;
     RECTL rcOut, rcGlass;
     POINTL ptlSrc;
     BOOL bOk;
@@ -564,23 +537,16 @@ GlassBackdropFill(
         return FALSE;
     }
     pbk = GlassGetBackdrop(pdc->hwndGlass, &rcGlass, pdc->ppdev, psurfDest, pdc->bGlassStrip);
-    if (pbk)
-        psurfBk = SURFACE_ShareLockSurface(pbk->hbm);
-    if (!psurfBk)
+    if (!pbk)
     {
         ExReleaseFastMutex(&gGlassLock);
         return FALSE;
     }
+    psurfBk = pbk->psurf;
 
-    sizl.cx = cx;
-    sizl.cy = cy;
-    hbmOut = EngCreateBitmap(sizl, 0, BMF_32BPP, BMF_TOPDOWN | BMF_NOZEROINIT, NULL);
-    psurfOut = hbmOut ? SURFACE_ShareLockSurface(hbmOut) : NULL;
+    psurfOut = GreRedirAllocSurface(cx, cy, BMF_NOZEROINIT);
     if (!psurfOut)
     {
-        if (hbmOut)
-            EngDeleteSurface((HSURF)hbmOut);
-        SURFACE_ShareUnlockSurface(psurfBk);
         ExReleaseFastMutex(&gGlassLock);
         return FALSE;
     }
@@ -591,7 +557,6 @@ GlassBackdropFill(
     ptlSrc.x = prcDest->left - pbk->rcWnd.left;
     ptlSrc.y = prcDest->top - pbk->rcWnd.top;
     bOk = EngCopyBits(&psurfOut->SurfObj, &psurfBk->SurfObj, NULL, NULL, &rcOut, &ptlSrc);
-    SURFACE_ShareUnlockSurface(psurfBk);
     ExReleaseFastMutex(&gGlassLock);
 
     if (!bOk)
@@ -607,10 +572,7 @@ VOID
 NTAPI
 GlassBlendDone(SURFACE *psurf)
 {
-    HBITMAP hbm = (HBITMAP)psurf->SurfObj.hsurf;
-
-    SURFACE_ShareUnlockSurface(psurf);
-    EngDeleteSurface((HSURF)hbm);
+    GreRedirDeleteSurface(psurf);
 }
 
 /*
@@ -676,7 +638,7 @@ GlassBackdropMove(
 
             if (p->hwnd == hwnd)
             {
-                bHeld = p->hbm != NULL;
+                bHeld = p->psurf != NULL;
                 break;
             }
         }
@@ -719,15 +681,9 @@ GlassBackdropCopyTo(
     {
         PGLASS_BACKDROP pbk = CONTAINING_RECORD(pe, GLASS_BACKDROP, Entry);
 
-        if (pbk->hwnd == hwnd && pbk->hbm && RtlEqualMemory(&pbk->rcWnd, prcWnd, sizeof(RECTL)))
+        if (pbk->hwnd == hwnd && pbk->psurf && RtlEqualMemory(&pbk->rcWnd, prcWnd, sizeof(RECTL)))
         {
-            SURFACE *psurfBk = SURFACE_ShareLockSurface(pbk->hbm);
-
-            if (psurfBk)
-            {
-                bRet = EngCopyBits(&psurfDst->SurfObj, &psurfBk->SurfObj, NULL, NULL, &rcDst, &ptlSrc);
-                SURFACE_ShareUnlockSurface(psurfBk);
-            }
+            bRet = EngCopyBits(&psurfDst->SurfObj, &pbk->psurf->SurfObj, NULL, NULL, &rcDst, &ptlSrc);
             break;
         }
     }
