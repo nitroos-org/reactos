@@ -2572,6 +2572,8 @@ Return Value:
     BIOS_PARAMETER_BLOCK Bpb = {0};
 #ifdef __REACTOS__
     ULONGLONG SectorsPerFat;
+    ULONGLONG FileAreaStart;
+    ULONGLONG VolumeSize;
 #endif
 
     DebugTrace(+1, Dbg, "FatIsBootSectorFat, BootSector = %p\n", BootSector);
@@ -2591,6 +2593,9 @@ Return Value:
 
 #ifdef __REACTOS__
     SectorsPerFat = IsBpbFat32( &Bpb ) ? Bpb.LargeSectorsPerFat : Bpb.SectorsPerFat;
+    FileAreaStart = (Bpb.ReservedSectors + Bpb.Fats * SectorsPerFat) * Bpb.BytesPerSector +
+                    Bpb.RootEntries * sizeof(DIRENT);
+    VolumeSize = (ULONGLONG)(Bpb.Sectors != 0 ? Bpb.Sectors : Bpb.LargeSectors) * Bpb.BytesPerSector;
 #endif
 
     if ((BootSector->Jump[0] != 0xe9) &&
@@ -2706,8 +2711,30 @@ Return Value:
     //  them.  It also bounds the number of clusters a FAT can describe.
     //
 
-    } else if ((Bpb.ReservedSectors + Bpb.Fats * SectorsPerFat) * Bpb.BytesPerSector +
-               Bpb.RootEntries * sizeof(DIRENT) > MAXULONG - PAGE_SIZE) {
+    } else if (FileAreaStart > MAXULONG - PAGE_SIZE) {
+
+        Result = FALSE;
+
+    //
+    //  The reserved sectors, the FATs and the root directory lie inside the
+    //  volume.  The number of clusters is the rest divided by the cluster
+    //  size, so the rest must not be negative.  The root directory of FAT32
+    //  is in a cluster: there must be one.
+    //
+
+    } else if (VolumeSize < FileAreaStart + (IsBpbFat32( &Bpb ) ? FatBytesPerCluster( &Bpb ) : 0)) {
+
+        Result = FALSE;
+
+    //
+    //  A FAT32 entry has 28 bits for a cluster number, and the values from
+    //  0x0ffffff7 on mark a bad cluster or the end of a chain.  The volume
+    //  has as many clusters as its size and its FAT allow, numbered from 2.
+    //
+
+    } else if (IsBpbFat32( &Bpb ) &&
+               FatNumberOfClusters( &Bpb ) > FAT32_MAX_CLUSTERS &&
+               SectorsPerFat * Bpb.BytesPerSector / sizeof(ULONG) - 2 > FAT32_MAX_CLUSTERS) {
 
         Result = FALSE;
 #endif
