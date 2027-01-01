@@ -29,6 +29,7 @@ list(APPEND SOURCE
     ScheduleJob.c
     SpoolerTest.c
     StartDocPrinter.c
+    StartDocThreads.c
     UploadPrinterDriverPackage.c
     XcvData.c
     XcvDataInput.c

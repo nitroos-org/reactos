@@ -2227,7 +2227,7 @@ LocalStartDocPrinter(HANDLE hPrinter, DWORD Level, PBYTE pDocInfo)
 
     // WritePrinter writes the document into the job's spool file.
     GetJobFilePath(L"SPL", pJob->dwJobID, wszFullPath);
-    pPrinterHandle->hSPLWriteFile = CreateFileW(wszFullPath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+    pPrinterHandle->hSPLWriteFile = CreateFileW(wszFullPath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_NEW, 0, NULL);
     if (pPrinterHandle->hSPLWriteFile == INVALID_HANDLE_VALUE)
     {
         dwErrorCode = GetLastError();

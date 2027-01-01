@@ -87,24 +87,49 @@ _FreeUnlistedJob(PLOCAL_JOB pJob)
     DllFreeSplMem(pJob);
 }
 
+// Is there something in the job directory under a name of this Job ID?
+static BOOL
+_JobFileExists(PCWSTR pwszExtension, DWORD dwJobID)
+{
+    WCHAR wszFullPath[MAX_PATH];
+    DWORD dwErrorCode;
+
+    GetJobFilePath(pwszExtension, dwJobID, wszFullPath);
+    if (GetFileAttributesW(wszFullPath) != INVALID_FILE_ATTRIBUTES)
+        return TRUE;
+
+    dwErrorCode = GetLastError();
+    return dwErrorCode == ERROR_ACCESS_DENIED || dwErrorCode == ERROR_SHARING_VIOLATION;
+}
+
 static BOOL
 _GetNextJobID(PDWORD dwJobID)
 {
-    ++_dwLastJobID;
+    DWORD dwID;
 
-    while (LookupElementSkiplist(&GlobalJobList, &_dwLastJobID, NULL))
+    // Documents can be started at the same time, so one ID is handed out at a time.
+    // The lock is also the one under which jobs enter and leave the GlobalJobList.
+    EnterCriticalSection(&PrinterDeletionSection);
+
+    dwID = ++_dwLastJobID;
+
+    while (IS_VALID_JOB_ID(dwID) &&
+           (LookupElementSkiplist(&GlobalJobList, &dwID, NULL) ||
+            _JobFileExists(L"SPL", dwID) || _JobFileExists(L"SHD", dwID)))
     {
         // This ID is already taken. Try the next one.
-        ++_dwLastJobID;
+        dwID = ++_dwLastJobID;
     }
 
-    if (!IS_VALID_JOB_ID(_dwLastJobID))
+    LeaveCriticalSection(&PrinterDeletionSection);
+
+    if (!IS_VALID_JOB_ID(dwID))
     {
-        ERR("Job ID %lu isn't valid!\n", _dwLastJobID);
+        ERR("Job ID %lu isn't valid!\n", dwID);
         return FALSE;
     }
 
-    *dwJobID = _dwLastJobID;
+    *dwJobID = dwID;
     return TRUE;
 }
 
