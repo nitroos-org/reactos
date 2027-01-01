@@ -44,6 +44,83 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(wininet);
 
+/* The client's answer to a certificate error is kept for the server, for exactly the certificate that it was given for and
+ * the errors that it had */
+static CRITICAL_SECTION answers_cs;
+static CRITICAL_SECTION_DEBUG answers_debug =
+{
+    0, 0, &answers_cs,
+    { &answers_debug.ProcessLocksList, &answers_debug.ProcessLocksList },
+      0, 0, { (DWORD_PTR)(__FILE__ ": answers_cs") }
+};
+static CRITICAL_SECTION answers_cs = { &answers_debug, -1, 0, 0, 0, 0 };
+
+BOOL NETCON_is_same_cert(const CERT_CONTEXT *a, const CERT_CONTEXT *b)
+{
+    return a && b && a->cbCertEncoded == b->cbCertEncoded && !memcmp(a->pbCertEncoded, b->pbCertEncoded, a->cbCertEncoded);
+}
+
+static DWORD answered_errors_for(server_t *server, const CERT_CONTEXT *cert)
+{
+    DWORD errors = 0;
+
+    EnterCriticalSection(&answers_cs);
+    if(NETCON_is_same_cert(cert, server->answered_cert))
+        errors = server->answered_errors;
+    LeaveCriticalSection(&answers_cs);
+    return errors;
+}
+
+/* The request had failed with an error of the certificate asked, and now this connection is made */
+void NETCON_remember_answer(netconn_t *netconn, const CERT_CONTEXT *asked, DWORD unasked_flags)
+{
+    server_t *server = netconn->server;
+    DWORD errors = netconn->ignored_errors & ~unasked_flags;
+
+    /* The client has not seen another certificate. Errors that it accepted without having been asked stay with its request. */
+    if(!errors || !NETCON_is_same_cert(netconn->cert, asked))
+        return;
+
+    EnterCriticalSection(&answers_cs);
+    if(server->answered_cert)
+        CertFreeCertificateContext(server->answered_cert);
+    server->answered_cert = CertDuplicateCertificateContext(asked);
+    server->answered_errors = errors;
+    server->answered_flags = netconn->security_flags & ~unasked_flags;
+    LeaveCriticalSection(&answers_cs);
+}
+
+void NETCON_forget_answer(server_t *server)
+{
+    if(server->answered_cert)
+        CertFreeCertificateContext(server->answered_cert);
+}
+
+/* What the request itself accepts for this connection, without the answers for the server */
+DWORD NETCON_accepted_flags(netconn_t *netconn)
+{
+    return netconn->security_flags & CERT_IGNORE_FLAGS & ~answered_errors_for(netconn->server, netconn->cert);
+}
+
+/* What a request handle for the server shows. The answer says nothing about another certificate that the request has seen. */
+DWORD NETCON_answered_flags(server_t *server, const CERT_CONTEXT *seen)
+{
+    DWORD flags = 0;
+
+    EnterCriticalSection(&answers_cs);
+    if(!seen || NETCON_is_same_cert(seen, server->answered_cert))
+        flags = server->answered_flags;
+    LeaveCriticalSection(&answers_cs);
+    return flags;
+}
+
+/* A kept connection with certificate errors is for other requests only after an answer for the server, not when the other
+ * request accepts the same errors: it makes a connection of its own then, as on Windows */
+BOOL NETCON_is_for_all(netconn_t *netconn)
+{
+    return !netconn->ignored_errors || !(netconn->ignored_errors & ~answered_errors_for(netconn->server, netconn->cert));
+}
+
 static DWORD netconn_verify_cert(netconn_t *conn, PCCERT_CONTEXT cert, HCERTSTORE store)
 {
     BOOL ret;
@@ -61,6 +138,14 @@ static DWORD netconn_verify_cert(netconn_t *conn, PCCERT_CONTEXT cert, HCERTSTOR
         CERT_TRUST_IS_NOT_VALID_FOR_USAGE;
 
     TRACE("verifying %s\n", debugstr_w(conn->server->name));
+
+    if(conn->cert)
+        CertFreeCertificateContext(conn->cert);
+    conn->cert = CertDuplicateCertificateContext(cert);
+    conn->ignored_errors = 0;
+    conn->security_flags |= answered_errors_for(conn->server, cert);
+    if(NETCON_is_same_cert(cert, conn->send_cert))
+        conn->security_flags |= conn->send_flags;
 
     chainPara.RequestedUsage.Usage.cUsageIdentifier = 1;
     chainPara.RequestedUsage.Usage.rgpszUsageIdentifier = server_auth;
@@ -80,6 +165,7 @@ static DWORD netconn_verify_cert(netconn_t *conn, PCCERT_CONTEXT cert, HCERTSTOR
                 conn->security_flags |= _SECURITY_FLAG_CERT_REV_FAILED;
             if(!(conn->security_flags & SECURITY_FLAG_IGNORE_REVOCATION))
                 break;
+            conn->ignored_errors |= SECURITY_FLAG_IGNORE_REVOCATION;
         }
 
         if (chain->TrustStatus.dwErrorStatus & ~supportedErrors) {
@@ -98,18 +184,21 @@ static DWORD netconn_verify_cert(netconn_t *conn, PCCERT_CONTEXT cert, HCERTSTOR
                 if(!conn->mask_errors)
                     break;
                 conn->security_flags |= _SECURITY_FLAG_CERT_INVALID_DATE;
-            }
+            }else
+                conn->ignored_errors |= SECURITY_FLAG_IGNORE_CERT_DATE_INVALID;
             errors &= ~CERT_TRUST_IS_NOT_TIME_VALID;
         }
 
         if(errors & CERT_TRUST_IS_UNTRUSTED_ROOT) {
             WARN("CERT_TRUST_IS_UNTRUSTED_ROOT\n");
             if(!(conn->security_flags & SECURITY_FLAG_IGNORE_UNKNOWN_CA)) {
-                err = conn->mask_errors && err ? ERROR_INTERNET_SEC_CERT_ERRORS : ERROR_INTERNET_INVALID_CA;
+                /* Alone too, that is what Windows does */
+                err = conn->mask_errors ? ERROR_INTERNET_SEC_CERT_ERRORS : ERROR_INTERNET_INVALID_CA;
                 if(!conn->mask_errors)
                     break;
                 conn->security_flags |= _SECURITY_FLAG_CERT_INVALID_CA;
-            }
+            }else
+                conn->ignored_errors |= SECURITY_FLAG_IGNORE_UNKNOWN_CA;
             errors &= ~CERT_TRUST_IS_UNTRUSTED_ROOT;
         }
 
@@ -120,7 +209,8 @@ static DWORD netconn_verify_cert(netconn_t *conn, PCCERT_CONTEXT cert, HCERTSTOR
                 if(!conn->mask_errors)
                     break;
                 conn->security_flags |= _SECURITY_FLAG_CERT_INVALID_CA;
-            }
+            }else
+                conn->ignored_errors |= SECURITY_FLAG_IGNORE_UNKNOWN_CA;
             errors &= ~CERT_TRUST_IS_PARTIAL_CHAIN;
         }
 
@@ -131,7 +221,8 @@ static DWORD netconn_verify_cert(netconn_t *conn, PCCERT_CONTEXT cert, HCERTSTOR
                 if(!conn->mask_errors)
                     break;
                 conn->security_flags |= _SECURITY_FLAG_CERT_INVALID_CA;
-            }
+            }else
+                conn->ignored_errors |= SECURITY_FLAG_IGNORE_UNKNOWN_CA;
             errors &= ~CERT_TRUST_IS_NOT_SIGNATURE_VALID;
         }
 
@@ -142,7 +233,8 @@ static DWORD netconn_verify_cert(netconn_t *conn, PCCERT_CONTEXT cert, HCERTSTOR
                 if(!conn->mask_errors)
                     break;
                 WARN("CERT_TRUST_IS_NOT_VALID_FOR_USAGE, unknown error flags\n");
-            }
+            }else
+                conn->ignored_errors |= SECURITY_FLAG_IGNORE_WRONG_USAGE;
             errors &= ~CERT_TRUST_IS_NOT_VALID_FOR_USAGE;
         }
 
@@ -167,12 +259,19 @@ static DWORD netconn_verify_cert(netconn_t *conn, PCCERT_CONTEXT cert, HCERTSTOR
         sslExtraPolicyPara.cbSize = sizeof(sslExtraPolicyPara);
         sslExtraPolicyPara.dwAuthType = AUTHTYPE_SERVER;
         sslExtraPolicyPara.pwszServerName = conn->server->name;
-        sslExtraPolicyPara.fdwChecks = conn->security_flags;
+        sslExtraPolicyPara.fdwChecks = conn->security_flags & ~SECURITY_FLAG_IGNORE_CERT_CN_INVALID;
         policyPara.cbSize = sizeof(policyPara);
         policyPara.dwFlags = 0;
         policyPara.pvExtraPolicyPara = &sslExtraPolicyPara;
         ret = CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL,
                 &chainCopy, &policyPara, &policyStatus);
+        if(ret && policyStatus.dwError == CERT_E_CN_NO_MATCH
+           && (conn->security_flags & SECURITY_FLAG_IGNORE_CERT_CN_INVALID)) {
+            conn->ignored_errors |= SECURITY_FLAG_IGNORE_CERT_CN_INVALID;
+            sslExtraPolicyPara.fdwChecks = conn->security_flags;
+            ret = CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL,
+                    &chainCopy, &policyPara, &policyStatus);
+        }
         /* Any error in the policy status indicates that the
          * policy couldn't be verified.
          */
@@ -446,7 +545,7 @@ DWORD create_netconn(server_t *server, DWORD security_flags, BOOL mask_errors, D
         return ERROR_OUTOFMEMORY;
 
     netconn->socket = -1;
-    netconn->security_flags = security_flags | server->security_flags;
+    netconn->security_flags = security_flags;
     netconn->mask_errors = mask_errors;
     list_init(&netconn->pool_entry);
     SecInvalidateHandle(&netconn->ssl_ctx);
@@ -477,6 +576,8 @@ void close_netconn(netconn_t *netconn)
 void free_netconn(netconn_t *netconn)
 {
     server_release(netconn->server);
+    if (netconn->cert)
+        CertFreeCertificateContext(netconn->cert);
 
     if (netconn->secure) {
         free(netconn->peek_msg_mem);
@@ -682,8 +783,12 @@ static DWORD netcon_secure_connect_setup(netconn_t *connection, BOOL compat_mode
     else
         connection->security_flags |= SECURITY_FLAG_STRENGTH_WEAK;
 
+    /* The connection shows all that the client accepted then, also what this certificate did not need */
+    if(connection->ignored_errors & answered_errors_for(connection->server, connection->cert))
+        connection->security_flags |= NETCON_answered_flags(connection->server, connection->cert);
+
     if(connection->mask_errors)
-        connection->server->security_flags = connection->security_flags;
+        connection->server->security_flags = connection->security_flags & _SECURITY_ERROR_FLAGS_MASK;
     return ERROR_SUCCESS;
 }
 
@@ -1031,6 +1136,17 @@ BOOL NETCON_is_alive(netconn_t *netconn)
 {
     int len;
     char b;
+
+    /* A server that closes a TLS connection sends a last record first, so there is something to read in a closed connection
+     * too. It may also be in extra_buf, read together with the last data. Data goes to peek_msg and is not lost. */
+    if (netconn->secure && !netconn->peek_msg)
+    {
+        SIZE_T size;
+        BOOL eof;
+        DWORD res = read_ssl_chunk(netconn, &b, 0, FALSE, &size, &eof);
+
+        return res == WSAEWOULDBLOCK || (res == ERROR_SUCCESS && netconn->peek_msg);
+    }
 
     set_socket_blocking(netconn, FALSE);
     len = sock_recv(netconn->socket, &b, 1, MSG_PEEK);

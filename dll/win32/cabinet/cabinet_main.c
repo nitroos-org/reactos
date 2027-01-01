@@ -33,6 +33,7 @@
 #include "cabinet.h"
 
 #include "wine/debug.h"
+#include <reactos/archivename.h>
 
 WINE_DEFAULT_DEBUG_CHANNEL(cabinet);
 
@@ -181,6 +182,16 @@ static BOOL file_in_list(struct FILELIST *pNode, LPCSTR szFilename,
     return FALSE;
 }
 
+/* The name as CreateFileA reads it; a name that cannot be converted is not extracted either */
+static BOOL leaves_destination(const char *name)
+{
+    WCHAR wide[MAX_PATH * 4];
+
+    if (!MultiByteToWideChar(CP_ACP, 0, name, -1, wide, ARRAYSIZE(wide)))
+        return TRUE;
+    return ArchiveNameLeavesFolder(wide);
+}
+
 static INT_PTR CDECL fdi_notify_extract(FDINOTIFICATIONTYPE fdint, PFDINOTIFICATION pfdin)
 {
     switch (fdint)
@@ -229,6 +240,15 @@ static INT_PTR CDECL fdi_notify_extract(FDINOTIFICATIONTYPE fdint, PFDINOTIFICAT
 
                 if (node && !node->DoExtract)
                 {
+                    HeapFree(GetProcessHeap(), 0, szFullPath);
+                    HeapFree(GetProcessHeap(), 0, szDirectory);
+                    return 0;
+                }
+
+                /* an entry whose name leads out of the destination is not extracted */
+                if (leaves_destination(pfdin->psz1))
+                {
+                    WARN("skipping %s\n", debugstr_a(pfdin->psz1));
                     HeapFree(GetProcessHeap(), 0, szFullPath);
                     HeapFree(GetProcessHeap(), 0, szDirectory);
                     return 0;

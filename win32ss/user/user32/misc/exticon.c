@@ -117,6 +117,24 @@ DWORD get_best_icon_file_offset(const LPBYTE dir,
                                 POINT *ptHotSpot);
 #endif
 
+/* Whether the cb bytes at p lie in the file mapped at base. Offsets and sizes read from the file pass this before use. */
+static BOOL in_file( const BYTE *base, DWORD size, const void *p, ULONGLONG cb )
+{
+    if ((const BYTE *)p < base || (ULONG_PTR)((const BYTE *)p - base) > size)
+        return FALSE;
+    return cb <= size - (DWORD)((const BYTE *)p - base);
+}
+
+/* A resource directory with all its entries */
+static BOOL dir_in_file( const BYTE *base, DWORD size, const IMAGE_RESOURCE_DIRECTORY *dir )
+{
+    if (!in_file( base, size, dir, sizeof(*dir) ))
+        return FALSE;
+    return in_file( base, size, dir + 1,
+                    ((ULONGLONG)dir->NumberOfNamedEntries + dir->NumberOfIdEntries) *
+                    sizeof(IMAGE_RESOURCE_DIRECTORY_ENTRY) );
+}
+
 /**********************************************************************
  *  find_entry_by_id
  *
@@ -124,10 +142,14 @@ DWORD get_best_icon_file_offset(const LPBYTE dir,
  * Copied from loader/pe_resource.c (FIXME: should use exported resource functions)
  */
 static const IMAGE_RESOURCE_DIRECTORY *find_entry_by_id( const IMAGE_RESOURCE_DIRECTORY *dir,
-                                                         WORD id, const void *root )
+                                                         WORD id, const void *root,
+                                                         const BYTE *base, DWORD size )
 {
     const IMAGE_RESOURCE_DIRECTORY_ENTRY *entry;
     int min, max, pos;
+
+    if (!dir_in_file( base, size, dir ))
+        return NULL;
 
     entry = (const IMAGE_RESOURCE_DIRECTORY_ENTRY *)(dir + 1);
     min = dir->NumberOfNamedEntries;
@@ -150,9 +172,14 @@ static const IMAGE_RESOURCE_DIRECTORY *find_entry_by_id( const IMAGE_RESOURCE_DI
  * Copied from loader/pe_resource.c (FIXME: should use exported resource functions)
  */
 static const IMAGE_RESOURCE_DIRECTORY *find_entry_default( const IMAGE_RESOURCE_DIRECTORY *dir,
-                                                           const void *root )
+                                                           const void *root,
+                                                           const BYTE *base, DWORD size )
 {
     const IMAGE_RESOURCE_DIRECTORY_ENTRY *entry;
+
+    if (!dir || !in_file( base, size, dir, sizeof(*dir) + sizeof(*entry) ))
+        return NULL;
+
     entry = (const IMAGE_RESOURCE_DIRECTORY_ENTRY *)(dir + 1);
     return (const IMAGE_RESOURCE_DIRECTORY *)((const char *)root + entry->OffsetToDirectory);
 }
@@ -180,7 +207,7 @@ static DWORD USER32_GetResourceTable(LPBYTE peimage,DWORD pesize,LPBYTE *retptr)
 	  else
 	    return 0; /* failed */
 	}
-	if (mz_header->e_lfanew >= pesize) {
+	if (mz_header->e_lfanew < 0 || !in_file(peimage, pesize, peimage + mz_header->e_lfanew, sizeof(DWORD))) {
 	    return 0; /* failed, happens with PKZIP DOS Exes for instance. */
 	}
 	if (*((DWORD*)(peimage + mz_header->e_lfanew)) == IMAGE_NT_SIGNATURE )
@@ -192,13 +219,18 @@ static DWORD USER32_GetResourceTable(LPBYTE peimage,DWORD pesize,LPBYTE *retptr)
 
 	  ne_header = (IMAGE_OS2_HEADER*)(peimage + mz_header->e_lfanew);
 
-	  if (ne_header->ne_magic != IMAGE_OS2_SIGNATURE)
+	  if (!in_file(peimage, pesize, ne_header, sizeof(*ne_header)) || ne_header->ne_magic != IMAGE_OS2_SIGNATURE)
 	    return 0;
 
 	  if( (ne_header->ne_restab - ne_header->ne_rsrctab) <= sizeof(NE_TYPEINFO) )
 	    *retptr = (LPBYTE)-1;
 	  else
+	  {
 	    *retptr = peimage + mz_header->e_lfanew + ne_header->ne_rsrctab;
+	    /* the size shift of the table and the first type behind it */
+	    if (!in_file(peimage, pesize, *retptr, sizeof(WORD) + sizeof(WORD)))
+	      return 0;
+	  }
 
 	  return IMAGE_OS2_SIGNATURE;
 	}
@@ -207,20 +239,36 @@ static DWORD USER32_GetResourceTable(LPBYTE peimage,DWORD pesize,LPBYTE *retptr)
 /*************************************************************************
  *			USER32_LoadResource
  */
-static BYTE * USER32_LoadResource( LPBYTE peimage, NE_NAMEINFO* pNInfo, WORD sizeShift, ULONG *uSize)
+static BYTE * USER32_LoadResource( LPBYTE peimage, DWORD pesize, NE_NAMEINFO* pNInfo, WORD sizeShift, ULONG *uSize)
 {
+	ULONGLONG offset, length;
+
 	TRACE("%p %p 0x%08x\n", peimage, pNInfo, sizeShift);
 
-	*uSize = (DWORD)pNInfo->length << sizeShift;
-	return peimage + ((DWORD)pNInfo->offset << sizeShift);
+	*uSize = 0;
+	if (!in_file(peimage, pesize, pNInfo, sizeof(*pNInfo)) || sizeShift > 16)
+		return NULL;
+	offset = (ULONGLONG)pNInfo->offset << sizeShift;
+	length = (ULONGLONG)pNInfo->length << sizeShift;
+	if (offset > pesize)
+		return NULL;
+
+	/* the length counts whole alignment units: the last resource of a file may stop short of them */
+	*uSize = (ULONG)min(length, pesize - offset);
+	return peimage + (DWORD)offset;
 }
 
 /*************************************************************************
  *                      ICO_LoadIcon
  */
-static BYTE * ICO_LoadIcon( LPBYTE peimage, LPicoICONDIRENTRY lpiIDE, ULONG *uSize)
+static BYTE * ICO_LoadIcon( LPBYTE peimage, DWORD pesize, LPicoICONDIRENTRY lpiIDE, ULONG *uSize)
 {
 	TRACE("%p %p\n", peimage, lpiIDE);
+
+	*uSize = 0;
+	if (!in_file(peimage, pesize, lpiIDE, sizeof(*lpiIDE)) || lpiIDE->dwImageOffset > pesize ||
+	    lpiIDE->dwBytesInRes > pesize - lpiIDE->dwImageOffset)
+		return NULL;
 
 	*uSize = lpiIDE->dwBytesInRes;
 	return peimage + lpiIDE->dwImageOffset;
@@ -231,7 +279,7 @@ static BYTE * ICO_LoadIcon( LPBYTE peimage, LPicoICONDIRENTRY lpiIDE, ULONG *uSi
  *
  * Reads .ico file and build phony ICONDIR struct
  */
-static BYTE * ICO_GetIconDirectory( LPBYTE peimage, LPicoICONDIR* lplpiID, ULONG *uSize )
+static BYTE * ICO_GetIconDirectory( LPBYTE peimage, DWORD pesize, LPicoICONDIR* lplpiID, ULONG *uSize )
 {
 	CURSORICONDIR	* lpcid;	/* icon resource in resource-dir format */
 	CURSORICONDIR	* lpID;		/* icon resource in resource format */
@@ -241,7 +289,9 @@ static BYTE * ICO_GetIconDirectory( LPBYTE peimage, LPicoICONDIR* lplpiID, ULONG
 
 	lpcid = (CURSORICONDIR*)peimage;
 
-	if( lpcid->idReserved || (lpcid->idType != 1) || (!lpcid->idCount) )
+	if( !in_file(peimage, pesize, peimage, FIELD_OFFSET(icoICONDIR, idEntries)) ||
+	    lpcid->idReserved || (lpcid->idType != 1) || (!lpcid->idCount) ||
+	    !in_file(peimage, pesize, peimage, FIELD_OFFSET(icoICONDIR, idEntries[lpcid->idCount])) )
 	  return 0;
 
 	/* allocate the phony ICONDIR structure */
@@ -264,6 +314,32 @@ static BYTE * ICO_GetIconDirectory( LPBYTE peimage, LPicoICONDIR* lplpiID, ULONG
 	  return (BYTE *)lpID;
 	}
 	return 0;
+}
+
+/* The NT headers and the section table lie in the file, so the RTL helpers may walk them */
+static BOOL pe_headers_in_file( const BYTE *base, DWORD size )
+{
+    const IMAGE_NT_HEADERS32 *nt;
+
+    nt = (const IMAGE_NT_HEADERS32 *)(base + ((const IMAGE_DOS_HEADER *)base)->e_lfanew);
+    if (!in_file( base, size, nt, FIELD_OFFSET(IMAGE_NT_HEADERS64, OptionalHeader.DataDirectory[3]) ))
+        return FALSE;
+    return in_file( base, size, nt, FIELD_OFFSET(IMAGE_NT_HEADERS32, OptionalHeader) +
+                    (ULONGLONG)nt->FileHeader.SizeOfOptionalHeader +
+                    (ULONGLONG)nt->FileHeader.NumberOfSections * sizeof(IMAGE_SECTION_HEADER) );
+}
+
+/* The data of a resource, when its entry and all of its bytes lie in the file */
+static BYTE *pe_resource_data( BYTE *base, DWORD size, const IMAGE_RESOURCE_DATA_ENTRY *entry )
+{
+    BYTE *data;
+
+    if (!entry || !in_file( base, size, entry, sizeof(*entry) ))
+        return NULL;
+    data = RtlImageRvaToVa( RtlImageNtHeader((HMODULE)base), (HMODULE)base, entry->OffsetToData, NULL );
+    if (!data || !in_file( base, size, data, entry->Size ))
+        return NULL;
+    return data;
 }
 
 /*************************************************************************
@@ -469,15 +545,18 @@ static UINT ICO_ExtractIconExW(
 
 	  if (pData == (BYTE*)-1)
 	  {
-	    pCIDir = ICO_GetIconDirectory(peimage, &lpiID, &uSize);	/* check for .ICO file */
+	    pCIDir = ICO_GetIconDirectory(peimage, fsizel, &lpiID, &uSize);	/* check for .ICO file */
 	    if (pCIDir)
 	    {
 	      iconDirCount = 1; iconCount = lpiID->idCount;
               TRACE("-- icon found %p 0x%08x 0x%08x 0x%08x\n", pCIDir, uSize, iconDirCount, iconCount);
 	    }
 	  }
-	  else while (pTInfo->type_id && !(pIconStorage && pIconDir))
+	  else while (in_file(peimage, fsizel, pTInfo, sizeof(*pTInfo)) && pTInfo->type_id && !(pIconStorage && pIconDir))
 	  {
+	    /* the names of a type follow it, all of them in the file */
+	    if (!in_file(peimage, fsizel, pTInfo + 1, (ULONGLONG)pTInfo->count * sizeof(NE_NAMEINFO)))
+	      break;
 	    if (pTInfo->type_id == NE_RSCTYPE_GROUP_ICON)	/* find icon directory and icon repository */
 	    {
 	      iconDirCount = pTInfo->count;
@@ -511,9 +590,15 @@ static UINT ICO_ExtractIconExW(
 	      {
 	        /* .ICO files have only one icon directory */
 	        if (lpiID == NULL)	/* not *.ico */
-	          pCIDir = USER32_LoadResource(peimage, pIconDir + i + nIconIndex, *(WORD*)pData, &uSize);
-	        pIconId[i] = LookupIconIdFromDirectoryEx(pCIDir, TRUE, cx1, cy1, flags);
-                if (cx2 && cy2) pIconId[++i] = LookupIconIdFromDirectoryEx(pCIDir, TRUE,  cx2, cy2, flags);
+	        {
+	          pCIDir = USER32_LoadResource(peimage, fsizel, pIconDir + i + nIconIndex, *(WORD*)pData, &uSize);
+	          /* a directory of icons: its header and every entry it counts */
+	          if (pCIDir && (uSize < FIELD_OFFSET(CURSORICONDIR, idEntries) ||
+	                         uSize < FIELD_OFFSET(CURSORICONDIR, idEntries[((CURSORICONDIR*)pCIDir)->idCount])))
+	            pCIDir = NULL;
+	        }
+	        pIconId[i] = pCIDir ? LookupIconIdFromDirectoryEx(pCIDir, TRUE, cx1, cy1, flags) : 0;
+                if (cx2 && cy2) { ++i; pIconId[i] = pCIDir ? LookupIconIdFromDirectoryEx(pCIDir, TRUE, cx2, cy2, flags) : 0; }
 	      }
               if (lpiID)	/* *.ico file, deallocate heap pointer*/
 	        HeapFree(GetProcessHeap(), 0, pCIDir);
@@ -522,11 +607,11 @@ static UINT ICO_ExtractIconExW(
 	      {
 	        pCIDir = NULL;
 	        if (lpiID)
-	          pCIDir = ICO_LoadIcon(peimage, lpiID->idEntries + (int)pIconId[icon], &uSize);
+	          pCIDir = ICO_LoadIcon(peimage, fsizel, lpiID->idEntries + (int)pIconId[icon], &uSize);
 	        else
 	          for (i = 0; i < iconCount; i++)
 	            if (pIconStorage[i].id == ((int)pIconId[icon] | 0x8000) )
-	              pCIDir = USER32_LoadResource(peimage, pIconStorage + i, *(WORD*)pData, &uSize);
+	              pCIDir = USER32_LoadResource(peimage, fsizel, pIconStorage + i, *(WORD*)pData, &uSize);
 
 	        if (pCIDir)
                 {
@@ -564,49 +649,65 @@ static UINT ICO_ExtractIconExW(
 
                 dataOffset = get_best_icon_file_offset(peimage, fsizel, cx[index], cy[index], sig == 1, flags, sig == 1 ? NULL : &hotSpot);
 
-                if (dataOffset)
+                if (dataOffset && dataOffset < fsizel)
                 {
                     HICON icon;
                     WORD *cursorData = NULL;
 #ifdef __REACTOS__
                     BITMAPINFOHEADER bi;
-                    DWORD cbColorTable = 0, cbTotal;
+                    DWORD cbLeft = fsizel - dataOffset, cbMax, cbTotal;
+                    ULONGLONG cbColorTable, cbImage, cbAll;
 #endif
 
                     imageData = peimage + dataOffset;
 #ifdef __REACTOS__
-                    /* Calculate the size of color table */
-                    ZeroMemory(&bi, sizeof(bi));
-                    CopyMemory(&bi, imageData, sizeof(BITMAPCOREHEADER));
-                    if (bi.biBitCount <= 8)
+                    /* The size of the header, the color table and the two bitmaps behind it, as the header
+                     * states it, cut at the end of the file. CreateIconFromResourceEx checks that the bits
+                     * it needs are within that size. For a cursor the size counts the hot spot in front
+                     * of the image too. */
+                    cbMax = cbLeft + (sig == 2 ? 2 * sizeof(WORD) : 0);
+                    if (cbLeft < sizeof(BITMAPINFOHEADER))
                     {
-                        if (bi.biSize >= sizeof(BITMAPINFOHEADER))
+                        cbTotal = cbMax;
+                    }
+                    else
+                    {
+                        CopyMemory(&bi, imageData, sizeof(BITMAPINFOHEADER));
+                        if (bi.biSize < sizeof(BITMAPINFOHEADER))
                         {
-                            CopyMemory(&bi, imageData, sizeof(BITMAPINFOHEADER));
+                            cbTotal = cbMax;
+                        }
+                        else
+                        {
                             if (bi.biClrUsed)
-                                cbColorTable = bi.biClrUsed * sizeof(RGBQUAD);
+                                cbColorTable = (ULONGLONG)bi.biClrUsed * sizeof(RGBQUAD);
                             else
-                                cbColorTable = (1 << bi.biBitCount) * sizeof(RGBQUAD);
-                        }
-                        else if (bi.biSize == sizeof(BITMAPCOREHEADER))
-                        {
-                            cbColorTable = (1 << bi.biBitCount) * sizeof(RGBTRIPLE);
-                        }
-                    }
+                                cbColorTable = (ULONGLONG)(1u << (bi.biBitCount & 31)) * sizeof(RGBQUAD);
 
-                    /* biSizeImage is the size of the raw bitmap data.
-                     * https://en.wikipedia.org/wiki/BMP_file_format */
-                    if (bi.biSizeImage == 0)
-                    {
-                         /* Calculate image size */
-#define WIDTHBYTES(width, bits) (((width) * (bits) + 31) / 32 * 4)
-                        bi.biSizeImage = WIDTHBYTES(bi.biWidth, bi.biBitCount) * (bi.biHeight / 2);
-                        bi.biSizeImage += WIDTHBYTES(bi.biWidth, 1) * (bi.biHeight / 2);
+                            /* biSizeImage is the size of the raw bitmap data.
+                             * https://en.wikipedia.org/wiki/BMP_file_format */
+                            cbImage = bi.biSizeImage;
+                            if (cbImage == 0)
+                            {
+                                /* Calculate image size */
+#define WIDTHBYTES(width, bits) ((((ULONGLONG)(width) * (bits) + 31) / 32) * 4)
+                                ULONGLONG cbRows;
+
+                                cbImage = cbLeft;
+                                if (bi.biWidth >= 0 && bi.biHeight >= 0)
+                                {
+                                    cbRows = WIDTHBYTES(bi.biWidth, bi.biBitCount) + WIDTHBYTES(bi.biWidth, 1);
+                                    if (cbRows <= cbLeft)
+                                        cbImage = cbRows * (bi.biHeight / 2);
+                                }
 #undef WIDTHBYTES
-                    }
+                            }
 
-                    /* Calculate total size */
-                    cbTotal = bi.biSize + cbColorTable + bi.biSizeImage;
+                            /* Calculate total size (no term is large enough to wrap the sum) */
+                            cbAll = (ULONGLONG)bi.biSize + cbColorTable + cbImage;
+                            cbTotal = (DWORD)min(cbAll, (ULONGLONG)cbMax);
+                        }
+                    }
 #else
                     entry = (LPICONIMAGE)(imageData);
 #endif
@@ -627,7 +728,8 @@ static UINT ICO_ExtractIconExW(
                         cursorData[1] = hotSpot.y;
 
 #ifdef __REACTOS__
-                        CopyMemory(cursorData + 2, imageData, cbTotal);
+                        /* no byte behind the end of the file is read */
+                        CopyMemory(cursorData + 2, imageData, min(cbTotal, cbLeft));
 #else
                         memcpy(cursorData + 2, imageData, entry->icHeader.biSizeImage);
 #endif
@@ -682,6 +784,9 @@ static UINT ICO_ExtractIconExW(
         }
 #endif
 
+        if (!pe_headers_in_file(peimage, fsizel))
+            goto end;
+
         rootresdir = RtlImageDirectoryEntryToData((HMODULE)peimage, FALSE, IMAGE_DIRECTORY_ENTRY_RESOURCE, &size);
         if (!rootresdir)
         {
@@ -689,17 +794,9 @@ static UINT ICO_ExtractIconExW(
             goto end;
         }
 
-#ifdef __REACTOS__
-        /* Check for boundary limit (and overflow) */
-        if (((ULONG_PTR)(rootresdir + 1) < (ULONG_PTR)rootresdir) ||
-            ((ULONG_PTR)(rootresdir + 1) > (ULONG_PTR)peimage + fsizel))
-        {
-            goto end;
-        }
-#endif
-
 	  /* search for the group icon directory */
-	  if (!(icongroupresdir = find_entry_by_id(rootresdir, LOWORD(RT_GROUP_ICON), rootresdir)))
+	  if (!(icongroupresdir = find_entry_by_id(rootresdir, LOWORD(RT_GROUP_ICON), rootresdir, peimage, fsizel)) ||
+	      !dir_in_file(peimage, fsizel, icongroupresdir))
 	  {
 	    WARN("No Icongroupresourcedirectory!\n");
 	    goto end;		/* failure */
@@ -761,11 +858,15 @@ static UINT ICO_ExtractIconExW(
             resdir = (const IMAGE_RESOURCE_DIRECTORY *)((const char *)rootresdir + xresent->OffsetToDirectory);
 
 	    /* default language (0) */
-	    resdir = find_entry_default(resdir,rootresdir);
+	    resdir = find_entry_default(resdir, rootresdir, peimage, fsizel);
 	    igdataent = (const IMAGE_RESOURCE_DATA_ENTRY*)resdir;
 
 	    /* lookup address in mapped image for virtual address */
-        igdata = RtlImageRvaToVa(RtlImageNtHeader((HMODULE)peimage), (HMODULE)peimage, igdataent->OffsetToData, NULL);
+        igdata = pe_resource_data(peimage, fsizel, igdataent);
+        /* a directory of icons: its header and every entry it counts */
+        if (igdata && (igdataent->Size < FIELD_OFFSET(CURSORICONDIR, idEntries) ||
+                       igdataent->Size < FIELD_OFFSET(CURSORICONDIR, idEntries[((CURSORICONDIR*)igdata)->idCount])))
+            igdata = NULL;
         if (!igdata)
 	    {
 	      FIXME("no matching real address for icongroup!\n");
@@ -775,7 +876,8 @@ static UINT ICO_ExtractIconExW(
             if (cx2 && cy2) pIconId[++i] = LookupIconIdFromDirectoryEx(igdata, TRUE, cx2, cy2, flags);
 	  }
 
-	  if (!(iconresdir=find_entry_by_id(rootresdir,LOWORD(RT_ICON),rootresdir)))
+	  if (!(iconresdir=find_entry_by_id(rootresdir,LOWORD(RT_ICON),rootresdir, peimage, fsizel)) ||
+	      !dir_in_file(peimage, fsizel, iconresdir))
 	  {
 	    WARN("No Iconresourcedirectory!\n");
 	    goto end;		/* failure */
@@ -784,7 +886,7 @@ static UINT ICO_ExtractIconExW(
 	  for (i=0; i<nIcons; i++)
 	  {
 	    const IMAGE_RESOURCE_DIRECTORY *xresdir;
-	    xresdir = find_entry_by_id(iconresdir, LOWORD(pIconId[i]), rootresdir);
+	    xresdir = find_entry_by_id(iconresdir, LOWORD(pIconId[i]), rootresdir, peimage, fsizel);
             if( !xresdir )
             {
 #ifdef __REACTOS__
@@ -810,7 +912,8 @@ static UINT ICO_ExtractIconExW(
               resdir = (const IMAGE_RESOURCE_DIRECTORY *)
                        ((const char *)rootresdir + xresent->OffsetToDirectory);
 
-              if (resdir->NumberOfIdEntries > 0) // Do we have entries
+              if (in_file(peimage, fsizel, resdir, sizeof(*resdir) + sizeof(*xresent)) &&
+                  resdir->NumberOfIdEntries > 0) // Do we have entries
               {
                   xresent = (const IMAGE_RESOURCE_DIRECTORY_ENTRY*)
                       (ULONG_PTR)(resdir + 1);
@@ -824,9 +927,8 @@ static UINT ICO_ExtractIconExW(
               /* Retrieve the data entry and find its address */
               igdataent = (const IMAGE_RESOURCE_DATA_ENTRY*)
                   ((const char *)rootresdir + xresent->OffsetToData);
-              idata = RtlImageRvaToVa(RtlImageNtHeader((HMODULE)peimage),
-                  (HMODULE)peimage, igdataent->OffsetToData, NULL);
-              if (!idata)
+              idata = pe_resource_data(peimage, fsizel, igdataent);
+              if (!idata || igdataent->Size < sizeof(BITMAPINFOHEADER))
               {
                   RetPtr[i] = 0;
                   continue;
@@ -843,7 +945,7 @@ static UINT ICO_ExtractIconExW(
                       RetPtr[0] = CreateIconFromResourceEx(idata, igdataent->Size,
                           TRUE, 0x00030000, cx1, cy1, flags);
                       if (cx2 && cy2)
-                          RetPtr[1] = CreateIconFromResourceEx(idata, idataent->Size,
+                          RetPtr[1] = CreateIconFromResourceEx(idata, igdataent->Size,
                               TRUE, 0x00030000, cx2, cy2, flags);
                       ret = 1;  // Set number of icons found
                       goto end; // Success so Exit
@@ -860,10 +962,10 @@ static UINT ICO_ExtractIconExW(
 	      continue;
 #endif
             }
-	    xresdir = find_entry_default(xresdir, rootresdir);
+	    xresdir = find_entry_default(xresdir, rootresdir, peimage, fsizel);
 	    idataent = (const IMAGE_RESOURCE_DATA_ENTRY*)xresdir;
 
-        idata = RtlImageRvaToVa(RtlImageNtHeader((HMODULE)peimage), (HMODULE)peimage, idataent->OffsetToData, NULL);
+        idata = pe_resource_data(peimage, fsizel, idataent);
         if (!idata)
 	    {
 	      WARN("no matching real address found for icondata!\n");

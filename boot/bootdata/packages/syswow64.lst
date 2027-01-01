@@ -357,6 +357,8 @@ SysWOW64/mapi32.dll
 SysWOW64/explorer.exe
 SysWOW64/control.exe
 SysWOW64/rundll32.exe
+# The launcher for PowerShell 7: a 32-bit program that starts powershell.exe from System32 or PATH gets this one
+SysWOW64/WindowsPowerShell/v1.0/powershell.exe
 SysWOW64/reg.exe
 SysWOW64/lodctr.exe
 SysWOW64/sc.exe

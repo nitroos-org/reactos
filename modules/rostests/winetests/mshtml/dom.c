@@ -9803,8 +9803,8 @@ static void test_stylesheet(IDispatch *disp)
     SysFreeString(href);
 
     test_stylesheet_csstext(stylesheet, L".body {", FALSE);
-    set_stylesheet_csstext(stylesheet, L".div { margin-right: 1px; }\n.body { margin-right: 2px; }", TRUE);
-    test_stylesheet_csstext(stylesheet, L".div {", TRUE);
+    set_stylesheet_csstext(stylesheet, L".div { margin-right: 1px; }\n.body { margin-right: 2px; }", FALSE);
+    test_stylesheet_csstext(stylesheet, L".div {", FALSE);
     set_stylesheet_csstext(stylesheet, L"", FALSE);
     test_stylesheet_csstext(stylesheet, NULL, FALSE);
     set_stylesheet_csstext(stylesheet, L".div { margin-right: 1px; }", FALSE);

@@ -39,6 +39,7 @@
 #include <libxslt/security.h>
 #include <libxslt/xsltInternals.h>
 
+#include "servprov.h"
 #include "windef.h"
 #include "winbase.h"
 #include "winuser.h"
@@ -145,13 +146,15 @@ bool node_query_interface(struct domnode *node, REFIID riid, void **obj)
     return false;
 }
 
+/* The nodes of version 6 have it, and it is the service that they are asked for */
+static const IID IID_msxml6_node = { 0x88d96a02, 0xf192, 0x11d4, { 0xa6, 0x5f, 0x00, 0x40, 0x96, 0x32, 0x51, 0xe5 } };
+
 /* An interface applications ask MSXML 6.0 nodes for. Only the methods of IUnknown are known. */
 bool node_is_msxml6_interface(const struct domnode *node, REFIID riid)
 {
-    static const IID iid = { 0x88d96a02, 0xf192, 0x11d4, { 0xa6, 0x5f, 0x00, 0x40, 0x96, 0x32, 0x51, 0xe5 } };
     const struct domnode *doc;
 
-    if (!IsEqualGUID(riid, &iid))
+    if (!IsEqualGUID(riid, &IID_msxml6_node))
         return false;
 
     doc = node->owner ? node->owner : node;
@@ -279,6 +282,272 @@ struct domnode *get_node_obj(void *node)
     hr = IUnknown_QueryInterface((IUnknown *)node, &IID_domnode, (void **)&obj);
     if (!obj) WARN("Node is not our IXMLDOMNode implementation.\n");
     return SUCCEEDED(hr) ? obj : NULL;
+}
+
+/*
+ * An application can pass an object of its own around a node. Such an object hands QueryService() on to the
+ * node inside, but does not give the node away. So the node is found by the question: while the object is
+ * asked, the first node of this module that the question reaches in this thread is noted. That is not
+ * exact when the object waits for another apartment, and a call that arrives meanwhile asks a node too.
+ */
+struct node_question
+{
+    struct list entry;
+    DWORD thread;
+    IUnknown *node;
+};
+
+struct node_provider
+{
+    IServiceProvider IServiceProvider_iface;
+    ISequentialStream ISequentialStream_iface;
+    LONG refcount;
+    IUnknown *node;
+};
+
+static struct list node_questions = LIST_INIT(node_questions);
+static CRITICAL_SECTION node_questions_lock;
+static CRITICAL_SECTION_DEBUG node_questions_lock_debug =
+{
+    0, 0, &node_questions_lock,
+    { &node_questions_lock_debug.ProcessLocksList, &node_questions_lock_debug.ProcessLocksList },
+    0, 0, { (DWORD_PTR)(__FILE__ ": node_questions_lock") }
+};
+static CRITICAL_SECTION node_questions_lock = { &node_questions_lock_debug, -1, 0, 0, 0, 0 };
+
+static HRESULT node_provider_query(struct node_provider *provider, REFIID riid, void **obj)
+{
+    if (IsEqualGUID(riid, &IID_IServiceProvider))
+        *obj = &provider->IServiceProvider_iface;
+    else
+        return IUnknown_QueryInterface(provider->node, riid, obj);
+    InterlockedIncrement(&provider->refcount);
+    return S_OK;
+}
+
+static struct node_provider *impl_from_provider(IServiceProvider *iface)
+{
+    return CONTAINING_RECORD(iface, struct node_provider, IServiceProvider_iface);
+}
+
+static struct node_provider *impl_from_stream(ISequentialStream *iface)
+{
+    return CONTAINING_RECORD(iface, struct node_provider, ISequentialStream_iface);
+}
+
+static ULONG node_provider_release(struct node_provider *provider)
+{
+    ULONG refcount = InterlockedDecrement(&provider->refcount);
+
+    if (!refcount)
+    {
+        IUnknown_Release(provider->node);
+        free(provider);
+    }
+    return refcount;
+}
+
+static HRESULT WINAPI node_provider_QueryInterface(IServiceProvider *iface, REFIID riid, void **obj)
+{
+    return node_provider_query(impl_from_provider(iface), riid, obj);
+}
+
+static ULONG WINAPI node_provider_AddRef(IServiceProvider *iface)
+{
+    return InterlockedIncrement(&impl_from_provider(iface)->refcount);
+}
+
+static ULONG WINAPI node_provider_Release(IServiceProvider *iface)
+{
+    return node_provider_release(impl_from_provider(iface));
+}
+
+/* Every service has a stream, and nothing else. It cannot be read */
+static HRESULT WINAPI node_provider_QueryService(IServiceProvider *iface, REFGUID service, REFIID riid, void **obj)
+{
+    struct node_provider *provider = impl_from_provider(iface);
+    struct node_question *question;
+
+    *obj = NULL;
+    if (!IsEqualGUID(riid, &IID_ISequentialStream))
+        return E_NOINTERFACE;
+
+    EnterCriticalSection(&node_questions_lock);
+    LIST_FOR_EACH_ENTRY(question, &node_questions, struct node_question, entry)
+    {
+        if (question->thread == GetCurrentThreadId())
+        {
+            if (!question->node)
+            {
+                question->node = provider->node;
+                IUnknown_AddRef(question->node);
+            }
+            break;
+        }
+    }
+    LeaveCriticalSection(&node_questions_lock);
+
+    *obj = &provider->ISequentialStream_iface;
+    InterlockedIncrement(&provider->refcount);
+    return S_OK;
+}
+
+static const IServiceProviderVtbl node_provider_vtbl =
+{
+    node_provider_QueryInterface, node_provider_AddRef, node_provider_Release, node_provider_QueryService
+};
+
+static HRESULT WINAPI node_stream_QueryInterface(ISequentialStream *iface, REFIID riid, void **obj)
+{
+    if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_ISequentialStream))
+    {
+        *obj = iface;
+        ISequentialStream_AddRef(iface);
+        return S_OK;
+    }
+    *obj = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI node_stream_AddRef(ISequentialStream *iface)
+{
+    return InterlockedIncrement(&impl_from_stream(iface)->refcount);
+}
+
+static ULONG WINAPI node_stream_Release(ISequentialStream *iface)
+{
+    return node_provider_release(impl_from_stream(iface));
+}
+
+static HRESULT WINAPI node_stream_Read(ISequentialStream *iface, void *buffer, ULONG size, ULONG *read)
+{
+    if (read)
+        *read = 0;
+    return E_FAIL;
+}
+
+static HRESULT WINAPI node_stream_Write(ISequentialStream *iface, const void *buffer, ULONG size, ULONG *written)
+{
+    return E_FAIL;
+}
+
+static const ISequentialStreamVtbl node_stream_vtbl =
+{
+    node_stream_QueryInterface, node_stream_AddRef, node_stream_Release, node_stream_Read, node_stream_Write
+};
+
+/* Only the nodes of version 6 have one */
+HRESULT node_create_provider(const struct domnode *node, void *iface, void **obj)
+{
+    struct node_provider *provider;
+
+    *obj = NULL;
+    if (!node_is_msxml6_interface(node, &IID_msxml6_node))
+        return E_NOINTERFACE;
+    if (!(provider = malloc(sizeof(*provider))))
+        return E_OUTOFMEMORY;
+    provider->IServiceProvider_iface.lpVtbl = &node_provider_vtbl;
+    provider->ISequentialStream_iface.lpVtbl = &node_stream_vtbl;
+    provider->refcount = 1;
+    provider->node = iface;
+    IUnknown_AddRef(provider->node);
+    *obj = &provider->IServiceProvider_iface;
+    return S_OK;
+}
+
+/*
+ * The node of an object that an application passed to a method of "node". The code of the application can run
+ * here, so this is done once in a method, and the caller gets a reference to the node.
+ */
+static struct domnode *get_node_of_caller(const struct domnode *node, void *iface)
+{
+    struct node_question question = { .thread = GetCurrentThreadId() };
+    IServiceProvider *provider = NULL;
+    ISequentialStream *stream = NULL;
+    struct domnode *obj;
+    HRESULT hr;
+
+    if ((obj = get_node_obj(iface)))
+        return domnode_addref(obj);
+
+    /* Only the nodes of version 6 ask */
+    if (!node_is_msxml6_interface(node, &IID_msxml6_node))
+        return NULL;
+
+    if (FAILED(IUnknown_QueryInterface((IUnknown *)iface, &IID_IServiceProvider, (void **)&provider)) || !provider)
+        return NULL;
+
+    EnterCriticalSection(&node_questions_lock);
+    list_add_head(&node_questions, &question.entry);
+    LeaveCriticalSection(&node_questions_lock);
+
+    hr = IServiceProvider_QueryService(provider, &IID_msxml6_node, &IID_ISequentialStream, (void **)&stream);
+
+    EnterCriticalSection(&node_questions_lock);
+    list_remove(&question.entry);
+    LeaveCriticalSection(&node_questions_lock);
+
+    /* An object that returns the stream of the node as it is gets refused, it has to have one of its own */
+    if (question.node && SUCCEEDED(hr) && stream && stream->lpVtbl != &node_stream_vtbl
+            && (obj = get_node_obj(question.node)))
+        domnode_addref(obj);
+
+    if (SUCCEEDED(hr) && stream)
+        ISequentialStream_Release(stream);
+    IServiceProvider_Release(provider);
+
+    /* An object that did not keep its node is refused too */
+    if (question.node && !IUnknown_Release(question.node) && obj)
+    {
+        domnode_release(obj);
+        obj = NULL;
+    }
+
+    return obj;
+}
+
+/*
+ * Stands for an object of the caller while a method runs. It has the node that was found for the object, so that
+ * every part of the method works on the same node, and the node stays. It lives on the stack.
+ */
+struct caller_node
+{
+    IUnknown IUnknown_iface;
+    struct domnode *node;
+};
+
+static HRESULT WINAPI caller_node_QueryInterface(IUnknown *iface, REFIID riid, void **obj)
+{
+    struct caller_node *caller = CONTAINING_RECORD(iface, struct caller_node, IUnknown_iface);
+
+    *obj = NULL;
+    return caller->node && node_query_interface(caller->node, riid, obj) ? S_OK : E_NOINTERFACE;
+}
+
+static ULONG WINAPI caller_node_AddRef(IUnknown *iface)
+{
+    return 2;
+}
+
+static ULONG WINAPI caller_node_Release(IUnknown *iface)
+{
+    return 1;
+}
+
+static const IUnknownVtbl caller_node_vtbl = { caller_node_QueryInterface, caller_node_AddRef, caller_node_Release };
+
+/* Returns what to pass on in place of the object */
+static void *caller_node_init(struct caller_node *caller, const struct domnode *node, void *iface)
+{
+    caller->IUnknown_iface.lpVtbl = &caller_node_vtbl;
+    caller->node = iface ? get_node_of_caller(node, iface) : NULL;
+    return iface ? &caller->IUnknown_iface : NULL;
+}
+
+static void caller_node_cleanup(struct caller_node *caller)
+{
+    if (caller->node)
+        domnode_release(caller->node);
 }
 
 static struct domnode *node_get_doc(struct domnode *node)
@@ -581,6 +850,8 @@ static void domnode_set_owner(struct domnode *node, struct domnode *owner)
         domnode_destroy_tree(old_owner);
 }
 
+static HRESULT remove_child(struct domnode *node, IXMLDOMNode *child, IXMLDOMNode **oldChild);
+
 static void domnode_unlink_child(struct domnode *child)
 {
     struct domnode *node, *top;
@@ -604,6 +875,17 @@ static void domnode_unlink_child(struct domnode *child)
 
     if (top->refcount == 0)
         domnode_destroy_tree(top);
+}
+
+static bool domnode_is_same_or_ancestor(const struct domnode *ancestor, const struct domnode *node)
+{
+    for (; node; node = node->parent)
+    {
+        if (node == ancestor)
+            return true;
+    }
+
+    return false;
 }
 
 static void domnode_add_refs(struct domnode *node, unsigned int count)
@@ -643,7 +925,7 @@ static void domnode_insert_domnode(struct domnode *node, struct domnode *child, 
     domnode_set_owner(child, node);
 }
 
-HRESULT node_insert_before(struct domnode *node, IXMLDOMNode *new_child, const VARIANT *ref_child,
+static HRESULT insert_before(struct domnode *node, IXMLDOMNode *new_child, const VARIANT *ref_child,
         IXMLDOMNode **ret)
 {
     struct domnode *child_node, *ref_node = NULL;
@@ -688,7 +970,16 @@ HRESULT node_insert_before(struct domnode *node, IXMLDOMNode *new_child, const V
         return E_FAIL;
     }
 
-    domnode_insert_domnode(node, child_node, ref_node);
+    /* That covers the children of a fragment, their only ancestor is the fragment */
+    if (domnode_is_same_or_ancestor(child_node, node))
+    {
+        WARN("Attempt to create a cycle.\n");
+        return E_FAIL;
+    }
+
+    /* A node is already in front of itself */
+    if (child_node != ref_node)
+        domnode_insert_domnode(node, child_node, ref_node);
 
     if (ret)
     {
@@ -699,10 +990,34 @@ HRESULT node_insert_before(struct domnode *node, IXMLDOMNode *new_child, const V
     return S_OK;
 }
 
-HRESULT node_replace_child(struct domnode *node, IXMLDOMNode *newChild, IXMLDOMNode *oldChild,
+HRESULT node_insert_before(struct domnode *node, IXMLDOMNode *new_child, const VARIANT *ref_child,
         IXMLDOMNode **ret)
 {
-    struct domnode *old_child, *new_child, *curr;
+    struct caller_node child, ref = { { NULL } };
+    VARIANT ref_node = *ref_child;
+    IXMLDOMNode *child_node;
+    HRESULT hr;
+
+    child_node = caller_node_init(&child, node, new_child);
+    if (child.node && (V_VT(ref_child) == VT_UNKNOWN || V_VT(ref_child) == VT_DISPATCH))
+        V_UNKNOWN(&ref_node) = caller_node_init(&ref, node, V_UNKNOWN(ref_child));
+
+    hr = insert_before(node, child_node, &ref_node, ret);
+    if (hr == S_OK && ret)
+    {
+        *ret = new_child;
+        IXMLDOMNode_AddRef(*ret);
+    }
+
+    caller_node_cleanup(&ref);
+    caller_node_cleanup(&child);
+    return hr;
+}
+
+static HRESULT replace_child(struct domnode *node, IXMLDOMNode *newChild, IXMLDOMNode *oldChild,
+        IXMLDOMNode **ret)
+{
+    struct domnode *old_child, *new_child;
     VARIANT ref;
     HRESULT hr;
 
@@ -724,23 +1039,59 @@ HRESULT node_replace_child(struct domnode *node, IXMLDOMNode *newChild, IXMLDOMN
         return E_INVALIDARG;
     }
 
-    curr = node;
-    while (curr)
+    if (domnode_is_same_or_ancestor(new_child, node))
     {
-        if (curr == new_child)
+        WARN("Attempt to create a cycle.\n");
+        return E_FAIL;
+    }
+
+    /* A node that replaces itself stays */
+    if (new_child == old_child)
+    {
+        if (ret)
         {
-            WARN("Attempt to create a cycle.\n");
-            return E_FAIL;
+            *ret = oldChild;
+            IXMLDOMNode_AddRef(*ret);
         }
-        curr = curr->parent;
+        return S_OK;
+    }
+
+    /* The root element makes room for the new one. As two steps the first one would be refused */
+    if (node->type == NODE_DOCUMENT && old_child->type == NODE_ELEMENT && new_child->type == NODE_ELEMENT)
+    {
+        domnode_insert_domnode(node, new_child, old_child);
+        return node_remove_child(node, oldChild, ret);
     }
 
     V_VT(&ref) = VT_DISPATCH;
     V_DISPATCH(&ref) = (IDispatch *)oldChild;
-    if (FAILED(hr = node_insert_before(node, newChild, &ref, NULL)))
+    if (FAILED(hr = insert_before(node, newChild, &ref, NULL)))
         return hr;
 
-    return node_remove_child(node, oldChild, ret);
+    return remove_child(node, oldChild, ret);
+}
+
+HRESULT node_replace_child(struct domnode *node, IXMLDOMNode *newChild, IXMLDOMNode *oldChild,
+        IXMLDOMNode **ret)
+{
+    struct caller_node new_child, old_child = { { NULL } };
+    IXMLDOMNode *new_node, *old_node = oldChild;
+    HRESULT hr;
+
+    new_node = caller_node_init(&new_child, node, newChild);
+    if (new_child.node)
+        old_node = caller_node_init(&old_child, node, oldChild);
+
+    hr = replace_child(node, new_node, old_node, ret);
+    if (hr == S_OK && ret)
+    {
+        *ret = oldChild;
+        IXMLDOMNode_AddRef(*ret);
+    }
+
+    caller_node_cleanup(&old_child);
+    caller_node_cleanup(&new_child);
+    return hr;
 }
 
 void node_unlink_children(struct domnode *node)
@@ -963,7 +1314,7 @@ HRESULT node_get_data(struct domnode *node, BSTR *p)
     }
 }
 
-HRESULT node_remove_child(struct domnode *node, IXMLDOMNode *child, IXMLDOMNode **oldChild)
+static HRESULT remove_child(struct domnode *node, IXMLDOMNode *child, IXMLDOMNode **oldChild)
 {
     struct domnode *child_node;
 
@@ -1000,6 +1351,22 @@ HRESULT node_remove_child(struct domnode *node, IXMLDOMNode *child, IXMLDOMNode 
     /* Child node is never freed here, we'll always have outstanding references at this point. */
 
     return S_OK;
+}
+
+HRESULT node_remove_child(struct domnode *node, IXMLDOMNode *child, IXMLDOMNode **oldChild)
+{
+    struct caller_node caller;
+    HRESULT hr;
+
+    hr = remove_child(node, caller_node_init(&caller, node, child), oldChild);
+    if (hr == S_OK && oldChild)
+    {
+        *oldChild = child;
+        IXMLDOMNode_AddRef(child);
+    }
+
+    caller_node_cleanup(&caller);
+    return hr;
 }
 
 static void domnode_unlink_attribute(struct domnode *attr)
@@ -1423,6 +1790,8 @@ static struct domdoc_properties* domdoc_properties_clone(struct domdoc_propertie
         pcopy->resolve_externals = properties->version == MSXML3 ? properties->resolve_externals : VARIANT_FALSE;
         pcopy->external_entities = properties->external_entities && properties->version != MSXML6;
         pcopy->normalize_attribute_values = properties->normalize_attribute_values;
+        pcopy->multiple_error_messages = properties->multiple_error_messages;
+        pcopy->use_inline_schema = properties->use_inline_schema;
         pcopy->schemaCache = properties->schemaCache;
         if (pcopy->schemaCache)
             IXMLDOMSchemaCollection2_AddRef(pcopy->schemaCache);
@@ -2906,6 +3275,8 @@ static void xslt_refused_document_function(xmlXPathParserContextPtr ctxt, int na
     transform->state = XSLT_STATE_STOPPED;
 }
 
+static xmlXPathFunction xslt_lookup_object_function(xsltTransformContextPtr transform, const xmlChar *name, const xmlChar *uri);
+
 static xmlXPathFunction xslt_function_lookup(void *_ctxt, const xmlChar *name, const xmlChar *uri)
 {
     xsltTransformContextPtr transform = _ctxt;
@@ -2918,6 +3289,9 @@ static xmlXPathFunction xslt_function_lookup(void *_ctxt, const xmlChar *name, c
             return xslt_refused_document_function;
         return NULL;
     }
+
+    if ((function = xslt_lookup_object_function(transform, name, uri)))
+        return function;
 
     function = xsltXPathFunctionLookup(transform->xpathCtxt, name, uri);
     if (!function && xmlStrEqual(uri, BAD_CAST "urn:schemas-microsoft-com:xslt"))
@@ -3206,6 +3580,19 @@ struct xsl_scripts
     } *entries;
     size_t count;
     size_t capacity;
+
+    const struct xslprocessor_params *params;
+    xmlDocPtr input;
+    /* Trees of nodes that an object returned. The node keeps its document, that the tree refers to */
+    struct
+    {
+        xmlDocPtr doc;
+        IXMLDOMNode *node;
+    } *returned;
+    size_t returned_count;
+    size_t returned_capacity;
+    xmlNodePtr last_found;
+    bool missing_function;
 };
 
 static IActiveScript *xpath_msxsl_script_get_script(xmlXPathParserContextPtr ctxt, const xmlChar *uri)
@@ -3269,41 +3656,169 @@ static void xslt_restrict_documents(xmlNodeSetPtr set, DWORD options)
     }
 }
 
-static void xpath_msxsl_script_function(xmlXPathParserContextPtr ctxt, int nargs)
+static xmlNodePtr xslt_match_node(xmlNodePtr node, const struct domnode *domnode)
+{
+    xmlAttrPtr attr;
+
+    if (node->_private2 == domnode)
+        return node;
+
+    if (node->type == XML_ELEMENT_NODE)
+    {
+        for (attr = node->properties; attr; attr = attr->next)
+        {
+            if (attr->_private2 == domnode)
+                return (xmlNodePtr)attr;
+        }
+    }
+
+    return NULL;
+}
+
+/* Nodes mostly come in document order, so the search goes on behind the last one */
+static xmlNodePtr xslt_find_node(struct xsl_scripts *scripts, xmlDocPtr doc, const struct domnode *domnode)
+{
+    xmlNodePtr node, found, start = NULL;
+
+    if (doc->_private2 == domnode)
+        return (xmlNodePtr)doc;
+
+    if (scripts->last_found && scripts->last_found->doc == doc)
+        start = scripts->last_found;
+
+    for (node = start; node; node = xslt_next_node(node))
+    {
+        if ((found = xslt_match_node(node, domnode)))
+            goto done;
+    }
+
+    for (node = doc->children; node && node != start; node = xslt_next_node(node))
+    {
+        if ((found = xslt_match_node(node, domnode)))
+            goto done;
+    }
+
+    return NULL;
+
+done:
+    scripts->last_found = node;
+    return found;
+}
+
+static HRESULT xslt_add_returned_node(struct xsl_scripts *scripts, xmlNodeSetPtr set, IUnknown *unk)
+{
+    struct domnode *domnode, *doc;
+    xmlNodePtr node = NULL;
+    IXMLDOMNode *iface;
+    HRESULT hr;
+
+    if (FAILED(hr = IUnknown_QueryInterface(unk, &IID_IXMLDOMNode, (void **)&iface)))
+        return hr;
+
+    if (!(domnode = get_node_obj(iface)))
+    {
+        IXMLDOMNode_Release(iface);
+        return E_FAIL;
+    }
+
+    doc = node_get_doc(domnode);
+    if (scripts->input->_private2 == doc)
+        node = xslt_find_node(scripts, scripts->input, domnode);
+    for (size_t i = 0; !node && i < scripts->returned_count; ++i)
+    {
+        if (scripts->returned[i].doc->_private2 == doc)
+            node = xslt_find_node(scripts, scripts->returned[i].doc, domnode);
+    }
+
+    if (!node)
+    {
+        if (!array_reserve((void **)&scripts->returned, &scripts->returned_capacity,
+                scripts->returned_count + 1, sizeof(*scripts->returned)))
+        {
+            IXMLDOMNode_Release(iface);
+            return E_OUTOFMEMORY;
+        }
+
+        scripts->returned[scripts->returned_count].doc = create_xmldoc_from_domdoc(domnode, &node);
+        scripts->returned[scripts->returned_count].node = iface;
+        IXMLDOMNode_AddRef(iface);
+        ++scripts->returned_count;
+    }
+    IXMLDOMNode_Release(iface);
+
+    if (!node)
+        return E_FAIL;
+
+    return xmlXPathNodeSetAdd(set, node) < 0 ? E_OUTOFMEMORY : S_OK;
+}
+
+static HRESULT xslt_return_nodes(xmlXPathParserContextPtr ctxt, IUnknown *unk)
+{
+    struct xsl_scripts *scripts = xsltXPathGetTransformContext(ctxt)->userData;
+    IXMLDOMNodeList *list;
+    IXMLDOMNode *node;
+    xmlNodeSetPtr set;
+    HRESULT hr;
+
+    if (!unk)
+        return E_FAIL;
+
+    if (!(set = xmlXPathNodeSetCreate(NULL)))
+        return E_OUTOFMEMORY;
+
+    if (SUCCEEDED(IUnknown_QueryInterface(unk, &IID_IXMLDOMNodeList, (void **)&list)))
+    {
+        LONG length = 0;
+
+        hr = IXMLDOMNodeList_get_length(list, &length);
+        for (LONG i = 0; SUCCEEDED(hr) && i < length; ++i)
+        {
+            if ((hr = IXMLDOMNodeList_get_item(list, i, &node)) != S_OK)
+                break;
+            hr = xslt_add_returned_node(scripts, set, (IUnknown *)node);
+            IXMLDOMNode_Release(node);
+        }
+        IXMLDOMNodeList_Release(list);
+    }
+    else
+    {
+        hr = xslt_add_returned_node(scripts, set, unk);
+    }
+
+    if (FAILED(hr))
+        xmlXPathFreeNodeSet(set);
+    else
+        valuePush(ctxt, xmlXPathWrapNodeSet(set));
+
+    return hr;
+}
+
+static HRESULT xslt_get_dispid(IDispatch *disp, const xmlChar *function, DISPID *dispid)
+{
+    HRESULT hr;
+    BSTR name;
+
+    name = bstr_from_xmlChar(function);
+    hr = IDispatch_GetIDsOfNames(disp, &IID_NULL, &name, 1, 0, dispid);
+    SysFreeString(name);
+    if (FAILED(hr))
+        WARN("Couldn't find %s function.\n", debugstr_a((const char *)function));
+
+    return hr;
+}
+
+/* Calls with the arguments that are on the stack */
+static HRESULT xslt_invoke(xmlXPathParserContextPtr ctxt, int nargs, IDispatch *disp, DISPID dispid,
+        WORD flags, VARIANT *result)
 {
     xsltTransformContextPtr xslt_ctxt = xsltXPathGetTransformContext(ctxt);
     xmlXPathContextPtr xpath = ((struct _xsltTransformContext *)xslt_ctxt)->xpathCtxt;
     const struct xslt_policy *policy = xslt_ctxt->_private;
     DISPPARAMS params = { 0 };
-    IActiveScript *script;
     VARIANT *args = NULL;
-    IDispatch *disp;
-    VARIANT result;
-    DISPID dispid;
     HRESULT hr;
-    BSTR name;
 
-    TRACE("%s:%s\n", xpath->functionURI, xpath->function);
-
-    script = xpath_msxsl_script_get_script(ctxt, xpath->functionURI);
-    if (!script)
-    {
-        WARN("Couldn't find a script for %s.\n", xpath->functionURI);
-        return;
-    }
-
-    if (FAILED(IActiveScript_GetScriptDispatch(script, NULL, &disp)))
-        return;
-
-    name = bstr_from_xmlChar(xpath->function);
-    hr = IDispatch_GetIDsOfNames(disp, &IID_NULL, &name, 1, 0, &dispid);
-    SysFreeString(name);
-    if (FAILED(hr))
-    {
-        WARN("Couldn't find %s function.\n", xpath->function);
-        IDispatch_Release(disp);
-        return;
-    }
+    VariantInit(result);
 
     if (nargs)
     {
@@ -3353,8 +3868,11 @@ static void xpath_msxsl_script_function(xmlXPathParserContextPtr ctxt, int nargs
                     V_BOOL(&args[i]) = xmlXPathPopBoolean(ctxt) ? VARIANT_TRUE : VARIANT_FALSE;
                     break;
                 default:
-                    FIXME("Unexpected XPath (%s) value type %d.\n", xpath->function, obj->type);
-                    return;
+                    FIXME("Unexpected XPath (%s) value type %d.\n", xpath->function, obj_type);
+                    while (i--)
+                        VariantClear(&args[i]);
+                    free(args);
+                    return E_NOTIMPL;
             }
         }
 
@@ -3362,10 +3880,9 @@ static void xpath_msxsl_script_function(xmlXPathParserContextPtr ctxt, int nargs
         params.cArgs = nargs;
     }
 
-    VariantInit(&result);
-    hr = IDispatch_Invoke(disp, dispid, &IID_NULL, 0, DISPATCH_METHOD, &params, &result, NULL, NULL);
+    hr = IDispatch_Invoke(disp, dispid, &IID_NULL, 0, flags, &params, result, NULL, NULL);
     if (FAILED(hr))
-        WARN("User script Invoke() failed %#lx, function %s.\n", hr, xpath->function);
+        WARN("Invoke() failed %#lx, function %s.\n", hr, xpath->function);
 
     if (args)
     {
@@ -3374,16 +3891,21 @@ static void xpath_msxsl_script_function(xmlXPathParserContextPtr ctxt, int nargs
         free(args);
     }
 
-    switch (V_VT(&result))
+    return hr;
+}
+
+static bool xslt_return_value(xmlXPathParserContextPtr ctxt, VARIANT *result)
+{
+    switch (V_VT(result))
     {
         case VT_BSTR:
         {
-            xmlChar *s = xmlchar_from_wcharn(V_BSTR(&result), -1, TRUE);
+            xmlChar *s = xmlchar_from_wcharn(V_BSTR(result), -1, TRUE);
             xmlXPathReturnString(ctxt, s);
             break;
         }
         case VT_BOOL:
-            xmlXPathReturnBoolean(ctxt, !!V_BOOL(&result));
+            xmlXPathReturnBoolean(ctxt, !!V_BOOL(result));
             break;
         case VT_INT:
         case VT_I1:
@@ -3394,19 +3916,154 @@ static void xpath_msxsl_script_function(xmlXPathParserContextPtr ctxt, int nargs
         case VT_UI4:
         case VT_R4:
         case VT_R8:
-            VariantChangeType(&result, &result, 0, VT_R8);
-            xmlXPathReturnNumber(ctxt, V_R8(&result));
-            break;
-        case VT_EMPTY:
-            xmlXPathReturnEmptyString(ctxt);
+            VariantChangeType(result, result, 0, VT_R8);
+            xmlXPathReturnNumber(ctxt, V_R8(result));
             break;
         default:
-            FIXME("Unexpected return value %s.\n", debugstr_variant(&result));
-            xmlXPathReturnEmptyString(ctxt);
+            return false;
     }
 
+    return true;
+}
+
+static void xpath_msxsl_script_function(xmlXPathParserContextPtr ctxt, int nargs)
+{
+    xsltTransformContextPtr xslt_ctxt = xsltXPathGetTransformContext(ctxt);
+    xmlXPathContextPtr xpath = ((struct _xsltTransformContext *)xslt_ctxt)->xpathCtxt;
+    IActiveScript *script;
+    IDispatch *disp;
+    VARIANT result;
+    DISPID dispid;
+
+    TRACE("%s:%s\n", xpath->functionURI, xpath->function);
+
+    script = xpath_msxsl_script_get_script(ctxt, xpath->functionURI);
+    if (!script)
+    {
+        WARN("Couldn't find a script for %s.\n", xpath->functionURI);
+        return;
+    }
+
+    if (FAILED(IActiveScript_GetScriptDispatch(script, NULL, &disp)))
+        return;
+    if (FAILED(xslt_get_dispid(disp, xpath->function, &dispid)))
+    {
+        IDispatch_Release(disp);
+        return;
+    }
+    xslt_invoke(ctxt, nargs, disp, dispid, DISPATCH_METHOD, &result);
     IDispatch_Release(disp);
+
+    if (!xslt_return_value(ctxt, &result))
+    {
+        if (V_VT(&result) != VT_EMPTY)
+            FIXME("Unexpected return value %s.\n", debugstr_variant(&result));
+        xmlXPathReturnEmptyString(ctxt);
+    }
+
     VariantClear(&result);
+}
+
+static struct xslprocessor_object *xslt_get_object(const struct xsl_scripts *scripts, const xmlChar *uri)
+{
+    struct xslprocessor_object *object;
+
+    if (!scripts || !scripts->params)
+        return NULL;
+
+    LIST_FOR_EACH_ENTRY(object, &scripts->params->objects, struct xslprocessor_object, entry)
+    {
+        if (xmlStrEqual(object->uri, uri))
+            return object;
+    }
+
+    return NULL;
+}
+
+/* get-NAME() reads the property NAME, everything else is a method */
+static const xmlChar *xslt_get_member(const xmlChar *function, WORD *flags)
+{
+    if (!xmlStrncmp(function, BAD_CAST "get-", 4))
+    {
+        *flags = DISPATCH_PROPERTYGET;
+        return function + 4;
+    }
+
+    *flags = DISPATCH_METHOD;
+    return function;
+}
+
+/* A function of an object that was given to the processor */
+static void xslt_object_function(xmlXPathParserContextPtr ctxt, int nargs)
+{
+    xsltTransformContextPtr transform = xsltXPathGetTransformContext(ctxt);
+    struct xsl_scripts *scripts = transform->userData;
+    struct xslprocessor_object *object;
+    const xmlChar *member;
+    IDispatch *disp;
+    VARIANT result;
+    DISPID dispid;
+    HRESULT hr;
+    WORD flags;
+
+    TRACE("%s:%s\n", transform->xpathCtxt->functionURI, transform->xpathCtxt->function);
+
+    if ((object = xslt_get_object(scripts, transform->xpathCtxt->functionURI)))
+    {
+        member = xslt_get_member(transform->xpathCtxt->function, &flags);
+
+        /* The function may take the object from the processor */
+        disp = object->disp;
+        IDispatch_AddRef(disp);
+        VariantInit(&result);
+        if (SUCCEEDED(hr = xslt_get_dispid(disp, member, &dispid)))
+            hr = xslt_invoke(ctxt, nargs, disp, dispid, flags, &result);
+        IDispatch_Release(disp);
+
+        if (SUCCEEDED(hr) && !xslt_return_value(ctxt, &result))
+        {
+            if (V_VT(&result) == VT_DISPATCH || V_VT(&result) == VT_UNKNOWN)
+                hr = xslt_return_nodes(ctxt, V_UNKNOWN(&result));
+            else
+                hr = E_FAIL;
+        }
+        VariantClear(&result);
+    }
+    else
+    {
+        hr = E_FAIL;
+    }
+
+    if (FAILED(hr))
+    {
+        WARN("Function %s failed, hr %#lx.\n", transform->xpathCtxt->function, hr);
+        xslt_policy_fail(transform->_private, E_FAIL);
+        transform->state = XSLT_STATE_STOPPED;
+        ctxt->error = XPATH_EXPR_ERROR;
+    }
+}
+
+static xmlXPathFunction xslt_lookup_object_function(xsltTransformContextPtr transform, const xmlChar *name, const xmlChar *uri)
+{
+    struct xsl_scripts *scripts = transform->userData;
+    struct xslprocessor_object *object;
+    IDispatch *disp;
+    DISPID dispid;
+    HRESULT hr;
+    WORD flags;
+
+    if (!(object = xslt_get_object(scripts, uri)))
+        return NULL;
+
+    disp = object->disp;
+    IDispatch_AddRef(disp);
+    hr = xslt_get_dispid(disp, xslt_get_member(name, &flags), &dispid);
+    IDispatch_Release(disp);
+    if (SUCCEEDED(hr))
+        return xslt_object_function;
+
+    scripts->missing_function = true;
+    return NULL;
 }
 
 struct msxsl_script_site
@@ -3816,6 +4473,8 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
     node_doc = create_xmldoc_from_domdoc(node, &xmlnode);
 
     xslt_policy_init(&policy, sheet_domdoc->properties, permissions);
+    if (policy.origin.uri)
+        IUri_AddRef(policy.origin.uri);
 
     xsltSS = xslt_parse_stylesheet(sheet_doc, &policy);
     if (xsltSS)
@@ -3849,6 +4508,8 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
             hr = E_OUTOFMEMORY;
         else
             node_transform_bind_scripts(ctxt, owner_doc, sheet_doc, &policy, &scripts);
+        scripts.params = params;
+        scripts.input = node_doc;
         ctxt->userData = &scripts;
         xmlXPathRegisterFuncLookup(ctxt->xpathCtxt, xslt_function_lookup, ctxt);
 
@@ -3869,7 +4530,7 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
 
         if (xslparams)
         {
-            for (i = 0; i < params->count*2; i++)
+            for (i = 0; xslparams[i]; i++)
                 free((char*)xslparams[i]);
             free(xslparams);
         }
@@ -3882,6 +4543,11 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
         free(scripts.entries);
 
         if (!policy.function_gap && ctxt->xpathCtxt->lastError.code == XML_XPATH_UNKNOWN_FUNC_ERROR)
+            xslt_policy_fail(&policy, E_FAIL);
+
+        /* A call of a function that the object does not have ends the transform, a question for it does not */
+        if (scripts.missing_function && ctxt->state != XSLT_STATE_OK
+                && ctxt->xpathCtxt->lastError.code == XML_XPATH_UNKNOWN_FUNC_ERROR)
             xslt_policy_fail(&policy, E_FAIL);
 
         ctxt->userData = NULL;
@@ -3903,6 +4569,13 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
         if (result)
             xmlFreeDoc(result);
 
+        for (size_t i = 0; i < scripts.returned_count; ++i)
+        {
+            xmlFreeDoc(scripts.returned[i].doc);
+            IXMLDOMNode_Release(scripts.returned[i].node);
+        }
+        free(scripts.returned);
+
         xsltFreeStylesheet(xsltSS);
     }
 
@@ -3913,6 +4586,8 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
 
     if (SUCCEEDED(hr) && p && !*p) *p = SysAllocStringLen(NULL, 0);
 
+    if (policy.origin.uri)
+        IUri_Release(policy.origin.uri);
     IXMLDOMDocument_Release(owner_doc);
 
     return hr;
@@ -5560,13 +6235,14 @@ static void LIBXML2_LOG_CALLBACK validate_warning(void* ctx, char const* msg, ..
     va_end(ap);
 }
 
-static HRESULT return_validation_error(LONG code, IXMLDOMParseError **err)
+/* count is the number of errors, all of them with the same code */
+static HRESULT return_validation_error(const struct domnode *doc, LONG code, LONG count, IXMLDOMParseError **err)
 {
     HRESULT hr;
 
     if (err)
     {
-        if (FAILED(hr = create_parse_error(code, NULL, err)))
+        if (FAILED(hr = create_validation_error(code, doc->properties->multiple_error_messages, count, err)))
             return hr;
     }
 
@@ -5683,12 +6359,12 @@ static bool node_dtd_validate_node(struct validation_context *ctxt, struct dtd *
     return ret;
 }
 
-HRESULT node_validate(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOMParseError **err)
+static HRESULT validate_node(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOMParseError **err)
 {
     struct validation_context ctxt = { 0 };
     struct domnode *node, *root, *dtd;
     IXMLDOMSchemaCollection2 *schema;
-    LONG err_code = 0;
+    LONG err_code = 0, count = 0;
     HRESULT hr = S_OK;
     int validated = 0;
     xmlDocPtr xmldoc;
@@ -5701,7 +6377,7 @@ HRESULT node_validate(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOMParseEr
 
         if (node->owner != doc && node != doc)
         {
-            return_validation_error(err_code, err);
+            return_validation_error(doc, err_code, 0, err);
             return E_FAIL;
         }
 
@@ -5710,7 +6386,7 @@ HRESULT node_validate(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOMParseEr
             case NODE_DOCUMENT:
             case NODE_DOCUMENT_TYPE:
             case NODE_DOCUMENT_FRAGMENT:
-                return return_validation_error(E_DOM_INVALIDTYPE, err);
+                return return_validation_error(doc, E_DOM_INVALIDTYPE, 1, err);
             default:
                 ;
         }
@@ -5723,7 +6399,7 @@ HRESULT node_validate(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOMParseEr
     if (node->type == NODE_DOCUMENT)
     {
         if (!node_validate_root(&ctxt, node))
-            return return_validation_error(ctxt.code, err);
+            return return_validation_error(doc, ctxt.code, 1, err);
     }
 
     if ((dtd = domnode_get_dtd(node_get_doc(node))))
@@ -5734,7 +6410,7 @@ HRESULT node_validate(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOMParseEr
             root = node;
 
         if (!node_dtd_validate_node(&ctxt, dtd->dtd, root))
-            return return_validation_error(ctxt.code, err);
+            return return_validation_error(doc, ctxt.code, 1, err);
     }
 
     xmldoc = create_xmldoc_from_domdoc(node, &xmlnode);
@@ -5775,7 +6451,7 @@ HRESULT node_validate(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOMParseEr
     if (hr == S_OK && schema)
     {
 
-        hr = SchemaCache_validate_tree(schema, xmlnode);
+        hr = SchemaCache_validate_tree(schema, xmlnode, &count);
         if (SUCCEEDED(hr))
         {
             ++validated;
@@ -5805,8 +6481,18 @@ HRESULT node_validate(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOMParseEr
         hr = S_FALSE;
     }
 
-    return_validation_error(err_code, err);
+    return_validation_error(doc, err_code, err_code ? max(count, 1) : 0, err);
 
+    return hr;
+}
+
+HRESULT node_validate(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOMParseError **err)
+{
+    struct caller_node caller;
+    HRESULT hr;
+
+    hr = validate_node(doc, caller_node_init(&caller, doc, node_obj), err);
+    caller_node_cleanup(&caller);
     return hr;
 }
 

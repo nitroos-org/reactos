@@ -698,6 +698,12 @@ InitTimerImpl(VOID)
    return STATUS_SUCCESS;
 }
 
+static BOOL
+IntIsWindowOfCallerProcess(PWND Window)
+{
+   return Window->head.pti->ppi == PsGetCurrentProcessWin32Process();
+}
+
 UINT_PTR
 APIENTRY
 NtUserSetTimer
@@ -714,6 +720,17 @@ NtUserSetTimer
    TRACE("Enter NtUserSetTimer\n");
    UserEnterExclusive();
    if (hWnd) Window = UserGetWindowObject(hWnd);
+
+   /* A timer is set on a window of the calling process only: its messages go to the thread of the window and
+      its procedure is called there. Windows 10 (19045): 0 and ERROR_ACCESS_DENIED for a window of another
+      process, with or without a procedure, also for an id the owner uses; a window of another thread of the
+      caller is served and the procedure runs in the window's thread. */
+   if (Window && !IntIsWindowOfCallerProcess(Window))
+   {
+      EngSetLastError(ERROR_ACCESS_DENIED);
+      UserLeave();
+      return 0;
+   }
 
    ret = IntSetTimer(Window, nIDEvent, uElapse, lpTimerFunc, TMRF_TIFROMWND);
 
@@ -738,6 +755,14 @@ NtUserKillTimer
    TRACE("Enter NtUserKillTimer\n");
    UserEnterExclusive();
    if (hWnd) Window = UserGetWindowObject(hWnd);
+
+   /* The timers of a window of another process are not the caller's to remove. Windows 10 (19045): FALSE
+      with the last error left as it was, and the owner's timer keeps running. */
+   if (Window && !IntIsWindowOfCallerProcess(Window))
+   {
+      UserLeave();
+      return FALSE;
+   }
 
    ret = IntKillTimer(Window, uIDEvent, FALSE);
 

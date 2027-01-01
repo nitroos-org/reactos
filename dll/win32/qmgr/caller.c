@@ -157,17 +157,27 @@ HRESULT job_check_caller(const BackgroundCopyJobImpl *job)
     return hr;
 }
 
-/* Until job_revert, the thread acts as the owner of the job. A caller that fails must not go on. */
+/* Until job_revert, the thread acts as the owner of the job. A caller that fails must not go on; the last
+ * error says why. Only file functions are called in between: a drive letter is one of the owner's then, so no
+ * library may be loaded, and no network or COM call may be made for the owner. */
 BOOL job_impersonate(const BackgroundCopyJobImpl *job)
 {
+    DWORD error;
+
     if (SetThreadToken(NULL, job->token))
         return TRUE;
-    ERR("cannot act as the owner of job %p: %lu\n", job, GetLastError());
+    error = GetLastError();
+    ERR("cannot act as the owner of job %p: %lu\n", job, error);
+    SetLastError(error);
     return FALSE;
 }
 
+/* The last error stays that of the file function */
 void job_revert(void)
 {
+    DWORD error = GetLastError();
+
     if (!SetThreadToken(NULL, NULL))
         ERR("cannot drop the owner's token: %lu\n", GetLastError());
+    SetLastError(error);
 }

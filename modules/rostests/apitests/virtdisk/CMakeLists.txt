@@ -6,6 +6,7 @@ list(APPEND SOURCE
     BtrfsRequests.c
     DriverAccess.c
     DvdKeyRequests.c
+    FatBootSector.c
     IsoMount.c
     UdfRemoval.c
     testlist.c)

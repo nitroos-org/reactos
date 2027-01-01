@@ -1393,7 +1393,8 @@ IntDefWindowProc(
           {
              if (Wnd->style & WS_VISIBLE)
              {
-                co_UserRedrawWindow( Wnd, NULL, NULL, RDW_ALLCHILDREN | RDW_VALIDATE );
+                /* Nothing is left to paint, for the children too, whichever thread asked for it (Windows 10, measured) */
+                co_UserRedrawWindow( Wnd, NULL, NULL, RDW_ALLCHILDREN | RDW_VALIDATE | RDW_NOINTERNALPAINT | RDW_NOUPDATEDIRTY );
                 IntSetStyle( Wnd, 0, WS_VISIBLE );
              }
           }
@@ -1429,6 +1430,9 @@ IntDefWindowProc(
       case WM_NCPAINT:
       {
           HDC hDC = UserGetDCEx(Wnd, (HRGN)wParam, DCX_WINDOW | DCX_INTERSECTRGN | DCX_USESTYLE | DCX_KEEPCLIPRGN);
+          /* (uxtheme draws the frame of a window without a region of the program, and gives it one) */
+          if (!Wnd->hrgnClip)
+              UserNoteSystemFrame(Wnd, (HRGN)wParam);
           Wnd->state |= WNDS_FORCEMENUDRAW;
           NC_DoNCPaint(Wnd, hDC, -1);
           Wnd->state &= ~WNDS_FORCEMENUDRAW;

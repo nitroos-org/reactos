@@ -189,6 +189,20 @@ extern HRESULT ColorContext_Create(IWICColorContext **context);
 extern HRESULT ColorTransform_Create(IWICColorTransform **transform);
 extern HRESULT BitmapClipper_Create(IWICBitmapClipper **clipper);
 
+/* The bytes of one row of width pixels of bpp bits, rounded up to a multiple of align bytes, and of
+ * height such rows. FALSE when they do not fit in the UINT the buffer sizes are kept in. */
+static inline BOOL get_image_size(UINT width, UINT bpp, UINT height, UINT align, UINT *stride, UINT *size)
+{
+    ULONGLONG row = ((ULONGLONG)width * bpp + 7) / 8;
+
+    row = (row + align - 1) / align * align;
+    if (row > ~0u || row * height > ~0u) return FALSE;
+
+    *stride = row;
+    *size = row * height;
+    return TRUE;
+}
+
 extern HRESULT copy_pixels(UINT bpp, const BYTE *srcbuffer,
     UINT srcwidth, UINT srcheight, INT srcstride,
     const WICRect *rc, UINT dststride, UINT dstbuffersize, BYTE *dstbuffer);

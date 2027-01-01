@@ -55,6 +55,14 @@ enum output_type
     PROCESSOR_OUTPUT_RESPONSE,      /* IResponse */
 };
 
+union typed_output
+{
+    IUnknown *obj;
+    ISequentialStream *stream;
+    IPersistStream *persiststream;
+    IResponse *response;
+};
+
 typedef struct
 {
     DispatchEx dispex;
@@ -67,13 +75,7 @@ typedef struct
     struct
     {
         /* Resolved output object type */
-        union
-        {
-            IUnknown *obj;
-            ISequentialStream *stream;
-            IPersistStream *persiststream;
-            IResponse *response;
-        } object;
+        union typed_output object;
         enum output_type type;
 
         /* Originally set output object */
@@ -81,6 +83,7 @@ typedef struct
     } output;
 
     BSTR outstr;
+    LONG ready_state;
 
     struct xslprocessor_params params;
 } xslprocessor;
@@ -95,6 +98,14 @@ static inline xsltemplate *impl_from_IXSLTemplate( IXSLTemplate *iface )
 static inline xslprocessor *impl_from_IXSLProcessor( IXSLProcessor *iface )
 {
     return CONTAINING_RECORD(iface, xslprocessor, IXSLProcessor_iface);
+}
+
+static void xslprocessor_object_free(struct xslprocessor_object *object)
+{
+    list_remove(&object->entry);
+    IDispatch_Release(object->disp);
+    free(object->uri);
+    free(object);
 }
 
 static void xslprocessor_par_free(struct xslprocessor_params *params, struct xslprocessor_par *par)
@@ -350,6 +361,7 @@ static ULONG WINAPI xslprocessor_Release( IXSLProcessor *iface )
     TRACE("%p, refcount %lu.\n", iface, ref);
     if ( ref == 0 )
     {
+        struct xslprocessor_object *object, *object2;
         struct xslprocessor_par *par, *par2;
 
         if (This->input) IXMLDOMNode_Release(This->input);
@@ -361,6 +373,8 @@ static ULONG WINAPI xslprocessor_Release( IXSLProcessor *iface )
 
         LIST_FOR_EACH_ENTRY_SAFE(par, par2, &This->params.list, struct xslprocessor_par, entry)
             xslprocessor_par_free(&This->params, par);
+        LIST_FOR_EACH_ENTRY_SAFE(object, object2, &This->params.objects, struct xslprocessor_object, entry)
+            xslprocessor_object_free(object);
 
         IXSLTemplate_Release(&This->template->IXSLTemplate_iface);
         free(This);
@@ -439,6 +453,7 @@ static HRESULT WINAPI xslprocessor_put_input( IXSLProcessor *iface, VARIANT inpu
     {
         if (This->input) IXMLDOMNode_Release(This->input);
         This->input = input_node;
+        This->ready_state = READYSTATE_LOADED;
     }
 
     return hr;
@@ -448,8 +463,20 @@ static HRESULT WINAPI xslprocessor_get_input( IXSLProcessor *iface, VARIANT *inp
 {
     xslprocessor *This = impl_from_IXSLProcessor( iface );
 
-    FIXME("(%p)->(%p): stub\n", This, input);
-    return E_NOTIMPL;
+    TRACE("(%p)->(%p)\n", This, input);
+
+    if (!input)
+        return E_INVALIDARG;
+
+    V_VT(input) = VT_EMPTY;
+    if (This->input)
+    {
+        V_VT(input) = VT_DISPATCH;
+        V_DISPATCH(input) = (IDispatch *)This->input;
+        IXMLDOMNode_AddRef(This->input);
+    }
+
+    return S_OK;
 }
 
 static HRESULT WINAPI xslprocessor_get_ownerTemplate(IXSLProcessor *iface, IXSLTemplate **template)
@@ -602,10 +629,10 @@ static HRESULT WINAPI xslprocessor_get_output(
         V_UNKNOWN(output) = This->output.output;
         IUnknown_AddRef(This->output.output);
     }
-    else if (This->outstr)
+    else if (This->outstr || This->input)
     {
         V_VT(output) = VT_BSTR;
-        V_BSTR(output) = SysAllocString(This->outstr);
+        V_BSTR(output) = SysAllocString(This->outstr ? This->outstr : L"");
     }
     else
         V_VT(output) = VT_EMPTY;
@@ -619,6 +646,10 @@ static HRESULT WINAPI xslprocessor_transform(
 {
     xslprocessor *This = impl_from_IXSLProcessor( iface );
     ISequentialStream *stream = NULL;
+    union typed_output output;
+    enum output_type type;
+    IXMLDOMNode *input;
+    BSTR str = NULL;
     BOOL failed;
     HRESULT hr;
 
@@ -647,17 +678,30 @@ static HRESULT WINAPI xslprocessor_transform(
             return hr;
     }
 
+    /* An object of the application can change the input, the output and the parameters while the
+       transform runs, so the transform keeps what it started with */
+    type = This->output.type;
+    output = This->output.object;
+    This->output.type = PROCESSOR_OUTPUT_NOT_SET;
+    This->output.object.obj = NULL;
+    if ((input = This->input))
+        IXMLDOMNode_AddRef(input);
+    IXSLProcessor_AddRef(iface);
+
     SysFreeString(This->outstr);
     This->outstr = NULL;
 
-    hr = node_transform_node_params(get_node_obj(This->input), This->template->node,
-            &This->outstr, stream, &This->params, &This->template->permissions);
+    hr = node_transform_node_params(get_node_obj(input), This->template->node,
+            &str, stream, &This->params, &This->template->permissions);
+    SysFreeString(This->outstr);
+    This->outstr = str;
+    This->ready_state = READYSTATE_COMPLETE;
     failed = FAILED(hr);
     if (!failed)
     {
         IStream *src = (IStream *)stream;
 
-        switch (This->output.type)
+        switch (type)
         {
         case PROCESSOR_OUTPUT_PERSISTSTREAM:
         {
@@ -666,7 +710,7 @@ static HRESULT WINAPI xslprocessor_transform(
             /* for IPersistStream* output seekable stream is used */
             zero.QuadPart = 0;
             IStream_Seek(src, zero, STREAM_SEEK_SET, NULL);
-            hr = IPersistStream_Load(This->output.object.persiststream, src);
+            hr = IPersistStream_Load(output.persiststream, src);
             break;
         }
         case PROCESSOR_OUTPUT_RESPONSE:
@@ -698,7 +742,7 @@ static HRESULT WINAPI xslprocessor_transform(
                 GlobalUnlock(hglobal);
                 SafeArrayUnaccessData(array);
 
-                IResponse_BinaryWrite(This->output.object.response, bin);
+                IResponse_BinaryWrite(output.response, bin);
             }
 
             VariantClear(&bin);
@@ -712,19 +756,20 @@ static HRESULT WINAPI xslprocessor_transform(
     if (stream)
         ISequentialStream_Release(stream);
 
-    /* Reset resolved typed output object. */
-    if (This->output.object.obj)
-        IUnknown_Release(This->output.object.obj);
-    This->output.object.obj = NULL;
-    This->output.type = PROCESSOR_OUTPUT_NOT_SET;
+    if (output.obj)
+        IUnknown_Release(output.obj);
+    if (input)
+        IXMLDOMNode_Release(input);
 
     *ret = hr == S_OK ? VARIANT_TRUE : VARIANT_FALSE;
     if (failed && !stream)
     {
         /* A transform that fails is done too, with an empty output */
+        SysFreeString(This->outstr);
         This->outstr = SysAllocStringLen(NULL, 0);
         *ret = VARIANT_TRUE;
     }
+    IXSLProcessor_Release(iface);
     return hr;
 }
 
@@ -732,8 +777,14 @@ static HRESULT WINAPI xslprocessor_reset( IXSLProcessor *iface )
 {
     xslprocessor *This = impl_from_IXSLProcessor( iface );
 
-    FIXME("(%p): stub\n", This);
-    return E_NOTIMPL;
+    TRACE("(%p)\n", This);
+
+    /* A transform is always done when it returns, there is only its text to forget */
+    SysFreeString(This->outstr);
+    This->outstr = NULL;
+    if (This->input)
+        This->ready_state = READYSTATE_LOADED;
+    return S_OK;
 }
 
 static HRESULT WINAPI xslprocessor_get_readyState(
@@ -742,8 +793,19 @@ static HRESULT WINAPI xslprocessor_get_readyState(
 {
     xslprocessor *This = impl_from_IXSLProcessor( iface );
 
-    FIXME("(%p)->(%p): stub\n", This, state);
-    return E_NOTIMPL;
+    TRACE("(%p)->(%p)\n", This, state);
+
+    if (!state)
+        return E_INVALIDARG;
+
+    if (!This->input)
+    {
+        FIXME("no input is set\n");
+        return E_NOTIMPL;
+    }
+
+    *state = This->ready_state;
+    return S_OK;
 }
 
 static HRESULT xslprocessor_set_parvalue(const VARIANT *var, struct xslprocessor_par *par)
@@ -807,7 +869,7 @@ static HRESULT WINAPI xslprocessor_addParameter(
     else
     {
         /* new parameter */
-        par = malloc(sizeof(struct xslprocessor_par));
+        par = calloc(1, sizeof(struct xslprocessor_par));
         if (!par) return E_OUTOFMEMORY;
 
         par->name = SysAllocString(p);
@@ -827,15 +889,64 @@ static HRESULT WINAPI xslprocessor_addParameter(
     return hr;
 }
 
+static MSXML_VERSION xslprocessor_version(const xslprocessor *processor)
+{
+    struct domnode *node = processor->template->node ? get_node_obj(processor->template->node) : NULL;
+
+    if (!node)
+        return MSXML_DEFAULT;
+    return domdoc_version(node->owner ? node->owner : node);
+}
+
 static HRESULT WINAPI xslprocessor_addObject(
     IXSLProcessor *iface,
     IDispatch *obj,
     BSTR uri)
 {
     xslprocessor *This = impl_from_IXSLProcessor( iface );
+    struct xslprocessor_object *cur, *object = NULL;
+    xmlChar *name;
 
-    FIXME("(%p)->(%p %s): stub\n", This, obj, debugstr_w(uri));
-    return E_NOTIMPL;
+    TRACE("(%p)->(%p %s)\n", This, obj, debugstr_w(uri));
+
+    if (!uri || !*uri)
+        return E_INVALIDARG;
+
+    /* No object takes away the one that was given before, in later versions only */
+    if (!obj && xslprocessor_version(This) <= MSXML3)
+        return E_INVALIDARG;
+
+    if (!(name = xmlchar_from_wchar(uri)))
+        return E_OUTOFMEMORY;
+
+    LIST_FOR_EACH_ENTRY(cur, &This->params.objects, struct xslprocessor_object, entry)
+    {
+        if (xmlStrEqual(cur->uri, name))
+        {
+            object = cur;
+            break;
+        }
+    }
+
+    if (object)
+        xslprocessor_object_free(object);
+
+    if (!obj)
+    {
+        free(name);
+        return S_OK;
+    }
+
+    if (!(object = malloc(sizeof(*object))))
+    {
+        free(name);
+        return E_OUTOFMEMORY;
+    }
+    object->disp = obj;
+    IDispatch_AddRef(obj);
+    object->uri = name;
+    list_add_tail(&This->params.objects, &object->entry);
+    return S_OK;
 }
 
 static HRESULT WINAPI xslprocessor_get_stylesheet(
@@ -844,8 +955,12 @@ static HRESULT WINAPI xslprocessor_get_stylesheet(
 {
     xslprocessor *This = impl_from_IXSLProcessor( iface );
 
-    FIXME("(%p)->(%p): stub\n", This, node);
-    return E_NOTIMPL;
+    TRACE("(%p)->(%p)\n", This, node);
+
+    if (!node)
+        return E_INVALIDARG;
+
+    return IXSLTemplate_get_stylesheet(&This->template->IXSLTemplate_iface, node);
 }
 
 static const struct IXSLProcessorVtbl XSLProcessorVtbl =
@@ -900,6 +1015,7 @@ HRESULT XSLProcessor_create(xsltemplate *template, IXSLProcessor **ret)
     object->ref = 1;
     object->output.type = PROCESSOR_OUTPUT_NOT_SET;
     list_init(&object->params.list);
+    list_init(&object->params.objects);
     object->template = template;
     IXSLTemplate_AddRef(&template->IXSLTemplate_iface);
     init_dispex(&object->dispex, (IUnknown *)&object->IXSLProcessor_iface, &xslprocessor_dispex);

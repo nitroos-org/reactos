@@ -1,8 +1,11 @@
 
 list(APPEND SOURCE
+    ArchiveExtract.cpp
+    ArchiveNames.cpp
     EnumObjects.cpp
     EnumParentDir.cpp
-    IDataObject.cpp)
+    IDataObject.cpp
+    PaddedZip.cpp)
 
 list(APPEND PCH_SKIP_SOURCE
     testlist.c)

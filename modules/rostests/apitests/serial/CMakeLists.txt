@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    BaudRate.c
     PortNames.c)
 
 add_executable(serial_apitest ${SOURCE})

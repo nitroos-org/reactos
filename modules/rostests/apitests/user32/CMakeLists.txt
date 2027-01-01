@@ -154,6 +154,7 @@ list(APPEND SOURCE
     HookDetachDestroy.c
     HiliteMenuItemCommand.c
     HungWindow.c
+    WindowDCFrame.c
     WindowMoveSubtree.c
     WindowNestingLimit.c
     WindowPosChanged.c
@@ -175,6 +176,7 @@ list(APPEND SOURCE
     SetWindowPosLastError.c
     WmCancelModeLastError.c
     KeyStateQueued.c
+    KeyWindowGone.c
     LastInputInfo.c
     WmGetDlgCode.c
     WmDdeml.c
@@ -249,9 +251,13 @@ list(APPEND SOURCE
     NcPaintClient.c
     NcPaintRgn.c
     NextDlgItem.c
+    NextForeground.c
     OwnDcDestroy.c
     PaintDesktopSwitch.c
+    PaintHiddenShown.c
     ExtractIconAni.c
+    IconFileExtract.c
+    IconFileSizes.c
     PrivateExtractIcons.c
     ProcessConnectTerminate.c
     ProcessEndState.c
@@ -311,6 +317,7 @@ list(APPEND SOURCE
     SetWindowPosOwned.c
     SetWindowPosThreadEnd.c
     SetWindowPosDestroyed.c
+    SetWindowPosCovered.c
     SetWindowLongNested.c
     BlindDcIsolation.c
     DesktopSwitchStalePicture.c
@@ -365,6 +372,7 @@ list(APPEND SOURCE
     WindowStationDefaultDacl.c
     WindowStationLeak.c
     WmPrint.c
+    WindowOwner.c
     WndProc.c
     WndProcCallbackFailure.c
     PhysicalCoords.c

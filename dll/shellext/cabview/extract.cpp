@@ -9,6 +9,7 @@
 #include "cabview.h"
 #include "util.h"
 #include <fcntl.h>
+#include <reactos/archivename.h>
 
 struct EXTRACTCABINETINTERNALDATA
 {
@@ -134,6 +135,13 @@ FNFDINOTIFY(ExtractCabinetCallback)
             {
                 hr = E_OUTOFMEMORY;
                 LPWSTR path = BuildPath(ecd.destination, pfdin->psz1, pfdin->attribs);
+                if (path && ArchiveNameLeavesFolder(path + lstrlenW(ecd.destination)))
+                {
+                    // An entry whose name leads out of the chosen folder is not extracted
+                    DPRINT1("Skipping the entry '%S'\n", path + lstrlenW(ecd.destination));
+                    SHFree(path);
+                    return 0;
+                }
                 if (path)
                 {
                     // Callee is using SHPPFW_IGNOREFILENAME so we don't need to remove the name.

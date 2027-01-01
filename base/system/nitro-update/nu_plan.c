@@ -158,11 +158,12 @@ const nu_dir_rule nu_dir_allow[] =
     { "fonts", 1 }, { "globalization/icu", 1 }, { "inf", 1 }, { "media", 1 },
     { "microsoft.net/framework", 2 }, { "microsoft.net/framework64", 2 },
     { "repair", 1 }, { "resources/themes", 2 },
-    { "syswow64", 1 }, { "syswow64/gecko", 8 }, { "syswow64/wbem", 1 }, { "syswow64/winmetadata", 1 },
+    { "syswow64", 1 }, { "syswow64/gecko", 8 }, { "syswow64/wbem", 1 }, { "syswow64/windowspowershell/v1.0", 1 }, { "syswow64/winmetadata", 1 },
     { "system32", 1 }, { "system32/drivers", 1 }, { "system32/drivers/etc", 1 }, { "system32/gecko", 8 },
     { "system32/spool/drivers/color", 1 }, { "system32/spool/drivers/w32x86/3", 1 }, { "system32/spool/drivers/x64/3", 1 },
     { "system32/spool/prtprocs/w32x86", 1 }, { "system32/spool/prtprocs/x64", 1 },
-    { "system32/wbem", 1 }, { "system32/windowspowershell/v1.0/modules", 3 }, { "system32/winmetadata", 1 },
+    { "system32/wbem", 1 }, { "system32/windowspowershell/v1.0", 1 }, { "system32/windowspowershell/v1.0/modules", 3 },
+    { "system32/winmetadata", 1 },
     { "web/wallpaper", 1 }, { "winsxs", 2 },
     { NULL, 0 }
 };
@@ -287,6 +288,8 @@ int nu_component_has(size_t i, const char *dest)
 int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, const char **offender)
 {
     size_t n = 0, nk = 0;
+    const char *boot = NULL;      /* the first boot-critical file that refuses the release */
+    const char *dir = NULL;       /* the first file in a directory no release of this engine may change */
 
     memset(plan, 0, sizeof(*plan));
     if (offender)
@@ -308,10 +311,9 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
 
         if (nu_dest_dir_check(f->dest))                   /* first: files in a directory that would be refused are never read */
         {
-            if (offender)
-                *offender = f->dest;
-            nu_plan_free(plan);
-            return NU_E_DIR_REFUSED;
+            if (!dir)
+                dir = f->dest;
+            continue;
         }
         int hr = host->file_hash(host->ctx, f->dest, h, &exists);
         if (hr)
@@ -372,10 +374,10 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
                 plan->foreign[plan->nforeign++] = f;
                 continue;
             }
-            if (offender)
-                *offender = f->dest;
-            nu_plan_free(plan);
-            return NU_E_BOOT_CRITICAL;
+            /* the other files are still asked: this answer means that nothing else refuses the release (see nu_txn_engine_offer) */
+            if (!boot)
+                boot = f->dest;
+            continue;
         }
         if (!f->is_config && exists && marked_as_kept(host, f, h))
         {
@@ -396,6 +398,14 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
             }
         }
         plan->change[n++] = f;
+    }
+    /* these only after every file was asked: the answer then says that nothing else refuses the release (see nu_txn_engine_offer) */
+    if (dir || boot || rel->nregops)
+    {
+        if (offender)
+            *offender = dir ? dir : boot;
+        nu_plan_free(plan);
+        return dir ? NU_E_DIR_REFUSED : boot ? NU_E_BOOT_CRITICAL : NU_E_REGISTRY_OPS;
     }
     plan->nchange = n;
     plan->nkept = nk;

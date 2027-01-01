@@ -167,7 +167,51 @@ TestUtf8(VOID)
     Utf8Convert(L"\x0063\x0301\x0327", "\x63\xcc\x81\xcc\xa7", FALSE);
 }
 
+/* A buffer that is too small gets the characters that fit in whole. The result is 0 */
+static
+VOID
+TestShortBuffer(
+    _In_ UINT CodePage,
+    _In_ PCWSTR WideString,
+    _In_ PCSTR Expected,
+    _In_ PCSTR CharacterSizes)
+{
+    int WideLen = lstrlenW(WideString), Needed = lstrlenA(Expected), Size, Fits, Ret, i;
+    PCSTR CharacterSize;
+    CHAR Buffer[16];
+    ULONG Error;
+
+    for (Size = 1; Size <= Needed; Size++)
+    {
+        for (Fits = 0, CharacterSize = CharacterSizes; *CharacterSize && Fits + *CharacterSize - '0' <= Size; CharacterSize++)
+            Fits += *CharacterSize - '0';
+
+        FillMemory(Buffer, sizeof(Buffer), 0x55);
+        SetLastError(0xfeedf00d);
+        Ret = WideCharToMultiByte(CodePage, 0, WideString, WideLen, Buffer, Size, NULL, NULL);
+        Error = GetLastError();
+        ok(Ret == (Size == Needed ? Needed : 0), "Code page %u, needed %d, size %d: Ret = %d\n", CodePage, Needed, Size, Ret);
+        ok(Error == (Size == Needed ? 0xfeedf00d : ERROR_INSUFFICIENT_BUFFER),
+           "Code page %u, needed %d, size %d: Error = %lu\n", CodePage, Needed, Size, Error);
+        for (i = 0; i < (int)sizeof(Buffer); i++)
+        {
+            CHAR Byte = i < Fits ? Expected[i] : 0x55;
+
+            ok(Buffer[i] == Byte, "Code page %u, needed %d, size %d: Buffer[%d] = 0x%x, expected 0x%x\n",
+               CodePage, Needed, Size, i, (unsigned char)Buffer[i], (unsigned char)Byte);
+        }
+    }
+}
+
 START_TEST(WideCharToMultiByte)
 {
     TestUtf8();
+    TestShortBuffer(CP_UTF8, L"abcd", "abcd", "1111");
+    TestShortBuffer(CP_UTF8, L"a\x00e9" L"b", "a\xc3\xa9" "b", "121");
+    TestShortBuffer(CP_UTF8, L"a\x20ac" L"b", "a\xe2\x82\xac" "b", "131");
+    TestShortBuffer(CP_UTF8, L"a\xd83d\xde00" L"b", "a\xf0\x9f\x98\x80" "b", "141");
+    if (ntv6(1))
+        TestShortBuffer(CP_UTF8, L"a\xd83d" L"b", "a\xef\xbf\xbd" "b", "131");
+    /* One code page of single bytes */
+    TestShortBuffer(1252, L"a\x20ac" L"b", "a\x80" "b", "111");
 }

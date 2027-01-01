@@ -218,6 +218,7 @@ IntSetStyle( PWND pwnd, ULONG set_bits, ULONG clear_bits )
        if (styleOld & WS_VISIBLE) pwnd->head.pti->cVisWindows--;
        if (styleNew & WS_VISIBLE) pwnd->head.pti->cVisWindows++;
        if (styleNew & WS_VISIBLE) pwnd->MaxMovedHidden = 0;
+       IntRecountDirtyWindow( pwnd );
        DceResetActiveDCEs( pwnd );
     }
     return styleOld;
@@ -738,6 +739,7 @@ LRESULT co_UserFreeWindow(PWND Window,
    {
       Window->style &= ~WS_VISIBLE;
       Window->head.pti->cVisWindows--;
+      IntRecountDirtyWindow(Window);
    }
 
    /* remove the window already at this point from the thread window list so we
@@ -950,7 +952,7 @@ ResumeFree:
    //// Now kill those remaining "PAINTING BUG: Thread marked as containing dirty windows" spam!!!
    if ( Window->hrgnUpdate != NULL || Window->state & WNDS_INTERNALPAINT )
    {
-      MsqDecPaintCountQueue(Window->head.pti);
+      IntUncountDirtyWindow(Window);
       if (Window->hrgnUpdate > HRGN_WINDOW && GreIsHandleValid(Window->hrgnUpdate))
       {
          IntGdiSetRegionOwner(Window->hrgnUpdate, GDI_OBJ_HMGR_POWNED);
@@ -1353,8 +1355,9 @@ VOID FASTCALL IntLinkHwnd(PWND Wnd, HWND hWndPrev)
         }
         else
         {
-            if (WndInsertAfter->spwndNext &&
-                (WndInsertAfter->spwndNext->ExStyle & WS_EX_TOPMOST))
+            /* A top-level window above a topmost one is topmost */
+            if (Wnd->spwndNext && UserIsDesktopWindow(Wnd->spwndParent) &&
+                (Wnd->spwndNext->ExStyle & WS_EX_TOPMOST))
             {
                 Wnd->ExStyle |= WS_EX_TOPMOST;
             }
@@ -4980,6 +4983,26 @@ IntStyleChangeWindowGone(PWND Window)
    return TRUE;
 }
 
+/* Do these extra bytes reach into the dialog procedure of a dialog of another process? The procedure follows
+   the message result at the start of the extra bytes, and both have the pointer size of the process that owns
+   the dialog: it is bytes 4 to 7 for a 32-bit program, also on a 64-bit system, and 8 to 15 for a 64-bit one. */
+static BOOL
+IntReachesDialogProcOfOtherProcess(PWND Window, DWORD Index, ULONG Size)
+{
+   PPROCESSINFO ppiOwner = Window->head.pti->ppi;
+   ULONG PointerSize = sizeof(LONG_PTR);
+
+   if (!(Window->state & WNDS_DIALOGWINDOW) || ppiOwner == PsGetCurrentProcessWin32Process())
+      return FALSE;
+
+#ifdef _WIN64
+   if (ppiOwner->peProcess->Wow64Process != NULL)
+      PointerSize = sizeof(LONG);
+#endif
+
+   return Index < 2 * PointerSize && Index + Size > PointerSize;
+}
+
 static LONG_PTR
 co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue, BOOL Ansi, ULONG Size, BOOL bAlter, BOOL bUserMode)
 {
@@ -5005,6 +5028,17 @@ co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue
       {
          WARN("SetWindowLong: refused user write to system-class extra bytes (fnid 0x%x, index %lu)\n",
               Window->pcls->fnid, Index);
+         EngSetLastError(ERROR_ACCESS_DENIED);
+         return 0;
+      }
+
+      /* The dialog procedure of a dialog is set by the dialog's own process, like a window procedure.
+         Windows 10 (19045): 0 and ERROR_ACCESS_DENIED for the dialog of another process; the other extra
+         bytes of a window of another process, DWLP_USER and DWLP_MSGRESULT included, are written.
+         A write that covers the procedure together with other bytes, or a part of it, is refused too:
+         it would replace the procedure all the same. Windows was not measured there. */
+      if (bUserMode && IntReachesDialogProcOfOtherProcess(Window, Index, Size))
+      {
          EngSetLastError(ERROR_ACCESS_DENIED);
          return 0;
       }
@@ -5162,9 +5196,12 @@ co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue
                if (Style.styleNew & WS_VISIBLE) Window->MaxMovedHidden = 0;
             }
             Window->style = (DWORD)Style.styleNew;
-            /* The visible regions of the DCs follow the style the window has now */
+            /* The visible regions of the DCs and the count of dirty windows follow the style the window has now */
             if ((CurStyle ^ Style.styleNew) & WS_VISIBLE)
+            {
+               IntRecountDirtyWindow( Window );
                DceResetActiveDCEs( Window );
+            }
 
             if (!bAlter)
                 co_IntSendMessage(hWnd, WM_STYLECHANGED, GWL_STYLE, (LPARAM) &Style);
@@ -5399,6 +5436,13 @@ NtUserSetWindowWord(HWND hWnd, INT Index, WORD NewValue)
    {
       WARN("NtUserSetWindowWord: refused user write to system-class extra bytes (fnid 0x%x, index %d)\n",
            Window->pcls->fnid, Index);
+      EngSetLastError(ERROR_ACCESS_DENIED);
+      goto Exit; // Return 0
+   }
+
+   /* Nor may the dialog procedure of another process's dialog be replaced two bytes at a time */
+   if (IntReachesDialogProcOfOtherProcess(Window, Index, sizeof(WORD)))
+   {
       EngSetLastError(ERROR_ACCESS_DENIED);
       goto Exit; // Return 0
    }

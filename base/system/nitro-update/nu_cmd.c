@@ -540,6 +540,22 @@ static int need_root(const nu_cmd_cfg *cfg)
     return NU_CMD_FAILED;
 }
 
+/* after a plan that answered nu_txn_engine_cannot: the release's update program when it alone may be installed, else NULL */
+static const nu_file *engine_offer(sess *s)
+{
+    const nu_file *f = NULL;
+
+    if (nu_txn_engine_offer(&s->env, s->ver.release, s->cfg->image_seq, &f))
+        return NULL;
+    return f;
+}
+
+static void say_engine_offer(sess *s, int rc)
+{
+    if (nu_txn_engine_cannot(rc) && engine_offer(s))
+        say(s->cfg, "this release has a newer update program: nitro-update apply installs that one file; then restart the computer and run the command again");
+}
+
 int nu_cmd_check(const nu_cmd_cfg *cfg, const char *channel)
 {
     sess s;
@@ -550,7 +566,10 @@ int nu_cmd_check(const nu_cmd_cfg *cfg, const char *channel)
     ec = NU_CMD_OK;
     rc = remote_check(&s, channel, &ec);
     if (!rc)
+    {
         rc = make_plan(&s, &ec);
+        say_engine_offer(&s, rc);
+    }
     if (!rc)
     {
         say_hold(&s);
@@ -575,7 +594,10 @@ int nu_cmd_download(const nu_cmd_cfg *cfg, const char *channel)
     ec = NU_CMD_OK;
     rc = remote_check(&s, channel, &ec);
     if (!rc)
+    {
         rc = make_plan(&s, &ec);
+        say_engine_offer(&s, rc);
+    }
     if (!rc)
         rc = fetch_blobs(&s, &ec);
     if (!rc)
@@ -616,6 +638,45 @@ static int settle(sess *s, int *exit_code)
     return rc;
 }
 
+/* A release that asks what this program cannot do is not installed by it. When it brings a newer update program, that one file is installed
+ * alone, so that the newer program can be run on the same release. NU_CMD_ENGINE_UPDATED, or the exit code of the failure. refused: the exit code
+ * of the refusal, kept when there is nothing to offer. */
+static int engine_first(sess *s, int refused)
+{
+    const nu_file *f = engine_offer(s);
+    nu_txn_blobs blobs;
+    nu_txn_result res;
+    int ec, rc;
+
+    if (!f)
+        return refused;
+    say(s->cfg, "this program cannot install release %lld; installing only that release's newer update program, nothing else of it",
+        (long long)s->ver.release->seq);
+    s->log[0] = 0;
+    rc = nu_cache_fetch_blob(s->net, f, s->fs, NU_CACHE_REL, s->log, sizeof(s->log));
+    if (rc)
+    {
+        ec = failed(s->cfg, "a file cannot be downloaded", rc, f->dest);
+        if (s->log[0])
+            say_log(s->cfg, s->log);
+        return ec;
+    }
+    blobs.get = cache_get;
+    blobs.ctx = s;
+    memset(&res, 0, sizeof(res));
+    nu_sysview_refresh(s->sv);
+    rc = nu_txn_apply_engine(&s->env, s->ver.release, s->cfg->image_seq, &blobs, &res);
+    ec = report_result(s, "the update program", rc, &res);
+    if (!rc && (res.state == NU_TX_PENDING || res.state == NU_TX_COMMITTED))
+    {
+        say(s->cfg, res.state == NU_TX_PENDING ? "the update engine is not updated yet: restart the computer, then run the command again"
+                                               : "the update engine was updated; restart and run the command again");
+        ec = NU_CMD_ENGINE_UPDATED;
+    }
+    nu_txn_result_free(&res);
+    return ec;
+}
+
 int nu_cmd_apply(const nu_cmd_cfg *cfg, const char *channel)
 {
     sess s;
@@ -644,7 +705,11 @@ int nu_cmd_apply(const nu_cmd_cfg *cfg, const char *channel)
             ec = failed(cfg, "the update", rc, "");
     }
     if (!rc)
+    {
         rc = make_plan(&s, &ec);
+        if (nu_txn_engine_cannot(rc))
+            ec = engine_first(&s, ec);
+    }
     if (!rc && s.ol.noop)
     {
         say(cfg, "nothing to do: this system is release %lld", (long long)s.ver.release->seq);
@@ -705,6 +770,8 @@ int nu_cmd_verify(const nu_cmd_cfg *cfg)
     {
         say(cfg, "release %lld: %u file(s), %u as recorded, %u missing, %u changed, %u config file(s) edited (allowed)", (long long)rep.seq,
             (unsigned)rep.nfiles, (unsigned)rep.nok, (unsigned)rep.nmissing, (unsigned)rep.nchanged, (unsigned)rep.nconfig_changed);
+        if (rep.only_program)
+            say(cfg, "only the update program is recorded (it was installed from a newer release): no other file of this system was checked");
         for (size_t i = 0; i < rep.nbad && i < 20; i++)
             say(cfg, "  differs: %s", rep.bad[i]);
         if (rep.nkept)
@@ -841,7 +908,7 @@ int nu_cmd_rollback(const nu_cmd_cfg *cfg)
     rc = nu_txn_rollback(&s.env, &res);
     if (rc == NU_E_NOTHING)
     {
-        say(cfg, "refused: no update was installed by this program, so there is nothing to roll back");
+        say(cfg, "refused: there is nothing to roll back (no update was installed by this program, or the last one installed only the update program)");
         ec = NU_CMD_FAILED;
     }
     else

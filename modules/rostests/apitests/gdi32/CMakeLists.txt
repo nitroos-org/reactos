@@ -45,6 +45,7 @@ list(APPEND SOURCE
     CreateIconIndirect.c
     CreatePen.c
     CreateRectRgn.c
+    ResetDC.c
     DIBSectionReserveImage.c
     D3DKMTCheckOcclusion.c
     D3DKMTCreateDCFromMemory.c
@@ -112,6 +113,8 @@ list(APPEND SOURCE
     GetCharWidthRangeA.c
     ExtTextOutMono.c
     ExtTextOutW.c
+    FloodFillArea.c
+    FloodFillWindow.c
     GetClipBox.c
     GetNearestColor.c
     GetClipRgn.c
@@ -151,6 +154,7 @@ list(APPEND SOURCE
     LineHugeCoords.c
     LineToMetafileDC.c
     MappedTextCompatible.c
+    TextMappedClearType.c
     MaskBlt.c
     MetafileFontName.c
     NaturalWidths.c

@@ -1,4 +1,5 @@
 list(APPEND SOURCE
+    ArchiveNames.c
     FciFdi.c
     FdiBounds.c
     FdiNotify.c

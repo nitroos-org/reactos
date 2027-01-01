@@ -1467,6 +1467,8 @@ static HRESULT builtin_propget(DispatchEx *This, func_info_t *func, DISPPARAMS *
 #define CASE_VT(vt,type,access) \
         case vt: { \
             type val; \
+            /* a getter can copy into a VARIANT, which clears it first */ \
+            memset(&val, 0, sizeof(val)); \
             hres = ((HRESULT (WINAPI*)(IUnknown*,type*))((void**)iface->lpVtbl)[func->get_vtbl_off])(iface,&val); \
             if(SUCCEEDED(hres)) \
                 access(res) = val; \

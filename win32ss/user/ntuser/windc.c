@@ -83,6 +83,106 @@ DceGetVisRgn(PWND Window, ULONG Flags, HWND hWndChild, ULONG CFlags, PWND Root)
     return Rgn;
 }
 
+/* Of a WM_NCPAINT region: 0 for the whole window, else a checksum of its rectangles that is not 0 */
+UINT
+FASTCALL
+UserNcPaintRgnSum(PWND Window, HRGN hRgn)
+{
+   PREGION Rgn;
+   UINT Sum = 0;
+   ULONG i;
+
+   if (hRgn == NULL || hRgn == HRGN_WINDOW)
+      return 0;
+
+   Rgn = REGION_LockRgn(hRgn);
+   if (!Rgn)
+      return 1;
+
+   if (Rgn->rdh.nCount != 1 ||
+       Rgn->rdh.rcBound.left > Window->rcWindow.left || Rgn->rdh.rcBound.top > Window->rcWindow.top ||
+       Rgn->rdh.rcBound.right < Window->rcWindow.right || Rgn->rdh.rcBound.bottom < Window->rcWindow.bottom)
+   {
+      for (i = 0; i < Rgn->rdh.nCount; i++)
+      {
+         Sum = Sum * 31 + Rgn->Buffer[i].left;
+         Sum = Sum * 31 + Rgn->Buffer[i].top;
+         Sum = Sum * 31 + Rgn->Buffer[i].right;
+         Sum = Sum * 31 + Rgn->Buffer[i].bottom;
+      }
+      /* (WND keeps 16 bits) */
+      Sum = ((Sum ^ (Sum >> 16)) & 0xFFFF) | 2;
+   }
+   REGION_UnlockRgn(Rgn);
+   return Sum;
+}
+
+/*
+ * DefWindowProc handles WM_NCPAINT: it draws the frame of Window in hRgn. It is the frame of the system when that is the
+ * answer of the program to WM_NCPAINT, for all of the region that was sent. A program that leaves a part out, or that
+ * takes WS_VISIBLE off for the call, draws a frame of its own.
+ */
+VOID
+FASTCALL
+UserNoteSystemFrame(PWND Window, HRGN hRgn)
+{
+   UINT Sum;
+
+   if (!Window->InNcPaint || !(Window->style & WS_VISIBLE) ||
+       Window->head.pti->ppi != PsGetCurrentProcessWin32Process())
+   {
+      return;
+   }
+
+   Sum = UserNcPaintRgnSum(Window, hRgn);
+   if (Sum == 0 || (Sum != 1 && Sum == Window->NcPaintRgnSum))
+      UserSetSystemFrame(Window, TRUE);
+}
+
+/*
+ * On Windows 10 the frame of a top-level window with a caption lies above what the program draws there through a window
+ * DC, unless the program answers WM_NCPAINT without DefWindowProc or turned the non-client rendering off with
+ * DwmSetWindowAttribute. SystemFrame is also not set for a window that the program gave a region: DefWindowProc does not
+ * note its frame, and NtUserSetWindowRgn takes the bit off when it does not redraw. (A visual style gives windows a region
+ * too, so hrgnClip does not tell.)
+ * This is asked when the visible region of a DC is computed. A DC that the program holds follows a new SystemFrame at
+ * once (UserSetSystemFrame), and other changes, such as a style from SetWindowLong, when its region is computed again.
+ */
+static BOOL
+UserFrameStaysOnTop(PWND Window)
+{
+   return Window->SystemFrame &&
+          (Window->style & (WS_CAPTION | WS_CHILD | WS_MINIMIZE)) == WS_CAPTION &&
+          Window->spwndParent && UserIsDesktopWindow(Window->spwndParent) &&
+          ((ULONG_PTR)UserGetProp(Window, AtomDwmNc, TRUE) & 3) != 1;
+}
+
+/* The window without its caption and its borders, in screen coordinates. A client area that lies there is in it. */
+static PREGION
+DceGetInsideOfFrame(PWND Window)
+{
+   RECTL rcInside = Window->rcWindow;
+   PREGION Inside, Client;
+   SIZE Borders;
+
+   UserGetWindowBorders(Window->style, Window->ExStyle, &Borders, FALSE);
+   RECTL_vInflateRect(&rcInside, -Borders.cx, -Borders.cy);
+   rcInside.top += UserGetSystemMetrics((Window->ExStyle & WS_EX_TOOLWINDOW) ? SM_CYSMCAPTION : SM_CYCAPTION);
+   if (RECTL_bIsEmptyRect(&rcInside))
+      RECTL_vSetEmptyRect(&rcInside);
+
+   Inside = IntSysCreateRectpRgnIndirect(&rcInside);
+   Client = IntSysCreateRectpRgnIndirect(&Window->rcClient);
+   if (Inside && (!Client || IntGdiCombineRgn(Inside, Inside, Client, RGN_OR) == ERROR))
+   {
+      REGION_Delete(Inside);
+      Inside = NULL;
+   }
+   if (Client)
+      REGION_Delete(Client);
+   return Inside;
+}
+
 /*
  * A mirror DC of Window, its visible region computed by DceGetVisRgn(Window, Flags): the bounds on the screen of the
  * top-level windows over Window's top-level window that the region leaves in, as VIS_ComputeVisibleRegionEx does
@@ -389,6 +489,18 @@ noparent:
 
    Dce->DCXFlags &= ~DCX_DCEDIRTY;
    GdiSelectVisRgn(Dce->hDC, RgnVisible);
+   if ((Flags & DCX_CLIPFRAME) && Window && UserFrameStaysOnTop(Window))
+   {
+      PREGION RgnInside = DceGetInsideOfFrame(Window);
+
+      if (RgnInside)
+      {
+         if (Root)
+            REGION_bOffsetRgn(RgnInside, -Root->rcWindow.left, -Root->rcWindow.top);
+         GdiSelectDrawRgn(Dce->hDC, RgnInside);
+         REGION_Delete(RgnInside);
+      }
+   }
    /* A DC that mirrors into its window's surface: what of the region shows other top-level windows (GreRedirMirrorDrawn) */
    if (Dce->pRedirLow)
    {
@@ -402,6 +514,33 @@ noparent:
    if (RgnVisible != NULL)
    {
       REGION_Delete(RgnVisible);
+   }
+}
+
+/* Whether the frame of Window is the system's. The window DCs that the program holds follow the change at once. */
+VOID
+FASTCALL
+UserSetSystemFrame(PWND Window, BOOL SystemFrame)
+{
+   PLIST_ENTRY ListEntry;
+   PDCE Dce;
+
+   if (Window->SystemFrame == !!SystemFrame)
+      return;
+   Window->SystemFrame = !!SystemFrame;
+
+   for (ListEntry = LEDce.Flink; ListEntry != &LEDce; ListEntry = ListEntry->Flink)
+   {
+      Dce = CONTAINING_RECORD(ListEntry, DCE, List);
+      if (Dce->pwndOrg != Window ||
+          (Dce->DCXFlags & (DCX_CLIPFRAME | DCX_DCEBUSY | DCX_DCEEMPTY | DCX_INDESTROY)) != (DCX_CLIPFRAME | DCX_DCEBUSY))
+      {
+         continue;
+      }
+      /* One that waits for its surface gets its region together with it, or draws nothing */
+      if (Dce->RedirFlags & (DCE_REDIR_VISSTALE | DCE_REDIR_RETRY))
+         continue;
+      DceUpdateVisRgn(Dce, Window, Dce->DCXFlags);
    }
 }
 
@@ -1135,6 +1274,9 @@ UserGetDCEx(PWND Wnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
       /* FIXME: Handle error */
    }
 
+   /* An own DC goes from the client area to the window or back: its region with the frame is for the other origin */
+   if ((Dce->DCXFlags ^ Flags) & DCX_CLIPFRAME) bUpdateVisRgn = TRUE;
+
    Dce->DCXFlags = Flags | DCX_DCEBUSY;
 
    /*
@@ -1812,6 +1954,17 @@ UserGetDCOfHandle(HWND hWnd OPTIONAL, HANDLE ClipRegion, ULONG Flags, BOOL KeepD
 
   if (KeepDesktopUnclipped && Wnd && UserIsDesktopWindow(Wnd))
       Flags |= DCX_NOCLIPCHILDREN;
+
+  /* What the program draws does not reach the frame that the system drew; what the system draws in the program does */
+  Flags &= ~DCX_CLIPFRAME;
+  if (Wnd && (Flags & DCX_WINDOW))
+  {
+      if (Flags & DCX_NCPAINT)
+          UserNoteSystemFrame(Wnd, ClipRegion);
+      if (!(Flags & DCX_DRAWFRAME) && Wnd->head.pti->ppi == PsGetCurrentProcessWin32Process())
+          Flags |= DCX_CLIPFRAME;
+  }
+  Flags &= ~(DCX_DRAWFRAME | DCX_NCPAINT);
 
   Ret = UserGetDCEx(Wnd, ClipRegion, Flags);
   UserScreenDcOfCaller(Ret, Wnd);

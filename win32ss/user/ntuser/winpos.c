@@ -365,6 +365,20 @@ BOOL FASTCALL ActivateOtherWindowMin(PWND Wnd)
     return FALSE;
 }
 
+/* The taskbar, which is a topmost tool window of the process of the shell window, or the window of the desktop icons: activated in place
+   of a window that goes away only when there is no other window */
+BOOL FASTCALL IntIsShellBarOrDesktop(_In_ PWND Wnd)
+{
+    PWND WndShell;
+
+    if (Wnd->state2 & WNDS2_BOTTOMMOST)
+        return TRUE;
+    if ((Wnd->ExStyle & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW)) != (WS_EX_TOPMOST | WS_EX_TOOLWINDOW))
+        return FALSE;
+    WndShell = Wnd->head.rpdesk ? ValidateHwndNoJob(Wnd->head.rpdesk->rpwinstaParent->ShellWindow) : NULL;
+    return WndShell && WndShell->head.pti->ppi == Wnd->head.pti->ppi;
+}
+
 /*******************************************************************
  *         can_activate_window
  *
@@ -397,7 +411,7 @@ BOOL FASTCALL can_activate_window( PWND Wnd OPTIONAL)
 VOID FASTCALL
 co_WinPosActivateOtherWindow(PWND Wnd)
 {
-   PWND WndTo = NULL;
+   PWND WndTo = NULL, WndShell = NULL;
    USER_REFERENCE_ENTRY Ref;
 
    ASSERT_REFS_CO(Wnd);
@@ -419,14 +433,21 @@ co_WinPosActivateOtherWindow(PWND Wnd)
       if (can_activate_window(WndTo)) goto done;
    }
 
+   /* A window without an owner gives the foreground back to the window that had it before */
+   if (!Wnd->spwndOwner && (WndTo = IntGetForegroundBefore(Wnd))) goto done;
+
    /* Pick a next top-level window. */
-   /* FIXME: Search for non-tooltip windows first. */
    WndTo = Wnd;
    for (;;)
    {
       if (!(WndTo = WndTo->spwndNext))  break;
-      if (can_activate_window( WndTo )) goto done;
+      if (can_activate_window( WndTo ))
+      {
+         if (!IntIsShellBarOrDesktop(WndTo)) goto done;
+         if (!WndShell) WndShell = WndTo;
+      }
    }
+   if ((WndTo = WndShell)) goto done;
 
    /*
       Fixes wine win.c:test_SetParent last ShowWindow test after popup dies.
@@ -472,6 +493,14 @@ done:
       if (co_IntSetForegroundWindow(WndTo))
       {
          if (WndTo) UserDerefObjectCo(WndTo);
+         return;
+      }
+      /* The messages of the activation run code of programs, and the window can be gone now. What that code activated stays active */
+      if (WndTo && !VerifyWnd(WndTo))
+      {
+         UserDerefObjectCo(WndTo);
+         if (!gpqForeground || !gpqForeground->spwndActive || gpqForeground->spwndActive == Wnd)
+            UserSetActiveWindow(NULL);
          return;
       }
    }
@@ -2097,6 +2126,103 @@ done:
    return hWndInsertAfter;
 }
 
+/* TRUE if Window owns Wnd, or owns an owner of it */
+static
+BOOL FASTCALL
+WinPosIsOwnedBy(PWND Wnd, PWND Window)
+{
+   PWND Owner;
+
+   for (Owner = Wnd->spwndOwner; Owner; Owner = Owner->spwndOwner)
+   {
+      if (Owner == Window) return TRUE;
+   }
+   return FALSE;
+}
+
+/*
+ * The place of a window that is to be topmost, behind its popups. Usually this is the last popup that was moved. A popup can have left the
+ * topmost windows in its window procedure since: then it is the last one of them that is still there, or the top.
+ */
+static
+HWND FASTCALL
+WinPosTopmostPlace(PWND Window, HWND hWndInsertAfter)
+{
+   PWND Wnd;
+
+   if (hWndInsertAfter == HWND_TOPMOST)
+      return hWndInsertAfter;
+
+   /* The popups behind the first one do not have the state yet when no other topmost window is there */
+   Wnd = ValidateHwndNoErr(hWndInsertAfter);
+   while (Wnd && !(Wnd->ExStyle & WS_EX_TOPMOST) && WinPosIsOwnedBy(Wnd, Window))
+      Wnd = Wnd->spwndPrev;
+   if (Wnd && (Wnd->ExStyle & WS_EX_TOPMOST))
+      return hWndInsertAfter;
+
+   hWndInsertAfter = HWND_TOPMOST;
+   for (Wnd = Window->spwndParent->spwndChild; Wnd && (Wnd->ExStyle & WS_EX_TOPMOST); Wnd = Wnd->spwndNext)
+   {
+      if (WinPosIsOwnedBy(Wnd, Window))
+         hWndInsertAfter = UserHMGetHandle(Wnd);
+   }
+   return hWndInsertAfter;
+}
+
+/* A window became topmost after its popups: the windows it owns (or their popups) that stand above it are topmost too, not only the first one */
+static
+VOID FASTCALL
+WinPosPopupsTopmost(PWND Window)
+{
+   PWND Wnd;
+
+   for (Wnd = Window->spwndPrev; Wnd && !(Wnd->ExStyle & WS_EX_TOPMOST); Wnd = Wnd->spwndPrev)
+   {
+      if (WinPosIsOwnedBy(Wnd, Window))
+         Wnd->ExStyle |= WS_EX_TOPMOST;
+   }
+}
+
+/*
+ * A window is not topmost, or no longer: the popups it owns do not stay topmost either. They go above it, the lowest one first, so that they keep their order.
+ * This is done when the window has its new place, since a popup above a topmost owner is topmost.
+ */
+static
+VOID FASTCALL
+co_WinPosPopupsNotTopmost(PWND Window)
+{
+   HWND *List, hWindow = UserHMGetHandle(Window);
+   USER_HELD_POOL_ENTRY HeldList;
+   int i;
+
+   List = IntWinListChildren(co_GetDesktopWindow(Window));
+   if (!List)
+      return;
+
+   /* The SetWindowPos calls send messages: held, the list goes if the thread ends there */
+   UserHoldPoolCo(List, USERTAG_WINDOWLIST, &HeldList);
+   for (i = 0; List[i]; i++);
+   while (i-- > 0)
+   {
+      PWND Wnd;
+      USER_REFERENCE_ENTRY Ref;
+
+      /* The window can be gone, or topmost again */
+      if (!IntIsWindow(hWindow) || (Window->ExStyle & WS_EX_TOPMOST))
+         break;
+
+      Wnd = ValidateHwndNoErr(List[i]);
+      if (!Wnd || Wnd->spwndOwner != Window || !(Wnd->ExStyle & WS_EX_TOPMOST))
+         continue;
+
+      UserRefObjectCo(Wnd, &Ref);
+      co_WinPosSetWindowPos(Wnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_DEFERERASE);
+      UserDerefObjectCo(Wnd);
+   }
+   UserFreePoolCo(&HeldList);
+}
+
 /*
  * co_WinPosNotifyOwnerGroup
  *
@@ -2359,40 +2485,49 @@ VOID
 ForceNCPaintErase(PWND Wnd, HRGN hRgn, PREGION pRgn)
 {
    HDC hDC;
-   PREGION RgnUpdate;
+   HRGN hRgnErase = NULL, hRgnClip;
+   PREGION RgnErase;
    UINT RgnType;
-   BOOL Create = FALSE;
 
    if (Wnd->hrgnUpdate == NULL)
    {
-       Wnd->hrgnUpdate = NtGdiCreateRectRgn(0, 0, 0, 0);
-       IntGdiSetRegionOwner(Wnd->hrgnUpdate, GDI_OBJ_HMGR_PUBLIC);
-       Create = TRUE;
-   }
-
-   if (Wnd->hrgnUpdate != HRGN_WINDOW)
-   {
-       RgnUpdate = REGION_LockRgn(Wnd->hrgnUpdate);
-       if (RgnUpdate)
+       /* The window has nothing to paint, and has no update region in the two messages either (Windows 10): what the
+          application invalidates in them is its own and stays. The erase has a copy of the region. */
+       hRgnErase = NtGdiCreateRectRgn(0, 0, 0, 0);
+       RgnErase = hRgnErase ? REGION_LockRgn(hRgnErase) : NULL;
+       if (RgnErase)
        {
-           RgnType = IntGdiCombineRgn(RgnUpdate, RgnUpdate, pRgn, RGN_OR);
-           REGION_UnlockRgn(RgnUpdate);
-           if (RgnType == NULLREGION)
+           RgnType = IntGdiCombineRgn(RgnErase, pRgn, NULL, RGN_COPY);
+           REGION_UnlockRgn(RgnErase);
+           if (RgnType == NULLREGION || RgnType == ERROR)
            {
-               IntGdiSetRegionOwner(Wnd->hrgnUpdate, GDI_OBJ_HMGR_POWNED);
-               GreDeleteObject(Wnd->hrgnUpdate);
-               Wnd->hrgnUpdate = NULL;
-               Create = FALSE;
+               GreDeleteObject(hRgnErase);
+               hRgnErase = NULL;
            }
+       }
+   }
+   else if (Wnd->hrgnUpdate != HRGN_WINDOW)
+   {
+       RgnErase = REGION_LockRgn(Wnd->hrgnUpdate);
+       if (RgnErase)
+       {
+           IntGdiCombineRgn(RgnErase, RgnErase, pRgn, RGN_OR);
+           REGION_UnlockRgn(RgnErase);
        }
    }
 
    IntSendNCPaint( Wnd, hRgn ); // Region can be deleted by the application.
 
-   if (Wnd->hrgnUpdate)
+   /* The application can have hidden, painted or destroyed the window */
+   if (hRgnErase)
+      hRgnClip = (Wnd->style & WS_VISIBLE) ? hRgnErase : NULL;
+   else
+      hRgnClip = Wnd->hrgnUpdate;
+
+   if (hRgnClip)
    {
        hDC = UserGetDCEx( Wnd,
-                          Wnd->hrgnUpdate,
+                          hRgnClip,
                           DCX_CACHE|DCX_USESTYLE|DCX_INTERSECTRGN|DCX_KEEPCLIPRGN);
 
       Wnd->state &= ~(WNDS_SENDERASEBACKGROUND|WNDS_ERASEBACKGROUND);
@@ -2404,12 +2539,8 @@ ForceNCPaintErase(PWND Wnd, HRGN hRgn, PREGION pRgn)
       UserReleaseDC(Wnd, hDC, FALSE);
    }
 
-   if (Create)
-   {
-      IntGdiSetRegionOwner(Wnd->hrgnUpdate, GDI_OBJ_HMGR_POWNED);
-      GreDeleteObject(Wnd->hrgnUpdate);
-      Wnd->hrgnUpdate = NULL;
-   }
+   if (hRgnErase)
+      GreDeleteObject(hRgnErase);
 }
 
 static VOID FASTCALL IntImeWindowPosChanged(VOID)
@@ -2448,6 +2579,32 @@ static VOID FASTCALL IntImeWindowPosChanged(VOID)
     }
 
     IntFreeHwndList(pWL);
+}
+
+/*
+ * The redirected top-level window over the child window Wnd into whose surface Wnd draws, or NULL. The surface holds
+ * also what other top-level windows cover, so a move of Wnd has to copy or repaint those parts of it as well.
+ */
+static PWND
+WinPosSurfaceRoot(PWND Wnd)
+{
+   PWND Root = UserRedirRootFor(Wnd);
+
+   if (Root == NULL || Root == Wnd || !UserRedirHasSurface(Root) || !UserRedirMayReach(Root))
+      return NULL;
+   return Root;
+}
+
+/*
+ * TRUE when Wnd is a top-level window that is painted into its own surface. The surface holds also what other windows
+ * cover and what is off the screen: when such a window moves or changes its size, those parts are kept or painted
+ * again as the visible ones are.
+ */
+static BOOL
+WinPosPaintsOwnSurface(PWND Wnd)
+{
+   return (Wnd->style & WS_VISIBLE) && UserRedirHasSurface(Wnd) && UserRedirMayReach(Wnd) &&
+          !UserRedirIsSeeThrough(Wnd) && !UserRedirNoPaint(Wnd);
 }
 
 /* x and y are always screen relative */
@@ -2503,6 +2660,9 @@ co_WinPosSetWindowPosEx(
    PREGION VisBeforeJustClient = NULL;
    PREGION VisAfter = NULL;
    BOOL bRedirKeep = FALSE;
+   PWND SurfaceRoot = NULL;
+   BOOL bOwnSurface = FALSE;
+   PREGION SurfaceAfter = NULL; /* with bOwnSurface: all of the window, also what is covered or off the screen */
    BOOL bNewRgn = FALSE;
    BOOL bInSurface = FALSE;
    LONG ClientDx, ClientDy;
@@ -2512,12 +2672,12 @@ co_WinPosSetWindowPosEx(
    /* The temporary regions are kept across calls into user mode (WM_NCCALCSIZE, WM_NCPAINT, the parent's
       WM_PAINT, WinEvent procedures and shell hooks): held in the thread, the cleanup of a thread that ends
       inside one of those calls frees them */
-   USER_HELD_POOL_ENTRY HeldVisBefore, HeldVisBeforeJustClient, HeldVisAfter, HeldCopyRgn;
+   USER_HELD_POOL_ENTRY HeldVisBefore, HeldVisBeforeJustClient, HeldVisAfter, HeldCopyRgn, HeldSurfaceAfter;
    ULONG WvrFlags = 0;
    RECTL OldWindowRect, OldClientRect;
    POINT ParentOffset;
    SIZE Extent;
-   BOOL GroupNotice;
+   BOOL GroupNotice, MakeTopmost = FALSE, MakeNotTopmost = FALSE, WasTopmost = FALSE;
    int RgnType;
    HDC Dc;
    RECTL CopyRect;
@@ -2592,6 +2752,14 @@ co_WinPosSetWindowPosEx(
       return FALSE;
    }
 
+   /* Read before the flags are fixed up: a window that is not topmost keeps its place then, but its popups can be topmost */
+   Ancestor = UserGetAncestor(Window, GA_PARENT);
+   if (!(WinPos.flags & (SWP_NOZORDER | SWP_NOOWNERZORDER)) && UserIsDesktopWindow(Ancestor))
+   {
+      MakeNotTopmost = WinPos.hwndInsertAfter == HWND_NOTOPMOST || WinPos.hwndInsertAfter == (HWND)0xfffe;
+      WasTopmost = (Window->ExStyle & WS_EX_TOPMOST) != 0;
+   }
+
    /* Fix up the flags. */
    if (!WinPosFixupFlags(&WinPos, Window))
    {
@@ -2599,7 +2767,6 @@ co_WinPosSetWindowPosEx(
       return TRUE;
    }
 
-   Ancestor = UserGetAncestor(Window, GA_PARENT);
    if ( (WinPos.flags & (SWP_NOZORDER | SWP_HIDEWINDOW | SWP_SHOWWINDOW)) != SWP_NOZORDER &&
          UserIsDesktopWindow(Ancestor) ) /* top-level on its own desktop */
    {
@@ -2620,6 +2787,7 @@ co_WinPosSetWindowPosEx(
                return FALSE;
             }
          }
+         MakeTopmost = !(WinPos.flags & SWP_NOZORDER) && WinPos.hwndInsertAfter == HWND_TOPMOST;
          WinPos.hwndInsertAfter = WinPosDoOwnedPopups(Window, WinPos.hwndInsertAfter);
          /* The owned popups were moved with messages to their threads, and this thread answers the
             messages sent to it while it waits: the window can be gone */
@@ -2639,8 +2807,11 @@ co_WinPosSetWindowPosEx(
                              SWP_HIDEWINDOW | SWP_FRAMECHANGED)) !=
             (SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER))
       {
-         VisBefore = UserHoldRegionCo(VIS_ComputeVisibleRegion(Window, FALSE, FALSE,
-                                                            (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE),
+         bOwnSurface = WinPosPaintsOwnSurface(Window);
+         SurfaceRoot = WinPosSurfaceRoot(Window);
+         VisBefore = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, FALSE, FALSE,
+                                                              (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE,
+                                                              SurfaceRoot),
                                    &HeldVisBefore);
 
          if ( VisBefore != NULL &&
@@ -2660,8 +2831,8 @@ co_WinPosSetWindowPosEx(
          /* Calculate the non client area for resizes, as this is used in the copy region */
          if ((WinPos.flags & (SWP_NOSIZE | SWP_FRAMECHANGED)) != SWP_NOSIZE)
          {
-             VisBeforeJustClient = UserHoldRegionCo(VIS_ComputeVisibleRegion(Window, TRUE, FALSE,
-                                                     (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE),
+             VisBeforeJustClient = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, TRUE, FALSE,
+                                                       (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE, SurfaceRoot),
                                                  &HeldVisBeforeJustClient);
 
              if ( VisBeforeJustClient != NULL &&
@@ -2719,7 +2890,20 @@ co_WinPosSetWindowPosEx(
    /* Validate link windows. (also take into account shell window in hwndShellWindow) */
    if (!(WinPos.flags & SWP_NOZORDER) && WinPos.hwnd != UserGetShellWindow())
    {
+      if (MakeTopmost)
+         WinPos.hwndInsertAfter = WinPosTopmostPlace(Window, WinPos.hwndInsertAfter);
       IntLinkHwnd(Window, WinPos.hwndInsertAfter);
+      /* The window was linked behind its popups, but it is asked to be topmost, or not to be, all the same */
+      if (MakeTopmost)
+      {
+         Window->ExStyle |= WS_EX_TOPMOST;
+         WinPosPopupsTopmost(Window);
+      }
+      /* Above a topmost owner it stays topmost */
+      else if (MakeNotTopmost && !(Window->spwndNext && (Window->spwndNext->ExStyle & WS_EX_TOPMOST)))
+      {
+         Window->ExStyle &= ~WS_EX_TOPMOST;
+      }
    }
 
    OldWindowRect = Window->rcWindow;
@@ -2789,11 +2973,11 @@ co_WinPosSetWindowPosEx(
 
    if (WinPos.flags & SWP_HIDEWINDOW)
    {
-      /* Clear the update region */
+      /* Clear the update region, also what another thread has invalidated (Windows 10, measured) */
       co_UserRedrawWindow( Window,
                            NULL,
                            0,
-                           RDW_VALIDATE | RDW_NOFRAME | RDW_NOERASE | RDW_NOINTERNALPAINT | RDW_ALLCHILDREN);
+                           RDW_VALIDATE | RDW_NOFRAME | RDW_NOERASE | RDW_NOINTERNALPAINT | RDW_ALLCHILDREN | RDW_NOUPDATEDIRTY);
 
       /* Also a child window the shell was told was created (WS_POPUP with WS_EX_APPWINDOW) */
       if (UserIsDesktopWindow(Window->spwndParent) || Window->ShellCreated)
@@ -2813,8 +2997,11 @@ co_WinPosSetWindowPosEx(
 
       /* Counted only if the window is still visible: a callback since the flags were fixed may have hidden it */
       if (Window->style & WS_VISIBLE)
+      {
          Window->head.pti->cVisWindows--;
-      Window->style &= ~WS_VISIBLE; //IntSetStyle( Window, 0, WS_VISIBLE );
+         Window->style &= ~WS_VISIBLE; //IntSetStyle( Window, 0, WS_VISIBLE );
+         IntRecountDirtyWindow(Window);
+      }
       Window->Painted = FALSE;
       /* A parent-clip DC of the window has an empty visible region until the window is shown again */
       Window->state2 |= WNDS2_HIDDENBYSWP;
@@ -2859,8 +3046,11 @@ co_WinPosSetWindowPosEx(
 
       /* Counted only if the window is not visible yet: a callback since the flags were fixed may have shown it */
       if (!(Window->style & WS_VISIBLE))
+      {
          Window->head.pti->cVisWindows++;
-      Window->style |= WS_VISIBLE; //IntSetStyle( Window, WS_VISIBLE, 0 );
+         Window->style |= WS_VISIBLE; //IntSetStyle( Window, WS_VISIBLE, 0 );
+         IntRecountDirtyWindow(Window);
+      }
       Window->MaxMovedHidden = 0;
       Window->state2 &= ~WNDS2_HIDDENBYSWP;
 
@@ -2922,9 +3112,23 @@ co_WinPosSetWindowPosEx(
    if ((!(WinPos.flags & SWP_NOREDRAW) && ((WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOPOSCHANGE)) ||
        ((WinPos.flags & SWP_NOZORDER) && (WinPos.flags & SWP_NOOWNERZORDER)))
    {
+      /* The surface is brought to the new size here, its content stays where it is in the window. A minimized window lies
+         off the screen and has nothing to paint there */
+      if (bOwnSurface && !bNewRgn && !(Window->style & WS_MINIMIZE) &&
+          UserRedirSizeForMove(Window) && WinPosPaintsOwnSurface(Window))
+      {
+         SurfaceAfter = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, FALSE, FALSE, FALSE, Window),
+                                         &HeldSurfaceAfter);
+         if (SurfaceAfter != NULL && REGION_Complexity(SurfaceAfter) == NULLREGION)
+            UserFreeRegionCo(&SurfaceAfter, &HeldSurfaceAfter);
+      }
+
       /* Determine the new visible region */
-      VisAfter = UserHoldRegionCo(VIS_ComputeVisibleRegion(Window, FALSE, FALSE,
-                                                        (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE),
+      /* The same kind of region as before the move (asked again: a window that is shown had none) */
+      SurfaceRoot = WinPosSurfaceRoot(Window);
+      VisAfter = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, FALSE, FALSE,
+                                                          (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE,
+                                                          SurfaceRoot),
                                &HeldVisAfter);
 
       if ( VisAfter != NULL &&
@@ -2940,12 +3144,14 @@ co_WinPosSetWindowPosEx(
               PREGION RgnUpdate = REGION_LockRgn(Window->hrgnUpdate);
               if (RgnUpdate)
               {
-                  RgnType = IntGdiCombineRgn(RgnUpdate, RgnUpdate, VisAfter, RGN_AND);
+                  RgnType = IntGdiCombineRgn(RgnUpdate, RgnUpdate, SurfaceAfter ? SurfaceAfter : VisAfter, RGN_AND);
                   REGION_UnlockRgn(RgnUpdate);
               }
           }
           REGION_bOffsetRgn(VisAfter, -Window->rcWindow.left, -Window->rcWindow.top);
       }
+      if (SurfaceAfter != NULL)
+         REGION_bOffsetRgn(SurfaceAfter, -Window->rcWindow.left, -Window->rcWindow.top);
 
       /*
        * Determine which pixels can be copied from the old window position
@@ -2963,8 +3169,7 @@ co_WinPosSetWindowPosEx(
                    !(WvrFlags & WVR_REDRAW) &&
                    UserRedirHasSurface(Window);
 
-      if (VisBefore != NULL &&
-          VisAfter != NULL &&
+      if ((SurfaceAfter != NULL || (VisBefore != NULL && VisAfter != NULL)) &&
           !(WvrFlags & WVR_REDRAW) &&
           !(WinPos.flags & SWP_NOCOPYBITS) &&
           !(Window->ExStyle & WS_EX_TRANSPARENT) &&
@@ -2986,7 +3191,20 @@ co_WinPosSetWindowPosEx(
           * moved by ClientDx, ClientDy inside the window: a frame that changed, VisBeforeJustClient is there).
           * Every source pixel of the copy below lies in this window's old visible region.
           */
-         if ((WinPos.flags & SWP_NOSIZE) && (WinPos.flags & SWP_NOCLIENTSIZE) && ClientDx == 0 && ClientDy == 0)
+         if (SurfaceAfter != NULL)
+         {
+            /* The surface holds what was covered or off the screen as well: the same rectangle, not cut to what was visible */
+            BOOL bWhole = (WinPos.flags & SWP_NOSIZE) && (WinPos.flags & SWP_NOCLIENTSIZE) && ClientDx == 0 && ClientDy == 0;
+            RECTL KeptRect = bWhole ? OldWindowRect : OldClientRect;
+
+            if (bWhole || (WinPos.flags & (SWP_NOSIZE | SWP_FRAMECHANGED)) != SWP_NOSIZE)
+            {
+               RECTL_vOffsetRect(&KeptRect, ClientDx - OldWindowRect.left, ClientDy - OldWindowRect.top);
+               REGION_SetRectRgn(CopyRgn, KeptRect.left, KeptRect.top, KeptRect.right, KeptRect.bottom);
+               RgnType = IntGdiCombineRgn(CopyRgn, CopyRgn, SurfaceAfter, RGN_AND);
+            }
+         }
+         else if ((WinPos.flags & SWP_NOSIZE) && (WinPos.flags & SWP_NOCLIENTSIZE) && ClientDx == 0 && ClientDy == 0)
             RgnType = IntGdiCombineRgn(CopyRgn, VisAfter, VisBefore, RGN_AND);
          else if (VisBeforeJustClient != NULL)
          {
@@ -2997,16 +3215,20 @@ co_WinPosSetWindowPosEx(
 
          /* Pixels in the update region are copied with a top-level window that only moves, but they stay in the update
             region. In all other cases they are not copied. Until something was drawn into the window the screen does
-            not show its pixels there. */
+            not show its pixels there. They come from the screen: only what is visible at both places. */
          if (Window->hrgnUpdate != NULL && Window->hrgnUpdate != HRGN_WINDOW &&
+             VisBefore != NULL && VisAfter != NULL &&
              (Window->Painted || UserRedirIsFilled(Window)) &&
              Window->spwndParent != NULL && UserIsDesktopWindow(Window->spwndParent) &&
              (OldWindowRect.left != NewWindowRect.left || OldWindowRect.top != NewWindowRect.top) &&
              (WinPos.flags & SWP_NOSIZE) && (WinPos.flags & SWP_NOCLIENTSIZE) && ClientDx == 0 && ClientDy == 0)
          {
             MoveRgn = IntSysCreateRectpRgn(0, 0, 0, 0);
-            if (MoveRgn != NULL)
-               IntGdiCombineRgn(MoveRgn, CopyRgn, NULL, RGN_COPY);
+            if (MoveRgn != NULL && IntGdiCombineRgn(MoveRgn, VisAfter, VisBefore, RGN_AND) <= NULLREGION)
+            {
+               REGION_Delete(MoveRgn);
+               MoveRgn = NULL;
+            }
          }
 
          if (Window->hrgnUpdate == HRGN_WINDOW && (ClientDx != 0 || ClientDy != 0))
@@ -3194,19 +3416,21 @@ co_WinPosSetWindowPosEx(
       }
 
       /* We need to redraw what wasn't visible before or force a redraw */
-      if (VisAfter != NULL)
+      if (SurfaceAfter != NULL || VisAfter != NULL)
       {
          USER_HELD_POOL_ENTRY HeldDirtyRgn;
          PREGION DirtyRgn = UserHoldRegionCo(IntSysCreateRectpRgn(0, 0, 0, 0), &HeldDirtyRgn);
          if (DirtyRgn)
          {
+             PREGION AfterRgn = SurfaceAfter ? SurfaceAfter : VisAfter;
+
              if (CopyRgn != NULL)
              {
-                RgnType = IntGdiCombineRgn(DirtyRgn, VisAfter, CopyRgn, RGN_DIFF);
+                RgnType = IntGdiCombineRgn(DirtyRgn, AfterRgn, CopyRgn, RGN_DIFF);
              }
              else
              {
-                RgnType = IntGdiCombineRgn(DirtyRgn, VisAfter, 0, RGN_COPY);
+                RgnType = IntGdiCombineRgn(DirtyRgn, AfterRgn, 0, RGN_COPY);
              }
 
              if (RgnType != ERROR && RgnType != NULLREGION) // Regions moved.
@@ -3273,7 +3497,7 @@ co_WinPosSetWindowPosEx(
                             if (DcRgnObj)
                             {
                                 BOOL Erase = TRUE;
-                                IntGdiCombineRgn(DcRgnObj, VisBefore, NULL, RGN_COPY);
+                                IntGdiCombineRgn(DcRgnObj, SurfaceAfter ? SurfaceAfter : VisBefore, NULL, RGN_COPY);
                                 /* VisBefore is window-relative (offset above), but the
                                  * update region, the DC clip region and the WM_NCPAINT
                                  * region are in screen coordinates. The window did not
@@ -3400,6 +3624,7 @@ co_WinPosSetWindowPosEx(
    UserFreeRegionCo(&VisBefore, &HeldVisBefore);
    UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
    UserFreeRegionCo(&VisAfter, &HeldVisAfter);
+   UserFreeRegionCo(&SurfaceAfter, &HeldSurfaceAfter);
    UserFreeRegionCo(&CopyRgn, &HeldCopyRgn);
 
    if (!(WinPos.flags & (SWP_NOACTIVATE|SWP_HIDEWINDOW)))
@@ -3554,6 +3779,30 @@ co_WinPosSetWindowPosEx(
       co_MsqInsertMouseMessage(&msg, 0, 0, FALSE);
    }
 
+   if ((MakeNotTopmost || WasTopmost) && IntIsWindow(WinPos.hwnd))
+   {
+      PWND Owner = NULL;
+
+      /* A popup that an application takes out of the topmost windows takes its topmost owners, and all they own, along */
+      if (MakeNotTopmost && GroupNotice)
+      {
+         for (Owner = Window; Owner->spwndOwner && (Owner->spwndOwner->ExStyle & WS_EX_TOPMOST); Owner = Owner->spwndOwner);
+      }
+      if (Owner && Owner != Window)
+      {
+         USER_REFERENCE_ENTRY Ref;
+
+         UserRefObjectCo(Owner, &Ref);
+         co_WinPosSetWindowPos(Owner, HWND_NOTOPMOST, 0, 0, 0, 0,
+                               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING | SWP_DEFERERASE);
+         UserDerefObjectCo(Owner);
+      }
+      else if (!(Window->ExStyle & WS_EX_TOPMOST))
+      {
+         co_WinPosPopupsNotTopmost(Window);
+      }
+   }
+
    return TRUE;
 
 WindowGone:
@@ -3561,6 +3810,7 @@ WindowGone:
    UserFreeRegionCo(&VisBefore, &HeldVisBefore);
    UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
    UserFreeRegionCo(&VisAfter, &HeldVisAfter);
+   UserFreeRegionCo(&SurfaceAfter, &HeldSurfaceAfter);
    UserFreeRegionCo(&CopyRgn, &HeldCopyRgn);
 
    /* The calls of user mode keep the result they had for a window destroyed here (the position was applied).
@@ -4275,7 +4525,24 @@ co_WinPosShowWindow(PWND Wnd, INT Cmd)
       {
           if (UserIsDesktopWindow(Wnd->spwndParent))
           {
-              if (!ActivateOtherWindowMin(Wnd))
+              PWND WndBefore = (Cmd == SW_HIDE && !Wnd->spwndOwner) ? IntGetForegroundBefore(Wnd) : NULL;
+              BOOL Activated = FALSE;
+
+              if (WndBefore)
+              {
+                 USER_REFERENCE_ENTRY RefBefore;
+
+                 UserRefObjectCo(WndBefore, &RefBefore);
+                 Activated = co_IntSetForegroundWindow(WndBefore);
+                 UserDerefObjectCo(WndBefore);
+
+                 /* The messages of the activation run code of programs: the window can be gone, or another one can be active now */
+                 if (!VerifyWnd(Wnd))
+                    return WasVisible;
+                 if (Wnd != pti->MessageQueue->spwndActive || pti->MessageQueue != IntGetFocusMessageQueue())
+                    Activated = TRUE;
+              }
+              if (!Activated && !ActivateOtherWindowMin(Wnd))
               {
                 co_WinPosActivateOtherWindow(Wnd);
               }
@@ -5240,6 +5507,9 @@ NtUserSetWindowRgn(
       window meanwhile: the window must stay valid until the call returns */
    UserRefObjectCo(Window, &Ref);
    Ret = (INT)co_WinPosSetWindowPos(Window, HWND_TOP, 0, 0, 0, 0, bRedraw ? flags : (flags | SWP_NOREDRAW));
+   /* No WM_NCPAINT tells that the frame is not the system's any more (a visual style always redraws) */
+   if (hRgn && !bRedraw)
+      UserSetSystemFrame(Window, FALSE);
    UserDerefObjectCo(Window);
 
 Exit:

@@ -37,6 +37,7 @@ extern void func_CreateDIBPatternBrush(void);
 extern void func_CreateDIBSection(void);
 extern void func_DIBSectionCallerSection(void);
 extern void func_DeletePalette(void);
+extern void func_ResetDC(void);
 extern void func_ResizePalette(void);
 extern void func_CreateFont(void);
 extern void func_CreateFontIndirect(void);
@@ -113,6 +114,8 @@ extern void func_GetCharWidth(void);
 extern void func_GetCharWidthRangeA(void);
 extern void func_ExtTextOutMono(void);
 extern void func_ExtTextOutW(void);
+extern void func_FloodFillArea(void);
+extern void func_FloodFillWindow(void);
 extern void func_GetClipBox(void);
 extern void func_GetNearestColor(void);
 extern void func_GetClipRgn(void);
@@ -151,6 +154,7 @@ extern void func_LineDashGaps(void);
 extern void func_LineHugeCoords(void);
 extern void func_LineToMetafileDC(void);
 extern void func_MappedTextCompatible(void);
+extern void func_TextMappedClearType(void);
 extern void func_MaskBlt(void);
 extern void func_MetafileFontName(void);
 extern void func_NaturalWidths(void);
@@ -263,6 +267,7 @@ const struct test winetest_testlist[] =
     { "CreateDIBSection", func_CreateDIBSection },
     { "DIBSectionCallerSection", func_DIBSectionCallerSection },
     { "DeletePalette", func_DeletePalette },
+    { "ResetDC", func_ResetDC },
     { "ResizePalette", func_ResizePalette },
     { "CreateFont", func_CreateFont },
     { "CreateFontIndirect", func_CreateFontIndirect },
@@ -339,6 +344,8 @@ const struct test winetest_testlist[] =
     { "GetCharWidthRangeA", func_GetCharWidthRangeA },
     { "ExtTextOutMono", func_ExtTextOutMono },
     { "ExtTextOutW", func_ExtTextOutW },
+    { "FloodFillArea", func_FloodFillArea },
+    { "FloodFillWindow", func_FloodFillWindow },
     { "GetClipBox", func_GetClipBox },
     { "GetNearestColor", func_GetNearestColor },
     { "GetClipRgn", func_GetClipRgn },
@@ -377,6 +384,7 @@ const struct test winetest_testlist[] =
     { "LineHugeCoords", func_LineHugeCoords },
     { "LineToMetafileDC", func_LineToMetafileDC },
     { "MappedTextCompatible", func_MappedTextCompatible },
+    { "TextMappedClearType", func_TextMappedClearType },
     { "MaskBlt", func_MaskBlt },
     { "MetafileFontName", func_MetafileFontName },
     { "NaturalWidths", func_NaturalWidths },

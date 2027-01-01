@@ -3189,6 +3189,32 @@ MsqMoveHardwareMessagesOfThreads(_In_ PUSER_MESSAGE_QUEUE From, _In_ PUSER_MESSA
    }
 }
 
+/*
+ * A key names the window it was typed to. When that window is gone before the key is read, the key is for the window
+ * that has the focus at the time of the peek, else for the active one: a peek never returns a window that does not
+ * exist, so a program that asks for the key by the window it was shown finds it. The window is worked out for each peek
+ * and not stored. Only the thread of that window gets the key; the key is posted to that thread. With no such window
+ * the key stays queued.
+ * Returns FALSE if the peek of pti steps over the message, else *phWnd is the window the message is for.
+ */
+static BOOL
+MsqGetHardwareMessageWindow(PTHREADINFO pti, PUSER_MESSAGE_QUEUE MessageQueue, PUSER_MESSAGE Message, HWND *phWnd)
+{
+   PWND pWnd;
+
+   *phWnd = Message->Msg.hwnd;
+   if (!(Message->QS_Flags & QS_KEY) || !Message->Msg.hwnd || ValidateHwndNoJob(Message->Msg.hwnd))
+      return TRUE;
+
+   pWnd = MessageQueue->spwndFocus ? MessageQueue->spwndFocus : MessageQueue->spwndActive;
+   if (!pWnd || (pWnd->state & WNDS_DESTROYED) || pWnd->head.pti->MessageQueue != MessageQueue)
+      return FALSE;
+
+   MsqRetargetHardwareMessage(Message, pWnd->head.pti);
+   *phWnd = UserHMGetHandle(pWnd);
+   return pWnd->head.pti == pti;
+}
+
 BOOL APIENTRY
 co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
                          IN BOOL Remove,
@@ -3207,6 +3233,7 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
    BOOL Ret = FALSE;
    PTHREADINFO ptiOwner;
    MSQ_HW_WALK Walk;
+   HWND hWndMsg;
    PUSER_MESSAGE_QUEUE MessageQueue = pti->MessageQueue;
    const BOOL RemoveAll = Remove;
 
@@ -3250,6 +3277,9 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
          TRACE("Skip this message due to it is in play!\n");
          continue;
       }
+
+      if (!MsqGetHardwareMessageWindow(pti, MessageQueue, CurrentMessage, &hWndMsg))
+         continue;
 /*
  MSDN:
  1: any window that belongs to the current thread, and any messages on the current thread's message queue whose hwnd value is NULL.
@@ -3257,8 +3287,8 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
  3: handle to the window whose messages are to be retrieved.
  */
       if ( ( !Window || // 1
-            ( Window == PWND_BOTTOM && CurrentMessage->Msg.hwnd == NULL ) || // 2
-            ( Window != PWND_BOTTOM && UserHMGetHandle(Window) == CurrentMessage->Msg.hwnd ) || // 3
+            ( Window == PWND_BOTTOM && hWndMsg == NULL ) || // 2
+            ( Window != PWND_BOTTOM && UserHMGetHandle(Window) == hWndMsg ) || // 3
             ( is_mouse_message(CurrentMessage->Msg.message) ) ) && // Null window for anything mouse.
             ( CurrentMessage->QS_Flags & QSflags ) )
       {
@@ -3266,6 +3296,7 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
 
          /* The hooks get the whole structure, padding included */
          RtlCopyMemory(&msg, &CurrentMessage->Msg, sizeof(msg));
+         msg.hwnd = hWndMsg;
          ExtraInfo = CurrentMessage->ExtraInfo;
          QS_Flags = CurrentMessage->QS_Flags;
          clk_msg = MessageQueue->msgDblClk;

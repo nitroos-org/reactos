@@ -53,6 +53,7 @@ typedef enum tid_t
     IXMLDOMNamedNodeMap_tid,
     IXMLDOMNode_tid,
     IXMLDOMNodeList_tid,
+    IXMLDOMParseErrorCollection_tid,
     IXMLDOMNotation_tid,
     IXMLDOMParseError2_tid,
     IMXNamespacePrefixes_tid,
@@ -169,6 +170,7 @@ struct load_origin
 bool is_untrusted(DWORD safety_options);
 HRESULT check_load_origin(const struct load_origin *, IUri *);
 HRESULT check_redirection(const struct load_origin *, const WCHAR *);
+HRESULT create_uri_for_origin(const struct load_origin *, IUri *base, const WCHAR *url, IUri **);
 HRESULT create_uri(IUri *base, const WCHAR *, IUri **);
 /* Without an origin everything can be loaded */
 HRESULT bind_url(IMoniker*, const struct load_origin *, HRESULT (*onDataAvailable)(void*,char*,DWORD), void*, bsc_t**);

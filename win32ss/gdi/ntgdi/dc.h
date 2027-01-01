@@ -124,6 +124,7 @@ typedef struct _DC
   PREGION     prgnAPI;
   _Notnull_ PREGION     prgnVis; /* Visible region (must never be 0) */
   PREGION     prgnRao;
+  PREGION     prgnDraw; /* NULL, or the part of the visible region that can be drawn on (GdiSelectDrawRgn) */
   POINTL      ptlFillOrigin;
   EBRUSHOBJ   eboFill;
   EBRUSHOBJ   eboLine;

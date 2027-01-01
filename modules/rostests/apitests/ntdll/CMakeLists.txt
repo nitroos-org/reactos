@@ -113,6 +113,7 @@ list(APPEND SOURCE
     NtAllocateVirtualMemoryStatuses.c
     NtApphelpCacheControl.c
     NtCompareTokens.c
+    NtCloseDebugObject.c
     NtConnectPortTerminate.c
     ContextExceptionRequest.c
     NtContinue.c
@@ -123,6 +124,7 @@ list(APPEND SOURCE
     Wow64QuerySystemTime.c
     NtCreateDirectoryObject.c
     NtCreateFile.c
+    NtCreateFileReplace.c
     NtCreateKey.c
     NtCreateLowBoxToken.c
     NtCreateProfile.c
@@ -230,6 +232,7 @@ list(APPEND SOURCE
     NtSetDefaultLocale.c
     NtWmiDataDevice.c
     NtSetInformationDebugObject.c
+    NtQueryInformationProcess_DebugObject.c
     NtSetInformationFile.c
     NtSetInformationProcess.c
     NtSetInformationThread.c

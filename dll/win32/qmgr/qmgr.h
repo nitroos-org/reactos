@@ -49,7 +49,10 @@ typedef struct
     IBackgroundCopyCallback2 *callback;
     BOOL callback2; /* IBackgroundCopyCallback2 is supported in addition to IBackgroundCopyCallback */
     IBackgroundCopyCallback3 *callback3; /* FileRangesTransferred, when the callback supports it */
-    /* Protects file list, and progress */
+    /* Protects the file list, progress, description, notification, http_options and error. Whoever uses one of
+     * the strings or interfaces without the lock takes a copy or a reference first. The state is written with
+     * this lock and that of the manager, taken in this order. No COM call is made and no network function is
+     * called with either. */
     CRITICAL_SECTION cs;
     struct list entryFromQmgr;
     struct
@@ -81,7 +84,6 @@ typedef struct
     WCHAR tempFileName[MAX_PATH];
     struct list entryFromJob;
     BackgroundCopyJobImpl *owner;
-    DWORD read_size;
     /* AddFileWithRanges: the parts of the remote file to fetch, written at their own offsets */
     DWORD range_count;
     BG_FILE_RANGE *ranges;
@@ -118,6 +120,7 @@ BOOL token_is_job_owner(HANDLE caller, const BackgroundCopyJobImpl *job);
 HRESULT job_check_caller(const BackgroundCopyJobImpl *job);
 BOOL job_impersonate(const BackgroundCopyJobImpl *job);
 void job_revert(void);
+void job_discard(BackgroundCopyJobImpl *job);
 void job_set_file_error(BackgroundCopyJobImpl *job, BackgroundCopyFileImpl *file,
                         BG_ERROR_CONTEXT context, DWORD error);
 HRESULT BackgroundCopyFileConstructor(BackgroundCopyJobImpl *owner,
@@ -146,6 +149,7 @@ static inline HRESULT return_strval(const WCHAR *str, WCHAR **ret)
 
     if (!ret) return E_INVALIDARG;
 
+    if (!str) str = L"";
     len = lstrlenW(str);
     *ret = CoTaskMemAlloc((len+1)*sizeof(WCHAR));
     if (!*ret) return E_OUTOFMEMORY;

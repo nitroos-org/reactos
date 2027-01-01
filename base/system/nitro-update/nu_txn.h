@@ -155,6 +155,16 @@ int nu_txn_boot_pending(const nu_txn_env *env, int *needed);
  * (boot-critical, directory, config class), and when free space is short. Nothing is changed before the plan is durable in the journal. */
 int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blobs *blobs, nu_txn_result *res);
 
+/* A verified release that a plan refuses only because this engine cannot do what it asks (nu_txn_engine_cannot: it changes boot-critical files,
+ * has a file in a directory no release of this engine may change, or lists registry operations) may still bring a newer update program.
+ * nu_txn_engine_offer: *file is the release's program when that holds (another program than the one on the disk, from a newer release than it),
+ * NULL otherwise; image_seq is the release number of the running image (0: not stated). Changes nothing.
+ * nu_txn_apply_engine installs that one file as a journaled transaction: the installed release number stays, the record gets the new mark and
+ * remembers the release the program came from. NU_E_NOTHING when there is no such offer. NU_TX_PENDING when the program is running. */
+int nu_txn_engine_cannot(int rc);
+int nu_txn_engine_offer(const nu_txn_env *env, const nu_release *rel, int64_t image_seq, const nu_file **file);
+int nu_txn_apply_engine(const nu_txn_env *env, const nu_release *rel, int64_t image_seq, const nu_txn_blobs *blobs, nu_txn_result *res);
+
 /* Puts the files of the last committed update back from the store (itself a journaled transaction; running it again redoes the update). Refused with
  * NU_E_STALE_RECORD unless the update program on the disk is the one that update left. */
 int nu_txn_rollback(const nu_txn_env *env, nu_txn_result *res);
@@ -173,6 +183,7 @@ typedef struct nu_txn_report
     char  **kept;
     size_t  nk;
     int64_t seq;
+    int     only_program;           /* the record holds the update program alone, installed from a newer release: no other file was compared */
 } nu_txn_report;
 int nu_txn_verify(const nu_txn_env *env, nu_txn_report *rep);
 void nu_txn_report_free(nu_txn_report *rep);

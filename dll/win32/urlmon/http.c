@@ -112,11 +112,29 @@ static inline HRESULT internet_error_to_hres(DWORD error)
         return INET_E_INVALID_CERTIFICATE;
     case ERROR_INTERNET_HTTP_TO_HTTPS_ON_REDIR:
     case ERROR_INTERNET_HTTPS_TO_HTTP_ON_REDIR:
-    case ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION:
         return INET_E_REDIRECT_FAILED;
+    case ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION:
+    case ERROR_INTERNET_HTTPS_HTTP_SUBMIT_REDIR:
+        return INET_E_SECURITY_PROBLEM;
     default:
         return INET_E_DOWNLOAD_FAILURE;
     }
+}
+
+/* The errors in the security flags of a request (the same bits as in wininet) */
+#define SECURITY_FLAG_CERT_INVALID_CA   0x01000000
+#define SECURITY_FLAG_CERT_ERRORS       0x07800000
+
+/* wininet reports an unknown issuer as a combined error also when it is the only one. The client is asked about what it is. */
+static DWORD get_certificate_error(HttpProtocol *This, DWORD error)
+{
+    DWORD flags, size = sizeof(flags);
+
+    if(error == ERROR_INTERNET_SEC_CERT_ERRORS
+       && InternetQueryOptionW(This->base.request, INTERNET_OPTION_SECURITY_FLAGS, &flags, &size)
+       && (flags & SECURITY_FLAG_CERT_ERRORS) == SECURITY_FLAG_CERT_INVALID_CA)
+        return ERROR_INTERNET_INVALID_CA;
+    return error;
 }
 
 static HRESULT handle_http_error(HttpProtocol *This, DWORD error)
@@ -132,6 +150,19 @@ static HRESULT handle_http_error(HttpProtocol *This, DWORD error)
 
     TRACE("(%p %lu)\n", This, error);
 
+    if(error == ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION || error == ERROR_INTERNET_HTTPS_HTTP_SUBMIT_REDIR) {
+        /* wininet knows which headers of the request are for the next server, do not add all of them again */
+        free(This->full_header);
+        This->full_header = NULL;
+
+        /* A POST with its data in a stream follows the redirection without a question, unless it began with https
+           or goes from https to http. */
+        if(error == ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION && !This->https
+           && This->base.bind_info.dwBindVerb == BINDVERB_POST
+           && This->base.bind_info.stgmedData.tymed == TYMED_ISTREAM)
+            return RPC_E_RETRY;
+    }
+
     switch(error) {
     case ERROR_INTERNET_SEC_CERT_DATE_INVALID:
     case ERROR_INTERNET_SEC_CERT_CN_INVALID:
@@ -145,6 +176,7 @@ static HRESULT handle_http_error(HttpProtocol *This, DWORD error)
     case ERROR_INTERNET_SEC_CERT_NO_REV:
     case ERROR_INTERNET_SEC_CERT_REVOKED:
     case ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION:
+    case ERROR_INTERNET_HTTPS_HTTP_SUBMIT_REDIR:
         security_problem = TRUE;
         break;
     default:
@@ -174,6 +206,10 @@ static HRESULT handle_http_error(HttpProtocol *This, DWORD error)
                 IServiceProvider_Release(serv_prov);
 
                 if(hres == S_OK) {
+                    /* the request sent again goes to the next server */
+                    if(error == ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION || error == ERROR_INTERNET_HTTPS_HTTP_SUBMIT_REDIR)
+                        return RPC_E_RETRY;
+
                     if(error == ERROR_INTERNET_SEC_CERT_DATE_INVALID)
                         res = set_security_flag(This, SECURITY_FLAG_IGNORE_CERT_DATE_INVALID);
                     else if(error == ERROR_INTERNET_SEC_CERT_CN_INVALID)
@@ -188,7 +224,7 @@ static HRESULT handle_http_error(HttpProtocol *This, DWORD error)
                     return E_ABORT;
                 }
 
-                if(hres == E_ABORT)
+                if(hres == E_ABORT && internet_error_to_hres(error) != INET_E_INVALID_CERTIFICATE)
                     return E_ABORT;
                 if(hres == RPC_E_RETRY)
                     return RPC_E_RETRY;
@@ -242,8 +278,10 @@ static ULONG send_http_request(HttpProtocol *This)
     INTERNET_BUFFERSW send_buffer = {sizeof(INTERNET_BUFFERSW)};
     BOOL res;
 
-    send_buffer.lpcszHeader = This->full_header;
-    send_buffer.dwHeadersLength = send_buffer.dwHeadersTotal = lstrlenW(This->full_header);
+    if(This->full_header) {
+        send_buffer.lpcszHeader = This->full_header;
+        send_buffer.dwHeadersLength = send_buffer.dwHeadersTotal = lstrlenW(This->full_header);
+    }
 
     if(This->base.bind_info.dwBindVerb != BINDVERB_GET) {
         switch(This->base.bind_info.stgmedData.tymed) {
@@ -467,7 +505,7 @@ static HRESULT HttpProtocol_open_request(Protocol *prot, IUri *uri, DWORD reques
              */
             return protocol_syncbinding(&This->base);
         default:
-            hres = handle_http_error(This, error);
+            hres = handle_http_error(This, get_certificate_error(This, error));
         }
     } while(hres == RPC_E_RETRY);
 
@@ -604,7 +642,7 @@ static void HttpProtocol_on_error(Protocol *prot, DWORD error)
         return;
     }
 
-    while((hres = handle_http_error(This, error)) == RPC_E_RETRY) {
+    while((hres = handle_http_error(This, get_certificate_error(This, error))) == RPC_E_RETRY) {
         error = send_http_request(This);
 
         if(error == ERROR_IO_PENDING || error == ERROR_SUCCESS)

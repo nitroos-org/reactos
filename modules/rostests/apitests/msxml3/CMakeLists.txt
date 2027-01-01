@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    AppendChild.c
     AttributeEntities.c
     BoundsCheck.c
     DOMDocument.c
@@ -7,13 +8,16 @@ list(APPEND SOURCE
     ExternalEntity.c
     NamespaceManager.c
     NodeInterface.c
+    NodeOfCaller.c
     PersistMoniker.c
+    ProcessorParameter.c
     SaxAttributes.c
     SchemaCache.c
     UntrustedLoad.c
     XPathFunc.c
     XmlCatalog.c
     XsltPolicy.c
+    XsltProcessor.c
     testlist.c)
 
 add_executable(msxml3_apitest ${SOURCE})

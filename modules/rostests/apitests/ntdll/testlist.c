@@ -73,6 +73,7 @@ extern void func_NtAllocateVirtualMemory(void);
 extern void func_NtAllocateVirtualMemoryStatuses(void);
 extern void func_NtApphelpCacheControl(void);
 extern void func_NtCompareTokens(void);
+extern void func_NtCloseDebugObject(void);
 extern void func_NtConnectPortTerminate(void);
 extern void func_ContextExceptionRequest(void);
 extern void func_NtContinue(void);
@@ -89,6 +90,7 @@ extern void func_Wow64FloatState(void);
 extern void func_Wow64QuerySystemTime(void);
 extern void func_NtCreateDirectoryObject(void);
 extern void func_NtCreateFile(void);
+extern void func_NtCreateFileReplace(void);
 extern void func_NtCreateKey(void);
 extern void func_NtCreateLowBoxToken(void);
 extern void func_NtCreateProfile(void);
@@ -210,6 +212,7 @@ extern void func_NtSaveMergedKeys(void);
 extern void func_NtSetDefaultLocale(void);
 extern void func_NtWmiDataDevice(void);
 extern void func_NtSetInformationDebugObject(void);
+extern void func_NtQueryInformationProcess_DebugObject(void);
 extern void func_NtSetInformationFile(void);
 extern void func_NtSetInformationProcess(void);
 extern void func_NtSetInformationThread(void);
@@ -459,6 +462,7 @@ const struct test winetest_testlist[] =
     { "NtAllocateVirtualMemoryStatuses", func_NtAllocateVirtualMemoryStatuses },
     { "NtApphelpCacheControl",          func_NtApphelpCacheControl },
     { "NtCompareTokens",                func_NtCompareTokens },
+    { "NtCloseDebugObject",             func_NtCloseDebugObject },
     { "NtConnectPortTerminate",         func_NtConnectPortTerminate },
     { "ContextExceptionRequest",       func_ContextExceptionRequest },
     { "NtContinue",                     func_NtContinue },
@@ -475,6 +479,7 @@ const struct test winetest_testlist[] =
     { "Wow64QuerySystemTime",           func_Wow64QuerySystemTime },
     { "NtCreateDirectoryObject",        func_NtCreateDirectoryObject },
     { "NtCreateFile",                   func_NtCreateFile },
+    { "NtCreateFileReplace",            func_NtCreateFileReplace },
     { "NtCreateKey",                    func_NtCreateKey },
     { "NtCreateLowBoxToken",            func_NtCreateLowBoxToken },
     { "NtCreateProfile",                func_NtCreateProfile },
@@ -596,6 +601,7 @@ const struct test winetest_testlist[] =
     { "NtSetDefaultLocale",             func_NtSetDefaultLocale },
     { "NtWmiDataDevice",                func_NtWmiDataDevice },
     { "NtSetInformationDebugObject",   func_NtSetInformationDebugObject },
+    { "NtQueryInformationProcess_DebugObject", func_NtQueryInformationProcess_DebugObject },
     { "NtSetInformationFile",           func_NtSetInformationFile },
     { "NtSetInformationProcess",        func_NtSetInformationProcess },
     { "NtSetInformationThread",         func_NtSetInformationThread },

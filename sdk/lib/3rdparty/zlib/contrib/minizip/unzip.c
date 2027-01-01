@@ -893,7 +893,18 @@ local int unz64local_GetCurrentFileInfoInternal(unzFile file,
 
             /* Every extra-field record starts with four bytes. */
             if (remaining < 4)
+            {
+#ifdef __REACTOS__
+                /* Fewer bytes than a record needs are padding, which some
+                 * archivers write: skip them and keep the entry */
+                if (ZSEEK64(s->z_filefunc, s->filestream, remaining,
+                            ZLIB_FILEFUNC_SEEK_CUR) != 0)
+                    return UNZ_ERRNO;
+                break;
+#else
                 return UNZ_BADZIPFILE;
+#endif
+            }
 
             if (unz64local_getShort(&s->z_filefunc, s->filestream,
                                     &headerId) != UNZ_OK ||

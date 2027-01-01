@@ -410,6 +410,15 @@ static HRESULT WINAPI CommonDecoderFrame_CopyPixels(IWICBitmapFrameDecode *iface
             return E_INVALIDARG;
     }
 
+    /* The sizes below wrap for a rectangle of 4 GB or more, and a decoder may copy it in parts */
+    if (prc->Width > 0 && prc->Height > 0)
+    {
+        ULONGLONG row = ((ULONGLONG)This->decoder_frame.bpp * prc->Width + 7) / 8;
+
+        if (row > cbStride || (ULONGLONG)cbStride * (prc->Height - 1) + row > cbBufferSize)
+            return E_INVALIDARG;
+    }
+
     bytesperrow = ((This->decoder_frame.bpp * prc->Width)+7)/8;
 
     if (cbStride < bytesperrow)

@@ -247,25 +247,31 @@ static HRESULT ReadIcoDib(IStream *stream, IcoFrameDecode *result)
 
             if (SUCCEEDED(hr))
             {
-                result->bits = malloc(result->width * result->height * 4);
+                UINT stride, size;
+
+                if (get_image_size(result->width, 32, result->height, 1, &stride, &size))
+                    result->bits = malloc(size);
                 if (!result->bits) hr = E_OUTOFMEMORY;
             }
 
             if (SUCCEEDED(hr))
                 hr = IWICBitmapFrameDecode_GetPixelFormat(framedecode, &pixelformat);
 
-            if (IsEqualGUID(&pixelformat, &GUID_WICPixelFormat32bppBGR) ||
-                IsEqualGUID(&pixelformat, &GUID_WICPixelFormat32bppBGRA))
+            if (SUCCEEDED(hr))
             {
-                source = (IWICBitmapSource*)framedecode;
-                IWICBitmapSource_AddRef(source);
-                has_alpha = TRUE;
-            }
-            else
-            {
-                hr = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA,
-                    (IWICBitmapSource*)framedecode, &source);
-                has_alpha = FALSE;
+                if (IsEqualGUID(&pixelformat, &GUID_WICPixelFormat32bppBGR) ||
+                    IsEqualGUID(&pixelformat, &GUID_WICPixelFormat32bppBGRA))
+                {
+                    source = (IWICBitmapSource*)framedecode;
+                    IWICBitmapSource_AddRef(source);
+                    has_alpha = TRUE;
+                }
+                else
+                {
+                    hr = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA,
+                        (IWICBitmapSource*)framedecode, &source);
+                    has_alpha = FALSE;
+                }
             }
 
             if (SUCCEEDED(hr))
@@ -393,6 +399,7 @@ static HRESULT ReadIcoPng(IStream *stream, IcoFrameDecode *result)
     IWICBitmapSource *sourceBitmap = NULL;
     WICRect rect;
     HRESULT hr;
+    UINT stride, size;
 
     hr = PngDecoder_CreateInstance(&IID_IWICBitmapDecoder, (void**)&decoder);
     if (FAILED(hr))
@@ -412,7 +419,8 @@ static HRESULT ReadIcoPng(IStream *stream, IcoFrameDecode *result)
     hr = IWICBitmapFrameDecode_GetResolution(sourceFrame, &result->dpiX, &result->dpiY);
     if (FAILED(hr))
         goto end;
-    result->bits = malloc(4 * result->width * result->height);
+    if (get_image_size(result->width, 32, result->height, 1, &stride, &size))
+        result->bits = malloc(size);
     if (result->bits == NULL)
     {
         hr = E_OUTOFMEMORY;

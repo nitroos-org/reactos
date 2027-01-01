@@ -1003,6 +1003,7 @@ typedef struct _PRNDC_PAGE
     ULONG cx;
     ULONG cy;
     ULONG cbStride;
+    LPWSTR pwszPrinter;
 } PRNDC_PAGE, *PPRNDC_PAGE;
 
 #define PRNDC_PAGE_OF(pldc) ((PPRNDC_PAGE)(pldc)->pvEMFSpoolData)
@@ -1278,6 +1279,170 @@ PrnDcQueryPort(HANDLE hPrinter)
     return pwszPort;
 }
 
+/* The DEVMODE of the printer, with the changes of the caller */
+static
+PDEVMODEW
+PrnDcQueryDevMode(HANDLE hPrinter, LPCWSTR pwszName, const DEVMODEW *pdmInit)
+{
+    PDEVMODEW pdm;
+    LONG cbDevMode;
+    DWORD dwMode = DM_OUT_BUFFER;
+
+    cbDevMode = fpDocumentPropertiesW(NULL, hPrinter, (LPWSTR)pwszName, NULL, NULL, 0);
+    if (cbDevMode <= 0)
+        return NULL;
+
+    pdm = LocalAlloc(LMEM_ZEROINIT, cbDevMode);
+    if (!pdm)
+        return NULL;
+
+    if (pdmInit)
+        dwMode |= DM_IN_BUFFER;
+    if (fpDocumentPropertiesW(NULL, hPrinter, (LPWSTR)pwszName, pdm, (PDEVMODEW)pdmInit, dwMode) != IDOK)
+    {
+        LocalFree(pdm);
+        return NULL;
+    }
+    return pdm;
+}
+
+/* A white page bitmap of the given size; the bits are bottom-up, as in a .bmp file */
+static
+HBITMAP
+PrnDcCreatePageBitmap(HDC hdc, ULONG cx, ULONG cy, ULONG cbStride, PVOID *ppvBits)
+{
+    BITMAPINFO bmi;
+    HBITMAP hbm;
+
+    RtlZeroMemory(&bmi, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = cx;
+    bmi.bmiHeader.biHeight = cy;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 24;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    bmi.bmiHeader.biSizeImage = cbStride * cy;
+    hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, ppvBits, NULL, 0);
+    if (!hbm && GetLastError() == ERROR_SUCCESS)
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    /* White whatever mapping the program has set by the time the page starts */
+    if (hbm)
+        FillMemory(*ppvBits, cbStride * cy, 0xFF);
+    return hbm;
+}
+
+/*
+ * The attributes of a new DC again. Saved levels go too: they hold the page
+ * bitmap and clip region of the DC before the reset.
+ */
+static
+VOID
+PrnDcResetAttributes(HDC hdc)
+{
+    DWORD dwError = GetLastError();
+
+    /* Fails when nothing is saved */
+    RestoreDC(hdc, 1);
+    AbortPath(hdc);
+    SetLayout(hdc, 0);
+    /* A change of the graphics mode keeps the world transform: clear it first */
+    SetGraphicsMode(hdc, GM_ADVANCED);
+    ModifyWorldTransform(hdc, NULL, MWT_IDENTITY);
+    SetGraphicsMode(hdc, GM_COMPATIBLE);
+    SetMapMode(hdc, MM_TEXT);
+    SetViewportOrgEx(hdc, 0, 0, NULL);
+    SetWindowOrgEx(hdc, 0, 0, NULL);
+    SelectClipRgn(hdc, NULL);
+    SetTextColor(hdc, RGB(0, 0, 0));
+    SetBkColor(hdc, RGB(255, 255, 255));
+    SetBkMode(hdc, OPAQUE);
+    SetTextAlign(hdc, TA_LEFT | TA_TOP);
+    SetTextCharacterExtra(hdc, 0);
+    SetTextJustification(hdc, 0, 0);
+    SetMapperFlags(hdc, 0);
+    SetROP2(hdc, R2_COPYPEN);
+    SetPolyFillMode(hdc, ALTERNATE);
+    SetStretchBltMode(hdc, BLACKONWHITE);
+    SetArcDirection(hdc, AD_COUNTERCLOCKWISE);
+    SetMiterLimit(hdc, 10.0f, NULL);
+    SetBrushOrgEx(hdc, 0, 0, NULL);
+    MoveToEx(hdc, 0, 0, NULL);
+    SelectObject(hdc, GetStockObject(WHITE_BRUSH));
+    SelectObject(hdc, GetStockObject(BLACK_PEN));
+    SelectObject(hdc, GetStockObject(SYSTEM_FONT));
+    SetDCBrushColor(hdc, RGB(255, 255, 255));
+    SetDCPenColor(hdc, RGB(0, 0, 0));
+    SelectPalette(hdc, GetStockObject(DEFAULT_PALETTE), FALSE);
+    SetLastError(dwError);
+}
+
+/*
+ * ResetDC of a printer DC: take the page of another DEVMODE. The DC keeps its
+ * handle and gets its default attributes again. Without a DEVMODE, inside a page or for a page
+ * that cannot be made the DC stays as it is. *pbHandled tells whether hdc is a
+ * printer DC.
+ */
+HDC
+FASTCALL
+PrnDcReset(HDC hdc, const DEVMODEW *pdmInit, PBOOL pbHandled)
+{
+    PLDC pldc = PrnDcFromHdc(hdc);
+    PPRNDC_PAGE page;
+    PDEVMODEW pdm;
+    DEVCAPS caps;
+    ULONG cx, cy, cbStride;
+    HBITMAP hbm = NULL;
+    PVOID pvBits = NULL;
+
+    *pbHandled = (pldc != NULL);
+    if (!pldc)
+        return NULL;
+
+    if (!pdmInit || (pldc->Flags & LDC_INIT_PAGE))
+        return hdc;
+
+    page = PRNDC_PAGE_OF(pldc);
+    pdm = PrnDcQueryDevMode(pldc->hPrinter, page->pwszPrinter, pdmInit);
+    if (!PrnDcFillCaps(pdm ? pdm : pdmInit, &caps, &cx, &cy))
+    {
+        if (pdm)
+            LocalFree(pdm);
+        return hdc;
+    }
+
+    if (!(pldc->Flags & LDC_INFODC) && (cx != page->cx || cy != page->cy))
+    {
+        cbStride = (cx * 3 + 3) & ~3;
+        hbm = PrnDcCreatePageBitmap(hdc, cx, cy, cbStride, &pvBits);
+        if (!hbm)
+        {
+            if (pdm)
+                LocalFree(pdm);
+            return NULL;
+        }
+    }
+
+    /* Nothing can fail from here on; restore saved levels before the bitmap goes */
+    PrnDcResetAttributes(hdc);
+    if (hbm)
+    {
+        SelectObject(hdc, hbm);
+        DeleteObject(page->hbm);
+        page->hbm = hbm;
+        page->pvBits = pvBits;
+        page->cbStride = cbStride;
+        SelectClipRgn(hdc, NULL);
+    }
+    page->cx = cx;
+    page->cy = cy;
+
+    if (pldc->pdm)
+        LocalFree(pldc->pdm);
+    pldc->pdm = pdm;
+    pldc->DevCaps = caps;
+    return hdc;
+}
+
 /*
  * pwszDriver is "WINSPOOL" or a driver name, pwszDevice the printer name,
  * pwszOutput the port or output file of the DC (NULL: the port of the printer).
@@ -1301,9 +1466,7 @@ PrnDcCreate(
     PVOID pvBits = NULL;
     DEVCAPS caps;
     ULONG cx, cy, cbStride;
-    LONG cbDevMode;
     DWORD dwError;
-    BITMAPINFO bmi;
 
     if (pwszDevice && *pwszDevice)
         pwszName = pwszDevice;
@@ -1324,25 +1487,7 @@ PrnDcCreate(
     if (!fpOpenPrinterW((LPWSTR)pwszName, &hPrinter, NULL))
         return NULL;
 
-    /* The DEVMODE of the printer, with the changes of the caller */
-    cbDevMode = fpDocumentPropertiesW(NULL, hPrinter, (LPWSTR)pwszName, NULL, NULL, 0);
-    if (cbDevMode > 0)
-    {
-        pdm = LocalAlloc(LMEM_ZEROINIT, cbDevMode);
-        if (pdm)
-        {
-            DWORD dwMode = DM_OUT_BUFFER;
-
-            if (pdmInit)
-                dwMode |= DM_IN_BUFFER;
-            if (fpDocumentPropertiesW(NULL, hPrinter, (LPWSTR)pwszName, pdm,
-                                      (PDEVMODEW)pdmInit, dwMode) != IDOK)
-            {
-                LocalFree(pdm);
-                pdm = NULL;
-            }
-        }
-    }
+    pdm = PrnDcQueryDevMode(hPrinter, pwszName, pdmInit);
 
     if (!PrnDcFillCaps(pdm ? pdm : pdmInit, &caps, &cx, &cy))
     {
@@ -1366,27 +1511,19 @@ PrnDcCreate(
         goto Fail;
     }
 
+    /* The metric and inch mapping modes measure the page, not the display that a memory DC stands for */
+    NtGdiSetVirtualResolution(hdc, cx, cy, caps.ulHorzSize, caps.ulVertSize);
+
     cbStride = (cx * 3 + 3) & ~3;
     if (!bInfo)
     {
-        RtlZeroMemory(&bmi, sizeof(bmi));
-        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-        bmi.bmiHeader.biWidth = cx;
-        bmi.bmiHeader.biHeight = cy; /* bottom-up, as a .bmp file */
-        bmi.bmiHeader.biPlanes = 1;
-        bmi.bmiHeader.biBitCount = 24;
-        bmi.bmiHeader.biCompression = BI_RGB;
-        bmi.bmiHeader.biSizeImage = cbStride * cy;
-        hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &pvBits, NULL, 0);
+        hbm = PrnDcCreatePageBitmap(hdc, cx, cy, cbStride, &pvBits);
         if (!hbm)
         {
             dwError = GetLastError();
-            if (dwError == ERROR_SUCCESS)
-                dwError = ERROR_NOT_ENOUGH_MEMORY;
             goto Fail;
         }
         page->hbmOld = SelectObject(hdc, hbm);
-        PatBlt(hdc, 0, 0, cx, cy, WHITENESS);
     }
 
     pldc->hDC = hdc;
@@ -1400,6 +1537,13 @@ PrnDcCreate(
     page->cx = cx;
     page->cy = cy;
     page->cbStride = cbStride;
+
+    page->pwszPrinter = PrnDcDupString(pwszName);
+    if (!page->pwszPrinter)
+    {
+        dwError = ERROR_NOT_ENOUGH_MEMORY;
+        goto Fail;
+    }
 
     if (pwszOutput && *pwszOutput)
         pldc->pwszPort = PrnDcDupString(pwszOutput);
@@ -1430,7 +1574,11 @@ Fail:
         LocalFree(pldc);
     }
     if (page)
+    {
+        if (page->pwszPrinter)
+            LocalFree(page->pwszPrinter);
         LocalFree(page);
+    }
     if (pdm)
         LocalFree(pdm);
     if (hPrinter)
@@ -1466,6 +1614,7 @@ PrnDcDelete(
     hbm = PRNDC_PAGE_OF(pldc)->hbm;
     if (hbm)
         DeleteObject(hbm);
+    LocalFree(PRNDC_PAGE_OF(pldc)->pwszPrinter);
     LocalFree(pldc->pvEMFSpoolData);
     if (pldc->hPrinter)
         fpClosePrinter(pldc->hPrinter);
@@ -1622,6 +1771,9 @@ PrnDcStartPage(HDC hdc, PLDC pldc)
 
     if (pldc->Flags & LDC_INIT_PAGE)
         return 1;
+
+    /* RestoreDC can have brought back a page bitmap from before a ResetDC */
+    SelectObject(hdc, PRNDC_PAGE_OF(pldc)->hbm);
 
     /* A new page is white */
     SetViewportOrgEx(hdc, 0, 0, NULL);

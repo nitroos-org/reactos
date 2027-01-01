@@ -94,7 +94,7 @@ HRESULT write_source(IWICBitmapFrameEncode *iface,
     IWICBitmapSource *converted_source;
     HRESULT hr=S_OK;
     WICRect rc;
-    UINT stride;
+    UINT stride, size;
     BYTE* pixeldata;
 
     if (!prc)
@@ -149,17 +149,13 @@ HRESULT write_source(IWICBitmapFrameEncode *iface,
         }
     }
 
-    stride = (bpp * width + 7)/8;
-
-    pixeldata = malloc(stride * prc->Height);
-    if (!pixeldata)
+    if (!get_image_size(width, bpp, prc->Height, 1, &stride, &size) || !(pixeldata = malloc(size)))
     {
         IWICBitmapSource_Release(converted_source);
         return E_OUTOFMEMORY;
     }
 
-    hr = IWICBitmapSource_CopyPixels(converted_source, prc, stride,
-        stride*prc->Height, pixeldata);
+    hr = IWICBitmapSource_CopyPixels(converted_source, prc, stride, size, pixeldata);
 
     if (SUCCEEDED(hr))
     {

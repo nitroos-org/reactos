@@ -1233,7 +1233,7 @@ DbgkpCloseObject(IN PEPROCESS OwnerProcess OPTIONAL,
 {
     PDEBUG_OBJECT DebugObject = ObjectBody;
     PEPROCESS Process = NULL;
-    BOOLEAN DebugPortCleared = FALSE;
+    BOOLEAN DebugPortCleared;
     PLIST_ENTRY DebugEventList;
     PDEBUG_EVENT DebugEvent;
     PAGED_CODE();
@@ -1265,6 +1265,9 @@ DbgkpCloseObject(IN PEPROCESS OwnerProcess OPTIONAL,
         /* Check if the process has us as their debug port */
         if (Process->DebugPort == DebugObject)
         {
+            /* Each port has a reference of its own, which goes to the one who clears that port */
+            DebugPortCleared = FALSE;
+
             /* Acquire the process debug port lock */
             ExAcquireFastMutex(&DbgkpProcessDebugPortMutex);
 
@@ -1672,7 +1675,9 @@ DbgkOpenProcessDebugPort(IN PEPROCESS Process,
                                    DbgkDebugObjectType,
                                    PreviousMode,
                                    DebugHandle);
-    if (!NT_SUCCESS(Status)) ObDereferenceObject(DebugObject);
+
+    /* The handle has a reference of its own */
+    ObDereferenceObject(DebugObject);
 
     /* Return status */
     return Status;

@@ -2,14 +2,20 @@
 include_directories(${REACTOS_SOURCE_DIR}/dll/win32/ieframe)
 
 list(APPEND SOURCE
+    AttachEvent.c
     AttachmentExecute.cpp
+    CommandQueries.c
     DownloadNames.c
     FileDownload.c
+    StyleNames.c
     GeckoControl.c
+    HtmlMoniker.c
     HtmlStream.c
     IexploreGecko.c
     InternetShortcut.c
+    TagNumbers.c
     MRUList.cpp
+    StyleSheetText.c
     WinList.cpp
     testlist.c
     ${REACTOS_SOURCE_DIR}/dll/win32/ieframe/download_name.c)

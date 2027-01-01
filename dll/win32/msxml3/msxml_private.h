@@ -189,6 +189,14 @@ struct xslprocessor_params
 {
     struct list  list;
     unsigned int count;
+    struct list objects;
+};
+
+struct xslprocessor_object
+{
+    struct list entry;
+    IDispatch *disp;
+    xmlChar *uri;
 };
 
 extern void schemasInit(void);
@@ -234,6 +242,8 @@ struct domdoc_properties
     bool external_entities; /* in what a transform loads; without an answer of the program this is
                                not always the value of resolve_externals */
     bool normalize_attribute_values;
+    bool multiple_error_messages;
+    bool use_inline_schema;
     int max_element_depth;
     IUri *uri;
 
@@ -389,6 +399,7 @@ struct node_unknown
     IUnknown IUnknown_iface;
     IUnknown *outer;
 };
+extern HRESULT node_create_provider(const struct domnode *node, void *iface, void **obj);
 extern void node_init_unknown(struct node_unknown *unknown, void *outer);
 extern bool node_is_msxml6_interface(const struct domnode *node, REFIID riid);
 extern struct domnode *get_node_obj(void *iface);
@@ -472,7 +483,7 @@ extern void node_unlink_children(struct domnode *);
 
 extern UINT get_codepage_for_encoding(const WCHAR *encoding);
 
-extern HRESULT SchemaCache_validate_tree(IXMLDOMSchemaCollection2*, xmlNodePtr);
+extern HRESULT SchemaCache_validate_tree(IXMLDOMSchemaCollection2*, xmlNodePtr, LONG *errors);
 extern XDR_DT SchemaCache_get_node_dt(IXMLDOMSchemaCollection2 *, const WCHAR *name, const WCHAR *uri);
 extern HRESULT cache_from_doc_ns(IXMLDOMSchemaCollection2*, struct domnode *);
 
@@ -586,11 +597,13 @@ static inline HRESULT return_var_false(VARIANT_BOOL *p)
 }
 
 extern HRESULT create_parse_error(LONG code, BSTR reason, IXMLDOMParseError **err);
+extern HRESULT create_validation_error(LONG code, bool list, LONG count, IXMLDOMParseError **err);
 extern HRESULT SchemaCache_create(MSXML_VERSION, void**);
 extern HRESULT XMLDocument_create(void**);
 extern HRESULT SAXXMLReader_create(MSXML_VERSION, void**);
 extern HRESULT SAXAttributes_create(MSXML_VERSION, void**);
 extern HRESULT XMLHTTPRequest_create(void **);
+extern HRESULT XMLHTTPRequest60_create(void **);
 extern HRESULT ServerXMLHTTP_create(void **);
 extern HRESULT XSLTemplate_create(void**);
 extern HRESULT MXWriter_create(MSXML_VERSION, void**);

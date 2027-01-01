@@ -67,6 +67,8 @@ extern "C" {
 /* Non SDK DCE types */
 #define DCX_USESTYLE     0x00010000
 #define DCX_KEEPCLIPRGN  0x00040000
+#define DCX_DRAWFRAME    0x01000000 // ReactOS only: user32 and uxtheme draw the frame of DefWindowProc
+#define DCX_NCPAINT      0x02000000 // ReactOS only: with DCX_DRAWFRAME, as the answer of DefWindowProc to WM_NCPAINT
 #define DCX_KEEPLAYOUT   0x40000000
 #define DCX_PROCESSOWNED 0x80000000
 

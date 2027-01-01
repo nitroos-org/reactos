@@ -61,6 +61,7 @@ enum nu_code
     NU_E_UNREACHABLE,           /* a mirror did not answer (transport failure or an unexpected status): not the same as NU_E_MISSING */
     NU_E_STALE_RECORD,          /* the installed record belongs to an earlier installation */
     NU_E_FORMAT,                /* the journal or a record is of another format than this program reads: left as it is */
+    NU_E_REGISTRY_OPS,          /* a plan of a release that lists registry operations */
     NU_E_COUNT
 };
 

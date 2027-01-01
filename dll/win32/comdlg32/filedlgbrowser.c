@@ -49,7 +49,7 @@ typedef struct
 {
 
     IShellBrowser IShellBrowser_iface;
-    ICommDlgBrowser ICommDlgBrowser_iface;
+    ICommDlgBrowser2 ICommDlgBrowser_iface;
     IServiceProvider IServiceProvider_iface;
     LONG ref;                                   /* Reference counter */
     HWND hwndOwner;                             /* Owner dialog of the interface */
@@ -61,7 +61,7 @@ static inline IShellBrowserImpl *impl_from_IShellBrowser(IShellBrowser *iface)
     return CONTAINING_RECORD(iface, IShellBrowserImpl, IShellBrowser_iface);
 }
 
-static inline IShellBrowserImpl *impl_from_ICommDlgBrowser( ICommDlgBrowser *iface )
+static inline IShellBrowserImpl *impl_from_ICommDlgBrowser( ICommDlgBrowser2 *iface )
 {
     return CONTAINING_RECORD(iface, IShellBrowserImpl, ICommDlgBrowser_iface);
 }
@@ -75,7 +75,7 @@ static inline IShellBrowserImpl *impl_from_IServiceProvider( IServiceProvider *i
 *   vtable
 */
 static const IShellBrowserVtbl IShellBrowserImpl_Vtbl;
-static const ICommDlgBrowserVtbl IShellBrowserImpl_ICommDlgBrowser_Vtbl;
+static const ICommDlgBrowser2Vtbl IShellBrowserImpl_ICommDlgBrowser_Vtbl;
 static const IServiceProviderVtbl IShellBrowserImpl_IServiceProvider_Vtbl;
 
 /*
@@ -234,7 +234,7 @@ static HRESULT WINAPI IShellBrowserImpl_QueryInterface(IShellBrowser *iface, REF
         *ppvObj = &This->IShellBrowser_iface;
     else if(IsEqualIID(riid, &IID_IShellBrowser))
         *ppvObj = &This->IShellBrowser_iface;
-    else if(IsEqualIID(riid, &IID_ICommDlgBrowser))
+    else if(IsEqualIID(riid, &IID_ICommDlgBrowser) || IsEqualIID(riid, &IID_ICommDlgBrowser2))
         *ppvObj = &This->ICommDlgBrowser_iface;
     else if(IsEqualIID(riid, &IID_IServiceProvider))
         *ppvObj = &This->IServiceProvider_iface;
@@ -729,7 +729,7 @@ static const IShellBrowserVtbl IShellBrowserImpl_Vtbl =
 *  IShellBrowserImpl_ICommDlgBrowser_QueryInterface
 */
 static HRESULT WINAPI IShellBrowserImpl_ICommDlgBrowser_QueryInterface(
-	ICommDlgBrowser *iface,
+	ICommDlgBrowser2 *iface,
 	REFIID riid,
 	LPVOID *ppvObj)
 {
@@ -743,7 +743,7 @@ static HRESULT WINAPI IShellBrowserImpl_ICommDlgBrowser_QueryInterface(
 /**************************************************************************
 *  IShellBrowserImpl_ICommDlgBrowser_AddRef
 */
-static ULONG WINAPI IShellBrowserImpl_ICommDlgBrowser_AddRef(ICommDlgBrowser * iface)
+static ULONG WINAPI IShellBrowserImpl_ICommDlgBrowser_AddRef(ICommDlgBrowser2 * iface)
 {
     IShellBrowserImpl *This = impl_from_ICommDlgBrowser(iface);
 
@@ -755,7 +755,7 @@ static ULONG WINAPI IShellBrowserImpl_ICommDlgBrowser_AddRef(ICommDlgBrowser * i
 /**************************************************************************
 *  IShellBrowserImpl_ICommDlgBrowser_Release
 */
-static ULONG WINAPI IShellBrowserImpl_ICommDlgBrowser_Release(ICommDlgBrowser * iface)
+static ULONG WINAPI IShellBrowserImpl_ICommDlgBrowser_Release(ICommDlgBrowser2 * iface)
 {
     IShellBrowserImpl *This = impl_from_ICommDlgBrowser(iface);
 
@@ -769,7 +769,7 @@ static ULONG WINAPI IShellBrowserImpl_ICommDlgBrowser_Release(ICommDlgBrowser * 
 *
 *   Called when a user double-clicks in the view or presses the ENTER key
 */
-static HRESULT WINAPI IShellBrowserImpl_ICommDlgBrowser_OnDefaultCommand(ICommDlgBrowser *iface,
+static HRESULT WINAPI IShellBrowserImpl_ICommDlgBrowser_OnDefaultCommand(ICommDlgBrowser2 *iface,
                                                                   IShellView *ppshv)
 {
     LPITEMIDLIST pidl;
@@ -846,7 +846,7 @@ static HRESULT IShellBrowserImpl_OnSelChange(IShellBrowserImpl *This, const IShe
 /**************************************************************************
 *  IShellBrowserImpl_ICommDlgBrowser_OnStateChange
 */
-static HRESULT WINAPI IShellBrowserImpl_ICommDlgBrowser_OnStateChange(ICommDlgBrowser *iface,
+static HRESULT WINAPI IShellBrowserImpl_ICommDlgBrowser_OnStateChange(ICommDlgBrowser2 *iface,
                                                                IShellView *ppshv,
                                                                ULONG uChange)
 {
@@ -927,10 +927,54 @@ static LRESULT send_includeitem_notification(HWND hwndParentDlg, LPCITEMIDLIST p
     return hook_result;
 }
 
+/* a file that is both hidden and system, while the shell's setting does not show such files */
+static BOOL is_super_hidden(FileOpenDlgInfos *fodInfos, LPCITEMIDLIST pidl)
+{
+    WIN32_FIND_DATAW data;
+    SHELLSTATE state;
+
+    if (FAILED(SHGetDataFromIDListW(fodInfos->Shell.FOIShellFolder, pidl, SHGDFIL_FINDDATA, &data, sizeof(data))) ||
+        !(data.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM))
+    {
+        return FALSE;
+    }
+    SHGetSetSettings(&state, SSF_SHOWSUPERHIDDEN, FALSE);
+    return !state.fShowSuperHidden;
+}
+
+/**************************************************************************
+*  IShellBrowserImpl_ICommDlgBrowser_Notify
+*/
+static HRESULT WINAPI IShellBrowserImpl_ICommDlgBrowser_Notify(ICommDlgBrowser2 *iface, IShellView *view, DWORD type)
+{
+    return S_OK;
+}
+
+/**************************************************************************
+*  IShellBrowserImpl_ICommDlgBrowser_GetDefaultMenuText
+*/
+static HRESULT WINAPI IShellBrowserImpl_ICommDlgBrowser_GetDefaultMenuText(ICommDlgBrowser2 *iface, IShellView *view,
+                                                                           LPWSTR text, int cch)
+{
+    return S_FALSE; /* the view's own text */
+}
+
+/**************************************************************************
+*  IShellBrowserImpl_ICommDlgBrowser_GetViewFlags
+*/
+static HRESULT WINAPI IShellBrowserImpl_ICommDlgBrowser_GetViewFlags(ICommDlgBrowser2 *iface, DWORD *flags)
+{
+    IShellBrowserImpl *This = impl_from_ICommDlgBrowser(iface);
+    FileOpenDlgInfos *fodInfos = get_filedlg_infoptr(This->hwndOwner);
+
+    *flags = (fodInfos && (fodInfos->ofnInfos->Flags & OFN_FORCESHOWHIDDEN)) ? CDB2GVF_SHOWALLFILES : 0;
+    return S_OK;
+}
+
 /**************************************************************************
 *  IShellBrowserImpl_ICommDlgBrowser_IncludeObject
 */
-static HRESULT WINAPI IShellBrowserImpl_ICommDlgBrowser_IncludeObject(ICommDlgBrowser *iface,
+static HRESULT WINAPI IShellBrowserImpl_ICommDlgBrowser_IncludeObject(ICommDlgBrowser2 *iface,
                                                                IShellView * ppshv,
                                                                LPCITEMIDLIST pidl)
 {
@@ -948,8 +992,13 @@ static HRESULT WINAPI IShellBrowserImpl_ICommDlgBrowser_IncludeObject(ICommDlgBr
     ulAttr = SFGAO_HIDDEN | SFGAO_FOLDER | SFGAO_FILESYSTEM | SFGAO_FILESYSANCESTOR | SFGAO_LINK;
     IShellFolder_GetAttributesOf(fodInfos->Shell.FOIShellFolder, 1, &pidl, &ulAttr);
 
-    if( (ulAttr & SFGAO_HIDDEN) ||                                      /* hidden */
-        !(ulAttr & (SFGAO_FILESYSTEM | SFGAO_FILESYSANCESTOR))) /* special folder */
+    if (!(ulAttr & (SFGAO_FILESYSTEM | SFGAO_FILESYSANCESTOR))) /* special folder */
+        return S_FALSE;
+
+    /* Whether hidden files are listed is the shell's setting: the view enumerates them only then. With
+       OFN_FORCESHOWHIDDEN it enumerates hidden and system files (GetViewFlags), and a file that is both is
+       still not shown unless the setting shows such files */
+    if ((ulAttr & SFGAO_HIDDEN) && (fodInfos->ofnInfos->Flags & OFN_FORCESHOWHIDDEN) && is_super_hidden(fodInfos, pidl))
         return S_FALSE;
 
     /* always include directories and links */
@@ -977,7 +1026,7 @@ static HRESULT WINAPI IShellBrowserImpl_ICommDlgBrowser_IncludeObject(ICommDlgBr
 
 }
 
-static const ICommDlgBrowserVtbl IShellBrowserImpl_ICommDlgBrowser_Vtbl =
+static const ICommDlgBrowser2Vtbl IShellBrowserImpl_ICommDlgBrowser_Vtbl =
 {
         /* IUnknown */
         IShellBrowserImpl_ICommDlgBrowser_QueryInterface,
@@ -986,7 +1035,11 @@ static const ICommDlgBrowserVtbl IShellBrowserImpl_ICommDlgBrowser_Vtbl =
         /* ICommDlgBrowser */
         IShellBrowserImpl_ICommDlgBrowser_OnDefaultCommand,
         IShellBrowserImpl_ICommDlgBrowser_OnStateChange,
-        IShellBrowserImpl_ICommDlgBrowser_IncludeObject
+        IShellBrowserImpl_ICommDlgBrowser_IncludeObject,
+        /* ICommDlgBrowser2 */
+        IShellBrowserImpl_ICommDlgBrowser_Notify,
+        IShellBrowserImpl_ICommDlgBrowser_GetDefaultMenuText,
+        IShellBrowserImpl_ICommDlgBrowser_GetViewFlags
 };
 
 

@@ -291,6 +291,7 @@ static HRESULT WINAPI BindStatusCallback_OnStartBinding(IBindStatusCallback *ifa
 
     IBinding_AddRef(pbind);
     This->binding = pbind;
+    This->called_back = TRUE;
 
     if(This->window)
         list_add_head(&This->window->bindings, &This->entry);
@@ -333,6 +334,7 @@ static HRESULT WINAPI BindStatusCallback_OnStopBinding(IBindStatusCallback *ifac
 
     /* NOTE: IE7 calls GetBindResult here */
 
+    This->called_back = TRUE;
     hres = This->vtbl->stop_binding(This, hresult);
 
     unlink_ref(&This->binding);
@@ -392,6 +394,7 @@ static HRESULT WINAPI BindStatusCallback_OnDataAvailable(IBindStatusCallback *if
 
     TRACE("(%p)->(%08lx %ld %p %p)\n", This, grfBSCF, dwSize, pformatetc, pstgmed);
 
+    This->called_back = TRUE;
     return This->vtbl->read_data(This, pstgmed->pstm);
 }
 
@@ -861,6 +864,8 @@ static void query_http_info(nsChannelBSC *This, IWinInetHttpInfo *wininet_info)
     free(wbuf);
 }
 
+static HRESULT read_bound_stream(BSCallback *bsc, IStream *stream);
+
 HRESULT start_binding(HTMLInnerWindow *inner_window, BSCallback *bscallback, IBindCtx *bctx)
 {
     IStream *str = NULL;
@@ -893,8 +898,15 @@ HRESULT start_binding(HTMLInnerWindow *inner_window, BSCallback *bscallback, IBi
         return hres;
     }
 
-    if(str)
+    if(str) {
+        /* A moniker that has its data at hand returns it here and calls nothing back */
+        if(hres == S_OK && !bscallback->called_back)
+            hres = read_bound_stream(bscallback, str);
+        else
+            hres = S_OK;
         IStream_Release(str);
+        return hres;
+    }
 
     return S_OK;
 }
@@ -1002,8 +1014,21 @@ static HRESULT read_post_data_stream(nsIInputStream *stream, BOOL contains_heade
     return S_OK;
 }
 
+/* The page of the window starts to take the place of another one */
+static void set_page_address(HTMLInnerWindow *window, IMoniker *mon)
+{
+    HTMLOuterWindow *outer_window = window->base.outer_window;
+
+    window->replaces_page = FALSE;
+
+    IHTMLWindow2_AddRef(&outer_window->base.IHTMLWindow2_iface);
+    set_current_mon(outer_window, mon, outer_window->browser->usermode == EDITMODE ? BINDING_REFRESH : BINDING_REPLACE);
+    IHTMLWindow2_Release(&outer_window->base.IHTMLWindow2_iface);
+}
+
 static HRESULT on_start_nsrequest(nsChannelBSC *This)
 {
+    HTMLOuterWindow *old_page = NULL;
     nsresult nsres;
 
     /* Async request can be cancelled before we got to it */
@@ -1016,8 +1041,26 @@ static HRESULT on_start_nsrequest(nsChannelBSC *This)
     if(!This->nschannel->response_status)
         This->nschannel->response_status = 200;
 
+    /* The engine makes the new page in OnStartRequest, it needs the script mode of that page. The page before still runs its
+       unload event there, so the address changes behind it */
+    if(This->is_doc_channel && This->bsc.window && This->bsc.window->replaces_page && This->bsc.window->base.outer_window
+            && is_main_content_window(This->bsc.window->base.outer_window)) {
+        IUri *uri = nsuri_get_uri(This->nschannel->uri);
+
+        old_page = This->bsc.window->base.outer_window;
+        IHTMLWindow2_AddRef(&old_page->base.IHTMLWindow2_iface);
+        update_browser_script_mode(old_page->browser, uri);
+        if(uri)
+            IUri_Release(uri);
+    }
+
     nsres = nsIStreamListener_OnStartRequest(This->nslistener,
             (nsIRequest*)&This->nschannel->nsIHttpChannel_iface, This->nscontext);
+    if(old_page) {
+        if(NS_FAILED(nsres) && old_page->browser)
+            update_browser_script_mode(old_page->browser, old_page->uri);
+        IHTMLWindow2_Release(&old_page->base.IHTMLWindow2_iface);
+    }
     if(NS_FAILED(nsres)) {
         FIXME("OnStartRequest failed: %08lx\n", nsres);
         return E_FAIL;
@@ -1028,6 +1071,11 @@ static HRESULT on_start_nsrequest(nsChannelBSC *This)
 
         if(!This->bsc.window)
             return E_ABORT; /* Binding aborted in OnStartRequest call. */
+        if(This->bsc.window->replaces_page && This->bsc.window->base.outer_window) {
+            set_page_address(This->bsc.window, This->bsc.mon);
+            if(!This->bsc.window)
+                return E_ABORT;
+        }
         hres = update_window_doc(This->bsc.window);
         if(FAILED(hres))
             return hres;
@@ -1330,7 +1378,10 @@ static nsresult NSAPI nsAsyncVerifyRedirectCallback_OnRedirectVerifyCallback(nsI
         IUri *uri = nsuri_get_uri(This->nschannel->uri);
 
         if(uri) {
-            set_current_uri(This->bsc->bsc.window->base.outer_window, uri);
+            if(This->bsc->bsc.window->replaces_page)
+                set_page_address(This->bsc->bsc.window, This->bsc->bsc.mon);
+            if(This->bsc->bsc.window)
+                set_current_uri(This->bsc->bsc.window->base.outer_window, uri);
             IUri_Release(uri);
         }else {
             WARN("Could not get IUri from nsWineURI\n");
@@ -2254,6 +2305,94 @@ HRESULT channelbsc_load_stream(HTMLInnerWindow *pending_window, IMoniker *mon, I
         IBindStatusCallback_OnStopBinding(&bscallback->bsc.IBindStatusCallback_iface, hres, NULL);
 
     return hres;
+}
+
+static HRESULT load_page_from_stream(nsChannelBSC *This, IStream *stream)
+{
+    HRESULT hres;
+
+    hres = read_stream_data(This, stream);
+    if(SUCCEEDED(hres))
+        hres = async_stop_request(This);
+    if(FAILED(hres))
+        IBindStatusCallback_OnStopBinding(&This->bsc.IBindStatusCallback_iface, hres, NULL);
+
+    return hres;
+}
+
+typedef struct {
+    task_t header;
+    nsChannelBSC *bsc;
+    IStream *stream;
+} load_page_task_t;
+
+static void load_page_proc(task_t *_task)
+{
+    load_page_task_t *task = (load_page_task_t*)_task;
+
+    if(task->bsc->bsc.window)
+        load_page_from_stream(task->bsc, task->stream);
+}
+
+static void load_page_task_destr(task_t *_task)
+{
+    load_page_task_t *task = (load_page_task_t*)_task;
+
+    IBindStatusCallback_Release(&task->bsc->bsc.IBindStatusCallback_iface);
+    IStream_Release(task->stream);
+}
+
+/* Reads the stream now and loads the page later, so that the page before it stays until then */
+static HRESULT async_load_page(nsChannelBSC *This, IStream *stream)
+{
+    LARGE_INTEGER zero = {{0}};
+    load_page_task_t *task;
+    BYTE buf[4096];
+    HRESULT hres;
+    DWORD read;
+
+    task = malloc(sizeof(*task));
+    if(!task)
+        return E_OUTOFMEMORY;
+
+    hres = CreateStreamOnHGlobal(NULL, TRUE, &task->stream);
+    if(FAILED(hres)) {
+        free(task);
+        return hres;
+    }
+
+    do {
+        read = 0;
+        hres = IStream_Read(stream, buf, sizeof(buf), &read);
+        if(read && FAILED(IStream_Write(task->stream, buf, read, NULL))) {
+            IStream_Release(task->stream);
+            free(task);
+            return E_OUTOFMEMORY;
+        }
+    }while(hres == S_OK && read);
+    IStream_Seek(task->stream, zero, STREAM_SEEK_SET, NULL);
+
+    IBindStatusCallback_AddRef(&This->bsc.IBindStatusCallback_iface);
+    task->bsc = This;
+    return push_task(&task->header, load_page_proc, load_page_task_destr, This->bsc.window->task_magic);
+}
+
+/* The page of a moniker that returned its stream without a binding */
+static HRESULT read_bound_stream(BSCallback *bsc, IStream *stream)
+{
+    nsChannelBSC *This;
+
+    if(bsc->vtbl != &nsChannelBSCVtbl)
+        return S_OK;
+
+    This = nsChannelBSC_from_BSCallback(bsc);
+    if(!This->is_doc_channel || !This->bsc.window || !This->nschannel || !This->nslistener)
+        return S_OK;
+
+    if(!This->nschannel->content_type && !(This->nschannel->content_type = strdup("text/html")))
+        return E_OUTOFMEMORY;
+
+    return This->bsc.window->replaces_page ? async_load_page(This, stream) : load_page_from_stream(This, stream);
 }
 
 void channelbsc_set_channel(nsChannelBSC *This, nsChannel *channel, nsIStreamListener *listener, nsISupports *context)

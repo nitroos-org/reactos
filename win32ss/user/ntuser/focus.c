@@ -12,6 +12,11 @@ DBG_DEFAULT_CHANNEL(UserFocus);
 
 PUSER_MESSAGE_QUEUE gpqForeground = NULL;
 PUSER_MESSAGE_QUEUE gpqForegroundPrev = NULL;
+/* The window that got the foreground last, and the one that had it before. Handles: both windows can be gone. */
+static HWND ghwndForegroundLast = NULL;
+static HWND ghwndForegroundBefore = NULL;
+/* The active window that is getting the messages of its deactivation because another window of its queue is being activated */
+static HWND ghwndBeingDeactivated = NULL;
 PTHREADINFO gptiForeground = NULL;
 PPROCESSINFO gppiLockSFW = NULL;
 ULONG guSFWLockCount = 0; // Rule #8, No menus are active. So should be zero.
@@ -299,6 +304,40 @@ IntFindThreadInfoAgain(_In_opt_ PTHREADINFO pti, _In_ HANDLE Tid)
       }
    }
    return NULL;
+}
+
+static VOID
+IntNoteForegroundWindow(_In_ PWND Wnd)
+{
+   HWND hWnd = UserHMGetHandle(Wnd);
+
+   if (hWnd == ghwndForegroundLast) return;
+   ghwndForegroundBefore = ghwndForegroundLast;
+   ghwndForegroundLast = hWnd;
+}
+
+/*
+ * The window that had the foreground before Wnd got it, if it can take it back when Wnd goes away: it is a window of the same
+ * desktop, of any process, visible, enabled and not minimized. Not the taskbar and not the window of the desktop icons.
+ * A window that goes away while it is being deactivated leaves that to the z-order.
+ */
+PWND FASTCALL
+IntGetForegroundBefore(_In_ PWND Wnd)
+{
+   PWND WndBefore;
+
+   if (UserHMGetHandle(Wnd) != ghwndForegroundLast || !ghwndForegroundBefore) return NULL;
+   if (UserHMGetHandle(Wnd) == ghwndBeingDeactivated) return NULL;
+
+   WndBefore = ValidateHwndNoJob(ghwndForegroundBefore);
+   if (!WndBefore || WndBefore == Wnd || (WndBefore->state & WNDS_DESTROYED) || WndBefore->head.rpdesk != Wnd->head.rpdesk ||
+       (WndBefore->style & (WS_VISIBLE | WS_DISABLED | WS_MINIMIZE)) != WS_VISIBLE ||
+       (WndBefore->style & (WS_POPUP | WS_CHILD)) == WS_CHILD ||
+       (WndBefore->ExStyle & WS_EX_NOACTIVATE) || IntIsShellBarOrDesktop(WndBefore))
+   {
+      return NULL;
+   }
+   return WndBefore;
 }
 
 //
@@ -1067,6 +1106,7 @@ co_IntSetForegroundMessageQueue(
           {
               if (pumq->spwndActive == Wnd)
               {
+                 if (Wnd) IntNoteForegroundWindow(Wnd);
                  co_IntSendMessage( UserHMGetHandle(Wnd), WM_NCACTIVATE, TRUE, (LPARAM)UserHMGetHandle(Wnd));
 
                  UpdateShellHook(Wnd);
@@ -1330,8 +1370,8 @@ co_IntSetActiveWindowInFrame(
    PTHREADINFO pti;
    PUSER_MESSAGE_QUEUE ThreadQueue;
    PWND pWndChg, WndPrev; // State changes.
-   HWND hWnd = 0;
-   BOOL InAAPM;
+   HWND hWnd = 0, hWndPrev;
+   BOOL InAAPM, Deactivated;
    LRESULT Hooked;
    CBTACTIVATESTRUCT cbt;
 
@@ -1417,7 +1457,11 @@ co_IntSetActiveWindowInFrame(
    if (WndPrev)
    {
       if (ThreadQueue == gpqForeground) gpqForegroundPrev = ThreadQueue;
-      if (!co_IntSendDeactivateMessages(UserHMGetHandle(WndPrev), hWnd, TRUE)) return FALSE;
+      hWndPrev = UserHMGetHandle(WndPrev);
+      ghwndBeingDeactivated = hWndPrev;
+      Deactivated = co_IntSendDeactivateMessages(hWndPrev, hWnd, TRUE);
+      if (ghwndBeingDeactivated == hWndPrev) ghwndBeingDeactivated = NULL;
+      if (!Deactivated) return FALSE;
    }
 
    if (ThreadQueue != pti->MessageQueue)
@@ -1443,6 +1487,7 @@ co_IntSetActiveWindowInFrame(
 
    /* set the current thread active window */
    ThreadQueue->spwndActive = Wnd;
+   if (Wnd && ThreadQueue == gpqForeground) IntNoteForegroundWindow(Wnd);
 
    // Set state flag to prevent recursions.
    IntMarkBeingActivated(Frame);

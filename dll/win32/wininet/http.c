@@ -162,6 +162,7 @@ void server_release(server_t *server)
 
     if(server->cert_chain)
         CertFreeCertificateChain(server->cert_chain);
+    NETCON_forget_answer(server);
     free(server->name);
     free(server->scheme_host_port);
     free(server->header_name);
@@ -624,8 +625,19 @@ static void HTTP_FixURL(http_request_t *request)
     }
 }
 
-/* 'tunnel' is TRUE for the CONNECT request to a proxy. It is sent in plain text and is not for the
- * server, so the headers with the cookies and the credentials for the server are left out of it. */
+/* The headers of the application are for the server, those that the tunnel request to the proxy carries are few */
+static BOOL is_tunnel_header(const WCHAR *field)
+{
+    static const WCHAR * const names[] = { L"Host", L"User-Agent", L"Connection", L"Content-Length", L"Pragma" };
+    unsigned int i;
+
+    if (!wcsnicmp(field, L"Proxy-", 6)) return TRUE;
+    for (i = 0; i < ARRAY_SIZE(names); i++)
+        if (!wcsicmp(field, names[i])) return TRUE;
+    return FALSE;
+}
+
+/* 'tunnel' is TRUE for the CONNECT request to a proxy, which is sent in plain text */
 static WCHAR* build_request_header(http_request_t *request, const WCHAR *verb,
         const WCHAR *path, const WCHAR *version, BOOL use_cr, BOOL tunnel)
 {
@@ -660,13 +672,19 @@ static WCHAR* build_request_header(http_request_t *request, const WCHAR *verb,
     {
         if (request->custHeaders[i].wFlags & HDR_ISREQUEST)
         {
-            if (tunnel && (!wcsicmp(request->custHeaders[i].lpszField, L"Cookie") ||
-                           !wcsicmp(request->custHeaders[i].lpszField, L"Authorization")))
+            if (tunnel && !is_tunnel_header(request->custHeaders[i].lpszField))
                 continue;
 
-            req[n++] = request->custHeaders[i].lpszField;
+            if (tunnel && !wcsicmp(request->custHeaders[i].lpszField, L"Connection"))
+                req[n++] = L"Proxy-Connection";
+            else
+                req[n++] = request->custHeaders[i].lpszField;
             req[n++] = L": ";
-            req[n++] = request->custHeaders[i].lpszValue;
+            /* the tunnel request has no body, the length is that of the request in the tunnel */
+            if (tunnel && !wcsicmp(request->custHeaders[i].lpszField, L"Content-Length"))
+                req[n++] = L"0";
+            else
+                req[n++] = request->custHeaders[i].lpszValue;
             if (use_cr)
                 req[n++] = L"\r";
             req[n++] = L"\n";
@@ -1998,6 +2016,23 @@ static WCHAR *compose_request_url(http_request_t *req)
 }
 
 
+static void set_cert_question(http_request_t *request, const CERT_CONTEXT *cert)
+{
+    if(request->cert_question)
+        CertFreeCertificateContext(request->cert_question);
+    request->cert_question = cert ? CertDuplicateCertificateContext(cert) : NULL;
+}
+
+static void set_send_cert(http_request_t *request, const CERT_CONTEXT *cert, DWORD flags)
+{
+    if(cert)
+        CertDuplicateCertificateContext(cert);
+    if(request->send_cert)
+        CertFreeCertificateContext(request->send_cert);
+    request->send_cert = cert;
+    request->send_flags = flags;
+}
+
 /***********************************************************************
  *           HTTPREQ_Destroy (internal)
  *
@@ -2024,6 +2059,8 @@ static void HTTPREQ_Destroy(object_header_t *hdr)
 
     destroy_authinfo(request->authInfo);
     destroy_authinfo(request->proxyAuthInfo);
+    set_cert_question(request, NULL);
+    set_send_cert(request, NULL, 0);
 
     if(request->server)
         server_release(request->server);
@@ -2046,12 +2083,27 @@ static void HTTPREQ_Destroy(object_header_t *hdr)
     free(request->app_cookies);
 }
 
+/* The query of the security flags after the connection has gone */
+static void keep_last_flags(http_request_t *req)
+{
+    /* After a redirection that waits for the client the connection still is the one to the server before it */
+    if(req->netconn->server != req->server) {
+        req->last_flags = 0;
+        return;
+    }
+
+    req->last_flags = req->netconn->security_flags & (_SECURITY_ERROR_FLAGS_MASK | SECURITY_FLAG_SECURE
+        | SECURITY_FLAG_STRENGTH_WEAK | SECURITY_FLAG_STRENGTH_MEDIUM | SECURITY_FLAG_STRENGTH_STRONG);
+}
+
 static void http_release_netconn(http_request_t *req, BOOL reuse)
 {
     TRACE("%p %p %x\n",req, req->netconn, reuse);
 
     if(!is_valid_netconn(req->netconn))
         return;
+
+    keep_last_flags(req);
 
     if(reuse && req->netconn->keep_alive) {
         BOOL run_collector;
@@ -2259,7 +2311,8 @@ static DWORD HTTPREQ_QueryOption(object_header_t *hdr, DWORD option, void *buffe
             return ERROR_INSUFFICIENT_BUFFER;
 
         *size = sizeof(DWORD);
-        flags = is_valid_netconn(req->netconn) ? req->netconn->security_flags : req->security_flags | req->server->security_flags;
+        flags = is_valid_netconn(req->netconn) ? req->netconn->security_flags
+              : req->security_flags | req->last_flags | NETCON_answered_flags(req->server, req->cert_question);
         *(DWORD *)buffer = flags;
 
         TRACE("INTERNET_OPTION_SECURITY_FLAGS %lx\n", flags);
@@ -2610,13 +2663,9 @@ static void commit_cache_entry(http_request_t *req)
     free(header);
 }
 
-static void create_cache_entry(http_request_t *req)
+/* What is read from now on does not go to the cache file of the request before */
+static void release_cache_file(http_request_t *req)
 {
-    WCHAR file_name[MAX_PATH+1];
-    WCHAR *url;
-    BOOL b = TRUE;
-
-    /* FIXME: We should free previous cache file earlier */
     if(req->req_file) {
         req_file_release(req->req_file);
         req->req_file = NULL;
@@ -2625,6 +2674,17 @@ static void create_cache_entry(http_request_t *req)
         CloseHandle(req->hCacheFile);
         req->hCacheFile = NULL;
     }
+    req->cache_size = 0;
+}
+
+static void create_cache_entry(http_request_t *req)
+{
+    WCHAR file_name[MAX_PATH+1];
+    WCHAR *url;
+    BOOL b = TRUE;
+
+    /* FIXME: We should free previous cache file earlier */
+    release_cache_file(req);
 
     if(req->hdr.dwFlags & INTERNET_FLAG_NO_CACHE_WRITE)
         b = FALSE;
@@ -3515,9 +3575,15 @@ static DWORD HTTPREQ_WriteFile(object_header_t *hdr, const void *buffer, DWORD s
     DWORD res;
     http_request_t *request = (http_request_t*)hdr;
 
+    *written = 0;
+
+    /* The connection of an https request has no TLS while the tunnel is being set up and after the proxy refused it */
+    if (!is_valid_netconn(request->netconn)
+        || ((request->hdr.dwFlags & INTERNET_FLAG_SECURE) && !request->netconn->secure))
+        return ERROR_INTERNET_INCORRECT_HANDLE_STATE;
+
     INTERNET_SendCallback(&request->hdr, request->hdr.dwContext, INTERNET_STATUS_SENDING_REQUEST, NULL, 0);
 
-    *written = 0;
     res = NETCON_send(request->netconn, buffer, size, 0, (LPINT)written);
     if (res == ERROR_SUCCESS)
         request->bytesWritten += *written;
@@ -3612,6 +3678,8 @@ static const object_vtbl_t HTTPREQVtbl = {
     HTTPREQ_LockRequestFile
 };
 
+static LONG last_request_id;
+
 /***********************************************************************
  *           HTTP_HttpOpenRequestW (internal)
  *
@@ -3642,6 +3710,7 @@ static DWORD HTTP_HttpOpenRequestW(http_session_t *session,
     request->hdr.dwContext = dwContext;
     request->hdr.decoding = session->hdr.decoding;
     request->contentLength = ~0;
+    request->id = InterlockedIncrement(&last_request_id);
 
     request->netconn_stream.data_stream.vtbl = &netconn_stream_vtbl;
     request->data_stream = &request->netconn_stream.data_stream;
@@ -3671,9 +3740,10 @@ static DWORD HTTP_HttpOpenRequestW(http_session_t *session,
     }
 
     if (dwFlags & INTERNET_FLAG_IGNORE_CERT_CN_INVALID)
-        request->security_flags |= SECURITY_FLAG_IGNORE_CERT_CN_INVALID;
+        request->open_flags |= SECURITY_FLAG_IGNORE_CERT_CN_INVALID;
     if (dwFlags & INTERNET_FLAG_IGNORE_CERT_DATE_INVALID)
-        request->security_flags |= SECURITY_FLAG_IGNORE_CERT_DATE_INVALID;
+        request->open_flags |= SECURITY_FLAG_IGNORE_CERT_DATE_INVALID;
+    request->security_flags = request->open_flags;
 
     if (lpszObjectName && *lpszObjectName) {
         HRESULT rc;
@@ -4341,6 +4411,26 @@ BOOL WINAPI HttpQueryInfoA(HINTERNET hHttpRequest, DWORD dwInfoLevel,
     return result;
 }
 
+/* These requests go on with their method, and only when the client agrees. They end with
+   ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION or, from https to http, ERROR_INTERNET_HTTPS_HTTP_SUBMIT_REDIR.
+   The client agrees when it sends the request again. */
+static BOOL redirect_needs_confirmation(const http_request_t *request)
+{
+    BOOL keeps_verb = !wcscmp(request->verb, L"PUT") || !wcscmp(request->verb, L"PATCH") || !wcscmp(request->verb, L"DELETE");
+
+    switch(request->status_code) {
+    case HTTP_STATUS_MOVED:
+        return keeps_verb;
+    case HTTP_STATUS_REDIRECT:
+        return keeps_verb || !wcscmp(request->verb, L"OPTIONS") || !wcscmp(request->verb, L"PROPFIND");
+    case HTTP_STATUS_REDIRECT_KEEP_VERB:
+    case HTTP_STATUS_PERMANENT_REDIRECT:
+        return keeps_verb || !wcscmp(request->verb, L"POST");
+    default:
+        return FALSE;
+    }
+}
+
 static WCHAR *get_redirect_url(http_request_t *request)
 {
     static WCHAR szHttp[] = L"http";
@@ -4423,12 +4513,16 @@ static BOOL is_redirect_to_same_server(http_request_t *request, const URL_COMPON
 
 /***********************************************************************
  *           HTTP_HandleRedirect (internal)
+ *
+ * With confirm the request is ready for the next server, but the answer of this one stays readable, and the
+ * error that asks the client is returned.
  */
-static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
+static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url, BOOL confirm)
 {
     URL_COMPONENTSW urlComponents = { sizeof(urlComponents) };
     http_session_t *session = request->session;
     size_t url_len = lstrlenW(url);
+    BOOL to_clear = FALSE;  /* from https to http, without the flag that allows it */
 
     if(url[0] == '/')
     {
@@ -4455,9 +4549,21 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
     if(!request->hdr.valid_handle)
         return ERROR_INTERNET_OPERATION_CANCELLED;
 
+    /* The certificate errors that the client accepts end with every redirection, one to the same server too. It can
+       accept them again. SECURITY_FLAG_IGNORE_REVOCATION accepts no certificate by itself. It stays in the flags, but does
+       not count for the next connection either. */
+    request->security_flags &= ~(SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_WRONG_USAGE
+                                 | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID
+                                 | _SECURITY_ERROR_FLAGS_MASK | SECURITY_FLAG_SECURE);
+    set_cert_question(request, NULL);
+    set_send_cert(request, NULL, 0);
+    request->open_flags = 0;
+    /* What the client accepts before it sends the request again does not count, only an answer to the next error */
+    request->flags_used = TRUE;
+
     if(urlComponents.dwHostNameLength) {
         BOOL same_server = is_redirect_to_same_server(request, &urlComponents);
-        BOOL custom_port = FALSE;
+        BOOL custom_port = FALSE, secure;
         substr_t host;
 
         if(!same_server) {
@@ -4478,6 +4584,7 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
             if(request->hdr.dwFlags & INTERNET_FLAG_SECURE) {
                 TRACE("redirect from secure page to non-secure page\n");
                 /* FIXME: warn about from secure redirect to non-secure page */
+                to_clear = !(request->hdr.dwFlags & INTERNET_FLAG_IGNORE_REDIRECT_TO_HTTP);
                 request->hdr.dwFlags &= ~INTERNET_FLAG_SECURE;
             }
 
@@ -4503,17 +4610,22 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
         if (same_server && urlComponents.dwUserNameLength)
             session->userName = strndupW(urlComponents.lpszUserName, urlComponents.dwUserNameLength);
 
-        reset_data_stream(request);
+        if (!confirm)
+            reset_data_stream(request);
 
         host = substr(urlComponents.lpszHostName, urlComponents.dwHostNameLength);
 
+        /* http and https on one port are two servers: each has its own kept connections */
+        secure = (request->hdr.dwFlags & INTERNET_FLAG_SECURE) != 0;
         if(host.len != lstrlenW(request->server->name) || wcsnicmp(request->server->name, host.str, host.len)
-           || request->server->port != urlComponents.nPort) {
+           || request->server->port != urlComponents.nPort || request->server->is_https != secure) {
             server_t *new_server;
 
-            new_server = get_server(host, urlComponents.nPort, urlComponents.nScheme == INTERNET_SCHEME_HTTPS, TRUE);
+            new_server = get_server(host, urlComponents.nPort, secure, TRUE);
             server_release(request->server);
             request->server = new_server;
+            /* What the last connection found out is about another server */
+            request->last_flags = 0;
         }
 
         if (custom_port)
@@ -4548,14 +4660,35 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
         free(path);
     }
 
-    /* Remove custom content-type/length headers on redirects.  */
-    remove_header(request, L"Content-Type", TRUE);
+    request->redirect_confirm = confirm;
+    if (confirm)
+    {
+        /* what is read now does not belong into the cache file of an earlier answer */
+        if (request->req_file)
+        {
+            req_file_release(request->req_file);
+            request->req_file = NULL;
+        }
+        if (request->hCacheFile)
+        {
+            CloseHandle(request->hCacheFile);
+            request->hCacheFile = NULL;
+        }
+        request->content_pos = 0;
+        request->cache_size = 0;
+    }
+
+    /* Remove custom content-type/length headers on redirects. A client that agrees gives the data again, its type stays.  */
+    if (!confirm)
+        remove_header(request, L"Content-Type", TRUE);
     remove_header(request, L"Content-Length", TRUE);
 
     /* The application's own header is for its request only. The credentials that the request
      * authenticated with are in authInfo. */
     remove_all_request_headers(request, L"Authorization");
 
+    if (confirm)
+        return to_clear ? ERROR_INTERNET_HTTPS_HTTP_SUBMIT_REDIR : ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION;
     return ERROR_SUCCESS;
 }
 
@@ -5145,12 +5278,13 @@ static const char *connect_peer_addr_str(http_request_t *request)
 /* fresh: connect anew even when the pool holds a connection of the host (the retry of a tunnel) */
 static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL fresh)
 {
-    netconn_t *netconn = NULL;
-    DWORD res;
+    netconn_t *netconn = NULL, *iter, *next;
+    DWORD res, flags;
 
     if (request->netconn)
     {
-        if (NETCON_is_alive(request->netconn) && drain_content(request, TRUE) == ERROR_SUCCESS)
+        /* The end of the connection comes after the rest of the last answer */
+        if (drain_content(request, TRUE) == ERROR_SUCCESS && NETCON_is_alive(request->netconn))
         {
             reset_data_stream(request);
             *reusing = TRUE;
@@ -5158,6 +5292,8 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL f
         }
 
         TRACE("freeing netconn\n");
+        if (is_valid_netconn(request->netconn))
+            keep_last_flags(request);
         free_netconn(request->netconn);
         request->netconn = NULL;
     }
@@ -5170,16 +5306,21 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL f
 
     EnterCriticalSection(&connection_pool_cs);
 
-    while(!fresh && !list_empty(&request->server->conn_pool)) {
-        netconn = LIST_ENTRY(list_head(&request->server->conn_pool), netconn_t, pool_entry);
-        list_remove(&netconn->pool_entry);
+    if(!fresh) {
+        LIST_FOR_EACH_ENTRY_SAFE(iter, next, &request->server->conn_pool, netconn_t, pool_entry) {
+            /* Certificate errors that another request accepted are not accepted by this one */
+            if(iter->request_id != request->id && !NETCON_is_for_all(iter))
+                continue;
 
-        if(is_valid_netconn(netconn) && NETCON_is_alive(netconn))
-            break;
+            list_remove(&iter->pool_entry);
+            if(is_valid_netconn(iter) && NETCON_is_alive(iter)) {
+                netconn = iter;
+                break;
+            }
 
-        TRACE("connection %p closed during idle\n", netconn);
-        free_netconn(netconn);
-        netconn = NULL;
+            TRACE("connection %p closed during idle\n", iter);
+            free_netconn(iter);
+        }
     }
 
     LeaveCriticalSection(&connection_pool_cs);
@@ -5202,7 +5343,12 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL f
                               INTERNET_STATUS_CONNECTING_TO_SERVER, (void *)cb, strlen(cb)+1);
     }
 
-    res = create_netconn(request->proxy ? request->proxy : request->server, request->security_flags,
+    request->last_flags &= _SECURITY_ERROR_FLAGS_MASK;
+    flags = request->security_flags | request->last_flags;
+    /* What the client accepted was for the send before. It can accept the errors again when they are reported. */
+    if (request->flags_used)
+        flags = (flags & ~CERT_IGNORE_FLAGS) | request->open_flags;
+    res = create_netconn(request->proxy ? request->proxy : request->server, flags,
                          (request->hdr.ErrorMask & INTERNET_ERROR_MASK_COMBINED_SEC_CERT) != 0,
                          request->hdr.connect_timeout, &netconn);
     if(res != ERROR_SUCCESS) {
@@ -5210,6 +5356,7 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL f
         return res;
     }
 
+    netconn->request_id = request->id;
     request->netconn = netconn;
 
     {
@@ -5223,6 +5370,46 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL f
     *reusing = FALSE;
     TRACE("Created connection to %s: %p\n", debugstr_w(request->server->name), netconn);
     return ERROR_SUCCESS;
+}
+
+static DWORD secure_http_connection(http_request_t *request, DWORD flags)
+{
+    netconn_t *netconn = request->netconn;
+    DWORD res;
+
+    /* A send can need more than one connection, for a login. What the client accepted before the send counts for all of
+       them, but only while the server has the same certificate. */
+    netconn->send_cert = request->send_cert;
+    netconn->send_flags = request->send_flags;
+    res = NETCON_secure_connect(netconn, request->server, flags);
+    netconn->send_cert = NULL;
+
+    switch(res) {
+    case ERROR_SUCCESS:
+        if(request->cert_question)
+            NETCON_remember_answer(request->netconn, request->cert_question, request->unasked_flags);
+        set_cert_question(request, NULL);
+        set_send_cert(request, netconn->cert, netconn->security_flags & CERT_IGNORE_FLAGS);
+        request->flags_used = TRUE;
+        break;
+    case ERROR_INTERNET_SEC_CERT_DATE_INVALID:
+    case ERROR_INTERNET_SEC_CERT_CN_INVALID:
+    case ERROR_INTERNET_INVALID_CA:
+    case ERROR_INTERNET_SEC_CERT_ERRORS:
+    case ERROR_INTERNET_SEC_CERT_REV_FAILED:
+    case ERROR_INTERNET_SEC_INVALID_CERT:
+        if(!NETCON_is_same_cert(request->cert_question, request->netconn->cert))
+            request->unasked_flags = NETCON_accepted_flags(request->netconn);
+        set_cert_question(request, request->netconn->cert);
+        request->status_code = 0;     /* the status of an earlier answer is not the status of this send */
+        if(request->flags_used)
+        {
+            request->security_flags = (request->security_flags & ~CERT_IGNORE_FLAGS) | request->open_flags;
+            request->flags_used = FALSE;
+        }
+        break;
+    }
+    return res;
 }
 
 static char *build_ascii_request( const WCHAR *str, void *data, DWORD data_len, DWORD *out_len )
@@ -5270,9 +5457,18 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
 
     assert(request->hdr.htype == WH_HHTTPREQ);
 
+    set_send_cert(request, NULL, 0);
+
     /* if the verb is NULL default to GET */
     if (!request->verb)
         request->verb = wcsdup(L"GET");
+
+    /* the client agrees to the redirection, the connection still is the one to the server before it */
+    if (request->redirect_confirm)
+    {
+        request->redirect_confirm = FALSE;
+        http_release_netconn(request, drain_content(request, FALSE) == ERROR_SUCCESS);
+    }
 
     HTTP_ProcessHeader(request, L"Host", request->server->canon_host_port,
                        HTTP_ADDREQ_FLAG_ADD_IF_NEW | HTTP_ADDHDR_FLAG_REQ);
@@ -5356,12 +5552,15 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
         if (res != ERROR_SUCCESS)
             break;
 
-        if (!reusing_connection && (request->hdr.dwFlags & INTERNET_FLAG_SECURE))
+        /* Nothing of an https request goes out before the handshake, on a kept connection neither: that to a proxy
+         * which refused the tunnel is still clear */
+        secure_proxy_connect = FALSE; /* this round can have got a kept tunnel */
+        if ((request->hdr.dwFlags & INTERNET_FLAG_SECURE) && !request->netconn->secure)
         {
             if (request->proxy) secure_proxy_connect = TRUE;
             else
             {
-                res = NETCON_secure_connect(request->netconn, request->server, 0);
+                res = secure_http_connection(request, 0);
                 if (res != ERROR_SUCCESS)
                 {
                     WARN("failed to upgrade to secure connection\n");
@@ -5374,9 +5573,6 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
         {
             const WCHAR *target = request->server->host_port;
 
-            if (HTTP_GetCustomHeaderIndex(request, L"Content-Length", 0, TRUE) >= 0)
-                set_content_length_header(request, 0, HTTP_ADDREQ_FLAG_REPLACE);
-
             /* The tunnel request is HTTP/1.0, as Windows sends it (the proxy's answer may be either) */
             request_header = build_request_header(request, L"CONNECT", target, L"HTTP/1.0", TRUE, TRUE);
         }
@@ -5388,7 +5584,12 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
         }
         else
         {
-            if (request->proxy && HTTP_GetCustomHeaderIndex(request, L"Content-Length", 0, TRUE) >= 0)
+            /* In a kept tunnel: the credentials for the proxy are not for the server */
+            if (request->proxy) remove_header(request, L"Proxy-Authorization", TRUE);
+
+            /* HttpSendRequestEx without a total length: the application's own header stays */
+            if (request->proxy && (bEndRequest || dwContentLength)
+                && HTTP_GetCustomHeaderIndex(request, L"Content-Length", 0, TRUE) >= 0)
                 set_content_length_header(request, dwContentLength, HTTP_ADDREQ_FLAG_REPLACE);
 
             request_header = build_request_header(request, request->verb, request->path, request->version, TRUE, FALSE);
@@ -5425,7 +5626,8 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
                               INTERNET_STATUS_REQUEST_SENT,
                               &len, sizeof(DWORD));
 
-        if (bEndRequest)
+        /* The answer to the tunnel request is read here for HttpSendRequestEx too: the request goes out after it */
+        if (bEndRequest || secure_proxy_connect)
         {
             DWORD dwBufferSize;
 
@@ -5446,15 +5648,25 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
                 loop_next = TRUE;
                 continue;
             }
+            if (!responseLen && !bEndRequest)
+            {
+                WARN("no answer to the tunnel request\n");
+                http_release_netconn(request, FALSE);
+                res = ERROR_HTTP_INVALID_SERVER_RESPONSE;
+                goto lend;
+            }
 
             INTERNET_SendCallback(&request->hdr, request->hdr.dwContext,
                                 INTERNET_STATUS_RESPONSE_RECEIVED, &responseLen,
                                 sizeof(DWORD));
 
             http_process_keep_alive(request);
-            HTTP_ProcessCookies(request);
-            HTTP_ProcessExpires(request);
-            HTTP_ProcessLastModified(request);
+            if (!secure_proxy_connect) /* the answer of a proxy to the tunnel request says nothing about the server */
+            {
+                HTTP_ProcessCookies(request);
+                HTTP_ProcessExpires(request);
+                HTTP_ProcessLastModified(request);
+            }
 
             res = set_content_length(request);
             if(res != ERROR_SUCCESS)
@@ -5464,25 +5676,41 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
 
             if (!(request->hdr.dwFlags & INTERNET_FLAG_NO_AUTO_REDIRECT) && responseLen)
             {
+                /* an answer to CONNECT is the proxy's, the request itself was not sent yet */
+                BOOL confirm = !secure_proxy_connect && redirect_needs_confirmation(request);
                 WCHAR *new_url;
 
                 switch(request->status_code) {
+                case HTTP_STATUS_PERMANENT_REDIRECT:
+                    if(!confirm && (secure_proxy_connect || wcscmp(request->verb, L"GET")))
+                        break;
+                    /* fall through */
                 case HTTP_STATUS_REDIRECT:
                 case HTTP_STATUS_MOVED:
                 case HTTP_STATUS_REDIRECT_KEEP_VERB:
                 case HTTP_STATUS_REDIRECT_METHOD:
+                    if (secure_proxy_connect)
+                    {
+                        /* A proxy does not redirect the request with its answer to the tunnel request */
+                        res = ERROR_HTTP_INVALID_SERVER_RESPONSE;
+                        break;
+                    }
+
                     new_url = get_redirect_url(request);
                     if(!new_url)
                         break;
 
-                    if (wcscmp(request->verb, L"GET") && wcscmp(request->verb, L"HEAD") &&
-                        request->status_code != HTTP_STATUS_REDIRECT_KEEP_VERB)
+                    if (!confirm)
                     {
-                        free(request->verb);
-                        request->verb = wcsdup(L"GET");
+                        if (wcscmp(request->verb, L"GET") && wcscmp(request->verb, L"HEAD") &&
+                            request->status_code != HTTP_STATUS_REDIRECT_KEEP_VERB)
+                        {
+                            free(request->verb);
+                            request->verb = wcsdup(L"GET");
+                        }
+                        http_release_netconn(request, drain_content(request, FALSE) == ERROR_SUCCESS);
                     }
-                    http_release_netconn(request, drain_content(request, FALSE) == ERROR_SUCCESS);
-                    res = HTTP_HandleRedirect(request, new_url);
+                    res = HTTP_HandleRedirect(request, new_url, confirm);
                     free(new_url);
                     if (res == ERROR_SUCCESS)
                         loop_next = TRUE;
@@ -5555,8 +5783,8 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
             }
             if (secure_proxy_connect && request->status_code == HTTP_STATUS_OK)
             {
-                res = NETCON_secure_connect(request->netconn, request->server,
-                                            tls_compat_retry ? NETCON_TLS_COMPAT : NETCON_TLS_NO_FALLBACK);
+                res = secure_http_connection(request,
+                                             tls_compat_retry ? NETCON_TLS_COMPAT : NETCON_TLS_NO_FALLBACK);
                 if (res == ERROR_INTERNET_SECURITY_CHANNEL_ERROR && !tls_compat_retry && NETCON_have_tls_compat())
                 {
                     /* The handshake without TLS 1.1/1.2 needs a new connection to the proxy (not to the host,
@@ -5601,7 +5829,9 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
 lend:
     /* TODO: send notification for P3P header */
 
-    if(res == ERROR_SUCCESS)
+    if(secure_proxy_connect) /* there is no tunnel: what the proxy sent is not the content of the address */
+        release_cache_file(request);
+    else if(res == ERROR_SUCCESS)
         create_cache_entry(request);
 
     if (request->session->appInfo->hdr.dwFlags & INTERNET_FLAG_ASYNC)
@@ -5661,6 +5891,17 @@ static DWORD HTTP_HttpEndRequestW(http_request_t *request, DWORD dwFlags, DWORD_
         return ERROR_INTERNET_OPERATION_CANCELLED;
     }
 
+    if ((request->hdr.dwFlags & INTERNET_FLAG_SECURE) && !request->netconn->secure)
+    {
+        /* The proxy refused the tunnel. HttpSendRequestEx read the status and the headers of its answer, they are the
+         * result. The page is not given to the application and ends with the connection. */
+        http_release_netconn(request, FALSE);
+        reset_data_stream(request);
+        request->contentLength = request->netconn_stream.content_length = 0;
+        send_request_complete(request, 1, 0);
+        return ERROR_SUCCESS;
+    }
+
     INTERNET_SendCallback(&request->hdr, request->hdr.dwContext,
                   INTERNET_STATUS_RECEIVING_RESPONSE, NULL, 0);
 
@@ -5683,7 +5924,13 @@ static DWORD HTTP_HttpEndRequestW(http_request_t *request, DWORD dwFlags, DWORD_
 
     if (res == ERROR_SUCCESS && !(request->hdr.dwFlags & INTERNET_FLAG_NO_AUTO_REDIRECT))
     {
+        BOOL confirm = redirect_needs_confirmation(request);
+
         switch(request->status_code) {
+        case HTTP_STATUS_PERMANENT_REDIRECT:
+            if(!confirm && wcscmp(request->verb, L"GET"))
+                break;
+            /* fall through */
         case HTTP_STATUS_REDIRECT:
         case HTTP_STATUS_MOVED:
         case HTTP_STATUS_REDIRECT_METHOD:
@@ -5694,14 +5941,17 @@ static DWORD HTTP_HttpEndRequestW(http_request_t *request, DWORD dwFlags, DWORD_
             if(!new_url)
                 break;
 
-            if (wcscmp(request->verb, L"GET") && wcscmp(request->verb, L"HEAD") &&
-                request->status_code != HTTP_STATUS_REDIRECT_KEEP_VERB)
+            if (!confirm)
             {
-                free(request->verb);
-                request->verb = wcsdup(L"GET");
+                if (wcscmp(request->verb, L"GET") && wcscmp(request->verb, L"HEAD") &&
+                    request->status_code != HTTP_STATUS_REDIRECT_KEEP_VERB)
+                {
+                    free(request->verb);
+                    request->verb = wcsdup(L"GET");
+                }
+                http_release_netconn(request, drain_content(request, FALSE) == ERROR_SUCCESS);
             }
-            http_release_netconn(request, drain_content(request, FALSE) == ERROR_SUCCESS);
-            res = HTTP_HandleRedirect(request, new_url);
+            res = HTTP_HandleRedirect(request, new_url, confirm);
             free(new_url);
             if (res == ERROR_SUCCESS)
                 res = HTTP_HttpSendRequestW(request, NULL, 0, NULL, 0, 0, TRUE);

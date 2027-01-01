@@ -186,6 +186,7 @@ extern void func_HookDetachDestroy(void);
 extern void func_HiliteMenuItemCommand(void);
 extern void func_HungWindow(void);
 extern void func_WindowRectValues(void);
+extern void func_WindowDCFrame(void);
 extern void func_WindowMoveSubtree(void);
 extern void func_WindowNestingLimit(void);
 extern void func_WindowPosChanged(void);
@@ -206,6 +207,7 @@ extern void func_SetCursorParentDestroys(void);
 extern void func_SetWindowPosLastError(void);
 extern void func_WmCancelModeLastError(void);
 extern void func_KeyStateQueued(void);
+extern void func_KeyWindowGone(void);
 extern void func_LastInputInfo(void);
 extern void func_WmGetDlgCode(void);
 extern void func_WmDdeml(void);
@@ -281,10 +283,14 @@ extern void func_NcPaintActive(void);
 extern void func_NcPaintClient(void);
 extern void func_NcPaintRgn(void);
 extern void func_NextDlgItem(void);
+extern void func_NextForeground(void);
 extern void func_OwnDcDestroy(void);
 extern void func_PaintDesktopSwitch(void);
+extern void func_PaintHiddenShown(void);
 extern void func_PrintWindow(void);
 extern void func_ExtractIconAni(void);
+extern void func_IconFileExtract(void);
+extern void func_IconFileSizes(void);
 extern void func_PrivateExtractIcons(void);
 extern void func_PngIconRows(void);
 extern void func_ProcessConnectTerminate(void);
@@ -344,6 +350,7 @@ extern void func_SetWindowPosOtherThread(void);
 extern void func_SetWindowPosOwned(void);
 extern void func_SetWindowPosThreadEnd(void);
 extern void func_SetWindowPosDestroyed(void);
+extern void func_SetWindowPosCovered(void);
 extern void func_SetWindowLongNested(void);
 extern void func_BlindDcIsolation(void);
 extern void func_DesktopSwitchStalePicture(void);
@@ -422,6 +429,7 @@ extern void func_DesktopCloseUserObjects(void);
 extern void func_DesktopWindowSiblings(void);
 extern void func_ShutdownBlockReason(void);
 extern void func_PointerDeviceFunctions(void);
+extern void func_WindowOwner(void);
 extern void func_wsprintfApi(void);
 extern void func_wsprintfShort(void);
 
@@ -611,6 +619,7 @@ const struct test winetest_testlist[] =
     { "HiliteMenuItemCommand", func_HiliteMenuItemCommand },
     { "HungWindow", func_HungWindow },
     { "WindowRectValues", func_WindowRectValues },
+    { "WindowDCFrame", func_WindowDCFrame },
     { "WindowMoveSubtree", func_WindowMoveSubtree },
     { "WindowNestingLimit", func_WindowNestingLimit },
     { "WindowPosChanged", func_WindowPosChanged },
@@ -630,6 +639,7 @@ const struct test winetest_testlist[] =
     { "SetCursorParentDestroys", func_SetCursorParentDestroys },
     { "SetWindowPosLastError", func_SetWindowPosLastError },
     { "KeyStateQueued", func_KeyStateQueued },
+    { "KeyWindowGone", func_KeyWindowGone },
     { "LastInputInfo", func_LastInputInfo },
     { "WmCancelModeLastError", func_WmCancelModeLastError },
     { "WmGetDlgCode", func_WmGetDlgCode },
@@ -706,10 +716,14 @@ const struct test winetest_testlist[] =
     { "NcPaintClient", func_NcPaintClient },
     { "NcPaintRgn", func_NcPaintRgn },
     { "NextDlgItem", func_NextDlgItem },
+    { "NextForeground", func_NextForeground },
     { "OwnDcDestroy", func_OwnDcDestroy },
     { "PaintDesktopSwitch", func_PaintDesktopSwitch },
+    { "PaintHiddenShown", func_PaintHiddenShown },
     { "PrintWindow", func_PrintWindow },
     { "ExtractIconAni", func_ExtractIconAni },
+    { "IconFileExtract", func_IconFileExtract },
+    { "IconFileSizes", func_IconFileSizes },
     { "PrivateExtractIcons", func_PrivateExtractIcons },
     { "ProcessConnectTerminate", func_ProcessConnectTerminate },
     { "ProcessEndState", func_ProcessEndState },
@@ -769,6 +783,7 @@ const struct test winetest_testlist[] =
     { "SetWindowPosOwned", func_SetWindowPosOwned },
     { "SetWindowPosThreadEnd", func_SetWindowPosThreadEnd },
     { "SetWindowPosDestroyed", func_SetWindowPosDestroyed },
+    { "SetWindowPosCovered", func_SetWindowPosCovered },
     { "SetWindowLongNested", func_SetWindowLongNested },
     { "BlindDcIsolation", func_BlindDcIsolation },
     { "DesktopSwitchStalePicture", func_DesktopSwitchStalePicture },
@@ -847,6 +862,7 @@ const struct test winetest_testlist[] =
     { "WmPrint", func_WmPrint },
     { "WndProc", func_WndProc },
     { "WndProcCallbackFailure", func_WndProcCallbackFailure },
+    { "WindowOwner", func_WindowOwner },
     { "wsprintfApi", func_wsprintfApi },
     { "wsprintfShort", func_wsprintfShort },
     { 0, 0 }

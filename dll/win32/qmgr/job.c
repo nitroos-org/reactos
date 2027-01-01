@@ -306,14 +306,28 @@ void update_job_total(BackgroundCopyJobImpl *job)
     job->jobProgress.BytesTotal = total;
 }
 
+/* Whether a name says itself where the file is: drive, colon and separator, or two separators. Any other name
+ * would depend on the current directory of the service. */
+static BOOL is_full_path(const WCHAR *name)
+{
+    if ((name[0] == '\\' || name[0] == '/') && (name[1] == '\\' || name[1] == '/'))
+        return TRUE;
+    return ((name[0] >= 'a' && name[0] <= 'z') || (name[0] >= 'A' && name[0] <= 'Z')) &&
+           name[1] == ':' && (name[2] == '\\' || name[2] == '/');
+}
+
+static BOOL are_valid_names(const WCHAR *remote, const WCHAR *local)
+{
+    return remote && local && is_full_path(local);
+}
+
 static HRESULT add_file(BackgroundCopyJobImpl *job, const WCHAR *remote, const WCHAR *local,
                         DWORD range_count, const BG_FILE_RANGE *ranges)
 {
     BackgroundCopyFileImpl *file;
     HRESULT hr;
 
-    /* We should return E_INVALIDARG in these cases. */
-    FIXME("Check for valid filenames and supported protocols\n");
+    FIXME("Check for supported protocols\n");
 
     hr = BackgroundCopyFileConstructor(job, remote, local, &file);
     if (hr != S_OK) return hr;
@@ -343,6 +357,10 @@ static HRESULT WINAPI BackgroundCopyJob_AddFileSet(IBackgroundCopyJob4 *iface, U
     if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %lu, %p.\n", iface, cFileCount, pFileSet);
+
+    /* No file of a set with a bad name is added */
+    for (i = 0; i < cFileCount; ++i)
+        if (!are_valid_names(pFileSet[i].RemoteName, pFileSet[i].LocalName)) return E_INVALIDARG;
 
     EnterCriticalSection(&job->cs);
 
@@ -400,6 +418,7 @@ static HRESULT WINAPI BackgroundCopyJob_Resume(IBackgroundCopyJob4 *iface)
 
     TRACE("%p.\n", iface);
 
+    EnterCriticalSection(&job->cs);
     EnterCriticalSection(&globalMgr.cs);
     if (is_job_done(job))
     {
@@ -423,8 +442,53 @@ static HRESULT WINAPI BackgroundCopyJob_Resume(IBackgroundCopyJob4 *iface)
         SetEvent(globalMgr.jobEvent);
     }
     LeaveCriticalSection(&globalMgr.cs);
+    LeaveCriticalSection(&job->cs);
 
     return hr;
+}
+
+/* Under the lock of the job */
+static void set_state(BackgroundCopyJobImpl *job, BG_JOB_STATE state)
+{
+    EnterCriticalSection(&globalMgr.cs);
+    job->state = state;
+    LeaveCriticalSection(&globalMgr.cs);
+}
+
+/* Under the lock of the job. Only the temporary files are the job's to delete: the local names are not created
+ * before Complete, and what is there under them is not the job's. The files are deleted with the owner's
+ * rights, or not at all. */
+static HRESULT delete_temp_files(BackgroundCopyJobImpl *job)
+{
+    BackgroundCopyFileImpl *file;
+    HRESULT hr = S_OK;
+
+    if (!job_impersonate(job))
+        return E_ACCESSDENIED;
+
+    LIST_FOR_EACH_ENTRY(file, &job->files, BackgroundCopyFileImpl, entryFromJob)
+    {
+        if (file->tempFileName[0] && !DeleteFileW(file->tempFileName))
+        {
+            WARN("Couldn't delete %s (%lu)\n", debugstr_w(file->tempFileName), GetLastError());
+            hr = BG_S_UNABLE_TO_DELETE_FILES;
+        }
+    }
+    job_revert();
+    return hr;
+}
+
+/* The service stops and does not keep its jobs: what a job has not delivered yet is deleted. For the transfer
+ * thread, so no file of the job is being transferred. */
+void job_discard(BackgroundCopyJobImpl *job)
+{
+    EnterCriticalSection(&job->cs);
+    if (!is_job_done(job))
+    {
+        set_state(job, BG_JOB_STATE_CANCELLED);
+        delete_temp_files(job);
+    }
+    LeaveCriticalSection(&job->cs);
 }
 
 static HRESULT WINAPI BackgroundCopyJob_Cancel(IBackgroundCopyJob4 *iface)
@@ -445,11 +509,10 @@ static HRESULT WINAPI BackgroundCopyJob_Cancel(IBackgroundCopyJob4 *iface)
     }
     else
     {
-        BackgroundCopyFileImpl *file;
-
+        /* A transfer starts and ends with the lock of the job */
         if (job->state == BG_JOB_STATE_CONNECTING || job->state == BG_JOB_STATE_TRANSFERRING)
         {
-            job->state = BG_JOB_STATE_CANCELLED;
+            set_state(job, BG_JOB_STATE_CANCELLED);
             SetEvent(job->cancel);
 
             LeaveCriticalSection(&job->cs);
@@ -457,26 +520,8 @@ static HRESULT WINAPI BackgroundCopyJob_Cancel(IBackgroundCopyJob4 *iface)
             EnterCriticalSection(&job->cs);
         }
 
-        /* Only the temporary files are the job's to delete: the local names are not created before
-         * Complete, and what is there under them is not the job's. */
-
-        /* The files are deleted with the owner's rights, or not at all */
-        if (!job_impersonate(job))
-        {
-            LeaveCriticalSection(&job->cs);
-            return E_ACCESSDENIED;
-        }
-
-        LIST_FOR_EACH_ENTRY(file, &job->files, BackgroundCopyFileImpl, entryFromJob)
-        {
-            if (file->tempFileName[0] && !DeleteFileW(file->tempFileName))
-            {
-                WARN("Couldn't delete %s (%lu)\n", debugstr_w(file->tempFileName), GetLastError());
-                hr = BG_S_UNABLE_TO_DELETE_FILES;
-            }
-        }
-        job_revert();
-        job->state = BG_JOB_STATE_CANCELLED;
+        hr = delete_temp_files(job);
+        if (hr != E_ACCESSDENIED) set_state(job, BG_JOB_STATE_CANCELLED);
     }
 
     LeaveCriticalSection(&job->cs);
@@ -531,7 +576,7 @@ static HRESULT WINAPI BackgroundCopyJob_Complete(IBackgroundCopyJob4 *iface)
         job_revert();
     }
 
-    job->state = BG_JOB_STATE_ACKNOWLEDGED;
+    set_state(job, BG_JOB_STATE_ACKNOWLEDGED);
     LeaveCriticalSection(&job->cs);
 
     return hr;
@@ -618,14 +663,19 @@ static HRESULT WINAPI BackgroundCopyJob_GetError(IBackgroundCopyJob4 *iface, IBa
 {
     HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT hr;
 
     if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %p.\n", iface, ppError);
 
-    if (!job->error.context) return BG_E_ERROR_INFORMATION_UNAVAILABLE;
-
-    return create_copy_error(job->error.context, job->error.code, job->error.file, ppError);
+    EnterCriticalSection(&job->cs);
+    if (!job->error.context)
+        hr = BG_E_ERROR_INFORMATION_UNAVAILABLE;
+    else
+        hr = create_copy_error(job->error.context, job->error.code, job->error.file, ppError);
+    LeaveCriticalSection(&job->cs);
+    return hr;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_GetOwner(IBackgroundCopyJob4 *iface, LPWSTR *owner)
@@ -702,12 +752,16 @@ static HRESULT WINAPI BackgroundCopyJob_GetDescription(IBackgroundCopyJob4 *ifac
 {
     HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    HRESULT hr;
 
     if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %p.\n", iface, desc);
 
-    return return_strval(job->description, desc);
+    EnterCriticalSection(&job->cs);
+    hr = return_strval(job->description, desc);
+    LeaveCriticalSection(&job->cs);
+    return hr;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_SetPriority(IBackgroundCopyJob4 *iface, BG_JOB_PRIORITY priority)
@@ -742,15 +796,21 @@ static HRESULT WINAPI BackgroundCopyJob_SetNotifyFlags(IBackgroundCopyJob4 *ifac
                                      BG_NOTIFY_JOB_MODIFICATION |
                                      BG_NOTIFY_FILE_TRANSFERRED |
                                      BG_NOTIFY_FILE_RANGES_TRANSFERRED;
+    HRESULT hr = S_OK;
 
     if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
 
     TRACE("%p, %#lx.\n", iface, flags);
 
-    if (is_job_done(job)) return BG_E_INVALID_STATE;
-    if (flags & ~valid_flags) return E_NOTIMPL;
-    job->notify_flags = flags;
-    return S_OK;
+    EnterCriticalSection(&job->cs);
+    if (is_job_done(job))
+        hr = BG_E_INVALID_STATE;
+    else if (flags & ~valid_flags)
+        hr = E_NOTIMPL;
+    else
+        job->notify_flags = flags;
+    LeaveCriticalSection(&job->cs);
+    return hr;
 }
 
 static HRESULT WINAPI BackgroundCopyJob_GetNotifyFlags(IBackgroundCopyJob4 *iface, ULONG *flags)
@@ -773,6 +833,9 @@ static HRESULT WINAPI BackgroundCopyJob_SetNotifyInterface(IBackgroundCopyJob4 *
 {
     HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
+    IBackgroundCopyCallback2 *callback2 = NULL, *previous;
+    IBackgroundCopyCallback3 *callback3 = NULL, *previous3;
+    BOOL has_callback2 = FALSE;
     HRESULT hr = S_OK;
 
     if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
@@ -781,29 +844,43 @@ static HRESULT WINAPI BackgroundCopyJob_SetNotifyInterface(IBackgroundCopyJob4 *
 
     if (is_job_done(job)) return BG_E_INVALID_STATE;
 
-    if (job->callback3)
-    {
-        IBackgroundCopyCallback3_Release(job->callback3);
-        job->callback3 = NULL;
-    }
-    if (job->callback)
-    {
-        IBackgroundCopyCallback2_Release(job->callback);
-        job->callback = NULL;
-        job->callback2 = FALSE;
-    }
-
+    /* These are calls of the client's object, and so are the releases below: not with the lock */
     if (callback)
     {
-        hr = IUnknown_QueryInterface(callback, &IID_IBackgroundCopyCallback2, (void **)&job->callback);
-        if (FAILED(hr))
-            hr = IUnknown_QueryInterface(callback, &IID_IBackgroundCopyCallback, (void**)&job->callback);
-        else
-            job->callback2 = TRUE;
+        hr = IUnknown_QueryInterface(callback, &IID_IBackgroundCopyCallback2, (void **)&callback2);
         if (SUCCEEDED(hr))
-            IUnknown_QueryInterface(callback, &IID_IBackgroundCopyCallback3, (void **)&job->callback3);
+            has_callback2 = TRUE;
+        else
+        {
+            callback2 = NULL;
+            hr = IUnknown_QueryInterface(callback, &IID_IBackgroundCopyCallback, (void **)&callback2);
+        }
+        if (FAILED(hr))
+            callback2 = NULL;
+        else if (FAILED(IUnknown_QueryInterface(callback, &IID_IBackgroundCopyCallback3, (void **)&callback3)))
+            callback3 = NULL;
     }
 
+    EnterCriticalSection(&job->cs);
+    if (is_job_done(job))
+    {
+        /* Cancelled or completed in the meantime: the new object is not taken */
+        previous = callback2;
+        previous3 = callback3;
+        hr = BG_E_INVALID_STATE;
+    }
+    else
+    {
+        previous = job->callback;
+        previous3 = job->callback3;
+        job->callback = callback2;
+        job->callback2 = has_callback2;
+        job->callback3 = callback3;
+    }
+    LeaveCriticalSection(&job->cs);
+
+    if (previous3) IBackgroundCopyCallback3_Release(previous3);
+    if (previous) IBackgroundCopyCallback2_Release(previous);
     return hr;
 }
 
@@ -818,9 +895,11 @@ static HRESULT WINAPI BackgroundCopyJob_GetNotifyInterface(IBackgroundCopyJob4 *
 
     if (!callback) return E_INVALIDARG;
 
+    EnterCriticalSection(&job->cs);
     *callback = (IUnknown *)job->callback;
     if (*callback)
         IUnknown_AddRef(*callback);
+    LeaveCriticalSection(&job->cs);
 
     return S_OK;
 }
@@ -1000,6 +1079,7 @@ static HRESULT WINAPI BackgroundCopyJob_SetCredentials(IBackgroundCopyJob4 *ifac
     HRESULT caller_hr;
     BackgroundCopyJobImpl *job = impl_from_IBackgroundCopyJob4(iface);
     BG_AUTH_CREDENTIALS *new_cred;
+    WCHAR *username = NULL, *password = NULL;
     int idx_target, idx_scheme;
 
     if (FAILED(caller_hr = job_check_caller(job))) return caller_hr;
@@ -1010,20 +1090,28 @@ static HRESULT WINAPI BackgroundCopyJob_SetCredentials(IBackgroundCopyJob4 *ifac
     if ((idx_scheme = index_from_scheme(cred->Scheme)) < 0) return BG_E_INVALID_AUTH_SCHEME;
     new_cred = &job->http_options.creds[idx_target][idx_scheme];
 
+    /* Without memory for both the credentials stay as they are */
+    if ((cred->Credentials.Basic.UserName && !(username = wcsdup(cred->Credentials.Basic.UserName))) ||
+        (cred->Credentials.Basic.Password && !(password = wcsdup(cred->Credentials.Basic.Password))))
+    {
+        free(username);
+        return E_OUTOFMEMORY;
+    }
+
     EnterCriticalSection(&job->cs);
 
     new_cred->Target = cred->Target;
     new_cred->Scheme = cred->Scheme;
 
-    if (cred->Credentials.Basic.UserName)
+    if (username)
     {
         free(new_cred->Credentials.Basic.UserName);
-        new_cred->Credentials.Basic.UserName = wcsdup(cred->Credentials.Basic.UserName);
+        new_cred->Credentials.Basic.UserName = username;
     }
-    if (cred->Credentials.Basic.Password)
+    if (password)
     {
         free(new_cred->Credentials.Basic.Password);
-        new_cred->Credentials.Basic.Password = wcsdup(cred->Credentials.Basic.Password);
+        new_cred->Credentials.Basic.Password = password;
     }
 
     LeaveCriticalSection(&job->cs);
@@ -1090,7 +1178,7 @@ static HRESULT WINAPI BackgroundCopyJob_AddFileWithRanges(
 
     TRACE("%p, %s, %s, %lu, %p.\n", iface, debugstr_w(RemoteUrl), debugstr_w(LocalName), RangeCount, Ranges);
 
-    if (!RemoteUrl || !LocalName || !RangeCount || !Ranges) return E_INVALIDARG;
+    if (!are_valid_names(RemoteUrl, LocalName) || !RangeCount || !Ranges) return E_INVALIDARG;
 
     EnterCriticalSection(&job->cs);
     if (is_job_done(job) || job->type != BG_JOB_TYPE_DOWNLOAD)
@@ -1514,10 +1602,13 @@ HRESULT BackgroundCopyJobConstructor(LPCWSTR displayName, BG_JOB_TYPE type, GUID
     return S_OK;
 }
 
-static void transfer_job(BackgroundCopyJobImpl *job)
+/* The transfer thread is the service itself. It has the token of the job's owner only while it creates, copies
+ * or deletes a file, see job_impersonate. */
+void processJob(BackgroundCopyJobImpl *job)
 {
     for (;;)
     {
+        IBackgroundCopyCallback2 *callback;
         BackgroundCopyFileImpl *file;
         BOOL done = TRUE;
 
@@ -1532,11 +1623,18 @@ static void transfer_job(BackgroundCopyJobImpl *job)
         if (done)
         {
             transitionJobState(job, BG_JOB_STATE_QUEUED, BG_JOB_STATE_TRANSFERRED);
-            if (job->callback && (job->notify_flags & BG_NOTIFY_JOB_TRANSFERRED))
+
+            /* The client may set another object, or none, while this one is called */
+            EnterCriticalSection(&job->cs);
+            callback = (job->notify_flags & BG_NOTIFY_JOB_TRANSFERRED) ? job->callback : NULL;
+            if (callback) IBackgroundCopyCallback2_AddRef(callback);
+            LeaveCriticalSection(&job->cs);
+            if (callback)
             {
                 TRACE("Calling JobTransferred -->\n");
-                IBackgroundCopyCallback2_JobTransferred(job->callback, (IBackgroundCopyJob*)&job->IBackgroundCopyJob4_iface);
+                IBackgroundCopyCallback2_JobTransferred(callback, (IBackgroundCopyJob*)&job->IBackgroundCopyJob4_iface);
                 TRACE("Called JobTransferred <--\n");
+                IBackgroundCopyCallback2_Release(callback);
             }
             return;
         }
@@ -1544,17 +1642,4 @@ static void transfer_job(BackgroundCopyJobImpl *job)
         if (!processFile(file, job))
           return;
     }
-}
-
-/* The whole transfer is done as the owner of the job. This does not reach the calls on the job's
- * callback: COM sends those from a thread of its own, as the service. */
-void processJob(BackgroundCopyJobImpl *job)
-{
-    if (!job_impersonate(job))
-    {
-        transitionJobState(job, BG_JOB_STATE_QUEUED, BG_JOB_STATE_ERROR);
-        return;
-    }
-    transfer_job(job);
-    job_revert();
 }

@@ -40,6 +40,19 @@ WINE_DEFAULT_DEBUG_CHANNEL(gdiplus);
 
 HRESULT WINAPI WICCreateImagingFactory_Proxy(UINT, IWICImagingFactory**);
 
+/* The DWORD aligned stride of a bitmap and the bytes of all its rows. FALSE when the bytes do not fit
+ * in the INT that positions within a bitmap are computed in. */
+static BOOL get_bitmap_size(INT width, UINT bpp, INT height, INT *stride, SIZE_T *size)
+{
+    ULONGLONG row = (((ULONGLONG)(UINT)width * bpp + 7) / 8 + 3) & ~3ULL;
+
+    if (row > MAXLONG || row * (UINT)height > MAXLONG) return FALSE;
+
+    *stride = row;
+    *size = row * (UINT)height;
+    return TRUE;
+}
+
 #define WMF_PLACEABLE_KEY 0x9ac6cdd7
 
 static const struct
@@ -1190,9 +1203,10 @@ GpStatus WINGDIPAPI GdipBitmapLockBits(GpBitmap* bitmap, GDIPCONST GpRect* rect,
 
     if(!(flags & ImageLockModeUserInputBuf))
     {
-        lockeddata->Stride = (((act_rect.Width * bitspp + 7) / 8) + 3) & ~3;
+        SIZE_T size;
 
-        bitmap->bitmapbits = calloc(lockeddata->Stride, act_rect.Height);
+        if (get_bitmap_size(act_rect.Width, bitspp, act_rect.Height, &lockeddata->Stride, &size))
+            bitmap->bitmapbits = calloc(1, size);
 
         if (!bitmap->bitmapbits)
         {
@@ -1463,6 +1477,7 @@ GpStatus WINGDIPAPI GdipCreateBitmapFromGdiDib(GDIPCONST BITMAPINFO* info,
                                                VOID *bits, GpBitmap **bitmap)
 {
     DWORD height, stride;
+    ULONGLONG row;
     HBITMAP hbm;
     void *bmbits;
     GpStatus status;
@@ -1477,7 +1492,13 @@ GpStatus WINGDIPAPI GdipCreateBitmapFromGdiDib(GDIPCONST BITMAPINFO* info,
         return InvalidParameter;
 
     height = abs(info->bmiHeader.biHeight);
-    stride = ((info->bmiHeader.biWidth * info->bmiHeader.biBitCount + 31) >> 3) & ~3;
+    row = (((ULONGLONG)(UINT)info->bmiHeader.biWidth * info->bmiHeader.biBitCount + 31) >> 3) & ~3ULL;
+    if (row > ~0u || row * height > ~0u)
+    {
+        DeleteObject(hbm);
+        return InvalidParameter;
+    }
+    stride = row;
     TRACE("height %lu, stride %lu, image size %lu\n", height, stride, height * stride);
 
     memcpy(bmbits, bits, height * stride);
@@ -1793,7 +1814,6 @@ static GpStatus get_screen_resolution(REAL *xres, REAL *yres)
 GpStatus WINGDIPAPI GdipCreateBitmapFromScan0(INT width, INT height, INT stride,
     PixelFormat format, BYTE* scan0, GpBitmap** bitmap)
 {
-    INT row_size;
     BYTE *bits=NULL, *own_bits=NULL;
     REAL xres, yres;
     GpStatus stat;
@@ -1813,15 +1833,16 @@ GpStatus WINGDIPAPI GdipCreateBitmapFromScan0(INT width, INT height, INT stride,
     stat = get_screen_resolution(&xres, &yres);
     if (stat != Ok) return stat;
 
-    row_size = (width * PIXELFORMATBPP(format)+7) / 8;
-
     if (scan0)
         bits = scan0;
     else
     {
-        stride = (row_size + 3) & ~3;
+        SIZE_T size;
 
-        own_bits = bits = calloc(1, stride * height);
+        if (!get_bitmap_size(width, PIXELFORMATBPP(format), height, &stride, &size))
+            return OutOfMemory;
+
+        own_bits = bits = calloc(1, size);
         if (!own_bits) return OutOfMemory;
     }
 
