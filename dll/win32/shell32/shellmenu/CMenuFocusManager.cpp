@@ -241,6 +241,9 @@ void CMenuFocusManager::SetMenuCapture(HWND child)
         if (child)
         {
             ::SetCapture(child);
+            // A window with the capture gets no WM_SETCURSOR. The thread may have any cursor at this point: with the
+            // first one of its message queue the pointer would be the hourglass for as long as the menu is open.
+            ::SetCursor(::LoadCursorW(NULL, (LPCWSTR)IDC_ARROW));
             m_captureHwnd = child;
             TRACE("Capturing %p\n", child);
         }
