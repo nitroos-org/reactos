@@ -65,6 +65,8 @@ static const struct
     /* Only a CRL as the first one tells that the leaf is good. ReactOS: what Windows says of the others is not measured */
     { "CRL of a CA without key usage",  cs_leaf, cs_ca_nousage, cs_crl_root, cs_crl_ca, TRUSTED, CACHE, OFFLINE, 0,
       CRYPT_E_REVOCATION_OFFLINE, 0 },
+    { "CRL of a CA, empty key usage",   cs_leaf, cs_ca_emptyusage, cs_crl_root, cs_crl_ca, TRUSTED, CACHE, OFFLINE, 0,
+      CERT_E_WRONG_USAGE, 1 },
     { "CRL with a number",              cs_leaf, cs_ca, cs_crl_root, cs_crl_ca_number, TRUSTED, CACHE, OFFLINE, 0,
       CRYPT_E_REVOCATION_OFFLINE, 0 },
     { "CRL that names a newer one",     cs_leaf, cs_ca, cs_crl_root, cs_crl_ca_newer,  TRUSTED, CACHE, OFFLINE, 0,
