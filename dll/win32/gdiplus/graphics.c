@@ -3400,11 +3400,11 @@ GpStatus WINGDIPAPI GdipDrawImagePointsRect(GpGraphics *graphics, GpImage *image
                 dst_color = (ARGB*)(dst_data);
 
                 /* Calculate top left point of transformed image.
-                   It would be used as reference point for adding */
-                src_pointf_row.X = dst_to_src.matrix[4] +
-                                   dst_area.left * x_dx + dst_area.top * y_dx;
-                src_pointf_row.Y = dst_to_src.matrix[5] +
-                                   dst_area.left * x_dy + dst_area.top * y_dy;
+                   It would be used as reference point for adding.
+                   Starting from the corner that belongs to (srcx,srcy) keeps that corner exact:
+                   a rounding error would put it outside of the source and leave out a row or a column. */
+                src_pointf_row.X = srcx + (dst_area.left - ptf[0].X) * x_dx + (dst_area.top - ptf[0].Y) * y_dx;
+                src_pointf_row.Y = srcy + (dst_area.left - ptf[0].X) * x_dy + (dst_area.top - ptf[0].Y) * y_dy;
 
                 for (y = dst_area.top; y < dst_area.bottom;
                      y++, src_pointf_row.X += y_dx, src_pointf_row.Y += y_dy)

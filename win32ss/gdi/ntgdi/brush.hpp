@@ -115,6 +115,8 @@ public:
         _In_ COLORREF crColor);
 
     VOID vReleaseAttribute(VOID);
+
+    VOID vFreeUserAttribute(VOID);
 };
 
 /* HACK! */

@@ -117,6 +117,7 @@ list(APPEND SOURCE
     TaskbarModalOwner.cpp
     TaskbarStaleButtons.cpp
     TaskbarThemeSwitch.cpp
+    TrayIconRemove.cpp
     menu.cpp
     menukeys.cpp
     shelltest.cpp)

@@ -126,6 +126,7 @@ typedef struct _SETUPDATA
     /* General */
     HINSTANCE hInstance;
     BOOL bUnattend;
+    BOOL bPartitionByHand; /* unattended, but somebody has to choose the partition */
     BOOL bMustReboot;
 
     HFONT hTitleFont;

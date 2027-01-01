@@ -1635,12 +1635,71 @@ DoDeletePartition(
 }
 
 
+/* Private window message of the partition page: show an error, LPARAM is its (constant) text */
+#define PM_SHOW_ERROR   (WM_APP + 1)
+
+/**
+ * @brief
+ * Shows an error once the page is shown and active: a message box that
+ * opens earlier, in an unattended setup, does not get the keyboard.
+ **/
+static VOID
+PostPageError(
+    _In_ HWND hwndDlg,
+    _In_ PCWSTR Text)
+{
+    PostMessageW(hwndDlg, PM_SHOW_ERROR, 0, (LPARAM)Text);
+}
+
+/**
+ * @brief
+ * UEFI computers: why Setup does not install onto this partition or empty space.
+ * The text-mode Setup refuses the same ones.
+ *
+ * @return  The text to show, or NULL if Setup may install there.
+ **/
+static PCWSTR
+GetInstallRefusalText(
+    _In_ PPARTENTRY PartEntry)
+{
+    if (IsMbrDiskUnusableForUefi(PartEntry->DiskEntry))
+    {
+        return L"The disk uses the MBR partition style, which this UEFI computer\n"
+               L"cannot start " BRAND_PRODUCT_NAME_W L" from.\n"
+               L"\nDelete all its partitions to let Setup convert it to GPT,\n"
+               L"or select another disk.";
+    }
+
+    switch (GetUefiInstallRefusal(PartEntry))
+    {
+        case UEFI_INSTALL_SPECIAL_PARTITION:
+            return L"The partition is the EFI system partition, the reserved or the recovery\n"
+                   L"partition of this computer. It holds the files that start the operating\n"
+                   L"systems and cannot be used for the installation.\n"
+                   L"\nSelect another partition or unpartitioned space.";
+
+        case UEFI_INSTALL_SECTOR_SIZE:
+            return L"The disk has sectors of neither 512 bytes nor 4 KiB.\n"
+                   BRAND_PRODUCT_NAME_W L" installs onto disks with 512-byte or 4 KiB sectors only.\n"
+                   L"\nSelect another disk.";
+
+        case UEFI_INSTALL_NO_VOLUME:
+            return L"The partition belongs to another system: Setup cannot format it\n"
+                   L"or copy files to it.\n"
+                   L"\nSelect another partition or unpartitioned space.";
+
+        default:
+            return NULL;
+    }
+}
+
 static BOOLEAN
 SelectInstallPartition(
     _In_ PSETUPDATA pSetupData,
     _In_ HWND hwndDlg,
     _In_opt_ PPARTENTRY CurrentPartition)
 {
+    PCWSTR Refusal;
     HWND hList;
     HTLITEM hItem;
     PPARTITEM PartItem;
@@ -1661,6 +1720,14 @@ SelectInstallPartition(
         return FALSE; // Fail
     PartEntry = PartItem->PartEntry;
     ASSERT(PartEntry);
+
+    /* Never onto the boot files of the computer, nor onto a disk it cannot start from */
+    Refusal = GetInstallRefusalText(PartEntry);
+    if (Refusal)
+    {
+        PostPageError(hwndDlg, Refusal);
+        return FALSE; // Fail
+    }
 
     /*
      * Check whether the user wants to install ReactOS on a disk that
@@ -1698,8 +1765,7 @@ SelectInstallPartition(
                 NewSize = 0ULL;
             else if (pSetupData->USetupData.PartitionSizeMB < pSetupData->USetupData.RequiredPartitionDiskSpace)
             {
-                DisplayMessage(hwndDlg, MB_ICONERROR | MB_OK, NULL,
-                               L"PartitionSizeMB of the answer file is too small for the installation.");
+                PostPageError(hwndDlg, L"PartitionSizeMB of the answer file is too small for the installation.");
                 return FALSE; // Fail
             }
         }
@@ -1783,9 +1849,6 @@ SelectInstallPartition(
     return TRUE;
 }
 
-/* Private window message: the answer file leads to no partition */
-#define PM_NO_UNATTEND_PARTITION    (WM_APP + 1)
-
 INT_PTR
 CALLBACK
 DriveDlgProc(
@@ -1835,12 +1898,8 @@ DriveDlgProc(
             return TRUE;
         }
 
-        case PM_NO_UNATTEND_PARTITION:
-            DisplayMessage(hwndDlg, MB_ICONERROR | MB_OK, NULL,
-                           L"Unattended setup cannot continue: the disk or partition named in the answer file\n"
-                           L"does not exist, is not a fixed disk, or has no room.\n"
-                           L"\nCheck DestinationDiskNumber and DestinationPartitionNumber, or\n"
-                           L"use a disk with free space and AutoPartition = 1.");
+        case PM_SHOW_ERROR:
+            DisplayMessage(hwndDlg, MB_ICONERROR | MB_OK, NULL, (PCWSTR)lParam);
             return TRUE;
 
         case WM_COMMAND:
@@ -2268,9 +2327,11 @@ DisableWizNext:
                             }
                             SetupLogFormat("AutoPartition: no free space on disk %ld that can hold a partition", AutoDisk);
                         }
-                        /* Tell it once the page is shown: a message box that opens
-                         * before the wizard is active does not get the keyboard */
-                        PostMessageW(hwndDlg, PM_NO_UNATTEND_PARTITION, 0, 0);
+                        PostPageError(hwndDlg,
+                                      L"Unattended setup cannot continue: the disk or partition named in the answer file\n"
+                                      L"does not exist, is not a fixed disk, or has no room.\n"
+                                      L"\nCheck DestinationDiskNumber and DestinationPartitionNumber, or\n"
+                                      L"use a disk with free space and AutoPartition = 1.");
                         break;
 
 CreateInstallPartition:
@@ -2287,11 +2348,19 @@ CreateInstallPartition:
                     if (pSetupData->bUnattend)
                     {
                         /* Somebody has to choose now. Nothing is selected, so that a key pressed by accident
-                         * does not take the first partition, and nothing is formatted without a question. */
+                         * does not take the first partition, nothing is formatted without a question, and
+                         * the summary page is shown, where the choice has to be confirmed. */
+                        pSetupData->bPartitionByHand = TRUE;
                         pSetupData->USetupData.FormatPartition = 0;
                         pSetupData->USetupData.PartitionSizeMB = 0;
                         hList = GetDlgItem(hwndDlg, IDC_PARTITION);
                         TreeList_SelectItem(hList, NULL);
+
+                        /* The buttons act on the selected item */
+                        EnableDlgItem(hwndDlg, IDC_PARTCREATE, FALSE);
+                        EnableDlgItem(hwndDlg, IDC_PARTFORMAT, FALSE);
+                        EnableDlgItem(hwndDlg, IDC_PARTDELETE, FALSE);
+                        PropSheet_SetWizButtons(GetParent(hwndDlg), PSWIZB_BACK);
                     }
                     break;
                 }

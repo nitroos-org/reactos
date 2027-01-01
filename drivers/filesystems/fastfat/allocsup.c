@@ -5511,9 +5511,20 @@ Return Value:
         EndIndex = CurrentWindow->LastCluster;
 
         BitMap = &PrivateBitMap;
+#ifdef __REACTOS__
+        //
+        //  A FAT12/16 volume can end right after its root directory, or less
+        //  than one cluster later.  It has no cluster, and its bitmap no bit.
+        //
+
+        NewBitMapBuffer = FsRtlAllocatePoolWithTag( PagedPool,
+                                                    EntriesPerWindow != 0 ? (EntriesPerWindow + 7) / 8 : 1,
+                                                    TAG_FAT_BITMAP );
+#else
         NewBitMapBuffer = FsRtlAllocatePoolWithTag( PagedPool,
                                                     (EntriesPerWindow + 7) / 8,
                                                     TAG_FAT_BITMAP );
+#endif
 
         RtlInitializeBitMap( &PrivateBitMap,
                              NewBitMapBuffer,

@@ -226,6 +226,14 @@ typedef ULONG32 FAT_ENTRY;
 
 #define FAT32_ENTRY_MASK 0x0FFFFFFFUL
 
+#ifdef __REACTOS__
+//
+//  Cluster numbers start at 2 and stay below FAT_CLUSTER_BAD.
+//
+
+#define FAT32_MAX_CLUSTERS (0x0FFFFFF7UL - 2)
+#endif
+
 //
 //  We use these special index values to set the dirty info for
 //  DOS/Win9x compatibility.
