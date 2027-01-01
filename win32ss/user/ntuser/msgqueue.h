@@ -124,6 +124,8 @@ typedef struct _USER_MESSAGE_QUEUE
   /* State of each key */
   BYTE afKeyRecentDown[256 / 8]; // 1 bit per key
   BYTE afKeyState[256 * 2 / 8]; // 2 bits per key
+  /* The mouse buttons marked down by SetKeyboardState, not by input: bit 1 << VK_xBUTTON */
+  BYTE fButtonsSetByProgram;
 
   /* Showing cursor counter (value>=0 - cursor visible, value<0 - cursor hidden) */
   INT iCursorLevel;
