@@ -34,6 +34,11 @@ typedef struct {
     WORD fmt;       // LVCFMT_*
     WORD cxChar;    // Column width hint
 } shvheader;
+
+/* Room for a short date and a time without seconds, "12/29/2026 12:53 PM", in average characters.
+ * Digits are wider than those, and some locales have a longer text for AM and PM. */
+#define DATETIME_COLUMN_CHARS 22
+
 /* 
  * CFSFolder column indices. CDesktopFolder MUST use the same indices!
  * According to the documentation for IShellFolder2::GetDetailsOf,
