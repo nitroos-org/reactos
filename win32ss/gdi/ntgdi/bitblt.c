@@ -2243,6 +2243,8 @@ IntGdiBitBltRgn(
         IntGdiCombineRgn(prgnClip, prgnClip, pdc->prgnRao, RGN_AND);
     else
         IntGdiCombineRgn(prgnClip, prgnClip, pdc->prgnVis, RGN_AND);
+    if (pdc->prgnDraw)
+        IntGdiCombineRgn(prgnClip, prgnClip, pdc->prgnDraw, RGN_AND);
 
     /* Now account for the DC-origin */
     if (!REGION_bOffsetRgn(prgnClip, pdc->ptlDCOrig.x, pdc->ptlDCOrig.y))
@@ -2332,6 +2334,8 @@ IntGdiFillRgn(
         IntGdiCombineRgn(prgnClip, prgnClip, pdc->prgnRao, RGN_AND);
     else
         IntGdiCombineRgn(prgnClip, prgnClip, pdc->prgnVis, RGN_AND);
+    if (pdc->prgnDraw)
+        IntGdiCombineRgn(prgnClip, prgnClip, pdc->prgnDraw, RGN_AND);
 
     /* Now account for the DC-origin */
     if (!REGION_bOffsetRgn(prgnClip, pdc->ptlDCOrig.x, pdc->ptlDCOrig.y))

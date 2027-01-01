@@ -821,6 +821,9 @@ typedef struct _WND
     UINT Painted:1; /* win32k: a part of this window was painted or validated since it was shown */
     UINT MaxMoved:1; /* win32k: SetWindowPos or MoveWindow moved the maximized window: InternalPos.MaxPos is where it went */
     UINT MaxMovedHidden:1; /* win32k: and it was hidden, so showing it maximized maximizes it again */
+    UINT InNcPaint:1; /* win32k: WM_NCPAINT was sent to this window and is not answered yet */
+    UINT SystemFrame:1; /* win32k: DefWindowProc drew the frame for the last WM_NCPAINT, see UserNoteSystemFrame */
+    UINT NcPaintRgnSum:16; /* win32k: with InNcPaint, a checksum of the region sent with WM_NCPAINT */
 
     /* Scrollbar info */
     KFIELD(PSBINFOEX, pSBInfoex); // convert to PSBINFO

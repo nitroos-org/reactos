@@ -1430,6 +1430,9 @@ IntDefWindowProc(
       case WM_NCPAINT:
       {
           HDC hDC = UserGetDCEx(Wnd, (HRGN)wParam, DCX_WINDOW | DCX_INTERSECTRGN | DCX_USESTYLE | DCX_KEEPCLIPRGN);
+          /* (uxtheme draws the frame of a window without a region of the program, and gives it one) */
+          if (!Wnd->hrgnClip)
+              UserNoteSystemFrame(Wnd, (HRGN)wParam);
           Wnd->state |= WNDS_FORCEMENUDRAW;
           NC_DoNCPaint(Wnd, hDC, -1);
           Wnd->state &= ~WNDS_FORCEMENUDRAW;

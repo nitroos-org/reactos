@@ -389,7 +389,20 @@ IntSendNCPaint(PWND pWnd, HRGN hRgn)
       hRgn = HRGN_WINDOW;
    }
 
-   if (hRgn) co_IntSendMessage(UserHMGetHandle(pWnd), WM_NCPAINT, (WPARAM)hRgn, 0);
+   if (hRgn)
+   {
+      HWND hWnd = UserHMGetHandle(pWnd);
+
+      /* DefWindowProc sets it when the message gets to it (UserNoteSystemFrame) */
+      UserSetSystemFrame(pWnd, FALSE);
+      pWnd->InNcPaint = TRUE;
+      pWnd->NcPaintRgnSum = UserNcPaintRgnSum(pWnd, hRgn);
+      co_IntSendMessage(hWnd, WM_NCPAINT, (WPARAM)hRgn, 0);
+
+      /* Not every caller holds a reference: the window can be gone, and its handle can belong to another window */
+      if (ValidateHwndNoErr(hWnd) == pWnd)
+         pWnd->InNcPaint = FALSE;
+   }
 }
 
 VOID FASTCALL

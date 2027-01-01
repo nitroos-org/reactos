@@ -53,6 +53,7 @@ typedef struct tagDCE
 #define DCX_NOCLIPCHILDREN  0x00080000
 #define DCX_NORECOMPUTE     0x00100000
 #define DCX_INDESTROY       0x00400000
+#define DCX_CLIPFRAME       0x00800000  /* a window DC of the program: it draws nothing on a frame that stays on top (UserFrameStaysOnTop) */
 
 CODE_SEG("INIT") NTSTATUS NTAPI InitDCEImpl(VOID);
 PDCE FASTCALL DceAllocDCE(PWND Window, DCE_TYPE Type);
@@ -60,6 +61,9 @@ HWND FASTCALL IntWindowFromDC(HDC hDc);
 void FASTCALL DceFreeDCE(PDCE dce, BOOLEAN Force);
 void FASTCALL DceEmptyCache(void);
 VOID FASTCALL DceResetActiveDCEs(PWND Window);
+UINT FASTCALL UserNcPaintRgnSum(PWND Window, HRGN hRgn);
+VOID FASTCALL UserSetSystemFrame(PWND Window, BOOL SystemFrame);
+VOID FASTCALL UserNoteSystemFrame(PWND Window, HRGN hRgn);
 void FASTCALL DceFreeClassDCE(PDCE);
 PDCE FASTCALL DceGetClassDC(struct _CLS *Class);
 HWND FASTCALL UserGethWnd(HDC,PWNDOBJ*);

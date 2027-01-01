@@ -154,6 +154,7 @@ list(APPEND SOURCE
     HookDetachDestroy.c
     HiliteMenuItemCommand.c
     HungWindow.c
+    WindowDCFrame.c
     WindowMoveSubtree.c
     WindowNestingLimit.c
     WindowPosChanged.c

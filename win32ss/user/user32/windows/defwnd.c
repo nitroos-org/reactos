@@ -287,7 +287,7 @@ UserPaintCaption(PWND pwnd, INT Flags)
     else
     {
         RECT rc = {0,0,0,0};
-        HDC hDC = GetDCEx(UserHMGetHandle(pwnd), NULL, DCX_WINDOW|DCX_USESTYLE);
+        HDC hDC = GetDCEx(UserHMGetHandle(pwnd), NULL, DCX_WINDOW|DCX_USESTYLE|DCX_DRAWFRAME);
         NtUserDrawCaption(UserHMGetHandle(pwnd), hDC, &rc, DC_DRAWCAPTIONMD|Flags);
         ReleaseDC(UserHMGetHandle(pwnd), hDC);
     }
