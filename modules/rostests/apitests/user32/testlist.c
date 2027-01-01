@@ -246,6 +246,7 @@ extern void func_KeyMessageLParam(void);
 extern void func_LoadImage(void);
 extern void func_LoadImageGCC(void);
 extern void func_LoadImagePngIcon(void);
+extern void func_LoadImageTwoColors(void);
 extern void func_LookupIconIdFromDirectoryEx(void);
 extern void func_MenuItemCallback(void);
 extern void func_MenuHeld(void);
@@ -683,6 +684,7 @@ const struct test winetest_testlist[] =
     { "WallpaperBitmaps", func_WallpaperBitmaps },
     { "WallpaperModeChange", func_WallpaperModeChange },
     { "LoadImagePngIcon", func_LoadImagePngIcon },
+    { "LoadImageTwoColors", func_LoadImageTwoColors },
     { "LookupIconIdFromDirectoryEx", func_LookupIconIdFromDirectoryEx },
     { "MenuItemCallback", func_MenuItemCallback },
     { "MenuHeld", func_MenuHeld },
