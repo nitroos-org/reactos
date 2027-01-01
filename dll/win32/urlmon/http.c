@@ -204,7 +204,7 @@ static HRESULT handle_http_error(HttpProtocol *This, DWORD error)
                     return E_ABORT;
                 }
 
-                if(hres == E_ABORT)
+                if(hres == E_ABORT && internet_error_to_hres(error) != INET_E_INVALID_CERTIFICATE)
                     return E_ABORT;
                 if(hres == RPC_E_RETRY)
                     return RPC_E_RETRY;

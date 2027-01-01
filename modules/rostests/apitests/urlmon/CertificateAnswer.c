@@ -5,6 +5,10 @@
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * A listener on 127.0.0.1 with TLS. The certificate is made for the run and goes into no store. Not run on Windows.
+ *
+ * Measured on Windows 10 22H2 (build 19045, 2026-12-31) with another program: the client is asked about
+ * ERROR_INTERNET_INVALID_CA, with E_ABORT the binding ends with INET_E_INVALID_CERTIFICATE, with S_OK the page is loaded and
+ * the client is not asked for the next two.
  */
 
 #define COBJMACROS
@@ -206,7 +210,7 @@ START_TEST(CertificateAnswer)
 
             winetest_push_context("refused, %u", i);
             Result = Load(Answers[i]);
-            ok(FAILED(Result), "The result is %lx\n", Result);
+            ok(Result == INET_E_INVALID_CERTIFICATE, "The result is %lx\n", Result);
             ok(g_Questions == 1 && g_Problem == ERROR_INTERNET_INVALID_CA, "%lu questions, %lu\n", g_Questions, g_Problem);
             ok(!g_Requests, "%ld requests\n", g_Requests);
             winetest_pop_context();

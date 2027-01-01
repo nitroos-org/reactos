@@ -85,12 +85,13 @@ static void Serve(int Which, SOCKET Client, TLS_CONNECTION *Tls)
 static DWORD WINAPI Server(void *Argument)
 {
     int Which = (int)(INT_PTR)Argument;
+    SOCKET Listener = g_Listener[Which];
     DWORD Timeout = 4000;
     TLS_CONNECTION *Tls;
     SOCKET Client;
     char Rest[64];
 
-    while ((Client = accept(g_Listener[Which], NULL, NULL)) != INVALID_SOCKET)
+    while ((Client = accept(Listener, NULL, NULL)) != INVALID_SOCKET)
     {
         setsockopt(Client, SOL_SOCKET, SO_RCVTIMEO, (char *)&Timeout, sizeof(Timeout));
         if (TlsIsWanted(Client))
@@ -112,6 +113,7 @@ static DWORD WINAPI Server(void *Argument)
     return 0;
 }
 
+/* Each case has its own ports: what is accepted after an error holds for the server */
 static BOOL StartServers(void)
 {
     struct sockaddr_in Address;
@@ -127,6 +129,7 @@ static BOOL StartServers(void)
         if (g_Listener[i] == INVALID_SOCKET || bind(g_Listener[i], (struct sockaddr *)&Address, sizeof(Address))
             || listen(g_Listener[i], 5) || getsockname(g_Listener[i], (struct sockaddr *)&Address, &Size))
         {
+            ok(0, "no listener, %d\n", WSAGetLastError());
             return FALSE;
         }
         g_Port[i] = ntohs(Address.sin_port);
@@ -195,6 +198,8 @@ static void TestExceptions(BOOL Async)
 
     for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
     {
+        if (!StartServers())
+            return;
         winetest_push_context("%s, %s", Tests[i].Name, Async ? "asynchronous" : "synchronous");
         g_Requests[0] = 0;
         Session = InternetOpenA("test", INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, Async ? INTERNET_FLAG_ASYNC : 0);
@@ -237,6 +242,8 @@ static void TestExceptions(BOOL Async)
         InternetCloseHandle(Request);
         InternetCloseHandle(Connection);
         InternetCloseHandle(Session);
+        closesocket(g_Listener[0]);
+        closesocket(g_Listener[1]);
         winetest_pop_context();
     }
 }
@@ -247,14 +254,12 @@ START_TEST(CertificateExceptions)
 
     InitializeCriticalSection(&g_Lock);
     g_Done = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (WSAStartup(MAKEWORD(2, 2), &Data) || !TlsServerStart() || !StartServers())
+    if (WSAStartup(MAKEWORD(2, 2), &Data) || !TlsServerStart())
     {
-        ok(0, "no listener, %d\n", WSAGetLastError());
+        ok(0, "no TLS server, %d\n", WSAGetLastError());
         return;
     }
     TestExceptions(FALSE);
     TestExceptions(TRUE);
-    closesocket(g_Listener[0]);
-    closesocket(g_Listener[1]);
     WSACleanup();
 }
