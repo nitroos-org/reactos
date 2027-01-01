@@ -17,7 +17,8 @@
  * the previous contents of the window, so that repeated paints do not accumulate.
  * The snapshot is taken when the window is shown, before it is visible (on the desktop
  * that has the input), or else at the first such copy after the window's rectangle
- * changed, and dropped when the window is hidden or destroyed.
+ * changed, and dropped when the window is hidden or destroyed. Where the window next below it draws into its
+ * surface, the snapshot takes what that window shows now, and the glass window paints there (GlassBackdropRefresh).
  *
  * A window that extends the frame into the top of its client area (DwmExtendFrameIntoClientArea with a top margin
  * only) is glass for that strip only, over a backdrop of one colour instead of a snapshot of the screen (the strip
@@ -689,6 +690,107 @@ GlassBackdropCompose(
     }
     ExReleaseFastMutex(&gGlassLock);
     return bRet;
+}
+
+/* Whether there is a snapshot of exactly this rectangle (at most GLASS_MAX_ENTRIES windows have one) */
+BOOL
+NTAPI
+GlassBackdropHas(
+    HWND hwnd,
+    const RECTL *prcWnd)
+{
+    PLIST_ENTRY pe;
+    BOOL bRet = FALSE;
+
+    if (!gGlassInit)
+        return FALSE;
+
+    ExAcquireFastMutex(&gGlassLock);
+    for (pe = gGlassList.Flink; pe != &gGlassList && !bRet; pe = pe->Flink)
+    {
+        PGLASS_BACKDROP pbk = CONTAINING_RECORD(pe, GLASS_BACKDROP, Entry);
+
+        bRet = pbk->hwnd == hwnd && pbk->psurf && RtlEqualMemory(&pbk->rcWnd, prcWnd, sizeof(RECTL));
+    }
+    ExReleaseFastMutex(&gGlassLock);
+    return bRet;
+}
+
+/*
+ * redir.c: a window below the glass window drew. The part Rgn (screen coordinates) of the snapshot is taken from psurf, the
+ * surface of that window, whose pixel 0, 0 is at xSurf, ySurf on the screen. The screen cannot be read for it: the glass
+ * window is there. Returns TRUE with the bounds of the pixels that are not what they were (screen coordinates); FALSE:
+ * nothing changed, or there is no snapshot of exactly this rectangle.
+ */
+BOOL
+NTAPI
+GlassBackdropRefresh(
+    HWND hwnd,
+    const RECTL *prcWnd,
+    SURFACE *psurf,
+    LONG xSurf,
+    LONG ySurf,
+    PREGION Rgn,
+    RECTL *prcChanged)
+{
+    PLIST_ENTRY pe;
+    PGLASS_BACKDROP pbk = NULL;
+    SURFOBJ *psoBk, *psoSrc = &psurf->SurfObj;
+    RECTL rc, rcRow;
+    ULONG i;
+    LONG x, y;
+
+    RECTL_vSetEmptyRect(prcChanged);
+    if (!gGlassInit || !Rgn || psoSrc->iBitmapFormat != BMF_32BPP || !psoSrc->pvScan0)
+        return FALSE;
+
+    ExAcquireFastMutex(&gGlassLock);
+    for (pe = gGlassList.Flink; pe != &gGlassList; pe = pe->Flink)
+    {
+        pbk = CONTAINING_RECORD(pe, GLASS_BACKDROP, Entry);
+        if (pbk->hwnd == hwnd)
+            break;
+    }
+    if (pe == &gGlassList || !pbk->psurf || !RtlEqualMemory(&pbk->rcWnd, prcWnd, sizeof(RECTL)))
+    {
+        ExReleaseFastMutex(&gGlassLock);
+        return FALSE;
+    }
+
+    psoBk = &pbk->psurf->SurfObj;
+    for (i = 0; i < Rgn->rdh.nCount; i++)
+    {
+        /* Where the snapshot and the surface both have pixels; 64-bit, as in GreRedirComposeLayer */
+        rc = Rgn->Buffer[i];
+        rc.left = max(rc.left, max(prcWnd->left, xSurf));
+        rc.top = max(rc.top, max(prcWnd->top, ySurf));
+        rc.right = (LONG)min((LONGLONG)min(rc.right, prcWnd->right), (LONGLONG)xSurf + psoSrc->sizlBitmap.cx);
+        rc.bottom = (LONG)min((LONGLONG)min(rc.bottom, prcWnd->bottom), (LONGLONG)ySurf + psoSrc->sizlBitmap.cy);
+
+        for (y = rc.top; y < rc.bottom && rc.left < rc.right; y++)
+        {
+            ULONG *pBk = (ULONG *)((PBYTE)psoBk->pvScan0 + (LONG_PTR)(y - prcWnd->top) * psoBk->lDelta) + (rc.left - prcWnd->left);
+            const ULONG *pSrc = (const ULONG *)((PBYTE)psoSrc->pvScan0 + (LONG_PTR)(y - ySurf) * psoSrc->lDelta) + (rc.left - xSurf);
+            LONG First = -1, Last = -1;
+
+            for (x = 0; x < rc.right - rc.left; x++)
+            {
+                if (((pBk[x] ^ pSrc[x]) & 0x00FFFFFF) == 0)
+                    continue;
+                pBk[x] = pSrc[x];
+                if (First < 0)
+                    First = x;
+                Last = x;
+            }
+            if (First >= 0)
+            {
+                RECTL_vSetRect(&rcRow, rc.left + First, y, rc.left + Last + 1, y + 1);
+                RECTL_bUnionRect(prcChanged, prcChanged, &rcRow);
+            }
+        }
+    }
+    ExReleaseFastMutex(&gGlassLock);
+    return !RECTL_bIsEmptyRect(prcChanged);
 }
 
 /*
