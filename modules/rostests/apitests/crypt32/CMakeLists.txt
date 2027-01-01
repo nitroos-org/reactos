@@ -4,6 +4,7 @@ list(APPEND SOURCE
     CertEnumSystemStore.c
     CertEnumSystemStoreLocation.c
     ChainCaEku.c
+    ChainKeyUsage.c
     ChainRootAdded.c
     ChainServerName.c
     ChainTrust.c

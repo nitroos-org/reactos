@@ -7,6 +7,7 @@ extern void func_CertEnumSystemStore(void);
 extern void func_CertEnumSystemStoreLocation(void);
 extern void func_ChainCaEku(void);
 extern void func_ChainInfoStatus(void);
+extern void func_ChainKeyUsage(void);
 extern void func_ChainRootAdded(void);
 extern void func_ChainServerName(void);
 extern void func_ChainTrust(void);
@@ -25,6 +26,7 @@ const struct test winetest_testlist[] =
     { "CertEnumSystemStoreLocation", func_CertEnumSystemStoreLocation },
     { "ChainCaEku", func_ChainCaEku },
     { "ChainInfoStatus", func_ChainInfoStatus },
+    { "ChainKeyUsage", func_ChainKeyUsage },
     { "ChainRootAdded", func_ChainRootAdded },
     { "ChainServerName", func_ChainServerName },
     { "ChainTrust", func_ChainTrust },
