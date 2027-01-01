@@ -199,14 +199,21 @@ START_TEST(ResetDC)
     ok(EndDoc(printer) > 0, "EndDoc failed: %lu\n", GetLastError());
     DeleteDC(printer);
 
-    for (attempt = 0; attempt < 50; attempt++)
+    /* The spooler may still be writing after EndDoc: a bitmap is complete at the size its header states */
+    for (attempt = 0; attempt < 300; attempt++)
     {
         file = CreateFileW(output, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
         if (file != INVALID_HANDLE_VALUE)
         {
-            if (GetFileSize(file, NULL) > sizeof(header) + sizeof(info))
+            size = GetFileSize(file, NULL);
+            if (size != INVALID_FILE_SIZE && size > sizeof(header) + sizeof(info) &&
+                ReadFile(file, &header, sizeof(header), &read, NULL) && read == sizeof(header) &&
+                (header.bfType != 0x4D42 || size >= header.bfSize))
+            {
+                SetFilePointer(file, 0, NULL, FILE_BEGIN);
                 break;
+            }
             CloseHandle(file);
             file = INVALID_HANDLE_VALUE;
         }
