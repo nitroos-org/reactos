@@ -385,6 +385,7 @@ extern void func_ThreadStartFrame(void);
 extern void func_ThreadTimesTimerResolution(void);
 extern void func_TunnelCache(void);
 extern void func_VolumeMountPoint(void);
+extern void func_VolumeMountPointDatabase(void);
 extern void func_GetVolumePathNameJunction(void);
 extern void func_WindowsDirJunction(void);
 extern void func_TzPrivilegedWriter(void);
@@ -816,6 +817,7 @@ const struct test winetest_testlist[] =
     { "ThreadContextObjects",        func_ThreadContextObjects },
     { "TunnelCache",                 func_TunnelCache },
     { "VolumeMountPoint",            func_VolumeMountPoint },
+    { "VolumeMountPointDatabase",    func_VolumeMountPointDatabase },
     { "GetVolumePathNameJunction",   func_GetVolumePathNameJunction },
     { "TzPrivilegedWriter",          func_TzPrivilegedWriter },
     { "TzSetPrivilege",              func_TzSetPrivilege },
