@@ -391,6 +391,19 @@ SURFACE_vSetCallerBits(
     pso->lDelta = cjWidth;
 }
 
+/*
+ * What the Eng calls make is for win32k and the drivers, and can hold what is on the screen: the System process owns it,
+ * so no call takes its handle from a program. SURFACE_ShareLockEngSurface and the Eng calls take it. The surface of a
+ * device is made public when the device gets it (PDEVOBJ_pSurface).
+ */
+static
+VOID
+SURFACE_vSetSystemOwner(
+    _In_ PSURFACE psurf)
+{
+    GDIOBJ_vSetObjectOwner(&psurf->BaseObject, HandleToUlong(PsGetProcessId(PsInitialSystemProcess)));
+}
+
 HBITMAP
 APIENTRY
 EngCreateBitmap(
@@ -425,8 +438,8 @@ EngCreateBitmap(
     /* Mark as API bitmap */
     psurf->flags = API_BITMAP;
 
-    /* Set public ownership */
-    GDIOBJ_vSetObjectOwner(&psurf->BaseObject, GDI_OBJ_HMGR_PUBLIC);
+    /* No process owns it */
+    SURFACE_vSetSystemOwner(psurf);
 
     /* Unlock the surface and return */
     SURFACE_UnlockSurface(psurf);
@@ -465,8 +478,8 @@ EngCreateDeviceBitmap(
     /* Set the device handle */
     psurf->SurfObj.dhsurf = dhsurf;
 
-    /* Set public ownership */
-    GDIOBJ_vSetObjectOwner(&psurf->BaseObject, GDI_OBJ_HMGR_PUBLIC);
+    /* No process owns it */
+    SURFACE_vSetSystemOwner(psurf);
 
     /* Get the handle for the bitmap */
     hbmp = (HBITMAP)psurf->SurfObj.hsurf;
@@ -505,8 +518,8 @@ EngCreateDeviceSurface(
     /* Set the device handle */
     psurf->SurfObj.dhsurf = dhsurf;
 
-    /* Set public ownership */
-    GDIOBJ_vSetObjectOwner(&psurf->BaseObject, GDI_OBJ_HMGR_PUBLIC);
+    /* No process owns it */
+    SURFACE_vSetSystemOwner(psurf);
 
     /* Get the handle for the surface */
     hsurf = psurf->SurfObj.hsurf;
@@ -531,7 +544,7 @@ EngAssociateSurface(
     ppdev = (PDEVOBJ*)hdev;
 
     /* Lock the surface */
-    psurf = SURFACE_ShareLockSurface(hsurf);
+    psurf = SURFACE_ShareLockEngSurface(hsurf);
     if (!psurf)
     {
         return FALSE;
@@ -574,7 +587,7 @@ EngModifySurface(
     PPALETTE ppal;
 
     /* Lock the surface */
-    psurf = SURFACE_ShareLockSurface(hsurf);
+    psurf = SURFACE_ShareLockEngSurface(hsurf);
     if (psurf == NULL)
     {
         DPRINT1("Failed to reference surface %p\n", hsurf);
@@ -659,14 +672,22 @@ EngDeleteSurface(
 {
     PSURFACE psurf;
 
-    psurf = SURFACE_ShareLockSurface(hsurf);
+    psurf = SURFACE_ShareLockEngSurface(hsurf);
     if (!psurf)
     {
         DPRINT1("Could not reference surface %p to delete\n", hsurf);
         return FALSE;
     }
 
+    /*
+     * The handle dies first, so that no lookup succeeds any more. Only then the surface is public: the last reference
+     * can go in any process, and an object that a process owns counts against the process that frees it. The second
+     * reference keeps the surface for that step.
+     */
+    GDIOBJ_vReferenceObjectByPointer(&psurf->BaseObject);
     GDIOBJ_vDeleteObject(&psurf->BaseObject);
+    GDIOBJ_vSetObjectOwner(&psurf->BaseObject, GDI_OBJ_HMGR_PUBLIC);
+    GDIOBJ_vDereferenceObject(&psurf->BaseObject);
     return TRUE;
 }
 
@@ -700,7 +721,7 @@ APIENTRY
 EngLockSurface(
     _In_ HSURF hsurf)
 {
-    SURFACE *psurf = SURFACE_ShareLockSurface(hsurf);
+    SURFACE *psurf = SURFACE_ShareLockEngSurface(hsurf);
 
     return psurf ? &psurf->SurfObj : NULL;
 }

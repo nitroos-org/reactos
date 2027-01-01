@@ -221,10 +221,11 @@ struct BindStatusCallback
     BOOL again; /* the answer was a redirection, uri is the next address */
 
     /* where wininet goes for a request without a restriction */
-    BSTR location; /* NULL also from https to http */
+    BSTR location; /* only http and https, and NULL from https to http */
     DWORD status;  /* of the answer with this address */
     BOOL secure;
     BOOL other_server; /* uri is not on the server that the caller named */
+    BOOL no_body; /* the body was for an earlier request only */
 };
 
 static inline BindStatusCallback *impl_from_IBindStatusCallback( IBindStatusCallback *iface )
@@ -436,9 +437,11 @@ static DWORD get_answer_status(BindStatusCallback *This)
 static void set_location(BindStatusCallback *This, const WCHAR *location)
 {
     BOOL secure = location && !wcsnicmp(location, L"https:", 6);
+    BOOL http = location && !wcsnicmp(location, L"http:", 5);
 
+    /* wininet sends only http, whatever the address is, but a moniker opens files and other protocols too */
     SysFreeString(This->location);
-    This->location = This->secure && !secure ? NULL : SysAllocString(location);
+    This->location = secure || (http && !This->secure) ? SysAllocString(location) : NULL;
     This->secure = secure;
     /* The answer is gone when the binding ends */
     This->status = get_answer_status(This);
@@ -455,8 +458,9 @@ static HRESULT WINAPI BindStatusCallback_OnProgress(IBindStatusCallback *iface, 
     if (ulStatusCode == BINDSTATUS_REDIRECTING && SUCCEEDED(This->refused))
         This->refused = check_redirection(&This->origin, szStatusText);
 
-    /* A GET is always followed by wininet */
-    if (ulStatusCode == BINDSTATUS_REDIRECTING && This->verb != BINDVERB_GET && !is_untrusted(This->origin.safety_options))
+    /* A GET is always followed by wininet, and a PUT that wininet asks about is not repeated */
+    if (ulStatusCode == BINDSTATUS_REDIRECTING && This->verb != BINDVERB_GET && This->verb != BINDVERB_PUT
+            && !is_untrusted(This->origin.safety_options))
         set_location(This, szStatusText);
 
     return This->refused;
@@ -535,7 +539,13 @@ static void set_redirected_verb(BindStatusCallback *This, DWORD status)
         return;
 
     if (status != HTTP_STATUS_REDIRECT_KEEP_VERB && status != HTTP_STATUS_PERMANENT_REDIRECT)
+    {
+        /* Without a restriction DELETE and PROPFIND stay what they are at the same server */
+        if (status == HTTP_STATUS_REDIRECT && This->verb == BINDVERB_CUSTOM && !is_untrusted(This->origin.safety_options)
+                && !This->other_server)
+            return;
         This->verb = BINDVERB_GET;
+    }
 }
 
 static void set_redirection(BindStatusCallback *This, const WCHAR *location, DWORD status)
@@ -557,6 +567,9 @@ static void set_redirection(BindStatusCallback *This, const WCHAR *location, DWO
     }
 
     set_redirected_verb(This, status);
+    /* Without a restriction the same server gets the data of a POST again, another one never does */
+    if (This->verb != BINDVERB_POST || This->other_server || is_untrusted(This->origin.safety_options))
+        This->no_body = TRUE;
     IUri_Release(This->uri);
     This->uri = uri;
     This->again = TRUE;
@@ -629,7 +642,7 @@ static HRESULT WINAPI BindStatusCallback_OnStopBinding(IBindStatusCallback *ifac
     TRACE("%p, %#lx, %s.\n", iface, hr, debugstr_w(error));
 
     /* wininet asks before it repeats some methods at another address, and urlmon ends the binding then. Without
-       a restriction the next request starts here, with the method but without the body. */
+       a restriction the next request starts here. */
     if (hr == INET_E_SECURITY_PROBLEM && This->location && This->request && This->request->current == This
             && SUCCEEDED(This->refused))
         set_redirection(This, This->location, This->status);
@@ -678,8 +691,8 @@ static HRESULT WINAPI BindStatusCallback_GetBindInfo(IBindStatusCallback *iface,
     if (is_untrusted(This->origin.safety_options))
         pbindinfo->dwOptions |= BINDINFO_OPTIONS_DISABLEAUTOREDIRECTS;
 
-    /* The body belongs to the first request only */
-    if (This->verb != BINDVERB_GET && This->body && !This->redirections)
+    /* set_redirection says whether the next request has a body too */
+    if (This->verb != BINDVERB_GET && This->body && !This->no_body)
     {
         pbindinfo->stgmedData.tymed = TYMED_HGLOBAL;
         pbindinfo->stgmedData.hGlobal = This->body;
@@ -775,7 +788,7 @@ static BOOL is_header_sent(const BindStatusCallback *This, const struct httphead
     if (!This->redirections)
         return TRUE;
 
-    if (!wcsicmp(entry->header, L"Content-Type") || !wcsicmp(entry->header, L"Content-Length"))
+    if (This->no_body && (!wcsicmp(entry->header, L"Content-Type") || !wcsicmp(entry->header, L"Content-Length")))
         return FALSE;
 
     /* Without a restriction the next server can be any, and it gets what wininet leaves in a request that it redirects */
@@ -809,7 +822,7 @@ static HRESULT WINAPI BSCHttpNegotiate_BeginningTransaction(IHttpNegotiate *ifac
     if (!This->request)
         return E_ABORT;
 
-    utf8 = This->request->use_utf8_content && !This->redirections;
+    utf8 = This->request->use_utf8_content && !This->no_body;
     if (utf8)
         size = sizeof(content_type_utf8W);
 
@@ -1089,6 +1102,7 @@ static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback *
     bsc->status = 0;
     bsc->secure = FALSE;
     bsc->other_server = FALSE;
+    bsc->no_body = FALSE;
     list_init(&bsc->entry);
     bsc->origin.safety_options = This->safeopt;
     bsc->origin.uri = NULL;

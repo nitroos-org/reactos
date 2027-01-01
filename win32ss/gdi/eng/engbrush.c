@@ -438,7 +438,7 @@ EngRealizeBrush(
     }
 
     /* Lock the bitmap */
-    psurfRealize = SURFACE_ShareLockSurface(hbmpRealize);
+    psurfRealize = SURFACE_ShareLockEngSurface(hbmpRealize);
 
     /* Already delete the pattern bitmap (will be kept until dereferenced) */
     EngDeleteSurface((HSURF)hbmpRealize);
@@ -565,8 +565,9 @@ EBRUSHOBJ_bRealizeBrush(EBRUSHOBJ *pebo, BOOL bCallDriver)
         iHatch = -1;
     }
 
-    /* The bitmap belongs to the process, which can have deleted it by its handle */
-    psurfPattern = SURFACE_ShareLockSurface(hbmPattern);
+    /* The bitmap of a brush belongs to the process, which can have deleted it by its handle; the hatch bitmaps are made by
+       the Eng calls */
+    psurfPattern = (iHatch == (ULONG)-1) ? SURFACE_ShareLockSurface(hbmPattern) : SURFACE_ShareLockEngSurface(hbmPattern);
     if (psurfPattern == NULL)
     {
         ERR("The pattern bitmap %p is gone\n", hbmPattern);
@@ -684,7 +685,7 @@ EBRUSHOBJ_psoMask(EBRUSHOBJ *pebo)
 
             /* Use the hatch bitmap as the mask */
             hbmMask = (HBITMAP)ppdev->ahsurf[pebo->pbrush->iHatch];
-            psurfMask = SURFACE_ShareLockSurface(hbmMask);
+            psurfMask = SURFACE_ShareLockEngSurface(hbmMask);
             if (psurfMask == NULL)
             {
                 ERR("Failed to lock hatch brush for PDEV %p, iHatch %lu\n",

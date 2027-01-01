@@ -12,6 +12,7 @@
 #define LOWER_COLOR  RGB(0, 0, 200)
 
 static int s_minimizedPaints, s_minimizedNcPaints;
+static HWND s_calcWindow, s_calcHide;
 
 static LRESULT CALLBACK
 CoveredWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -22,6 +23,14 @@ CoveredWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
             s_minimizedPaints++;
         if (message == WM_NCPAINT)
             s_minimizedNcPaints++;
+    }
+    /* As when another thread hides the window above at that moment */
+    if (message == WM_NCCALCSIZE && hwnd == s_calcWindow && s_calcHide != NULL)
+    {
+        HWND hide = s_calcHide;
+
+        s_calcHide = NULL;
+        ShowWindow(hide, SW_HIDE);
     }
     if (message == WM_PAINT)
     {
@@ -245,6 +254,38 @@ TestMinimizedByThread(void)
     Pump();
 }
 
+/* The window above goes away while the window under it is asked for its client area: nothing of the two stays behind */
+static void
+TestUncoveredMeanwhile(const char *what, BOOL minimize)
+{
+    HWND below, hwnd, cover;
+
+    below = Create(NULL, WS_POPUP, PARENT_COLOR, 10, 50, 300, 400);
+    hwnd = Create(NULL, WS_POPUP | WS_MINIMIZEBOX, LOWER_COLOR, 10, 100, 300, 200);
+    Pump();
+    cover = Create(NULL, WS_POPUP, RGB(200, 200, 0), 10, 100, 300, 200);
+    Pump();
+    CheckArea(hwnd, 5, 195, RGB(200, 200, 0), "covered");
+
+    s_calcWindow = hwnd;
+    s_calcHide = cover;
+    if (minimize)
+        ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+    else
+        SetWindowPos(hwnd, NULL, 320, 100, 300, 100, SWP_NOZORDER | SWP_NOACTIVATE);
+    ok(s_calcHide == NULL, "%s: no WM_NCCALCSIZE\n", what);
+    s_calcWindow = s_calcHide = NULL;
+    Pump();
+    CheckArea(below, 5, 395, PARENT_COLOR, what);
+    if (!minimize)
+        CheckArea(hwnd, 5, 95, LOWER_COLOR, what);
+
+    DestroyWindow(cover);
+    DestroyWindow(hwnd);
+    DestroyWindow(below);
+    Pump();
+}
+
 START_TEST(SetWindowPosCovered)
 {
     WNDCLASSW wc = { 0 };
@@ -265,6 +306,8 @@ START_TEST(SetWindowPosCovered)
     TestOffScreen("window grows below the screen", TRUE, 0);
     TestOffScreen("window grows to the right of the screen, new frame", FALSE, SWP_FRAMECHANGED);
     TestMinimizedByThread();
+    TestUncoveredMeanwhile("minimized, uncovered meanwhile", TRUE);
+    TestUncoveredMeanwhile("moved and resized, uncovered meanwhile", FALSE);
 
     UnregisterClassW(L"CoveredTest", GetModuleHandleW(NULL));
 }
