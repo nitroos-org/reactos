@@ -2628,7 +2628,7 @@ static BOOL CRYPT_AsnDecodeUnicodeString(const BYTE *pbEncoded,
                 {
                     int len = MultiByteToWideChar(CP_UTF8, 0,
                      (LPCSTR)pbEncoded + 1 + lenBytes, dataLen,
-                     str, bytesNeeded - sizeof(CERT_NAME_VALUE)) * 2;
+                     str, (bytesNeeded - sizeof(LPWSTR)) / sizeof(WCHAR));
                     str[len] = 0;
                     break;
                 }
@@ -2995,7 +2995,7 @@ static BOOL CRYPT_AsnDecodeAltNameEntry(const BYTE *pbEncoded, DWORD cbEncoded,
  DWORD dwFlags, void *pvStructInfo, DWORD *pcbStructInfo, DWORD *pcbDecoded)
 {
     PCERT_ALT_NAME_ENTRY entry = pvStructInfo;
-    DWORD dataLen, lenBytes, bytesNeeded = sizeof(CERT_ALT_NAME_ENTRY);
+    DWORD dataLen, lenBytes, oidSize, bytesNeeded = sizeof(CERT_ALT_NAME_ENTRY);
     BOOL ret;
 
     TRACE("%p, %ld, %08lx, %p, %ld\n", pbEncoded, cbEncoded, dwFlags,
@@ -3033,13 +3033,13 @@ static BOOL CRYPT_AsnDecodeAltNameEntry(const BYTE *pbEncoded, DWORD cbEncoded,
             break;
         case 8: /* registeredID */
             ret = CRYPT_AsnDecodeOidIgnoreTag(pbEncoded, cbEncoded, 0, NULL,
-             &dataLen, NULL);
+             &oidSize, NULL);
             if (ret)
             {
                 /* FIXME: ugly, shouldn't need to know internals of OID decode
                  * function to use it.
                  */
-                bytesNeeded += dataLen - sizeof(LPSTR);
+                bytesNeeded += oidSize - sizeof(LPSTR);
             }
             break;
         case 0: /* otherName */
@@ -3105,7 +3105,7 @@ static BOOL CRYPT_AsnDecodeAltNameEntry(const BYTE *pbEncoded, DWORD cbEncoded,
                     break;
                 case 8: /* registeredID */
                     ret = CRYPT_AsnDecodeOidIgnoreTag(pbEncoded, cbEncoded, 0,
-                     &entry->pszRegisteredID, &dataLen, NULL);
+                     &entry->pszRegisteredID, &oidSize, NULL);
                     break;
                 }
             }
