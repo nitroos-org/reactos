@@ -44,6 +44,7 @@ static USHORT g_Port;
 static LONG g_Subset;    /* requests for the external subset */
 static LONG g_OtherHost; /* requests that came to the other name of this machine */
 static LONG g_Delay;     /* before the server redirects, in ms */
+static LONG g_Waiting;   /* requests that have no answer yet */
 static WCHAR g_PageUrl[100], g_File[MAX_PATH], g_FileUrl[MAX_PATH + 10];
 static WCHAR g_SchemaFile[MAX_PATH], g_SchemaUrl[MAX_PATH + 10];
 
@@ -60,6 +61,7 @@ static DWORD WINAPI Server(void *Argument)
 
     while ((Client = accept(Listener, NULL, NULL)) != INVALID_SOCKET)
     {
+        InterlockedIncrement(&g_Waiting);
         Length = 0;
         while (Length < (int)sizeof(Request) - 1
                && (Got = recv(Client, Request + Length, sizeof(Request) - 1 - Length, 0)) > 0)
@@ -133,6 +135,7 @@ static DWORD WINAPI Server(void *Argument)
             sprintf(Answer, "HTTP/1.0 200 OK\r\nContent-Type: text/xml\r\nContent-Length: %u\r\nConnection: close\r\n\r\n%s",
                     (UINT)strlen(Body), Body);
         send(Client, Answer, (int)strlen(Answer), 0);
+        InterlockedDecrement(&g_Waiting);
         shutdown(Client, SD_SEND);
         while (recv(Client, Request, sizeof(Request), 0) > 0)
             ;
@@ -942,6 +945,22 @@ static void PumpFor(DWORD Time)
             DispatchMessageW(&Msg);
 }
 
+/* Until the request comes to a state, or for a while if it should not, and until the server has answered all it was asked */
+static void PumpUntilAnswered(IXMLHTTPRequest *Request, LONG Expected)
+{
+    DWORD Start = GetTickCount();
+    LONG State;
+
+    while (Expected == 4 && GetTickCount() - Start < 5000
+           && IXMLHTTPRequest_get_readyState(Request, &State) == S_OK && State != 4)
+        PumpFor(5);
+    PumpFor(30);
+    while (g_Waiting && GetTickCount() - Start < 5000)
+        PumpFor(5);
+    /* An answer that nobody should hear has come by then */
+    PumpFor(50);
+}
+
 /* abort() and open() give up what was sent, nothing of it comes to the object any more */
 static void TestRequestGivenUp(REFCLSID Clsid, BOOL Version6)
 {
@@ -988,7 +1007,7 @@ static void TestRequestGivenUp(REFCLSID Clsid, BOOL Version6)
     V_VT(&Async) = VT_BOOL;
     Method = SysAllocString(L"GET");
     g_ReleaseState = -1;
-    g_Delay = 100;
+    g_Delay = 50;
     for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
     {
         hr = CoCreateInstance(Clsid, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLHTTPRequest, (void **)&Request);
@@ -1030,7 +1049,7 @@ static void TestRequestGivenUp(REFCLSID Clsid, BOOL Version6)
                     lstrcpynA(InAbort, g_Heard, sizeof(InAbort));
                     break;
                 case 'w':
-                    PumpFor(300);
+                    PumpUntilAnswered(Request, 4);
                     break;
             }
         }
@@ -1039,7 +1058,7 @@ static void TestRequestGivenUp(REFCLSID Clsid, BOOL Version6)
 
         /* What was given up has its answer after this */
         ZeroMemory(g_Heard, sizeof(g_Heard));
-        PumpFor(400);
+        PumpUntilAnswered(Request, Tests[i].State);
         if (Tests[i].State != 4 && Tests[i].AbortState == -1)
             ok(!g_Heard[0], "%d, %u: heard %s later\n", Version6, i, g_Heard);
         ok(g_AbortState == -1, "%d, %u: state %ld did not come\n", Version6, i, g_AbortState);
@@ -1083,7 +1102,7 @@ static void TestRequestGivenUp(REFCLSID Clsid, BOOL Version6)
             g_Request = NULL;
             IXMLHTTPRequest_Release(Request);
         }
-        PumpFor(150);
+        PumpFor(100);
     }
     g_ReleaseState = -1;
     g_Delay = 0;
@@ -1117,10 +1136,8 @@ static void TestRefusedRequestGivenUp(SOCKET Listener)
     BSTR Method, Str, Text;
     LONG State, Status;
     HANDLE Thread;
-    DWORD Start;
     HRESULT hr;
     UINT i;
-    MSG Msg;
 
     /* The second request must not wait for the answer of the first one. This ends with the listener */
     Thread = CreateThread(NULL, 0, Server, (void *)Listener, 0, NULL);
@@ -1132,7 +1149,7 @@ static void TestRefusedRequestGivenUp(SOCKET Listener)
     V_VT(&Async) = VT_BOOL;
     Method = SysAllocString(L"GET");
     g_ReleaseState = -1;
-    g_Delay = 100;
+    g_Delay = 50;
     for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
     {
         hr = CoCreateInstance(&TEST_XMLHTTP30, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLHTTPRequest, (void **)&Request);
@@ -1175,9 +1192,7 @@ static void TestRefusedRequestGivenUp(SOCKET Listener)
         }
 
         /* Both have come to their end after this */
-        for (Start = GetTickCount(); GetTickCount() - Start < 600; Sleep(1))
-            while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
-                DispatchMessageW(&Msg);
+        PumpUntilAnswered(Request, Tests[i].Name ? 4 : 0);
         g_Request = NULL;
 
         State = Status = -1;
