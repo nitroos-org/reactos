@@ -253,6 +253,109 @@ TestBuffered(VOID)
     ok(Information == 0, "%Iu\n", Information);
 }
 
+/* Inode information and snapshots: answered for files and directories, refused for the volume, which has no inode and is in no subvolume */
+static
+VOID
+TestVolumeHandle(VOID)
+{
+    static const WCHAR Name[] = L"requests.snap", SourceName[] = L"requests.src";
+    WCHAR Path[MAX_PATH], SourcePath[MAX_PATH];
+    ULONGLONG Buffer[0x10];
+    btrfs_create_snapshot *Create = (btrfs_create_snapshot *)Buffer;
+    btrfs_create_subvol *CreateSource = (btrfs_create_subvol *)Buffer;
+    btrfs_set_inode_info Set;
+    btrfs_inode_info Info, After;
+    btrfs_get_file_ids Ids;
+    HANDLE Directory, Source, NoWrite;
+    ULONG_PTR Information;
+    NTSTATUS Status;
+    ULONG i;
+
+    Status = Control(File, FSCTL_BTRFS_GET_FILE_IDS, NULL, 0, &Ids, sizeof(Ids), &Information);
+    ok(Status == STATUS_SUCCESS, "0x%lx\n", Status);
+
+    /* Reading: with the full structure and with the two shorter ones */
+    Status = Control(File, FSCTL_BTRFS_GET_INODE_INFO, NULL, 0, &Info, sizeof(Info), &Information);
+    ok(Status == STATUS_SUCCESS, "0x%lx\n", Status);
+    ok(Info.subvol == Ids.subvol && Info.inode == Ids.inode && !Info.top, "%I64x %I64x %d\n", Info.subvol, Info.inode, Info.top);
+    ok(Info.type == BTRFS_FT_REG_FILE, "%u\n", Info.type);
+    FillMemory(&After, sizeof(After), 0xA5);
+    Status = Control(Volume, FSCTL_BTRFS_GET_INODE_INFO, NULL, 0, &After, sizeof(After), &Information);
+    ok(Status == STATUS_INVALID_PARAMETER, "0x%lx\n", Status);
+    Status = Control(Volume, FSCTL_BTRFS_GET_INODE_INFO, NULL, 0, &After, FIELD_OFFSET(btrfs_inode_info, sparse_size), &Information);
+    ok(Status == STATUS_INVALID_PARAMETER, "0x%lx\n", Status);
+    Status = Control(Volume, FSCTL_BTRFS_GET_INODE_INFO, NULL, 0, &After, FIELD_OFFSET(btrfs_inode_info, disk_size_zstd), &Information);
+    ok(Status == STATUS_INVALID_PARAMETER, "0x%lx\n", Status);
+    for (i = 0; i < sizeof(After) && ((PUCHAR)&After)[i] == 0xA5; i++);
+    ok(i == sizeof(After), "byte %lu was written\n", i);
+    Status = Control(Volume, FSCTL_BTRFS_GET_INODE_INFO, NULL, 0, &After, FIELD_OFFSET(btrfs_inode_info, disk_size_zstd) - 1, &Information);
+    ok(Status == STATUS_BUFFER_OVERFLOW, "0x%lx\n", Status);
+
+    /* Writing: nothing to change, then the flags the file has */
+    ZeroMemory(&Set, sizeof(Set));
+    Status = Control(File, FSCTL_BTRFS_SET_INODE_INFO, &Set, sizeof(Set), NULL, 0, &Information);
+    ok(Status == STATUS_SUCCESS, "0x%lx\n", Status);
+    Status = Control(Volume, FSCTL_BTRFS_SET_INODE_INFO, &Set, sizeof(Set), NULL, 0, &Information);
+    ok(Status == STATUS_INVALID_PARAMETER, "0x%lx\n", Status);
+    Set.flags_changed = TRUE;
+    Set.flags = Info.flags;
+    Status = Control(File, FSCTL_BTRFS_SET_INODE_INFO, &Set, sizeof(Set), NULL, 0, &Information);
+    ok(Status == STATUS_SUCCESS, "0x%lx\n", Status);
+    Status = Control(Volume, FSCTL_BTRFS_SET_INODE_INFO, &Set, sizeof(Set), NULL, 0, &Information);
+    ok(Status == STATUS_INVALID_PARAMETER, "0x%lx\n", Status);
+
+    /* A volume handle without the access for the request hears about the access first */
+    wsprintfW(Path, L"\\\\.\\%c:", Drive[0]);
+    NoWrite = CreateFileW(Path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    ok(NoWrite != INVALID_HANDLE_VALUE, "error %lu\n", GetLastError());
+    Status = Control(NoWrite, FSCTL_BTRFS_SET_INODE_INFO, &Set, sizeof(Set), NULL, 0, &Information);
+    ok(Status == STATUS_ACCESS_DENIED, "0x%lx\n", Status);
+    CloseHandle(NoWrite);
+
+    wsprintfW(Path, L"%s", Drive);
+    Directory = CreateFileW(Path, GENERIC_READ | FILE_ADD_SUBDIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    ok(Directory != INVALID_HANDLE_VALUE, "error %lu\n", GetLastError());
+    Status = Control(Directory, FSCTL_BTRFS_GET_INODE_INFO, NULL, 0, &Info, sizeof(Info), &Information);
+    ok(Status == STATUS_SUCCESS, "0x%lx\n", Status);
+    ok(Info.top && Info.type == BTRFS_FT_DIR && Info.subvol == Ids.subvol, "%d %u %I64x\n", Info.top, Info.type, Info.subvol);
+
+    /* An empty subvolume to make the snapshot of */
+    wsprintfW(SourcePath, L"%s%s", Drive, SourceName);
+    RemoveDirectoryW(SourcePath);
+    ZeroMemory(Buffer, sizeof(Buffer));
+    CreateSource->namelen = sizeof(SourceName) - sizeof(WCHAR);
+    CopyMemory(CreateSource->name, SourceName, CreateSource->namelen);
+    Status = Control(Directory, FSCTL_BTRFS_CREATE_SUBVOL, Buffer, sizeof(Buffer), NULL, 0, &Information);
+    ok(Status == STATUS_SUCCESS, "0x%lx\n", Status);
+    Source = CreateFileW(SourcePath, GENERIC_READ | FILE_TRAVERSE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    ok(Source != INVALID_HANDLE_VALUE, "error %lu\n", GetLastError());
+
+    /* The volume as the source, the volume as the place, a file as the source, then the subvolume */
+    wsprintfW(Path, L"%s%s", Drive, Name);
+    RemoveDirectoryW(Path);
+    ZeroMemory(Buffer, sizeof(Buffer));
+    Create->namelen = sizeof(Name) - sizeof(WCHAR);
+    CopyMemory(Create->name, Name, Create->namelen);
+    Create->subvol = Volume;
+    Status = Control(Directory, FSCTL_BTRFS_CREATE_SNAPSHOT, Buffer, sizeof(Buffer), NULL, 0, &Information);
+    ok(Status == STATUS_INVALID_PARAMETER, "0x%lx\n", Status);
+    Status = Control(Volume, FSCTL_BTRFS_CREATE_SNAPSHOT, Buffer, sizeof(Buffer), NULL, 0, &Information);
+    ok(Status == STATUS_INVALID_PARAMETER, "0x%lx\n", Status);
+    Create->subvol = File;
+    Status = Control(Directory, FSCTL_BTRFS_CREATE_SNAPSHOT, Buffer, sizeof(Buffer), NULL, 0, &Information);
+    ok(Status == STATUS_INVALID_PARAMETER, "0x%lx\n", Status);
+    ok(GetFileAttributesW(Path) == INVALID_FILE_ATTRIBUTES, "a snapshot was made\n");
+    Create->subvol = Source;
+    Status = Control(Directory, FSCTL_BTRFS_CREATE_SNAPSHOT, Buffer, sizeof(Buffer), NULL, 0, &Information);
+    ok(Status == STATUS_SUCCESS, "0x%lx\n", Status);
+    CloseHandle(Source);
+    CloseHandle(Directory);
+    ok(RemoveDirectoryW(Path), "error %lu\n", GetLastError());
+    ok(RemoveDirectoryW(SourcePath), "error %lu\n", GetLastError());
+}
+
 static
 VOID
 TestFindSubvolume(VOID)
@@ -460,6 +563,7 @@ START_TEST(BtrfsRequests)
         ControlDevice = TestControlDevice();
         TestRanges(CLUSTERS * 4096);
         TestBuffered();
+        TestVolumeHandle();
         TestLists(ControlDevice);
         TestFindSubvolume();
         if (ControlDevice)
