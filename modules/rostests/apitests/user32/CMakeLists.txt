@@ -204,6 +204,7 @@ list(APPEND SOURCE
     keybd_event.c
     MouseHookTransport.c
     MoveSizeButtonUp.c
+    MouseButtonElsewhere.c
     MouseWheel.c
     WmCharAnsi.c
     KeyboardLLHook.c
