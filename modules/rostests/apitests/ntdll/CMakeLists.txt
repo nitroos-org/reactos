@@ -198,6 +198,7 @@ list(APPEND SOURCE
     NtQueryOpenSubKeys.c
     NtOpenSubKeysRace.c
     NtOpenCreateRace.c
+    DefaultFileDescriptor.c
     NtQuerySecurityObject.c
     NtQuerySection.c
     NtQuerySystemEnvironmentValue.c
