@@ -34,6 +34,7 @@ extern void func_PrinterPage(void);
 extern void func_PrintToFile(void);
 extern void func_ScheduleJob(void);
 extern void func_StartDocPrinter(void);
+extern void func_StartDocThreads(void);
 extern void func_UploadPrinterDriverPackage(void);
 extern void func_XcvData(void);
 extern void func_XcvDataInput(void);
@@ -66,6 +67,7 @@ const struct test winetest_testlist[] =
     { "PrintToFile", func_PrintToFile },
     { "ScheduleJob", func_ScheduleJob },
     { "StartDocPrinter", func_StartDocPrinter },
+    { "StartDocThreads", func_StartDocThreads },
     { "UploadPrinterDriverPackage", func_UploadPrinterDriverPackage },
     { "XcvData", func_XcvData },
     { "XcvDataInput", func_XcvDataInput },

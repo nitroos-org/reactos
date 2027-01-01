@@ -215,6 +215,7 @@ list(APPEND SOURCE
     ShapesMetafileDC.c
     ShapeTransform.c
     TextOutLong.c
+    SmallFontsWidth.c
     StretchBlt.c
     TextTransform.c
     ThreadContextGdi.c

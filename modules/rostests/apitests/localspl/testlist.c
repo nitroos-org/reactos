@@ -12,6 +12,7 @@ extern void func_fpEnumPrinters(void);
 extern void func_fpGetPrintProcessorDirectory(void);
 extern void func_fpSetJob(void);
 extern void func_service(void);
+extern void func_shadowfile(void);
 
 const struct test winetest_testlist[] =
 {
@@ -19,6 +20,7 @@ const struct test winetest_testlist[] =
     { "fpGetPrintProcessorDirectory", func_fpGetPrintProcessorDirectory },
     { "fpSetJob", func_fpSetJob },
     { "service", func_service },
+    { "shadowfile", func_shadowfile },
 
     { 0, 0 }
 };

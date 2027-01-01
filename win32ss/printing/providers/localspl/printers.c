@@ -1635,11 +1635,11 @@ _LocalOpenPrinterHandle(PWSTR pwszPrinterName, PWSTR pwszJobParameter, PHANDLE p
 
         // Try to open its SPL file.
         GetJobFilePath(L"SPL", dwJobID, wszFullPath);
-        pPrinterHandle->hSPLFile = CreateFileW(wszFullPath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+        pPrinterHandle->hSPLFile = OpenJobFile(wszFullPath, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
         if (pPrinterHandle->hSPLFile == INVALID_HANDLE_VALUE)
         {
             dwErrorCode = GetLastError();
-            ERR("CreateFileW failed with error %lu for \"%S\"!\n", dwErrorCode, wszFullPath);
+            ERR("OpenJobFile failed with error %lu for \"%S\"!\n", dwErrorCode, wszFullPath);
             goto Failure;
         }
 
@@ -2227,7 +2227,7 @@ LocalStartDocPrinter(HANDLE hPrinter, DWORD Level, PBYTE pDocInfo)
 
     // WritePrinter writes the document into the job's spool file.
     GetJobFilePath(L"SPL", pJob->dwJobID, wszFullPath);
-    pPrinterHandle->hSPLWriteFile = CreateFileW(wszFullPath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+    pPrinterHandle->hSPLWriteFile = CreateFileW(wszFullPath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_NEW, 0, NULL);
     if (pPrinterHandle->hSPLWriteFile == INVALID_HANDLE_VALUE)
     {
         dwErrorCode = GetLastError();
