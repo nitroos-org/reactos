@@ -252,6 +252,8 @@ list(APPEND SOURCE
     OwnDcDestroy.c
     PaintDesktopSwitch.c
     ExtractIconAni.c
+    IconFileExtract.c
+    IconFileSizes.c
     PrivateExtractIcons.c
     ProcessConnectTerminate.c
     ProcessEndState.c
