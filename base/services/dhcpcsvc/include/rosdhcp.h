@@ -104,6 +104,7 @@ void stop_client(void);
 void AdapterInit(VOID);
 HANDLE StartAdapterDiscovery(HANDLE hStopEvent);
 void AdapterStop(VOID);
+VOID FreeAdapter(PDHCP_ADAPTER Adapter);
 void dispatch_reset(void);
 VOID RemoveStaticConfiguration(PDHCP_ADAPTER Adapter);
 HKEY FindAdapterKey(PDHCP_ADAPTER Adapter);
