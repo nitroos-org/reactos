@@ -8,6 +8,7 @@
 
 #include "precomp.h"
 #include <atlpath.h>
+#include <reactos/archivename.h>
 
 class CZipExtract :
     public IZip
@@ -593,9 +594,22 @@ public:
 
             bool is_dir = Name.GetLength() > 0 && Name[Name.GetLength()-1] == '/';
 
+            // A rooted name is taken below the folder
+            int Root = 0;
+            while (Name[Root] == L'/' || Name[Root] == L'\\')
+                Root++;
+
+            // An entry whose name, as it is joined, leads out of the chosen folder is not extracted
+            if (ArchiveNameLeavesFolder((PCWSTR)Name + Root))
+            {
+                DPRINT1("Skipping the entry '%S'\n", (PCWSTR)Name);
+                Progress.SendMessage(PBM_SETPOS, ++CurrentFile, 0);
+                continue;
+            }
+
             // Build a combined path
             CPathW FullPath(BaseDirectory);
-            FullPath += Name;
+            FullPath += (PCWSTR)Name + Root;
 
             // We use SHPathPrepareForWrite for this path.
             // SHPathPrepareForWrite will prepare the necessary directories.

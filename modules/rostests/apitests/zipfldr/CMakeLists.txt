@@ -1,5 +1,7 @@
 
 list(APPEND SOURCE
+    ArchiveExtract.cpp
+    ArchiveNames.cpp
     EnumObjects.cpp
     EnumParentDir.cpp
     IDataObject.cpp
