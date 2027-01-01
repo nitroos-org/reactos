@@ -230,6 +230,42 @@ static NTSTATUS InitializePeb(PEB32 *To)
     return InitializeParameters(To);
 }
 
+/* TRUE when Base is a mapped image whose file is the i386 ntdll of a boot set (ntoskrnl/ex/bootset.c): the kernel maps
+ * that file, and not the one in the SysWOW64 directory, when the system was started from the set. SystemNtdll is a view of
+ * the latter: both files are below the same Windows directory */
+static BOOLEAN IsBootSetNtdll(PVOID Base, PVOID SystemNtdll)
+{
+    static const UNICODE_STRING SystemTail = RTL_CONSTANT_STRING(L"\\SysWOW64\\ntdll.dll");
+    static const UNICODE_STRING Tails[] =
+    {
+        RTL_CONSTANT_STRING(L"\\System32\\nitro\\boot\\new\\SysWOW64\\ntdll.dll"),
+        RTL_CONSTANT_STRING(L"\\System32\\nitro\\boot\\prev\\SysWOW64\\ntdll.dll")
+    };
+    struct { UNICODE_STRING Name; WCHAR Buffer[MAX_PATH]; } File, System;
+    MEMORY_BASIC_INFORMATION Info;
+    UNICODE_STRING Tail;
+    ULONG i;
+
+    if (!NT_SUCCESS(NtQueryVirtualMemory(NtCurrentProcess(), Base, MemoryBasicInformation, &Info, sizeof(Info), NULL)) ||
+        Info.Type != MEM_IMAGE || Info.AllocationBase != Base ||
+        !NT_SUCCESS(NtQueryVirtualMemory(NtCurrentProcess(), Base, MemorySectionName, &File, sizeof(File), NULL)) ||
+        !NT_SUCCESS(NtQueryVirtualMemory(NtCurrentProcess(), SystemNtdll, MemorySectionName, &System, sizeof(System), NULL)) ||
+        System.Name.Length <= SystemTail.Length)
+    {
+        return FALSE;
+    }
+    /* Now the Windows directory */
+    System.Name.Length -= SystemTail.Length;
+    if (!RtlPrefixUnicodeString(&System.Name, &File.Name, TRUE)) return FALSE;
+    Tail.Buffer = File.Name.Buffer + System.Name.Length / sizeof(WCHAR);
+    Tail.Length = Tail.MaximumLength = File.Name.Length - System.Name.Length;
+    for (i = 0; i < RTL_NUMBER_OF(Tails); ++i)
+    {
+        if (RtlEqualUnicodeString(&Tail, &Tails[i], TRUE)) return TRUE;
+    }
+    return FALSE;
+}
+
 static NTSTATUS MapNtdll(PVOID *Base)
 {
     WCHAR Buffer[MAX_PATH];
@@ -270,7 +306,7 @@ static NTSTATUS MapNtdll(PVOID *Base)
             /* The kernel maps the i386 ntdll at its base when it creates the
              * process, and the creator may have patched that view (system-call
              * hooks of a sandbox): run it, not this copy */
-            if (!NT_SUCCESS(NtAreMappedFilesTheSame(Preferred, *Base)))
+            if (!NT_SUCCESS(NtAreMappedFilesTheSame(Preferred, *Base)) && !IsBootSetNtdll(Preferred, *Base))
                 return STATUS_CONFLICTING_ADDRESSES;
             NtUnmapViewOfSection(NtCurrentProcess(), *Base);
             *Base = Preferred;

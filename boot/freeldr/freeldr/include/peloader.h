@@ -26,6 +26,14 @@ typedef VOID
 
 extern FLDRAPI PELDR_IMPORTDLL_LOAD_CALLBACK PeLdrImportDllLoadCallback;
 
+/* Optional user-provided callback that gives the path an image is read from.
+ * The module keeps the name it was asked for. The result is valid until the next call. */
+typedef PCSTR
+(NTAPI *PELDR_IMAGE_PATH_CALLBACK)(
+    _In_ PCSTR FilePath);
+
+extern FLDRAPI PELDR_IMAGE_PATH_CALLBACK PeLdrImagePathCallback;
+
 BOOLEAN
 PeLdrInitializeModuleList(VOID);
 

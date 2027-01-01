@@ -11,6 +11,7 @@
 #include "winldr.h"
 #include "ntldropts.h"
 #include "registry.h"
+#include "bootset.h"
 #include <internal/cmboot.h>
 
 #include <drivers/bootvid/framebuf.h> // For CM_FRAMEBUF_DEVICE_DATA
@@ -1497,6 +1498,9 @@ LoadAndBootWindows(
     Success = WinLdrInitErrataInf(LoaderBlock, OperatingSystemVersion, BootPath);
     TRACE("Firmware Errata file %s\n", (Success ? "loaded" : "not loaded"));
     /* Not necessarily fatal if not found - carry on going */
+
+    /* The images come from a boot set if one was chosen */
+    WinLdrSelectBootSet(BootPath, BootOptions, sizeof(BootOptions));
 
     /* Finish loading */
     return LoadAndBootWindowsCommon(OperatingSystemVersion,

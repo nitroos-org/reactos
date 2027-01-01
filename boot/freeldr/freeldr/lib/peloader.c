@@ -28,6 +28,7 @@ DBG_DEFAULT_CHANNEL(PELOADER);
 LIST_ENTRY FrLdrModuleList;
 
 PELDR_IMPORTDLL_LOAD_CALLBACK PeLdrImportDllLoadCallback = NULL;
+PELDR_IMAGE_PATH_CALLBACK PeLdrImagePathCallback = NULL;
 
 #ifdef _WIN64
 #define COOKIE_MAX 0x0000FFFFFFFFFFFFll
@@ -863,6 +864,9 @@ PeLdrLoadImageEx(
     ULONG i, BytesRead;
 
     TRACE("PeLdrLoadImage('%s', %ld)\n", FilePath, MemoryType);
+
+    if (PeLdrImagePathCallback)
+        FilePath = PeLdrImagePathCallback(FilePath);
 
     /* Open the image file */
     Status = ArcOpen((PSTR)FilePath, OpenReadOnly, &FileId);

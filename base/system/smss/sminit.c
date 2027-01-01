@@ -2571,7 +2571,7 @@ SmpLoadDataFromRegistry(OUT PUNICODE_STRING InitialCommand)
 
         /* Execute it */
         RegEntry = CONTAINING_RECORD(NextEntry, SMP_REGISTRY_VALUE, Entry);
-        SmpExecuteCommand(&RegEntry->Name, 0, NULL, 0);
+        SmpExecuteCommand(&RegEntry->Name, 0, NULL, SMP_BOOT_PROGRAM_FLAG);
 
         /* And free it */
         if (RegEntry->AnsiValue) RtlFreeHeap(RtlGetProcessHeap(), 0, RegEntry->AnsiValue);

@@ -188,7 +188,6 @@ TestEscapesOfScreenMetafile(HDC hdcScreen)
     DeleteEnhMetaFile(CloseEnhMetaFile(hdc));
 }
 
-/* A Letter page is 215.9 mm x 279.4 mm, HORZSIZE and VERTSIZE are the nearest whole numbers */
 /* A logical inch of the metric and inch mapping modes is the inch of the page, not of the screen */
 static void
 TestMapModes(PCSTR pszWhat, HDC hdc)
@@ -225,6 +224,84 @@ TestMapModes(PCSTR pszWhat, HDC hdc)
     }
 }
 
+/* After ResetDC the modes measure the new page, as those of a new DC with that DEVMODE do */
+static void
+TestResetMapModes(PCSTR pszWhat, PWSTR pszPrinter, const DEVMODEW *pdm, DEVMODEW *pdmNew, BOOL bInfo)
+{
+    HDC hdc, hdcNew;
+    SIZE Window, Viewport, WindowNew, ViewportNew;
+
+    hdc = bInfo ? CreateICW(NULL, pszPrinter, NULL, pdm) : CreateDCW(NULL, pszPrinter, NULL, pdm);
+    hdcNew = bInfo ? CreateICW(NULL, pszPrinter, NULL, pdmNew) : CreateDCW(NULL, pszPrinter, NULL, pdmNew);
+    ok(hdc != NULL && hdcNew != NULL, "%s: no DC, error %lu\n", pszWhat, GetLastError());
+    if (hdc && hdcNew)
+    {
+        ok(ResetDCW(hdc, pdmNew) == hdc, "%s: ResetDCW failed with %lu\n", pszWhat, GetLastError());
+        TestMapModes(pszWhat, hdc);
+
+        SetMapMode(hdc, MM_LOENGLISH);
+        SetMapMode(hdcNew, MM_LOENGLISH);
+        GetWindowExtEx(hdc, &Window);
+        GetViewportExtEx(hdc, &Viewport);
+        GetWindowExtEx(hdcNew, &WindowNew);
+        GetViewportExtEx(hdcNew, &ViewportNew);
+        ok(Window.cx == WindowNew.cx && Window.cy == WindowNew.cy,
+           "%s: window %ld x %ld, a new DC has %ld x %ld\n",
+           pszWhat, Window.cx, Window.cy, WindowNew.cx, WindowNew.cy);
+        ok(Viewport.cx == ViewportNew.cx && Viewport.cy == ViewportNew.cy,
+           "%s: viewport %ld x %ld, a new DC has %ld x %ld\n",
+           pszWhat, Viewport.cx, Viewport.cy, ViewportNew.cx, ViewportNew.cy);
+    }
+    if (hdc)
+        DeleteDC(hdc);
+    if (hdcNew)
+        DeleteDC(hdcNew);
+}
+
+static void
+TestReset(PWSTR pszPrinter)
+{
+    HANDLE hPrinter;
+    PDEVMODEW pdm = NULL, pdmNew = NULL;
+    LONG cb;
+
+    if (!OpenPrinterW(pszPrinter, &hPrinter, NULL))
+    {
+        ok(FALSE, "OpenPrinterW failed with %lu\n", GetLastError());
+        return;
+    }
+    cb = DocumentPropertiesW(NULL, hPrinter, pszPrinter, NULL, NULL, 0);
+    if (cb > 0)
+    {
+        pdm = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cb);
+        pdmNew = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cb);
+    }
+    if (pdm && pdmNew && DocumentPropertiesW(NULL, hPrinter, pszPrinter, pdm, NULL, DM_OUT_BUFFER) == IDOK)
+    {
+        pdm->dmFields |= DM_ORIENTATION | DM_PRINTQUALITY | DM_YRESOLUTION;
+        pdm->dmOrientation = DMORIENT_PORTRAIT;
+        pdm->dmPrintQuality = pdm->dmYResolution = 150;
+
+        CopyMemory(pdmNew, pdm, cb);
+        pdmNew->dmPrintQuality = pdmNew->dmYResolution = 300;
+        TestResetMapModes("DC reset to 300 dpi", pszPrinter, pdm, pdmNew, FALSE);
+        TestResetMapModes("IC reset to 300 dpi", pszPrinter, pdm, pdmNew, TRUE);
+
+        CopyMemory(pdmNew, pdm, cb);
+        pdmNew->dmOrientation = DMORIENT_LANDSCAPE;
+        TestResetMapModes("DC reset to landscape", pszPrinter, pdm, pdmNew, FALSE);
+        TestResetMapModes("IC reset to landscape", pszPrinter, pdm, pdmNew, TRUE);
+    }
+    else
+    {
+        ok(FALSE, "No DEVMODE of the printer, size %ld\n", cb);
+    }
+    HeapFree(GetProcessHeap(), 0, pdm);
+    HeapFree(GetProcessHeap(), 0, pdmNew);
+    ClosePrinter(hPrinter);
+}
+
+/* A Letter page is 215.9 mm x 279.4 mm, HORZSIZE and VERTSIZE are the nearest whole numbers */
 static void
 TestLetterSize(PWSTR pszPrinter)
 {
@@ -279,6 +356,7 @@ START_TEST(PrinterPage)
     WCHAR szPrinter[260];
     DWORD cch = _countof(szPrinter);
     HDC hdc, hdcScreen, hdcMem;
+    HANDLE hPrinter = NULL;
 
     hdcScreen = CreateICW(L"DISPLAY", NULL, NULL, NULL);
     ok(hdcScreen != NULL, "No screen IC\n");
@@ -297,7 +375,16 @@ START_TEST(PrinterPage)
         return;
     }
 
+    if (!OpenPrinterW(szPrinter, &hPrinter, NULL) && GetLastError() == RPC_S_SERVER_UNAVAILABLE)
+    {
+        skip("The spooler does not run\n");
+        return;
+    }
+    if (hPrinter)
+        ClosePrinter(hPrinter);
+
     TestLetterSize(szPrinter);
+    TestReset(szPrinter);
 
     hdc = CreateICW(NULL, szPrinter, NULL, NULL);
     ok(hdc != NULL, "CreateICW failed with %lu\n", GetLastError());

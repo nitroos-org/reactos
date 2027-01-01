@@ -66,6 +66,19 @@ FsRegisterDevice(
     _In_ PCSTR DeviceName,
     _In_ const DEVVTBL* FuncTable);
 
+VOID
+FsSetVolume(
+    _In_ ULONG DeviceId,
+    _In_ PVOID Volume);
+
+PVOID
+FsGetVolume(
+    _In_ ULONG DeviceId);
+
+VOID
+FsForgetVolume(
+    _In_ PCSTR DeviceName);
+
 PCWSTR FsGetServiceName(ULONG FileId);
 VOID  FsSetDeviceSpecific(ULONG FileId, PVOID Specific);
 PVOID FsGetDeviceSpecific(ULONG FileId);

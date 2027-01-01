@@ -58,6 +58,7 @@
 @ cdecl PeLdrAllocateDataTableEntry()
 @ cdecl PeLdrCheckForLoadedDll()
 @ cdecl PeLdrFreeDataTableEntry()
+@ extern PeLdrImagePathCallback
 @ extern PeLdrImportDllLoadCallback
 @ cdecl PeLdrInitSecurityCookie()
 @ cdecl PeLdrLoadBootImage()
@@ -76,6 +77,7 @@
 @ cdecl UiGetScreenHeight()
 @ cdecl UiIndicateProgress()
 @ cdecl UiInitialize()
+@ extern UiMenuKeepTimeOut
 @ cdecl UiMessageBox()
 @ cdecl UiMessageBoxCritical()
 @ cdecl UiResetForSOS()

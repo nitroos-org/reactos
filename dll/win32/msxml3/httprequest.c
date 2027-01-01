@@ -219,6 +219,12 @@ struct BindStatusCallback
     BINDVERB verb;
     unsigned int redirections;
     BOOL again; /* the answer was a redirection, uri is the next address */
+
+    /* where wininet goes for a request without a restriction */
+    BSTR location; /* NULL also from https to http */
+    DWORD status;  /* of the answer with this address */
+    BOOL secure;
+    BOOL other_server; /* uri is not on the server that the caller named */
 };
 
 static inline BindStatusCallback *impl_from_IBindStatusCallback( IBindStatusCallback *iface )
@@ -366,6 +372,7 @@ static ULONG WINAPI BindStatusCallback_Release(IBindStatusCallback *iface)
         if (This->body) GlobalFree(This->body);
         if (This->uri) IUri_Release(This->uri);
         if (This->origin.uri) IUri_Release(This->origin.uri);
+        SysFreeString(This->location);
         free(This);
     }
 
@@ -411,6 +418,32 @@ static HRESULT WINAPI BindStatusCallback_OnLowResource(IBindStatusCallback *ifac
     return E_NOTIMPL;
 }
 
+static DWORD get_answer_status(BindStatusCallback *This)
+{
+    DWORD status = 0, size = sizeof(status);
+    IWinInetHttpInfo *info;
+
+    if (This->binding && SUCCEEDED(IBinding_QueryInterface(This->binding, &IID_IWinInetHttpInfo, (void **)&info)))
+    {
+        if (IWinInetHttpInfo_QueryInfo(info, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &size, NULL, NULL) != S_OK)
+            status = 0;
+        IWinInetHttpInfo_Release(info);
+    }
+
+    return status;
+}
+
+static void set_location(BindStatusCallback *This, const WCHAR *location)
+{
+    BOOL secure = location && !wcsnicmp(location, L"https:", 6);
+
+    SysFreeString(This->location);
+    This->location = This->secure && !secure ? NULL : SysAllocString(location);
+    This->secure = secure;
+    /* The answer is gone when the binding ends */
+    This->status = get_answer_status(This);
+}
+
 static HRESULT WINAPI BindStatusCallback_OnProgress(IBindStatusCallback *iface, ULONG ulProgress,
         ULONG ulProgressMax, ULONG ulStatusCode, LPCWSTR szStatusText)
 {
@@ -422,30 +455,90 @@ static HRESULT WINAPI BindStatusCallback_OnProgress(IBindStatusCallback *iface, 
     if (ulStatusCode == BINDSTATUS_REDIRECTING && SUCCEEDED(This->refused))
         This->refused = check_redirection(&This->origin, szStatusText);
 
+    /* A GET is always followed by wininet */
+    if (ulStatusCode == BINDSTATUS_REDIRECTING && This->verb != BINDVERB_GET && !is_untrusted(This->origin.safety_options))
+        set_location(This, szStatusText);
+
     return This->refused;
 }
 
-/* The method of the next request, as when the answers are followed by wininet */
-static void set_redirected_verb(BindStatusCallback *This)
+/* The same as in wininet: http and https on their usual ports are one server on the way to https */
+static BOOL is_same_server(IUri *asked, IUri *next)
 {
-    DWORD status = 0, size = sizeof(status);
-    IWinInetHttpInfo *info;
+    DWORD scheme, next_scheme, port, next_port;
+    BSTR host, next_host;
+    BOOL same = FALSE;
 
+    if (IUri_GetScheme(asked, &scheme) != S_OK || IUri_GetScheme(next, &next_scheme) != S_OK
+            || IUri_GetPort(asked, &port) != S_OK || IUri_GetPort(next, &next_port) != S_OK)
+        return FALSE;
+
+    if (scheme == next_scheme ? port != next_port
+            : scheme != URL_SCHEME_HTTP || port != INTERNET_DEFAULT_HTTP_PORT
+              || next_scheme != URL_SCHEME_HTTPS || next_port != INTERNET_DEFAULT_HTTPS_PORT)
+        return FALSE;
+
+    if (SUCCEEDED(IUri_GetHost(asked, &host)))
+    {
+        if (SUCCEEDED(IUri_GetHost(next, &next_host)))
+        {
+            same = !wcsicmp(host, next_host);
+            SysFreeString(next_host);
+        }
+        SysFreeString(host);
+    }
+
+    return same;
+}
+
+/* The login of the caller is for the server that the caller named, and an answer does not give another one */
+static HRESULT set_redirected_login(BindStatusCallback *This, IUri **uri)
+{
+    IUri *asked = This->request->uri;
+    BSTR user = NULL, password = NULL, info = NULL;
+    IUriBuilder *builder;
+    IUri *next;
+    HRESULT hr;
+
+    This->other_server = !is_same_server(asked, *uri);
+    if (!This->other_server)
+    {
+        IUri_GetUserName(asked, &user);
+        IUri_GetPassword(asked, &password);
+    }
+    IUri_GetUserInfo(*uri, &info);
+
+    hr = S_OK;
+    if ((SysStringLen(user) || SysStringLen(info)) && SUCCEEDED(hr = CreateIUriBuilder(*uri, 0, 0, &builder)))
+    {
+        hr = IUriBuilder_SetUserName(builder, SysStringLen(user) ? user : NULL);
+        if (SUCCEEDED(hr))
+            hr = IUriBuilder_SetPassword(builder, SysStringLen(user) ? password : NULL);
+        if (SUCCEEDED(hr) && SUCCEEDED(hr = IUriBuilder_CreateUri(builder, -1, 0, 0, &next)))
+        {
+            IUri_Release(*uri);
+            *uri = next;
+        }
+        IUriBuilder_Release(builder);
+    }
+
+    SysFreeString(user);
+    SysFreeString(password);
+    SysFreeString(info);
+    return hr;
+}
+
+/* The method of the next request, as when the answers are followed by wininet */
+static void set_redirected_verb(BindStatusCallback *This, DWORD status)
+{
     if (This->verb == BINDVERB_GET || (This->verb == BINDVERB_CUSTOM && !wcsicmp(This->request->custom, L"HEAD")))
         return;
-
-    if (This->binding && SUCCEEDED(IBinding_QueryInterface(This->binding, &IID_IWinInetHttpInfo, (void **)&info)))
-    {
-        if (IWinInetHttpInfo_QueryInfo(info, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &status, &size, NULL, NULL) != S_OK)
-            status = 0;
-        IWinInetHttpInfo_Release(info);
-    }
 
     if (status != HTTP_STATUS_REDIRECT_KEEP_VERB && status != HTTP_STATUS_PERMANENT_REDIRECT)
         This->verb = BINDVERB_GET;
 }
 
-static void set_redirection(BindStatusCallback *This, const WCHAR *location)
+static void set_redirection(BindStatusCallback *This, const WCHAR *location, DWORD status)
 {
     HRESULT hr = INET_E_REDIRECT_FAILED;
     IUri *uri;
@@ -456,7 +549,14 @@ static void set_redirection(BindStatusCallback *This, const WCHAR *location)
         return;
     }
 
-    set_redirected_verb(This);
+    if (!is_untrusted(This->origin.safety_options) && FAILED(hr = set_redirected_login(This, &uri)))
+    {
+        IUri_Release(uri);
+        This->refused = hr;
+        return;
+    }
+
+    set_redirected_verb(This, status);
     IUri_Release(This->uri);
     This->uri = uri;
     This->again = TRUE;
@@ -494,7 +594,12 @@ static HRESULT BindStatusCallback_bind(BindStatusCallback *This)
 {
     IMoniker *moniker;
     IBindCtx *pbc;
+    DWORD scheme;
     HRESULT hr;
+
+    SysFreeString(This->location);
+    This->location = NULL;
+    This->secure = IUri_GetScheme(This->uri, &scheme) == S_OK && scheme == URL_SCHEME_HTTPS;
 
     hr = CreateBindCtx(0, &pbc);
     if (hr != S_OK)
@@ -522,6 +627,12 @@ static HRESULT WINAPI BindStatusCallback_OnStopBinding(IBindStatusCallback *ifac
     BindStatusCallback *This = impl_from_IBindStatusCallback(iface);
 
     TRACE("%p, %#lx, %s.\n", iface, hr, debugstr_w(error));
+
+    /* wininet asks before it repeats some methods at another address, and urlmon ends the binding then. Without
+       a restriction the next request starts here, with the method but without the body. */
+    if (hr == INET_E_SECURITY_PROBLEM && This->location && This->request && This->request->current == This
+            && SUCCEEDED(This->refused))
+        set_redirection(This, This->location, This->status);
 
     if (This->binding)
     {
@@ -661,7 +772,22 @@ static ULONG WINAPI BSCHttpNegotiate_Release(IHttpNegotiate *iface)
 /* What describes the body goes with the body */
 static BOOL is_header_sent(const BindStatusCallback *This, const struct httpheader *entry)
 {
-    return !This->redirections || (wcsicmp(entry->header, L"Content-Type") && wcsicmp(entry->header, L"Content-Length"));
+    if (!This->redirections)
+        return TRUE;
+
+    if (!wcsicmp(entry->header, L"Content-Type") || !wcsicmp(entry->header, L"Content-Length"))
+        return FALSE;
+
+    /* Without a restriction the next server can be any, and it gets what wininet leaves in a request that it redirects */
+    if (!is_untrusted(This->origin.safety_options))
+    {
+        if (!wcsicmp(entry->header, L"Authorization") || !wcsicmp(entry->header, L"Host"))
+            return FALSE;
+        if (!wcsicmp(entry->header, L"Cookie"))
+            return !This->other_server;
+    }
+
+    return TRUE;
 }
 
 static HRESULT WINAPI BSCHttpNegotiate_BeginningTransaction(IHttpNegotiate *iface,
@@ -923,7 +1049,7 @@ static HRESULT WINAPI Redirect_Redirect(IBindCallbackRedirect *iface, const WCHA
     TRACE("%p, %s, %p.\n", iface, debugstr_w(url), cancel);
 
     if (This->request && SUCCEEDED(This->refused))
-        set_redirection(This, url);
+        set_redirection(This, url, get_answer_status(This));
     *cancel = VARIANT_TRUE;
     return S_OK;
 }
@@ -959,6 +1085,10 @@ static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback *
     bsc->verb = This->verb;
     bsc->redirections = 0;
     bsc->again = FALSE;
+    bsc->location = NULL;
+    bsc->status = 0;
+    bsc->secure = FALSE;
+    bsc->other_server = FALSE;
     list_init(&bsc->entry);
     bsc->origin.safety_options = This->safeopt;
     bsc->origin.uri = NULL;

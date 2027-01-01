@@ -197,9 +197,14 @@ static LRESULT CALLBACK LeavesProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM l
 /* The owner is topmost, whatever a popup does in between */
 static void TestPopupLeaves(void)
 {
-    HWND hwndOwner, hwndPopup[2], hwndPlain;
+    HWND hwndOwner, hwndPopup[2], hwndPlain, hwndTopmost;
     HINSTANCE hInst = GetModuleHandleW(NULL);
     UINT i, k;
+
+    /* Popup 0 is only moved when a topmost window is above it, and there is no taskbar without the shell */
+    hwndTopmost = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"SetWindowPosOwnedTest", L"topmost", WS_POPUP | WS_VISIBLE,
+                                  400, 70, 50, 50, NULL, NULL, hInst, NULL);
+    ok(hwndTopmost != NULL && IsTopmost(hwndTopmost), "there is no topmost window\n");
 
     for (k = 0; k < 2; k++)
     {
@@ -220,6 +225,7 @@ static void TestPopupLeaves(void)
         DestroyOwnerAndPopups(hwndOwner, hwndPopup[0], hwndPopup[1]);
         DestroyWindow(hwndPlain);
     }
+    DestroyWindow(hwndTopmost);
 }
 
 START_TEST(SetWindowPosOwned)

@@ -202,6 +202,16 @@ static const SETUP_SD_ACE SetupSystemDirAces[] =
     { SETUP_SID_LPAC, SETUP_OI_CI_IO, SETUP_GRGX },
 };
 
+/*
+ * The directory of the update service, from which the boot loader may take the kernel: the same descriptor as the one the
+ * update service gives it (sd_engine in base/system/nitro-update/nu_fs_win32.c). The two must stay the same.
+ */
+static const SETUP_SD_ACE SetupClosedDirAces[] =
+{
+    { SETUP_SID_SY, SETUP_OI_CI, SETUP_ALL },
+    { SETUP_SID_BA, SETUP_OI_CI, SETUP_ALL },
+};
+
 /* The root of the system volume: Authenticated Users create directories there, not files */
 static const SETUP_SD_ACE SetupSystemRootAces[] =
 {
@@ -302,6 +312,72 @@ SetupCreateSystemDirectory(
         Status = SetupCreateDirectory(PathName);
     SetupFreeSd(Dacl, ARRAYSIZE(Sids), Sids);
     return Status;
+}
+
+/*
+ * Opens a directory that is there already, not one that a junction or link of this name points to. It then belongs to the
+ * administrators, and only they and the system have access to it. On a volume without access control lists nothing changes;
+ * a failure to set the descriptor is only reported.
+ */
+NTSTATUS
+SetupOpenClosedDirectory(
+    _In_ PCWSTR PathName,
+    _Out_ PHANDLE Directory)
+{
+    SECURITY_DESCRIPTOR Sd;
+    PACL Dacl;
+    PSID Sids[ARRAYSIZE(SetupClosedDirAces)];
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    FILE_BASIC_INFORMATION Basic;
+    HANDLE SecurityHandle;
+    NTSTATUS Status;
+
+    RtlInitUnicodeString(&Name, PathName);
+    InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    Status = NtOpenFile(Directory,
+                        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                        &ObjectAttributes,
+                        &IoStatusBlock,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT | FILE_OPEN_REPARSE_POINT);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = NtQueryInformationFile(*Directory, &IoStatusBlock, &Basic, sizeof(Basic), FileBasicInformation);
+    if (NT_SUCCESS(Status) && (Basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+        Status = STATUS_NOT_A_DIRECTORY;
+    if (!NT_SUCCESS(Status))
+    {
+        NtClose(*Directory);
+        *Directory = NULL;
+        return Status;
+    }
+
+    Status = SetupBuildSd(SetupClosedDirAces, ARRAYSIZE(SetupClosedDirAces), SE_DACL_PROTECTED, &Sd, &Dacl, Sids);
+    if (NT_SUCCESS(Status))
+        Status = RtlSetOwnerSecurityDescriptor(&Sd, Sids[1], FALSE); /* SETUP_SID_BA of the list */
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtOpenFile(&SecurityHandle,
+                            WRITE_DAC | WRITE_OWNER | SYNCHRONIZE,
+                            &ObjectAttributes,
+                            &IoStatusBlock,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT | FILE_OPEN_REPARSE_POINT);
+    }
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtSetSecurityObject(SecurityHandle,
+                                     OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                                     &Sd);
+        NtClose(SecurityHandle);
+    }
+    if (!NT_SUCCESS(Status))
+        DPRINT1("The descriptor of '%S' was not set: Status = 0x%08lx\n", PathName, Status);
+    SetupFreeSd(Dacl, ARRAYSIZE(Sids), Sids);
+    return STATUS_SUCCESS;
 }
 
 /*
@@ -437,6 +513,93 @@ Retry: // We go back there once if RetryOnce == TRUE
 
     /* Return result to the caller */
     return Status;
+}
+
+static NTSTATUS
+SetupDeleteTreeAt(
+    _In_opt_ HANDLE Parent,
+    _In_ PUNICODE_STRING Name,
+    _In_ ULONG Depth)
+{
+    union
+    {
+        FILE_DIRECTORY_INFORMATION Info;
+        UCHAR Space[FIELD_OFFSET(FILE_DIRECTORY_INFORMATION, FileName) + 256 * sizeof(WCHAR)];
+    } Entry;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    FILE_BASIC_INFORMATION Basic;
+    FILE_DISPOSITION_INFORMATION Disposition;
+    UNICODE_STRING Child;
+    HANDLE Handle;
+    NTSTATUS Status;
+    BOOLEAN Deleted, First;
+    ULONG Scan;
+
+    /* A junction or link is deleted itself, not what it points to */
+    InitializeObjectAttributes(&ObjectAttributes, Name, OBJ_CASE_INSENSITIVE, Parent, NULL);
+    Status = NtOpenFile(&Handle,
+                        DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+                        &ObjectAttributes,
+                        &IoStatusBlock,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT | FILE_OPEN_REPARSE_POINT);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = NtQueryInformationFile(Handle, &IoStatusBlock, &Basic, sizeof(Basic), FileBasicInformation);
+    if (NT_SUCCESS(Status) && (Basic.FileAttributes & FILE_ATTRIBUTE_READONLY))
+    {
+        ULONG Attributes = Basic.FileAttributes & ~FILE_ATTRIBUTE_READONLY;
+        FILE_BASIC_INFORMATION NewBasic = {{{0}}};
+
+        NewBasic.FileAttributes = Attributes ? Attributes : FILE_ATTRIBUTE_NORMAL;
+        NtSetInformationFile(Handle, &IoStatusBlock, &NewBasic, sizeof(NewBasic), FileBasicInformation);
+    }
+
+    if (NT_SUCCESS(Status) && Depth != 0 &&
+        (Basic.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_DIRECTORY)
+    {
+        /* A scan can miss entries when others are deleted meanwhile: scan until nothing more is deleted. The limit is for a
+           file system that reports a deletion and keeps the entry */
+        for (Deleted = TRUE, Scan = 0; Deleted && Scan < 32; ++Scan)
+        {
+            Deleted = FALSE;
+            for (First = TRUE; ; First = FALSE)
+            {
+                Status = NtQueryDirectoryFile(Handle, NULL, NULL, NULL, &IoStatusBlock, &Entry, sizeof(Entry),
+                                              FileDirectoryInformation, TRUE, NULL, First);
+                if (!NT_SUCCESS(Status))
+                    break;
+                Child.Buffer = Entry.Info.FileName;
+                Child.Length = Child.MaximumLength = (USHORT)Entry.Info.FileNameLength;
+                if (Child.Buffer[0] == L'.' &&
+                    (Child.Length == sizeof(WCHAR) || (Child.Length == 2 * sizeof(WCHAR) && Child.Buffer[1] == L'.')))
+                {
+                    continue;
+                }
+                if (NT_SUCCESS(SetupDeleteTreeAt(Handle, &Child, Depth - 1)))
+                    Deleted = TRUE;
+            }
+        }
+    }
+
+    Disposition.DeleteFile = TRUE;
+    Status = NtSetInformationFile(Handle, &IoStatusBlock, &Disposition, sizeof(Disposition), FileDispositionInformation);
+    NtClose(Handle);
+    return Status;
+}
+
+/* Deletes a file in an open directory, or a directory there with everything in it (at most 16 levels), also when it is read-only */
+NTSTATUS
+SetupDeleteTree(
+    _In_ HANDLE Directory,
+    _In_ PCWSTR FileName)
+{
+    UNICODE_STRING Name;
+
+    RtlInitUnicodeString(&Name, FileName);
+    return SetupDeleteTreeAt(Directory, &Name, 16);
 }
 
 NTSTATUS

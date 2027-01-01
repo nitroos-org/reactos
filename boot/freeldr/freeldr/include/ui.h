@@ -215,6 +215,7 @@ typedef struct tagUI_MENU_INFO
     PCSTR*  MenuItemList;
     ULONG   MenuItemCount;
     LONG    MenuTimeRemaining;
+    BOOLEAN KeepTimeOut;
     ULONG   SelectedMenuItem;
     PVOID   Context;
 
@@ -230,6 +231,12 @@ BOOLEAN
     IN ULONG KeyPress,
     IN ULONG SelectedMenuItem,
     IN PVOID Context OPTIONAL);
+
+/*
+ * A key ends the time limit of a menu. When a caller sets this around its call of UiDisplayMenu, the limit always ends the
+ * menu, also when the clock of the machine stands still.
+ */
+extern FLDRAPI BOOLEAN UiMenuKeepTimeOut;
 
 BOOLEAN
 UiDisplayMenu(

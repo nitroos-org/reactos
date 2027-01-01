@@ -973,6 +973,53 @@ NextLine:
 }
 
 
+/*
+ * An installation over an existing system: its boot loader may start the system from a second set of files
+ * (system32\nitro\boot, chosen by system32\nitro\bootset), which would be the old kernel and drivers with the new system.
+ * The file that chooses goes first, then the sets. Everything else in system32\nitro belongs to the update service and stays:
+ * its journal, what is installed, the hold on updates, its store. When the directory is there, it gets the descriptor that
+ * the update service gives it: only the system and administrators have access, because whoever can write in it chooses the
+ * kernel of the next start. When it is not there, nothing is created. The installation stops only when the file that chooses
+ * is still there afterwards.
+ */
+static BOOLEAN
+RemoveBootSets(
+    IN PCWSTR DestinationPath)
+{
+    WCHAR Path[MAX_PATH];
+    HANDLE Directory;
+    NTSTATUS Status, TreeStatus = STATUS_SUCCESS;
+
+    Status = CombinePaths(Path, ARRAYSIZE(Path), 2, DestinationPath, L"system32\\nitro");
+    if (!NT_SUCCESS(Status))
+        return TRUE;
+
+    Status = SetupOpenClosedDirectory(Path, &Directory);
+    if (NT_SUCCESS(Status))
+    {
+        Status = SetupDeleteTree(Directory, L"bootset");
+        TreeStatus = SetupDeleteTree(Directory, L"boot");
+        NtClose(Directory);
+    }
+
+    if (!NT_SUCCESS(TreeStatus) &&
+        NT_SUCCESS(CombinePaths(Path, ARRAYSIZE(Path), 2, DestinationPath, L"system32\\nitro\\boot")) &&
+        DoesDirExist(NULL, Path))
+    {
+        SetupLogFormat("%S cannot be removed (0x%08lx)", Path, TreeStatus);
+    }
+
+    /* This finds the file behind a junction as well: a boot loader may follow it */
+    if (!NT_SUCCESS(Status) &&
+        NT_SUCCESS(CombinePaths(Path, ARRAYSIZE(Path), 2, DestinationPath, L"system32\\nitro\\bootset")) &&
+        DoesFileExist(NULL, Path))
+    {
+        SetupLogFormat("%S cannot be removed (0x%08lx): no file is copied", Path, Status);
+        return FALSE;
+    }
+    return TRUE;
+}
+
 // #define USE_CABINET_INF
 
 BOOLEAN // ERROR_NUMBER
@@ -991,6 +1038,14 @@ PrepareFileCopy(
     CABINET_CONTEXT CabinetContext;
 #endif
     WCHAR PathBuffer[MAX_PATH];
+
+    if (!RemoveBootSets(pSetupData->DestinationPath.Buffer))
+    {
+        pSetupData->LastErrorNumber = ERROR_COPY_QUEUE;
+        if (pSetupData->ErrorRoutine)
+            pSetupData->ErrorRoutine(pSetupData);
+        return FALSE;
+    }
 
     /* Create the file queue */
     pSetupData->SetupFileQueue = (PVOID)SpFileQueueOpen();

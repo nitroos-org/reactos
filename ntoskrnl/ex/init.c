@@ -504,6 +504,8 @@ ExpLoadInitialProcess(IN PINIT_BUFFER InitBuffer,
                      sizeof(NtInitialUserProcessBuffer));
     }
 
+    ExSelectBootSetInitialProcess(NtInitialUserProcessBuffer, RTL_NUMBER_OF(NtInitialUserProcessBuffer));
+
     /* Cut out anything after a space */
     p = NtInitialUserProcessBuffer;
     while ((*p) && (*p != L' ')) p++;
@@ -1031,6 +1033,7 @@ ExpInitializeExecutive(IN ULONG Cpu,
     {
         /* Upcase it for comparison and check if we're in performance mode */
         _strupr(CommandLine);
+        ExInitializeBootSet(CommandLine);
         PerfMem = strstr(CommandLine, "PERFMEM");
         if (PerfMem)
         {

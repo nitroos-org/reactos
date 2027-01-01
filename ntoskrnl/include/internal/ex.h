@@ -291,6 +291,30 @@ ExRefreshTimeZoneInformation(
     IN PLARGE_INTEGER SystemBootTime
 );
 
+/* The boot set the boot loader started the system from (ex/bootset.c) */
+CODE_SEG("INIT")
+VOID
+NTAPI
+ExInitializeBootSet(
+    _In_ PCSTR Options);
+
+CODE_SEG("INIT")
+VOID
+NTAPI
+ExSelectBootSetInitialProcess(
+    _Inout_updates_z_(Count) PWSTR Buffer,
+    _In_ SIZE_T Count);
+
+NTSTATUS
+NTAPI
+ExOpenSystemImage(
+    _Out_ PHANDLE FileHandle,
+    _In_ ACCESS_MASK DesiredAccess,
+    _In_ POBJECT_ATTRIBUTES ObjectAttributes,
+    _Out_ PIO_STATUS_BLOCK IoStatusBlock,
+    _In_ ULONG ShareAccess,
+    _In_ ULONG OpenOptions);
+
 CODE_SEG("INIT")
 VOID
 NTAPI

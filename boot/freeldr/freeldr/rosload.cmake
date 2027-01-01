@@ -19,6 +19,7 @@ list(APPEND ROSLOAD_SOURCE
     ${REACTOS_SOURCE_DIR}/ntoskrnl/config/cmboot.c
     ${REACTOS_SOURCE_DIR}/ntoskrnl/ke/config.c
     ntldr/advopts.c
+    ntldr/bootset.c
     ntldr/conversion.c
     ntldr/headless.c
     ntldr/inffile.c

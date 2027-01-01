@@ -223,12 +223,12 @@ PspLocateSystemDll32(VOID)
                                OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
                                NULL,
                                NULL);
-    Status = ZwOpenFile(&FileHandle,
-                        FILE_READ_ACCESS | FILE_EXECUTE,
-                        &ObjectAttributes,
-                        &IoStatusBlock,
-                        FILE_SHARE_READ,
-                        0);
+    Status = ExOpenSystemImage(&FileHandle,
+                               FILE_READ_ACCESS | FILE_EXECUTE,
+                               &ObjectAttributes,
+                               &IoStatusBlock,
+                               FILE_SHARE_READ,
+                               0);
     if (!NT_SUCCESS(Status))
     {
         PspSystemDll32Missing = (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND);
@@ -412,12 +412,12 @@ PsLocateSystemDll(VOID)
                                OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
                                NULL,
                                NULL);
-    Status = ZwOpenFile(&FileHandle,
-                        FILE_READ_ACCESS,
-                        &ObjectAttributes,
-                        &IoStatusBlock,
-                        FILE_SHARE_READ,
-                        0);
+    Status = ExOpenSystemImage(&FileHandle,
+                               FILE_READ_ACCESS,
+                               &ObjectAttributes,
+                               &IoStatusBlock,
+                               FILE_SHARE_READ,
+                               0);
     if (!NT_SUCCESS(Status))
     {
         /* Failed, bugcheck */

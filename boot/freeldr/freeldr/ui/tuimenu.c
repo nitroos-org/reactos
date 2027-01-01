@@ -26,6 +26,8 @@ static VOID
 TuiDrawMenuTimeout(
     _In_ PUI_MENU_INFO MenuInfo);
 
+BOOLEAN UiMenuKeepTimeOut = FALSE;
+
 BOOLEAN
 TuiDisplayMenu(
     IN PCSTR MenuHeader,
@@ -43,6 +45,8 @@ TuiDisplayMenu(
     ULONG LastClockSecond;
     ULONG CurrentClockSecond;
     ULONG KeyPress;
+    ULONG Waits = 0;
+    const BOOLEAN KeepTimeOut = UiMenuKeepTimeOut;
 
     /*
      * Before taking any default action if there is no timeout,
@@ -82,6 +86,7 @@ TuiDisplayMenu(
     MenuInformation.MenuItemList = MenuItemList;
     MenuInformation.MenuItemCount = MenuItemCount;
     MenuInformation.MenuTimeRemaining = MenuTimeOut;
+    MenuInformation.KeepTimeOut = KeepTimeOut;
     MenuInformation.SelectedMenuItem = DefaultMenuItem;
     MenuInformation.Context = Context;
 
@@ -106,10 +111,11 @@ TuiDisplayMenu(
 
         /* Get the updated time, and check if more than a second has elapsed */
         CurrentClockSecond = ArcGetTime()->Second;
-        if (CurrentClockSecond != LastClockSecond)
+        if ((CurrentClockSecond != LastClockSecond) || (Waits >= 200))
         {
             /* Update the time information */
             LastClockSecond = CurrentClockSecond;
+            Waits = 0;
 
             // FIXME: Theme-specific
             /* Update the date & time */
@@ -130,7 +136,16 @@ TuiDisplayMenu(
             VideoCopyOffScreenBufferToVRAM();
         }
 
-        MachHwIdle();
+        if (KeepTimeOut)
+        {
+            /* Waits of a known length: 200 of them (2 s) without a new second mean that the clock stands still */
+            StallExecutionProcessor(10000);
+            Waits++;
+        }
+        else
+        {
+            MachHwIdle();
+        }
     }
 
     /* Return the selected item */
@@ -473,7 +488,7 @@ TuiProcessMenuKeyboardEvent(
         return 0; // None, bail out
 
     /* Check if the timeout is not already complete */
-    if (MenuInfo->MenuTimeRemaining != -1)
+    if ((MenuInfo->MenuTimeRemaining != -1) && !MenuInfo->KeepTimeOut)
     {
         /* Cancel it and remove it */
         MenuInfo->MenuTimeRemaining = -1;
