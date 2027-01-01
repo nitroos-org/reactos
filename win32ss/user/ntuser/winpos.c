@@ -2524,6 +2524,17 @@ WinPosSurfaceRoot(PWND Wnd)
    return Root;
 }
 
+/*
+ * TRUE when Wnd is a top-level window that is painted into its own surface. The surface holds also what other windows
+ * cover: when such a window moves or changes its size, those parts are kept or painted again as the visible ones are.
+ */
+static BOOL
+WinPosPaintsOwnSurface(PWND Wnd)
+{
+   return (Wnd->style & WS_VISIBLE) && UserRedirHasSurface(Wnd) && UserRedirMayReach(Wnd) &&
+          !UserRedirIsSeeThrough(Wnd) && !UserRedirNoPaint(Wnd);
+}
+
 /* x and y are always screen relative */
 BOOLEAN FASTCALL
 co_WinPosSetWindowPos(
@@ -2578,6 +2589,8 @@ co_WinPosSetWindowPosEx(
    PREGION VisAfter = NULL;
    BOOL bRedirKeep = FALSE;
    PWND SurfaceRoot = NULL;
+   BOOL bOwnSurface = FALSE;
+   PREGION SurfaceAfter = NULL; /* with bOwnSurface: all of the window that is on the desktop, covered or not */
    BOOL bNewRgn = FALSE;
    BOOL bInSurface = FALSE;
    LONG ClientDx, ClientDy;
@@ -2587,7 +2600,7 @@ co_WinPosSetWindowPosEx(
    /* The temporary regions are kept across calls into user mode (WM_NCCALCSIZE, WM_NCPAINT, the parent's
       WM_PAINT, WinEvent procedures and shell hooks): held in the thread, the cleanup of a thread that ends
       inside one of those calls frees them */
-   USER_HELD_POOL_ENTRY HeldVisBefore, HeldVisBeforeJustClient, HeldVisAfter, HeldCopyRgn;
+   USER_HELD_POOL_ENTRY HeldVisBefore, HeldVisBeforeJustClient, HeldVisAfter, HeldCopyRgn, HeldSurfaceAfter;
    ULONG WvrFlags = 0;
    RECTL OldWindowRect, OldClientRect;
    POINT ParentOffset;
@@ -2722,6 +2735,7 @@ co_WinPosSetWindowPosEx(
                              SWP_HIDEWINDOW | SWP_FRAMECHANGED)) !=
             (SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER))
       {
+         bOwnSurface = WinPosPaintsOwnSurface(Window);
          SurfaceRoot = WinPosSurfaceRoot(Window);
          VisBefore = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, FALSE, FALSE,
                                                               (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE,
@@ -3024,6 +3038,25 @@ co_WinPosSetWindowPosEx(
    if ((!(WinPos.flags & SWP_NOREDRAW) && ((WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOPOSCHANGE)) ||
        ((WinPos.flags & SWP_NOZORDER) && (WinPos.flags & SWP_NOOWNERZORDER)))
    {
+      /* The surface is brought to the new size here, its content stays where it is in the window */
+      if (bOwnSurface && !bNewRgn && UserRedirSizeForMove(Window) && WinPosPaintsOwnSurface(Window))
+      {
+         SurfaceAfter = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, FALSE, FALSE, FALSE, Window),
+                                         &HeldSurfaceAfter);
+         if (SurfaceAfter != NULL)
+         {
+            PREGION DesktopRgn = IntSysCreateRectpRgnIndirect(&Window->spwndParent->rcClient);
+
+            if (DesktopRgn == NULL ||
+                IntGdiCombineRgn(SurfaceAfter, SurfaceAfter, DesktopRgn, RGN_AND) <= NULLREGION)
+            {
+               UserFreeRegionCo(&SurfaceAfter, &HeldSurfaceAfter);
+            }
+            if (DesktopRgn != NULL)
+               REGION_Delete(DesktopRgn);
+         }
+      }
+
       /* Determine the new visible region */
       /* The same kind of region as before the move (asked again: a window that is shown had none) */
       SurfaceRoot = WinPosSurfaceRoot(Window);
@@ -3045,12 +3078,14 @@ co_WinPosSetWindowPosEx(
               PREGION RgnUpdate = REGION_LockRgn(Window->hrgnUpdate);
               if (RgnUpdate)
               {
-                  RgnType = IntGdiCombineRgn(RgnUpdate, RgnUpdate, VisAfter, RGN_AND);
+                  RgnType = IntGdiCombineRgn(RgnUpdate, RgnUpdate, SurfaceAfter ? SurfaceAfter : VisAfter, RGN_AND);
                   REGION_UnlockRgn(RgnUpdate);
               }
           }
           REGION_bOffsetRgn(VisAfter, -Window->rcWindow.left, -Window->rcWindow.top);
       }
+      if (SurfaceAfter != NULL)
+         REGION_bOffsetRgn(SurfaceAfter, -Window->rcWindow.left, -Window->rcWindow.top);
 
       /*
        * Determine which pixels can be copied from the old window position
@@ -3068,8 +3103,7 @@ co_WinPosSetWindowPosEx(
                    !(WvrFlags & WVR_REDRAW) &&
                    UserRedirHasSurface(Window);
 
-      if (VisBefore != NULL &&
-          VisAfter != NULL &&
+      if ((SurfaceAfter != NULL || (VisBefore != NULL && VisAfter != NULL)) &&
           !(WvrFlags & WVR_REDRAW) &&
           !(WinPos.flags & SWP_NOCOPYBITS) &&
           !(Window->ExStyle & WS_EX_TRANSPARENT) &&
@@ -3091,7 +3125,21 @@ co_WinPosSetWindowPosEx(
           * moved by ClientDx, ClientDy inside the window: a frame that changed, VisBeforeJustClient is there).
           * Every source pixel of the copy below lies in this window's old visible region.
           */
-         if ((WinPos.flags & SWP_NOSIZE) && (WinPos.flags & SWP_NOCLIENTSIZE) && ClientDx == 0 && ClientDy == 0)
+         if (SurfaceAfter != NULL)
+         {
+            /* The surface holds what was covered as well: the same rectangle, not cut to what was visible */
+            BOOL bWhole = (WinPos.flags & SWP_NOSIZE) && (WinPos.flags & SWP_NOCLIENTSIZE) && ClientDx == 0 && ClientDy == 0;
+            RECTL KeptRect;
+
+            if ((bWhole || (WinPos.flags & (SWP_NOSIZE | SWP_FRAMECHANGED)) != SWP_NOSIZE) &&
+                RECTL_bIntersectRect(&KeptRect, bWhole ? &OldWindowRect : &OldClientRect, &Window->spwndParent->rcClient))
+            {
+               RECTL_vOffsetRect(&KeptRect, ClientDx - OldWindowRect.left, ClientDy - OldWindowRect.top);
+               REGION_SetRectRgn(CopyRgn, KeptRect.left, KeptRect.top, KeptRect.right, KeptRect.bottom);
+               RgnType = IntGdiCombineRgn(CopyRgn, CopyRgn, SurfaceAfter, RGN_AND);
+            }
+         }
+         else if ((WinPos.flags & SWP_NOSIZE) && (WinPos.flags & SWP_NOCLIENTSIZE) && ClientDx == 0 && ClientDy == 0)
             RgnType = IntGdiCombineRgn(CopyRgn, VisAfter, VisBefore, RGN_AND);
          else if (VisBeforeJustClient != NULL)
          {
@@ -3102,16 +3150,20 @@ co_WinPosSetWindowPosEx(
 
          /* Pixels in the update region are copied with a top-level window that only moves, but they stay in the update
             region. In all other cases they are not copied. Until something was drawn into the window the screen does
-            not show its pixels there. */
+            not show its pixels there. They come from the screen: only what is visible at both places. */
          if (Window->hrgnUpdate != NULL && Window->hrgnUpdate != HRGN_WINDOW &&
+             VisBefore != NULL && VisAfter != NULL &&
              (Window->Painted || UserRedirIsFilled(Window)) &&
              Window->spwndParent != NULL && UserIsDesktopWindow(Window->spwndParent) &&
              (OldWindowRect.left != NewWindowRect.left || OldWindowRect.top != NewWindowRect.top) &&
              (WinPos.flags & SWP_NOSIZE) && (WinPos.flags & SWP_NOCLIENTSIZE) && ClientDx == 0 && ClientDy == 0)
          {
             MoveRgn = IntSysCreateRectpRgn(0, 0, 0, 0);
-            if (MoveRgn != NULL)
-               IntGdiCombineRgn(MoveRgn, CopyRgn, NULL, RGN_COPY);
+            if (MoveRgn != NULL && IntGdiCombineRgn(MoveRgn, VisAfter, VisBefore, RGN_AND) <= NULLREGION)
+            {
+               REGION_Delete(MoveRgn);
+               MoveRgn = NULL;
+            }
          }
 
          if (Window->hrgnUpdate == HRGN_WINDOW && (ClientDx != 0 || ClientDy != 0))
@@ -3299,19 +3351,21 @@ co_WinPosSetWindowPosEx(
       }
 
       /* We need to redraw what wasn't visible before or force a redraw */
-      if (VisAfter != NULL)
+      if (SurfaceAfter != NULL || VisAfter != NULL)
       {
          USER_HELD_POOL_ENTRY HeldDirtyRgn;
          PREGION DirtyRgn = UserHoldRegionCo(IntSysCreateRectpRgn(0, 0, 0, 0), &HeldDirtyRgn);
          if (DirtyRgn)
          {
+             PREGION AfterRgn = SurfaceAfter ? SurfaceAfter : VisAfter;
+
              if (CopyRgn != NULL)
              {
-                RgnType = IntGdiCombineRgn(DirtyRgn, VisAfter, CopyRgn, RGN_DIFF);
+                RgnType = IntGdiCombineRgn(DirtyRgn, AfterRgn, CopyRgn, RGN_DIFF);
              }
              else
              {
-                RgnType = IntGdiCombineRgn(DirtyRgn, VisAfter, 0, RGN_COPY);
+                RgnType = IntGdiCombineRgn(DirtyRgn, AfterRgn, 0, RGN_COPY);
              }
 
              if (RgnType != ERROR && RgnType != NULLREGION) // Regions moved.
@@ -3378,7 +3432,7 @@ co_WinPosSetWindowPosEx(
                             if (DcRgnObj)
                             {
                                 BOOL Erase = TRUE;
-                                IntGdiCombineRgn(DcRgnObj, VisBefore, NULL, RGN_COPY);
+                                IntGdiCombineRgn(DcRgnObj, SurfaceAfter ? SurfaceAfter : VisBefore, NULL, RGN_COPY);
                                 /* VisBefore is window-relative (offset above), but the
                                  * update region, the DC clip region and the WM_NCPAINT
                                  * region are in screen coordinates. The window did not
@@ -3505,6 +3559,7 @@ co_WinPosSetWindowPosEx(
    UserFreeRegionCo(&VisBefore, &HeldVisBefore);
    UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
    UserFreeRegionCo(&VisAfter, &HeldVisAfter);
+   UserFreeRegionCo(&SurfaceAfter, &HeldSurfaceAfter);
    UserFreeRegionCo(&CopyRgn, &HeldCopyRgn);
 
    if (!(WinPos.flags & (SWP_NOACTIVATE|SWP_HIDEWINDOW)))
@@ -3690,6 +3745,7 @@ WindowGone:
    UserFreeRegionCo(&VisBefore, &HeldVisBefore);
    UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
    UserFreeRegionCo(&VisAfter, &HeldVisAfter);
+   UserFreeRegionCo(&SurfaceAfter, &HeldSurfaceAfter);
    UserFreeRegionCo(&CopyRgn, &HeldCopyRgn);
 
    /* The calls of user mode keep the result they had for a window destroyed here (the position was applied).

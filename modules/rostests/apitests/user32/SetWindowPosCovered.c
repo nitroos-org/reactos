@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     Test moving and hiding child windows while a popup covers them
+ * PURPOSE:     Test moving, resizing and hiding windows while a popup covers them
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -136,6 +136,41 @@ TestCase(const char *what, BOOL defer, BOOL hide)
     Pump();
 }
 
+typedef enum { GROWS, GROWS_FRAME, MOVED_UNPAINTED } CHANGE;
+
+/* The top-level window itself changes while another window covers a part of it */
+static void
+TestTopLevel(const char *what, CHANGE change)
+{
+    COLORREF color = (change == MOVED_UNPAINTED) ? UPPER_COLOR : LOWER_COLOR;
+    HWND hwnd, cover;
+
+    hwnd = Create(NULL, WS_POPUP, LOWER_COLOR, 100, 50, (change == MOVED_UNPAINTED) ? 300 : 200, 200);
+    Pump();
+    cover = Create(NULL, WS_POPUP, RGB(200, 200, 0), 250, 100, 100, 100);
+    Pump();
+
+    if (change == MOVED_UNPAINTED)
+    {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, color);
+        InvalidateRect(hwnd, NULL, FALSE);
+        SetWindowPos(hwnd, NULL, 110, 50, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    else
+    {
+        SetWindowPos(hwnd, NULL, 0, 0, 300, 200, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE |
+                                                 (change == GROWS_FRAME ? SWP_FRAMECHANGED : 0));
+    }
+    Pump();
+
+    DestroyWindow(cover);
+    Pump();
+    CheckArea(hwnd, 5, 195, color, what);
+
+    DestroyWindow(hwnd);
+    Pump();
+}
+
 START_TEST(SetWindowPosCovered)
 {
     WNDCLASSW wc = { 0 };
@@ -149,6 +184,9 @@ START_TEST(SetWindowPosCovered)
     TestCase("moved", FALSE, FALSE);
     TestCase("moved in a batch", TRUE, FALSE);
     TestCase("hidden", FALSE, TRUE);
+    TestTopLevel("window grows", GROWS);
+    TestTopLevel("window grows, new frame", GROWS_FRAME);
+    TestTopLevel("window moved before it painted", MOVED_UNPAINTED);
 
     UnregisterClassW(L"CoveredTest", GetModuleHandleW(NULL));
 }
