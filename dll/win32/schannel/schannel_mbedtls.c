@@ -825,7 +825,8 @@ static SECURITY_STATUS schan_status_from_chain_error(DWORD error)
     }
 }
 
-/* Windows schannel checks the chain of a server itself unless the caller asked to do it */
+/* Whether a CRL distribution point gave no answer. The offline bit alone does not tell it: a certificate that names
+ * only an OCSP responder that gave no answer has it too, and is judged as one without revocation information. */
 static BOOL schan_chain_has_offline_source(PCCERT_CHAIN_CONTEXT chain)
 {
     DWORD i, j;
@@ -833,14 +834,17 @@ static BOOL schan_chain_has_offline_source(PCCERT_CHAIN_CONTEXT chain)
     for (i = 0; i < chain->cChain; i++)
         for (j = 0; j < chain->rgpChain[i]->cElement; j++)
         {
-            DWORD err = chain->rgpChain[i]->rgpElement[j]->TrustStatus.dwErrorStatus;
+            const CERT_CHAIN_ELEMENT *element = chain->rgpChain[i]->rgpElement[j];
+            const CERT_INFO *info = element->pCertContext->pCertInfo;
 
-            if ((err & CERT_TRUST_IS_OFFLINE_REVOCATION) && !(err & CERT_TRUST_REVOCATION_STATUS_UNKNOWN))
+            if ((element->TrustStatus.dwErrorStatus & CERT_TRUST_IS_OFFLINE_REVOCATION) &&
+                CertFindExtension(szOID_CRL_DIST_POINTS, info->cExtension, info->rgExtension))
                 return TRUE;
         }
     return FALSE;
 }
 
+/* Windows schannel checks the chain of a server itself unless the caller asked to do it */
 static SECURITY_STATUS schan_validate_server_chain(MBEDTLS_SESSION *s)
 {
     static char server_auth_oid[] = szOID_PKIX_KP_SERVER_AUTH;
@@ -937,8 +941,7 @@ static SECURITY_STATUS schan_validate_server_chain(MBEDTLS_SESSION *s)
         status = SEC_E_WRONG_PRINCIPAL;
     else if (chain_flags && (chain->TrustStatus.dwErrorStatus & CERT_TRUST_IS_REVOKED))
         status = CRYPT_E_REVOKED;
-    /* A source that was unreachable makes the whole revocation state offline, and only the offline flag may excuse it;
-     * crypt32 also sets the offline bit on an element without any revocation information, so look for it per element */
+    /* A source that was unreachable makes the whole revocation state offline, and only the offline flag may excuse it */
     else if (chain_flags && schan_chain_has_offline_source(chain))
     {
         if (!(s->cred_flags & SCH_CRED_IGNORE_REVOCATION_OFFLINE))

@@ -48,6 +48,7 @@ typedef struct _CertificateChainEngine
     LONG       ref;
     HCERTSTORE hRoot;
     HCERTSTORE hWorld;
+    BOOL       exclusiveRoot; /* hRoot is the hExclusiveRoot of the caller */
     DWORD      dwFlags;
     DWORD      dwUrlRetrievalTimeout;
     DWORD      MaximumCachedCertificates;
@@ -132,7 +133,7 @@ HCERTCHAINENGINE CRYPT_CreateChainEngine(HCERTSTORE root, DWORD system_store, co
 {
     CertificateChainEngine *engine;
     HCERTSTORE worldStores[4];
-    BOOL system_root = FALSE;
+    BOOL system_root = FALSE, exclusive_root = FALSE;
     /* The engine only reads the stores.  A LocalMachine store is opened for
      * read, and the ones that are not needed (all but Root) only when they
      * exist, so a user that may not write HKLM is not refused and nothing is
@@ -143,7 +144,10 @@ HCERTCHAINENGINE CRYPT_CreateChainEngine(HCERTSTORE root, DWORD system_store, co
 
     if(!root) {
         if(config->cbSize >= offsetof(CERT_CHAIN_ENGINE_CONFIG, hExclusiveRootTrustedPeople) && config->hExclusiveRoot)
+        {
             root = CertDuplicateStore(config->hExclusiveRoot);
+            exclusive_root = TRUE;
+        }
         else if (config->hRestrictedRoot)
             root = CertDuplicateStore(config->hRestrictedRoot);
         else
@@ -163,6 +167,7 @@ HCERTCHAINENGINE CRYPT_CreateChainEngine(HCERTSTORE root, DWORD system_store, co
 
     engine->ref = 1;
     engine->hRoot = root;
+    engine->exclusiveRoot = exclusive_root;
     engine->hWorld = CertOpenStore(CERT_STORE_PROV_COLLECTION, 0, 0, CERT_STORE_CREATE_NEW_FLAG, NULL);
     worldStores[0] = CertDuplicateStore(engine->hRoot);
     worldStores[1] = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, system_store | ro_existing, L"CA");
@@ -591,6 +596,14 @@ static BOOL CRYPT_DecodeBasicConstraints(PCCERT_CONTEXT cert,
     return ret;
 }
 
+static BOOL CRYPT_HasBasicConstraints(const CERT_INFO *cert)
+{
+    return CertFindExtension(szOID_BASIC_CONSTRAINTS, cert->cExtension,
+     cert->rgExtension) ||
+     CertFindExtension(szOID_BASIC_CONSTRAINTS2, cert->cExtension,
+     cert->rgExtension);
+}
+
 /* Checks element's basic constraints to see if it can act as a CA, with
  * remainingCAs CAs left in this chain.  In general, a cert must include the
  * basic constraints extension, with the CA flag asserted, in order to be
@@ -611,14 +624,12 @@ static BOOL CRYPT_DecodeBasicConstraints(PCCERT_CONTEXT cert,
  * Updates chainConstraints with the element's constraints, if:
  * 1. chainConstraints doesn't have a path length constraint, or
  * 2. element's path length constraint is smaller than chainConstraints's
- * Sets *pathLengthConstraintViolated to TRUE if a path length violation
- * occurs.
  * Returns TRUE if the element can be a CA, and the length of the remaining
  * chain is valid.
  */
 static BOOL CRYPT_CheckBasicConstraintsForCA(CertificateChainEngine *engine,
  PCCERT_CONTEXT cert, CERT_BASIC_CONSTRAINTS2_INFO *chainConstraints,
- DWORD remainingCAs, BOOL isRoot, BOOL *pathLengthConstraintViolated)
+ DWORD remainingCAs, BOOL isRoot)
 {
     BOOL validBasicConstraints, implicitCA = FALSE;
     CERT_BASIC_CONSTRAINTS2_INFO constraints;
@@ -678,7 +689,6 @@ static BOOL CRYPT_CheckBasicConstraintsForCA(CertificateChainEngine *engine,
         TRACE_(chain)("remaining CAs %ld exceed max path length %ld\n",
          remainingCAs, chainConstraints->dwPathLenConstraint);
         validBasicConstraints = FALSE;
-        *pathLengthConstraintViolated = TRUE;
     }
     return validBasicConstraints;
 }
@@ -1828,7 +1838,9 @@ static BOOL CRYPT_KeyUsageValid(CertificateChainEngine *engine,
     }
     else
     {
-        if (ext && (usageBits & CERT_KEY_CERT_SIGN_KEY_USAGE))
+        /* An issuer that is not a CA has invalid basic constraints, its key
+         * usage is no second error. */
+        if (ext && !index && (usageBits & CERT_KEY_CERT_SIGN_KEY_USAGE))
         {
             WARN_(chain)("keyCertSign asserted on a non-CA cert\n");
             ret = FALSE;
@@ -1839,7 +1851,33 @@ static BOOL CRYPT_KeyUsageValid(CertificateChainEngine *engine,
     return ret;
 }
 
-static BOOL CRYPT_CriticalExtensionsSupported(PCCERT_CONTEXT cert)
+/* Whether the CA certificate at index requires that the certificates below it
+ * have a certificate policy (RFC 5280, section 4.2.1.11) and the end
+ * certificate has none at all. */
+static BOOL CRYPT_IsRequiredPolicyMissing(const CERT_SIMPLE_CHAIN *chain,
+ DWORD index)
+{
+    const CERT_INFO *ca = chain->rgpElement[index]->pCertContext->pCertInfo;
+    const CERT_INFO *end = chain->rgpElement[0]->pCertContext->pCertInfo;
+    CERT_POLICY_CONSTRAINTS_INFO info = { 0 };
+    DWORD size = sizeof(info);
+    PCERT_EXTENSION ext;
+
+    if (!index || CertFindExtension(szOID_CERT_POLICIES, end->cExtension,
+     end->rgExtension))
+        return FALSE;
+    if (!(ext = CertFindExtension(szOID_POLICY_CONSTRAINTS, ca->cExtension,
+     ca->rgExtension)))
+        return FALSE;
+    return CryptDecodeObjectEx(X509_ASN_ENCODING, X509_POLICY_CONSTRAINTS,
+     ext->Value.pbData, ext->Value.cbData, 0, NULL, &info, &size) &&
+     info.fRequireExplicitPolicy &&
+     info.dwRequireExplicitPolicySkipCerts <= index;
+}
+
+/* ignoredOid: a critical extension that the caller deals with, or NULL */
+static BOOL CRYPT_CriticalExtensionsSupported(PCCERT_CONTEXT cert,
+ LPCSTR ignoredOid)
 {
     BOOL ret = TRUE;
     DWORD i;
@@ -1865,6 +1903,8 @@ static BOOL CRYPT_CriticalExtensionsSupported(PCCERT_CONTEXT cert)
             else if (!strcmp(oid, szOID_CERT_POLICIES))
                 ret = TRUE;
             else if (!strcmp(oid, szOID_ENHANCED_KEY_USAGE))
+                ret = TRUE;
+            else if (ignoredOid && !strcmp(oid, ignoredOid))
                 ret = TRUE;
             else
             {
@@ -1921,7 +1961,7 @@ static void CRYPT_CheckSimpleChain(CertificateChainEngine *engine,
 {
     PCERT_CHAIN_ELEMENT rootElement = chain->rgpElement[chain->cElement - 1];
     int i;
-    BOOL pathLengthConstraintViolated = FALSE;
+    BOOL remainingInvalid = FALSE;
     CERT_BASIC_CONSTRAINTS2_INFO constraints = { FALSE, FALSE, 0 };
     DWORD status;
 
@@ -1929,7 +1969,7 @@ static void CRYPT_CheckSimpleChain(CertificateChainEngine *engine,
      chain->cElement, filetime_to_str(time));
     for (i = chain->cElement - 1; i >= 0; i--)
     {
-        BOOL isRoot;
+        BOOL isRoot, policyMissing;
 
         if (TRACE_ON(chain))
             dump_element(chain->rgpElement[i]->pCertContext);
@@ -1966,17 +2006,25 @@ static void CRYPT_CheckSimpleChain(CertificateChainEngine *engine,
                  * every element of a chain but a leaf without issuer). */
                 chain->rgpElement[i - 1]->TrustStatus.dwInfoStatus |=
                  CERT_TRUST_HAS_PREFERRED_ISSUER;
-            /* Once a path length constraint has been violated, every remaining
-             * CA cert's basic constraints is considered invalid.
+            /* In a cyclic chain every CA cert's basic constraints is considered
+             * invalid.  A violated path length constraint is an error of each
+             * certificate that has too many CAs below it.  It is one of every
+             * CA cert below those too, unless the end certificate has basic
+             * constraints of its own.
              */
-            if (pathLengthConstraintViolated)
+            if (CRYPT_IsSimpleChainCyclic(chain) || remainingInvalid)
                 chain->rgpElement[i]->TrustStatus.dwErrorStatus |=
                  CERT_TRUST_INVALID_BASIC_CONSTRAINTS;
             else if (!CRYPT_CheckBasicConstraintsForCA(engine,
-             chain->rgpElement[i]->pCertContext, &constraints, i - 1, isRoot,
-             &pathLengthConstraintViolated))
+             chain->rgpElement[i]->pCertContext, &constraints, i - 1, isRoot))
+            {
                 chain->rgpElement[i]->TrustStatus.dwErrorStatus |=
                  CERT_TRUST_INVALID_BASIC_CONSTRAINTS;
+                remainingInvalid = constraints.fPathLenConstraint &&
+                 i - 1 > constraints.dwPathLenConstraint &&
+                 !CRYPT_HasBasicConstraints(
+                 chain->rgpElement[0]->pCertContext->pCertInfo);
+            }
             else if (constraints.fPathLenConstraint &&
              constraints.dwPathLenConstraint)
             {
@@ -2001,14 +2049,19 @@ static void CRYPT_CheckSimpleChain(CertificateChainEngine *engine,
             /* If the chain is cyclic, then the path length constraints
              * are violated, because the chain is infinitely long.
              */
-            pathLengthConstraintViolated = TRUE;
             chain->TrustStatus.dwErrorStatus |=
              CERT_TRUST_IS_PARTIAL_CHAIN |
              CERT_TRUST_INVALID_BASIC_CONSTRAINTS;
         }
+        /* A missing policy is an error of the chain, not of a certificate */
+        policyMissing = !isRoot && CRYPT_IsRequiredPolicyMissing(chain, i);
+        if (policyMissing)
+            chain->TrustStatus.dwErrorStatus |=
+             CERT_TRUST_NO_ISSUANCE_CHAIN_POLICY;
         /* Check whether every critical extension is supported */
         if (!CRYPT_CriticalExtensionsSupported(
-         chain->rgpElement[i]->pCertContext))
+         chain->rgpElement[i]->pCertContext,
+         policyMissing ? szOID_POLICY_CONSTRAINTS : NULL))
             chain->rgpElement[i]->TrustStatus.dwErrorStatus |=
              CERT_TRUST_INVALID_EXTENSION |
              CERT_TRUST_HAS_NOT_SUPPORTED_CRITICAL_EXT;
@@ -2029,6 +2082,22 @@ static void CRYPT_CheckSimpleChain(CertificateChainEngine *engine,
              CERT_TRUST_HAS_PREFERRED_ISSUER;
     }
     CRYPT_CombineTrustStatus(&chain->TrustStatus, &rootElement->TrustStatus);
+    if (!(chain->TrustStatus.dwErrorStatus &
+     (CERT_TRUST_IS_UNTRUSTED_ROOT | CERT_TRUST_IS_PARTIAL_CHAIN)))
+    {
+        if (engine->exclusiveRoot)
+            chain->TrustStatus.dwInfoStatus |=
+             CERT_TRUST_IS_FROM_EXCLUSIVE_TRUST_STORE;
+        /* Name constraints that hold are told of the chain too */
+        if (!(chain->TrustStatus.dwErrorStatus &
+         (CERT_TRUST_HAS_NOT_SUPPORTED_NAME_CONSTRAINT |
+          CERT_TRUST_HAS_NOT_PERMITTED_NAME_CONSTRAINT |
+          CERT_TRUST_HAS_EXCLUDED_NAME_CONSTRAINT)))
+            for (i = 0; i < chain->cElement; i++)
+                chain->TrustStatus.dwInfoStatus |=
+                 chain->rgpElement[i]->TrustStatus.dwInfoStatus &
+                 CERT_TRUST_HAS_VALID_NAME_CONSTRAINTS;
+    }
 }
 
 static PCCERT_CONTEXT CRYPT_FindIssuer(const CertificateChainEngine *engine, const CERT_CONTEXT *cert,
@@ -2667,26 +2736,108 @@ static BOOL CRYPT_AddAlternateChainToChain(CertificateChain *chain,
     return ret;
 }
 
-static PCERT_CHAIN_ELEMENT CRYPT_FindIthElementInChain(
- const CERT_CHAIN_CONTEXT *chain, DWORD i)
-{
-    DWORD j, iElement;
-    PCERT_CHAIN_ELEMENT element = NULL;
-
-    for (j = 0, iElement = 0; !element && j < chain->cChain; j++)
-    {
-        if (iElement + chain->rgpChain[j]->cElement < i)
-            iElement += chain->rgpChain[j]->cElement;
-        else
-            element = chain->rgpChain[j]->rgpElement[i - iElement];
-    }
-    return element;
-}
-
 typedef struct _CERT_CHAIN_PARA_NO_EXTRA_FIELDS {
     DWORD            cbSize;
     CERT_USAGE_MATCH RequestedUsage;
 } CERT_CHAIN_PARA_NO_EXTRA_FIELDS;
+
+#define CERT_TRUST_REVOCATION_UNKNOWN \
+ (CERT_TRUST_REVOCATION_STATUS_UNKNOWN | CERT_TRUST_IS_OFFLINE_REVOCATION)
+
+static DWORD CRYPT_RevocationErrorToTrustStatus(DWORD error)
+{
+    switch (error)
+    {
+    case CRYPT_E_NO_REVOCATION_CHECK:
+        /* Nothing tells anything about the certificate */
+        return CERT_TRUST_REVOCATION_STATUS_UNKNOWN;
+    case CRYPT_E_REVOKED:
+        return CERT_TRUST_IS_REVOKED;
+    case CRYPT_E_NO_REVOCATION_DLL:
+    case CRYPT_E_NOT_IN_REVOCATION_DATABASE:
+    case CRYPT_E_REVOCATION_OFFLINE:
+        break;
+    default:
+        WARN("unmapped error %08lx\n", error);
+    }
+    /* There is a source, but it gave no answer */
+    return CERT_TRUST_REVOCATION_UNKNOWN;
+}
+
+/* Whether a certificate tells where its revocation information is: it names a
+ * CRL distribution point or an OCSP responder */
+static BOOL CRYPT_HasRevocationSource(const CERT_INFO *cert)
+{
+    CERT_AUTHORITY_INFO_ACCESS *aia;
+    PCERT_EXTENSION ext;
+    BOOL ret = FALSE;
+    DWORD size, i;
+
+    if (CertFindExtension(szOID_CRL_DIST_POINTS, cert->cExtension,
+     cert->rgExtension))
+        return TRUE;
+    if (!(ext = CertFindExtension(szOID_AUTHORITY_INFO_ACCESS,
+     cert->cExtension, cert->rgExtension)) ||
+     !CryptDecodeObjectEx(X509_ASN_ENCODING, X509_AUTHORITY_INFO_ACCESS,
+     ext->Value.pbData, ext->Value.cbData, CRYPT_DECODE_ALLOC_FLAG, NULL, &aia,
+     &size))
+        return FALSE;
+    for (i = 0; !ret && i < aia->cAccDescr; i++)
+        ret = aia->rgAccDescr[i].pszAccessMethod &&
+         !strcmp(aia->rgAccDescr[i].pszAccessMethod, szOID_PKIX_OCSP);
+    LocalFree(aia);
+    return ret;
+}
+
+/* Whether there is more to ask about a certificate than there was an answer
+ * from, also when the error of the check does not tell it: it has an authority
+ * information access extension, or there is no issuer, or the key usage of the
+ * issuer does not allow to sign CRLs */
+static BOOL CRYPT_IsRevocationLeftOpen(const CERT_INFO *cert,
+ PCCERT_CONTEXT issuer)
+{
+    BYTE usage[2];
+
+    if (CertFindExtension(szOID_AUTHORITY_INFO_ACCESS, cert->cExtension,
+     cert->rgExtension))
+        return TRUE;
+    if (!issuer)
+        return TRUE;
+    return CertFindExtension(szOID_KEY_USAGE, issuer->pCertInfo->cExtension,
+     issuer->pCertInfo->rgExtension) &&
+     !(CertGetIntendedKeyUsage(X509_ASN_ENCODING, issuer->pCertInfo, usage,
+     sizeof(usage)) && usage[0] & CERT_CRL_SIGN_KEY_USAGE);
+}
+
+/* The CRLs of the caller are as good as their issuer: below a revoked
+ * certificate, and in a chain whose root is not trusted, they tell of no
+ * certificate that it is good.  (FIXME: an answer from a source that the
+ * certificate names still counts there.)  The issuer of the last certificate of
+ * a partial chain is not even known.
+ * Looks at the first count elements of the chain, the ones that were checked. */
+static void CRYPT_CheckRevocationOfIssuers(PCERT_SIMPLE_CHAIN chain,
+ DWORD count)
+{
+    BOOL untrusted = chain->TrustStatus.dwErrorStatus &
+     CERT_TRUST_IS_UNTRUSTED_ROOT;
+    BOOL partial = chain->TrustStatus.dwErrorStatus &
+     CERT_TRUST_IS_PARTIAL_CHAIN;
+    BOOL revokedIssuer = FALSE;
+    DWORD i;
+
+    for (i = count; i > 0; i--)
+    {
+        CERT_TRUST_STATUS *status = &chain->rgpElement[i - 1]->TrustStatus;
+        BOOL isLast = i == chain->cElement;
+
+        if (status->dwErrorStatus & CERT_TRUST_IS_REVOKED)
+            revokedIssuer = TRUE;
+        else if (isLast ? partial : (revokedIssuer || untrusted) &&
+         !CRYPT_HasRevocationSource(
+         chain->rgpElement[i - 1]->pCertContext->pCertInfo))
+            status->dwErrorStatus |= CERT_TRUST_REVOCATION_UNKNOWN;
+    }
+}
 
 static void CRYPT_VerifyChainRevocation(PCERT_CHAIN_CONTEXT chain,
  LPFILETIME pTime, HCERTSTORE hAdditionalStore,
@@ -2704,7 +2855,8 @@ static void CRYPT_VerifyChainRevocation(PCERT_CHAIN_CONTEXT chain,
         for (i = 0, cContext = 0; i < chain->cChain; i++)
         {
             if (i < chain->cChain - 1 ||
-             chainFlags & CERT_CHAIN_REVOCATION_CHECK_CHAIN)
+             chainFlags & CERT_CHAIN_REVOCATION_CHECK_CHAIN ||
+             chain->TrustStatus.dwErrorStatus & CERT_TRUST_IS_PARTIAL_CHAIN)
                 cContext += chain->rgpChain[i]->cElement;
             else
                 cContext += chain->rgpChain[i]->cElement - 1;
@@ -2718,7 +2870,7 @@ static void CRYPT_VerifyChainRevocation(PCERT_CHAIN_CONTEXT chain,
         CERT_REVOCATION_PARA revocationPara = { sizeof(revocationPara), 0 };
         CERT_REVOCATION_STATUS revocationStatus =
          { sizeof(revocationStatus), 0 };
-        BOOL ret;
+        BOOL ret, leftOpen;
 
         revocationFlags = CERT_VERIFY_REV_CHAIN_FLAG;
         if (chainFlags & CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY)
@@ -2736,11 +2888,21 @@ static void CRYPT_VerifyChainRevocation(PCERT_CHAIN_CONTEXT chain,
         {
             revocationPara.dwUrlRetrievalTimeout =
              pChainPara->dwUrlRetrievalTimeout;
+        }
+        /* Newer programs pass a longer structure */
+        if (pChainPara->cbSize >= RTL_SIZEOF_THROUGH_FIELD(CERT_CHAIN_PARA,
+         dwRevocationFreshnessTime))
+        {
             revocationPara.fCheckFreshnessTime =
              pChainPara->fCheckRevocationFreshnessTime;
             revocationPara.dwFreshnessTime =
              pChainPara->dwRevocationFreshnessTime;
         }
+        /* FIXME: "unknown" without "offline" is told only when no source may be
+         * asked and the caller gives neither a time nor a limit for the age */
+        leftOpen = revocationFlags != (CERT_VERIFY_REV_CHAIN_FLAG |
+         CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION) || pTime ||
+         revocationPara.fCheckFreshnessTime;
         for (i = 0, iContext = 0; iContext < cContext && i < chain->cChain; i++)
         {
             for (j = 0; iContext < cContext &&
@@ -2762,41 +2924,25 @@ static void CRYPT_VerifyChainRevocation(PCERT_CHAIN_CONTEXT chain,
                     && revocationStatus.dwError == CRYPT_E_NO_REVOCATION_CHECK && revocationPara.pIssuerCert == NULL)
                     ret = TRUE;
 
+                /* FIXME: set element's pRevocationInfo member */
                 if (!ret)
                 {
-                    PCERT_CHAIN_ELEMENT element = CRYPT_FindIthElementInChain(
-                     chain, iContext);
-                    DWORD error;
+                    DWORD *errorStatus = &chain->rgpChain[i]->rgpElement[j]->
+                     TrustStatus.dwErrorStatus;
 
-                    switch (revocationStatus.dwError)
-                    {
-                    case CRYPT_E_NO_REVOCATION_CHECK:
-                    case CRYPT_E_NO_REVOCATION_DLL:
-                    case CRYPT_E_NOT_IN_REVOCATION_DATABASE:
-                        /* If the revocation status is unknown, it's assumed
-                         * to be offline too.
-                         */
-                        error = CERT_TRUST_REVOCATION_STATUS_UNKNOWN |
-                         CERT_TRUST_IS_OFFLINE_REVOCATION;
-                        break;
-                    case CRYPT_E_REVOCATION_OFFLINE:
-                        error = CERT_TRUST_IS_OFFLINE_REVOCATION;
-                        break;
-                    case CRYPT_E_REVOKED:
-                        error = CERT_TRUST_IS_REVOKED;
-                        break;
-                    default:
-                        WARN("unmapped error %08lx\n", revocationStatus.dwError);
-                        error = 0;
-                    }
-                    if (element)
-                    {
-                        /* FIXME: set element's pRevocationInfo member */
-                        element->TrustStatus.dwErrorStatus |= error;
-                    }
-                    chain->TrustStatus.dwErrorStatus |= error;
+                    *errorStatus |= CRYPT_RevocationErrorToTrustStatus(
+                     revocationStatus.dwError);
+                    if (*errorStatus & CERT_TRUST_REVOCATION_STATUS_UNKNOWN &&
+                     (leftOpen || CRYPT_IsRevocationLeftOpen(
+                     certToCheck->pCertInfo, revocationPara.pIssuerCert)))
+                        *errorStatus |= CERT_TRUST_IS_OFFLINE_REVOCATION;
                 }
             }
+            CRYPT_CheckRevocationOfIssuers(chain->rgpChain[i], j);
+            for (; j > 0; j--)
+                chain->TrustStatus.dwErrorStatus |= chain->rgpChain[i]->
+                 rgpElement[j - 1]->TrustStatus.dwErrorStatus &
+                 (CERT_TRUST_IS_REVOKED | CERT_TRUST_REVOCATION_UNKNOWN);
         }
     }
 }
@@ -2818,7 +2964,8 @@ static BOOL CRYPT_UsageMatches(const CERT_USAGE_MATCH *requested,
             BOOL match = FALSE;
 
             for (j = 0; !match && j < usage->cUsageIdentifier; j++)
-                match = !strcmp(usage->rgpszUsageIdentifier[j],
+                match = usage->rgpszUsageIdentifier[j] &&
+                 !strcmp(usage->rgpszUsageIdentifier[j],
                  requestedUsage->rgpszUsageIdentifier[i]);
             if (!match)
                 validForUsage = FALSE;
@@ -2831,7 +2978,8 @@ static BOOL CRYPT_UsageMatches(const CERT_USAGE_MATCH *requested,
         for (i = 0; !validForUsage && i < requestedUsage->cUsageIdentifier; i++)
         {
             for (j = 0; !validForUsage && j < usage->cUsageIdentifier; j++)
-                validForUsage = !strcmp(usage->rgpszUsageIdentifier[j],
+                validForUsage = usage->rgpszUsageIdentifier[j] &&
+                 !strcmp(usage->rgpszUsageIdentifier[j],
                  requestedUsage->rgpszUsageIdentifier[i]);
         }
     }
@@ -2956,6 +3104,43 @@ static BOOL CRYPT_CertAllowsUsage(PCCERT_CONTEXT cert,
     return ret;
 }
 
+/* Whether the end certificate was issued under the requested policies.
+ * FIXME: the policies of the CA certificates above it are not looked at. */
+static BOOL CRYPT_CertHasIssuancePolicy(PCCERT_CONTEXT cert,
+ const CERT_USAGE_MATCH *requested)
+{
+    CERT_POLICIES_INFO *policies;
+    CERT_ENHKEY_USAGE usage;
+    PCERT_EXTENSION ext;
+    DWORD size, i;
+    BOOL ret = FALSE;
+
+    if (!(ext = CertFindExtension(szOID_CERT_POLICIES,
+     cert->pCertInfo->cExtension, cert->pCertInfo->rgExtension)) ||
+     !CryptDecodeObjectEx(X509_ASN_ENCODING, X509_CERT_POLICIES,
+     ext->Value.pbData, ext->Value.cbData, CRYPT_DECODE_ALLOC_FLAG, NULL,
+     &policies, &size))
+        return FALSE;
+    usage.cUsageIdentifier = policies->cPolicyInfo;
+    if ((usage.rgpszUsageIdentifier = CryptMemAlloc(
+     policies->cPolicyInfo * sizeof(LPSTR))))
+    {
+        for (i = 0; i < policies->cPolicyInfo; i++)
+        {
+            usage.rgpszUsageIdentifier[i] =
+             policies->rgPolicyInfo[i].pszPolicyIdentifier;
+            /* An identifier without any bytes is decoded to NULL */
+            if (usage.rgpszUsageIdentifier[i] &&
+             !strcmp(usage.rgpszUsageIdentifier[i], szOID_ANY_CERT_POLICY))
+                ret = TRUE;
+        }
+        ret = ret || CRYPT_UsageMatches(requested, &usage);
+        CryptMemFree(usage.rgpszUsageIdentifier);
+    }
+    LocalFree(policies);
+    return ret;
+}
+
 /* The extended key usage extension specifies how a certificate's public key
  * may be used (RFC 5280, 4.2.1.12).  Windows applies it to every certificate
  * of the chain, the CA certificates and the root included, and a certificate
@@ -2997,8 +3182,17 @@ static void CRYPT_CheckUsages(PCERT_CHAIN_CONTEXT chain,
         }
     }
     if (pChainPara->cbSize >= sizeof(CERT_CHAIN_PARA) &&
-     pChainPara->RequestedIssuancePolicy.Usage.cUsageIdentifier)
-        FIXME("unimplemented for RequestedIssuancePolicy\n");
+     pChainPara->RequestedIssuancePolicy.Usage.cUsageIdentifier &&
+     !CRYPT_CertHasIssuancePolicy(
+     chain->rgpChain[0]->rgpElement[0]->pCertContext,
+     &pChainPara->RequestedIssuancePolicy))
+    {
+        chain->rgpChain[0]->rgpElement[0]->TrustStatus.dwErrorStatus |=
+         CERT_TRUST_IS_NOT_VALID_FOR_USAGE;
+        chain->rgpChain[0]->TrustStatus.dwErrorStatus |=
+         CERT_TRUST_IS_NOT_VALID_FOR_USAGE;
+        chain->TrustStatus.dwErrorStatus |= CERT_TRUST_IS_NOT_VALID_FOR_USAGE;
+    }
 }
 
 static void dump_usage_match(LPCSTR name, const CERT_USAGE_MATCH *usageMatch)
@@ -3768,12 +3962,12 @@ static BOOL WINAPI verify_ssl_policy(LPCSTR szPolicyOID,
          &pPolicyStatus->lElementIndex);
     }
     else if (pChainContext->TrustStatus.dwErrorStatus &
-     CERT_TRUST_IS_OFFLINE_REVOCATION &&
+     CERT_TRUST_REVOCATION_UNKNOWN &&
      !(checks & SECURITY_FLAG_IGNORE_REVOCATION))
     {
         pPolicyStatus->dwError = CERT_E_REVOCATION_FAILURE;
         find_element_with_error(pChainContext,
-         CERT_TRUST_IS_OFFLINE_REVOCATION, &pPolicyStatus->lChainIndex,
+         CERT_TRUST_REVOCATION_UNKNOWN, &pPolicyStatus->lChainIndex,
          &pPolicyStatus->lElementIndex);
     }
     else if (pChainContext->TrustStatus.dwErrorStatus &
