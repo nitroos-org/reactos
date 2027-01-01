@@ -506,16 +506,6 @@ static struct domnode *get_node_of_caller(const struct domnode *node, void *ifac
     return obj;
 }
 
-/*
- * Stands for an object of the caller while a method runs. It has the node that was found for the object, so that
- * every part of the method works on the same node, and the node stays. It lives on the stack.
- */
-struct caller_node
-{
-    IUnknown IUnknown_iface;
-    struct domnode *node;
-};
-
 static HRESULT WINAPI caller_node_QueryInterface(IUnknown *iface, REFIID riid, void **obj)
 {
     struct caller_node *caller = CONTAINING_RECORD(iface, struct caller_node, IUnknown_iface);
@@ -537,14 +527,14 @@ static ULONG WINAPI caller_node_Release(IUnknown *iface)
 static const IUnknownVtbl caller_node_vtbl = { caller_node_QueryInterface, caller_node_AddRef, caller_node_Release };
 
 /* Returns what to pass on in place of the object */
-static void *caller_node_init(struct caller_node *caller, const struct domnode *node, void *iface)
+void *caller_node_init(struct caller_node *caller, const struct domnode *node, void *iface)
 {
     caller->IUnknown_iface.lpVtbl = &caller_node_vtbl;
     caller->node = iface ? get_node_of_caller(node, iface) : NULL;
     return iface ? &caller->IUnknown_iface : NULL;
 }
 
-static void caller_node_cleanup(struct caller_node *caller)
+void caller_node_cleanup(struct caller_node *caller)
 {
     if (caller->node)
         domnode_release(caller->node);

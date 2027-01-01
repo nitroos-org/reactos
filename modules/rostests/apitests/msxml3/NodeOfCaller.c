@@ -555,9 +555,75 @@ static void Test_Document30(void)
         IXMLDOMDocument_Release(Document);
 }
 
+/* The context and the node that is matched are found as the nodes that change the tree. Version 3.0 asks nobody */
+static void Test_Selection(UINT Mode, BOOL Version3)
+{
+    WRAPPER Context = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, Mode };
+    WRAPPER Matched = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, Mode };
+    IXMLDOMDocument *Document = NewDocument(Version3 ? &CLSID_Document30 : &CLSID_Document60, L"<r><a/><b><c/><c/><c/></b></r>");
+    BOOL Taken = Mode == OWN_STREAM && !Version3, Asks = Mode != NO_PROVIDER && !Version3;
+    IXMLDOMNode *Root = NULL, *Result = NULL, *Node = NULL;
+    IXMLDOMSelection *Selection = NULL;
+    IXMLDOMNodeList *List = NULL;
+    LONG Length = -1;
+    BSTR Text;
+    HRESULT hr;
+
+    if (!Document)
+        return;
+    IXMLDOMDocument_get_documentElement(Document, (IXMLDOMElement **)&Root);
+    Context.Document = Matched.Document = Document;
+    IXMLDOMNode_get_lastChild(Root, &Context.Inside);
+    IXMLDOMNode_get_firstChild(Context.Inside, &Matched.Inside);
+    Text = SysAllocString(L"*");
+    hr = IXMLDOMNode_selectNodes(Root, Text, &List);
+    SysFreeString(Text);
+    ok(hr == S_OK, "selectNodes gave 0x%lx\n", hr);
+    hr = IXMLDOMNodeList_QueryInterface(List, &IID_IXMLDOMSelection, (void **)&Selection);
+    ok(hr == S_OK, "no IXMLDOMSelection, 0x%lx\n", hr);
+    IXMLDOMNodeList_Release(List);
+    if (hr == S_OK)
+    {
+        hr = IXMLDOMSelection_matches(Selection, &Matched.IXMLDOMNode_iface, &Result);
+        ok(Taken ? hr == S_OK && Result : FAILED(hr) && !Result, "%s, %d, matches: 0x%lx, %p\n", s_Modes[Mode], Version3, hr, Result);
+        if (Mode == HANDS_ON && !Version3)
+            ok(hr == E_INVALIDARG, "matches: 0x%lx\n", hr);
+        ok(Matched.Asked == Asks, "%s, %d, matches: asked %ld times\n", s_Modes[Mode], Version3, Matched.Asked);
+        if (Result)
+            IXMLDOMNode_Release(Result);
+
+        hr = IXMLDOMSelection_putref_context(Selection, &Context.IXMLDOMNode_iface);
+        ok(Taken ? hr == S_OK : FAILED(hr), "%s, %d, context: 0x%lx\n", s_Modes[Mode], Version3, hr);
+        if (Mode == HANDS_ON && !Version3)
+            ok(hr == E_INVALIDARG, "context: 0x%lx\n", hr);
+        ok(Context.Asked == Asks, "%s, %d, context: asked %ld times\n", s_Modes[Mode], Version3, Context.Asked);
+
+        /* An object that is refused changes nothing */
+        IXMLDOMSelection_get_length(Selection, &Length);
+        ok(Length == (Taken ? 3 : 2), "%s, %d, context: %ld nodes\n", s_Modes[Mode], Version3, Length);
+        hr = IXMLDOMSelection_get_context(Selection, &Node);
+        ok(hr == S_OK && Node, "%s, %d, get_context gave 0x%lx\n", s_Modes[Mode], Version3, hr);
+        if (Node)
+        {
+            IXMLDOMNode_get_nodeName(Node, &Text);
+            ok(!lstrcmpW(Text, Taken ? L"b" : L"r"), "%s, %d, the context is %S\n", s_Modes[Mode], Version3, Text);
+            SysFreeString(Text);
+            IXMLDOMNode_Release(Node);
+        }
+        IXMLDOMSelection_Release(Selection);
+    }
+    IXMLDOMNode_Release(Matched.Inside);
+    IXMLDOMNode_Release(Context.Inside);
+    IXMLDOMNode_Release(Root);
+    ok(IXMLDOMDocument_Release(Document) == 0, "%s, %d, selection: the document is still there\n", s_Modes[Mode], Version3);
+    ok(Context.Refs == 1 && Matched.Refs == 1, "%s, %d, selection: %ld and %ld references are left\n",
+       s_Modes[Mode], Version3, Context.Refs, Matched.Refs);
+}
+
 START_TEST(NodeOfCaller)
 {
     UINT Mode, Call;
+    BOOL Version3;
 
     CoInitialize(NULL);
     Test_Provider();
@@ -567,6 +633,11 @@ START_TEST(NodeOfCaller)
     for (Mode = 0; Mode < MODES; Mode++)
         if (Mode != HANDS_ON)
             Test_Validate(Mode);
+    for (Mode = 0; Mode < MODES; Mode++)
+    {
+        for (Version3 = FALSE; Version3 <= TRUE; Version3++)
+            Test_Selection(Mode, Version3);
+    }
     Test_OtherNodeLater();
     Test_NodeReleasedMeanwhile(FALSE);
     Test_NodeReleasedMeanwhile(TRUE);

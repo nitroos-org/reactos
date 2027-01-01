@@ -394,6 +394,7 @@ static HRESULT WINAPI domselection_get_context(IXMLDOMSelection *iface, IXMLDOMN
 static HRESULT WINAPI domselection_putref_context(IXMLDOMSelection *iface, IXMLDOMNode *node)
 {
     domselection *selection = impl_from_IXMLDOMSelection(iface);
+    struct caller_node caller;
     struct selected_list list;
     struct domnode *context;
     HRESULT hr;
@@ -403,14 +404,18 @@ static HRESULT WINAPI domselection_putref_context(IXMLDOMSelection *iface, IXMLD
     if (!node || !selection->query)
         return E_NOTIMPL;
 
-    if (!(context = get_node_obj(node)))
-        return E_FAIL;
+    caller_node_init(&caller, selection->node, node);
+    if (!(context = caller.node))
+        return get_properties(selection->node)->version < MSXML6 ? E_FAIL : E_INVALIDARG;
 
     hr = selection_evaluate(selection, context, selection->query, &list);
     if (FAILED(hr) && get_properties(context)->version < MSXML6)
+    {
+        caller_node_cleanup(&caller);
         return hr;
+    }
 
-    domnode_addref(context);
+    /* The selection takes the reference */
     domnode_release(selection->node);
     selection->node = context;
     selection_set_result(selection, &list, hr);
@@ -526,6 +531,7 @@ static HRESULT WINAPI domselection_matches(IXMLDOMSelection *iface, IXMLDOMNode 
     domselection *selection = impl_from_IXMLDOMSelection(iface);
     struct domnode *domnode, *context = NULL;
     struct domdoc_properties properties;
+    struct caller_node caller;
     const WCHAR *query, *end;
     HRESULT hr = S_OK;
     BSTR part;
@@ -540,14 +546,16 @@ static HRESULT WINAPI domselection_matches(IXMLDOMSelection *iface, IXMLDOMNode 
     if (!selection->query || !selection->xpath)
         return E_NOTIMPL;
 
-    if (!(domnode = get_node_obj(node)))
-        return E_FAIL;
+    caller_node_init(&caller, selection->node, node);
+    if (!(domnode = caller.node))
+        return get_properties(selection->node)->version < MSXML6 ? E_FAIL : E_INVALIDARG;
 
     for (query = selection->query; (end = get_pattern_end(query)) && *end; query = end + 1)
         ;
     if (!end)
     {
         FIXME("Not a pattern: %s.\n", debugstr_w(selection->query));
+        caller_node_cleanup(&caller);
         return get_properties(selection->node)->version < MSXML6 ? E_NOTIMPL : E_FAIL;
     }
 
@@ -568,7 +576,10 @@ static HRESULT WINAPI domselection_matches(IXMLDOMSelection *iface, IXMLDOMNode 
         context = domnode;
     domdoc_properties_clear_selection_namespaces(&properties);
 
-    return SUCCEEDED(hr) && context ? create_node(context, out_node) : hr;
+    if (SUCCEEDED(hr) && context)
+        hr = create_node(context, out_node);
+    caller_node_cleanup(&caller);
+    return hr;
 }
 
 static HRESULT remove_node(struct domnode *node)
