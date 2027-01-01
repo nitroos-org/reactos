@@ -2607,6 +2607,56 @@ WinPosPaintsOwnSurface(PWND Wnd)
           !UserRedirIsSeeThrough(Wnd) && !UserRedirNoPaint(Wnd);
 }
 
+/*
+ * What the window shows before its position changes, relative to the window: VisBefore is the whole window, with a
+ * change of the size VisBeforeJustClient is the client area. Both are NULL when there is nothing. No message may be
+ * sent between this and the change: another window that uncovers this one shows its pixels, and only VisBefore tells
+ * to remove them. Returns TRUE when the window is painted into its own surface.
+ */
+static BOOL
+WinPosHoldVisBefore(PWND Window, UINT Flags,
+                    PREGION *VisBefore, PUSER_HELD_POOL_ENTRY HeldVisBefore,
+                    PREGION *VisBeforeJustClient, PUSER_HELD_POOL_ENTRY HeldVisBeforeJustClient)
+{
+   BOOL ClipSiblings = (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE;
+   PWND SurfaceRoot;
+
+   if ((Flags & (SWP_NOREDRAW | SWP_SHOWWINDOW)) ||
+       (Flags & (SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_HIDEWINDOW | SWP_FRAMECHANGED)) ==
+           (SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER))
+   {
+      return FALSE;
+   }
+
+   SurfaceRoot = WinPosSurfaceRoot(Window);
+   *VisBefore = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, FALSE, FALSE, ClipSiblings, SurfaceRoot),
+                                 HeldVisBefore);
+   if (*VisBefore != NULL && REGION_Complexity(*VisBefore) == NULLREGION)
+   {
+      UserFreeRegionCo(VisBefore, HeldVisBefore);
+   }
+   else if (*VisBefore != NULL)
+   {
+      REGION_bOffsetRgn(*VisBefore, -Window->rcWindow.left, -Window->rcWindow.top);
+
+      /* The pixels that wait to be painted are taken from the screen when the window moves */
+      if (Window->hrgnUpdate != NULL && !(Flags & SWP_NOMOVE))
+         UserRedirShowDrawn(Window);
+   }
+
+   /* Calculate the non client area for resizes, as this is used in the copy region */
+   if ((Flags & (SWP_NOSIZE | SWP_FRAMECHANGED)) != SWP_NOSIZE)
+   {
+      *VisBeforeJustClient = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, TRUE, FALSE, ClipSiblings, SurfaceRoot),
+                                              HeldVisBeforeJustClient);
+      if (*VisBeforeJustClient != NULL && REGION_Complexity(*VisBeforeJustClient) == NULLREGION)
+         UserFreeRegionCo(VisBeforeJustClient, HeldVisBeforeJustClient);
+      else if (*VisBeforeJustClient != NULL)
+         REGION_bOffsetRgn(*VisBeforeJustClient, -Window->rcWindow.left, -Window->rcWindow.top);
+   }
+   return WinPosPaintsOwnSurface(Window);
+}
+
 /* x and y are always screen relative */
 BOOLEAN FASTCALL
 co_WinPosSetWindowPos(
@@ -2662,6 +2712,7 @@ co_WinPosSetWindowPosEx(
    BOOL bRedirKeep = FALSE;
    PWND SurfaceRoot = NULL;
    BOOL bOwnSurface = FALSE;
+   BOOL bVisAfterCalc;
    PREGION SurfaceAfter = NULL; /* with bOwnSurface: all of the window, also what is covered or off the screen */
    BOOL bNewRgn = FALSE;
    BOOL bInSurface = FALSE;
@@ -2799,53 +2850,13 @@ co_WinPosSetWindowPosEx(
       }
    }
 
-   if (!(WinPos.flags & SWP_NOREDRAW))
+   /* WM_NCCALCSIZE below goes to the window's procedure: what covers the window can change until it returns */
+   bVisAfterCalc = !NoMessages && !Window->hrgnNewFrame &&
+                   (WinPos.flags & (SWP_FRAMECHANGED | SWP_NOSIZE)) != SWP_NOSIZE;
+   if (!bVisAfterCalc)
    {
-      /* Compute the visible region before the window position is changed */
-      if (!(WinPos.flags & SWP_SHOWWINDOW) &&
-           (WinPos.flags & (SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
-                             SWP_HIDEWINDOW | SWP_FRAMECHANGED)) !=
-            (SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER))
-      {
-         bOwnSurface = WinPosPaintsOwnSurface(Window);
-         SurfaceRoot = WinPosSurfaceRoot(Window);
-         VisBefore = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, FALSE, FALSE,
-                                                              (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE,
-                                                              SurfaceRoot),
-                                   &HeldVisBefore);
-
-         if ( VisBefore != NULL &&
-              REGION_Complexity(VisBefore) == NULLREGION )
-         {
-            UserFreeRegionCo(&VisBefore, &HeldVisBefore);
-         }
-         else if(VisBefore)
-         {
-            REGION_bOffsetRgn(VisBefore, -Window->rcWindow.left, -Window->rcWindow.top);
-
-            /* The pixels that wait to be painted are taken from the screen when the window moves */
-            if (Window->hrgnUpdate != NULL && !(WinPos.flags & SWP_NOMOVE))
-               UserRedirShowDrawn(Window);
-         }
-
-         /* Calculate the non client area for resizes, as this is used in the copy region */
-         if ((WinPos.flags & (SWP_NOSIZE | SWP_FRAMECHANGED)) != SWP_NOSIZE)
-         {
-             VisBeforeJustClient = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, TRUE, FALSE,
-                                                       (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE, SurfaceRoot),
-                                                 &HeldVisBeforeJustClient);
-
-             if ( VisBeforeJustClient != NULL &&
-                 REGION_Complexity(VisBeforeJustClient) == NULLREGION )
-             {
-                 UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
-             }
-             else if(VisBeforeJustClient)
-             {
-                 REGION_bOffsetRgn(VisBeforeJustClient, -Window->rcWindow.left, -Window->rcWindow.top);
-             }
-         }
-      }
+      bOwnSurface = WinPosHoldVisBefore(Window, WinPos.flags, &VisBefore, &HeldVisBefore,
+                                        &VisBeforeJustClient, &HeldVisBeforeJustClient);
    }
 
    //// HACK 3
@@ -2881,6 +2892,12 @@ co_WinPosSetWindowPosEx(
       UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
       EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
       return FALSE;
+   }
+
+   if (bVisAfterCalc)
+   {
+      bOwnSurface = WinPosHoldVisBefore(Window, WinPos.flags, &VisBefore, &HeldVisBefore,
+                                        &VisBeforeJustClient, &HeldVisBeforeJustClient);
    }
 
 //   ERR("co_WinPosDoNCCALCSize returned 0x%x\n valid dest: %d %d %d %d\n valid src : %d %d %d %d\n", WvrFlags,
