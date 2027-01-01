@@ -2526,7 +2526,8 @@ WinPosSurfaceRoot(PWND Wnd)
 
 /*
  * TRUE when Wnd is a top-level window that is painted into its own surface. The surface holds also what other windows
- * cover: when such a window moves or changes its size, those parts are kept or painted again as the visible ones are.
+ * cover and what is off the screen: when such a window moves or changes its size, those parts are kept or painted
+ * again as the visible ones are.
  */
 static BOOL
 WinPosPaintsOwnSurface(PWND Wnd)
@@ -2590,7 +2591,7 @@ co_WinPosSetWindowPosEx(
    BOOL bRedirKeep = FALSE;
    PWND SurfaceRoot = NULL;
    BOOL bOwnSurface = FALSE;
-   PREGION SurfaceAfter = NULL; /* with bOwnSurface: all of the window that is on the desktop, covered or not */
+   PREGION SurfaceAfter = NULL; /* with bOwnSurface: all of the window, also what is covered or off the screen */
    BOOL bNewRgn = FALSE;
    BOOL bInSurface = FALSE;
    LONG ClientDx, ClientDy;
@@ -3043,18 +3044,8 @@ co_WinPosSetWindowPosEx(
       {
          SurfaceAfter = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, FALSE, FALSE, FALSE, Window),
                                          &HeldSurfaceAfter);
-         if (SurfaceAfter != NULL)
-         {
-            PREGION DesktopRgn = IntSysCreateRectpRgnIndirect(&Window->spwndParent->rcClient);
-
-            if (DesktopRgn == NULL ||
-                IntGdiCombineRgn(SurfaceAfter, SurfaceAfter, DesktopRgn, RGN_AND) <= NULLREGION)
-            {
-               UserFreeRegionCo(&SurfaceAfter, &HeldSurfaceAfter);
-            }
-            if (DesktopRgn != NULL)
-               REGION_Delete(DesktopRgn);
-         }
+         if (SurfaceAfter != NULL && REGION_Complexity(SurfaceAfter) == NULLREGION)
+            UserFreeRegionCo(&SurfaceAfter, &HeldSurfaceAfter);
       }
 
       /* Determine the new visible region */
@@ -3127,12 +3118,11 @@ co_WinPosSetWindowPosEx(
           */
          if (SurfaceAfter != NULL)
          {
-            /* The surface holds what was covered as well: the same rectangle, not cut to what was visible */
+            /* The surface holds what was covered or off the screen as well: the same rectangle, not cut to what was visible */
             BOOL bWhole = (WinPos.flags & SWP_NOSIZE) && (WinPos.flags & SWP_NOCLIENTSIZE) && ClientDx == 0 && ClientDy == 0;
-            RECTL KeptRect;
+            RECTL KeptRect = bWhole ? OldWindowRect : OldClientRect;
 
-            if ((bWhole || (WinPos.flags & (SWP_NOSIZE | SWP_FRAMECHANGED)) != SWP_NOSIZE) &&
-                RECTL_bIntersectRect(&KeptRect, bWhole ? &OldWindowRect : &OldClientRect, &Window->spwndParent->rcClient))
+            if (bWhole || (WinPos.flags & (SWP_NOSIZE | SWP_FRAMECHANGED)) != SWP_NOSIZE)
             {
                RECTL_vOffsetRect(&KeptRect, ClientDx - OldWindowRect.left, ClientDy - OldWindowRect.top);
                REGION_SetRectRgn(CopyRgn, KeptRect.left, KeptRect.top, KeptRect.right, KeptRect.bottom);

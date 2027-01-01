@@ -171,6 +171,25 @@ TestTopLevel(const char *what, CHANGE change)
     Pump();
 }
 
+/* A window grows while a part of it is off the screen, then it moves inside */
+static void
+TestOffScreen(const char *what, BOOL below, UINT flags)
+{
+    int width = GetSystemMetrics(SM_CXSCREEN), height = GetSystemMetrics(SM_CYSCREEN);
+    HWND hwnd = Create(NULL, WS_POPUP, LOWER_COLOR, below ? 100 : width - 100, below ? height - 60 : 50,
+                       below ? 300 : 90, below ? 50 : 200);
+
+    Pump();
+    SetWindowPos(hwnd, NULL, 0, 0, 300, 200, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | flags);
+    Pump();
+    SetWindowPos(hwnd, NULL, 100, 50, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    Pump();
+    CheckArea(hwnd, 5, 195, LOWER_COLOR, what);
+
+    DestroyWindow(hwnd);
+    Pump();
+}
+
 START_TEST(SetWindowPosCovered)
 {
     WNDCLASSW wc = { 0 };
@@ -187,6 +206,9 @@ START_TEST(SetWindowPosCovered)
     TestTopLevel("window grows", GROWS);
     TestTopLevel("window grows, new frame", GROWS_FRAME);
     TestTopLevel("window moved before it painted", MOVED_UNPAINTED);
+    TestOffScreen("window grows to the right of the screen", FALSE, 0);
+    TestOffScreen("window grows below the screen", TRUE, 0);
+    TestOffScreen("window grows to the right of the screen, new frame", FALSE, SWP_FRAMECHANGED);
 
     UnregisterClassW(L"CoveredTest", GetModuleHandleW(NULL));
 }
