@@ -4980,6 +4980,26 @@ IntStyleChangeWindowGone(PWND Window)
    return TRUE;
 }
 
+/* Is this value the dialog procedure of a dialog of another process? The procedure follows the message
+   result at the start of the extra bytes, and both have the pointer size of the process that owns the
+   dialog: DWLP_DLGPROC is index 4 in a 32-bit program, also on a 64-bit system, and index 8 in a 64-bit one. */
+static BOOL
+IntIsDialogProcOfOtherProcess(PWND Window, DWORD Index, ULONG Size)
+{
+   PPROCESSINFO ppiOwner = Window->head.pti->ppi;
+   ULONG PointerSize = sizeof(LONG_PTR);
+
+   if (!(Window->state & WNDS_DIALOGWINDOW) || ppiOwner == PsGetCurrentProcessWin32Process())
+      return FALSE;
+
+#ifdef _WIN64
+   if (ppiOwner->peProcess->Wow64Process != NULL)
+      PointerSize = sizeof(LONG);
+#endif
+
+   return Index == PointerSize && Size == PointerSize;
+}
+
 static LONG_PTR
 co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue, BOOL Ansi, ULONG Size, BOOL bAlter, BOOL bUserMode)
 {
@@ -5005,6 +5025,15 @@ co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue
       {
          WARN("SetWindowLong: refused user write to system-class extra bytes (fnid 0x%x, index %lu)\n",
               Window->pcls->fnid, Index);
+         EngSetLastError(ERROR_ACCESS_DENIED);
+         return 0;
+      }
+
+      /* The dialog procedure of a dialog is set by the dialog's own process, like a window procedure.
+         Windows 10 (19045): 0 and ERROR_ACCESS_DENIED for the dialog of another process; the other extra
+         bytes of a window of another process, DWLP_USER and DWLP_MSGRESULT included, are written. */
+      if (bUserMode && IntIsDialogProcOfOtherProcess(Window, Index, Size))
+      {
          EngSetLastError(ERROR_ACCESS_DENIED);
          return 0;
       }

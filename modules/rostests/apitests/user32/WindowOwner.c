@@ -8,7 +8,8 @@
  *                - KillTimer on it returns FALSE without setting an error and the owner's timer
  *                  keeps running,
  *                - the extra bytes, GWLP_USERDATA, DWLP_USER and DWLP_MSGRESULT of the other
- *                  process's window are read and written,
+ *                  process's window are read and written; DWLP_DLGPROC of its dialog is neither
+ *                  (0, ERROR_ACCESS_DENIED),
  *                - for a window of another thread of the caller everything works and a timer
  *                  procedure runs in the window's thread.
  *              Every value written is the value the owner has, so nothing changes.
@@ -173,6 +174,13 @@ static void WaitSnapshot(void)
         ok(Error_ == NO_ERROR_SET, "%s: error %lu\n", #call, Error_); \
     } while (0)
 
+#define ok_value_refused(call) do { \
+        ULONG_PTR Ret_; DWORD Error_; \
+        SetLastError(NO_ERROR_SET); Ret_ = (ULONG_PTR)(call); Error_ = GetLastError(); \
+        ok(Ret_ == 0, "%s returned %Ix\n", #call, Ret_); \
+        ok(Error_ == ERROR_ACCESS_DENIED, "%s: error %lu\n", #call, Error_); \
+    } while (0)
+
 static void TestTimersOtherProcess(HWND hWnd, TIMERPROC ChildProc)
 {
     ok(OwnTimerTicks(), "The timer of the other process does not run\n");
@@ -211,6 +219,8 @@ static void TestValuesOtherProcess(HWND hWnd, HWND hDlg)
     ok_value(GetWindowLongPtrW(hWnd, GWLP_USERDATA), Sh->UserData);
     ok_value(SetWindowLongPtrW(hWnd, GWLP_USERDATA, (LONG_PTR)Sh->UserData), Sh->UserData);
 
+    ok_value_refused(GetWindowLongPtrW(hDlg, DWLP_DLGPROC));
+    ok_value_refused(SetWindowLongPtrW(hDlg, DWLP_DLGPROC, (LONG_PTR)Sh->DlgProc));
     ok_value(GetWindowLongPtrW(hDlg, DWLP_USER), Sh->DlgUser);
     ok_value(SetWindowLongPtrW(hDlg, DWLP_USER, (LONG_PTR)Sh->DlgUser), Sh->DlgUser);
     ok_value(SetWindowLongPtrW(hDlg, DWLP_MSGRESULT, (LONG_PTR)Sh->DlgResult), Sh->DlgResult);
