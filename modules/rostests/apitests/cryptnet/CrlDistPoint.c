@@ -144,6 +144,42 @@ static void TestIssuers(void)
     CertFreeCertificateContext(Certificate);
 }
 
+/* The CRL is from the issuer that the caller gives, but that one has not issued the certificate */
+static void TestOtherIssuers(void)
+{
+    static const struct
+    {
+        const char *Path, *Issuer;
+        BOOL OtherKey, Revoked;
+        DWORD Expected;
+    } Cases[] =
+    {
+        { "/other-name", "Intermediate", FALSE, FALSE, CRYPT_E_REVOCATION_OFFLINE },
+        { "/other-key",  "Issuer",       TRUE,  FALSE, CRYPT_E_REVOCATION_OFFLINE },
+        { "/other-both", "Intermediate", TRUE,  FALSE, CRYPT_E_REVOCATION_OFFLINE },
+        { "/other-rev",  "Intermediate", TRUE,  TRUE,  CRYPT_E_REVOKED },
+        { "/other-none", "Issuer",       FALSE, FALSE, 0 },
+    };
+    int i;
+
+    for (i = 0; i < ARRAYSIZE(Cases); i++)
+    {
+        TEST_EXTENSIONS Extensions = { NULL };
+        const CERT_CONTEXT *Certificate;
+        DWORD Error;
+
+        Extensions.CrlPath = Cases[i].Path;
+        Certificate = MakeCertificate(++g_Serial, "Checked", &g_Other, Cases[i].Issuer,
+                                      Cases[i].OtherKey ? &g_Other : &g_Issuer, -DAY, 30 * DAY, &Extensions);
+        if (!Certificate)
+            continue;
+        Serve(Cases[i].Path, Crl("Issuer", &g_Issuer, OID_SHA256RSA, Cases[i].Revoked ? g_Serial : 1, DAY));
+        Error = Check(Certificate, g_IssuerCert, 0);
+        ok(Error == Cases[i].Expected, "%s: got %#lx, expected %#lx\n", Cases[i].Path, Error, Cases[i].Expected);
+        CertFreeCertificateContext(Certificate);
+    }
+}
+
 /* A certificate without distribution points, and a CRL in a store of the caller */
 static void TestCallerStore(void)
 {
@@ -246,6 +282,7 @@ START_TEST(CrlDistPoint)
     {
         TestSources();
         TestIssuers();
+        TestOtherIssuers();
         TestCallerStore();
         TestCaches();
     }

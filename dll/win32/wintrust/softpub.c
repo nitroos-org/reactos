@@ -2274,6 +2274,12 @@ static BOOL WINTRUST_IsCertDisallowed(PCCERT_CONTEXT cert)
     return found != NULL;
 }
 
+/* The settings with which a signer whose revocation status is not known passes.
+ * The two for offline revocation are on by default. A signer that is known to
+ * be revoked never passes. */
+#define WTPF_REVOCATION_MAY_BE_UNKNOWN \
+ (WTPF_IGNOREREVOKATION | WTPF_OFFLINEOK_IND | WTPF_OFFLINEOK_COM)
+
 HRESULT WINAPI SoftpubAuthenticode(CRYPT_PROVIDER_DATA *data)
 {
     BOOL ret;
@@ -2317,7 +2323,7 @@ HRESULT WINAPI SoftpubAuthenticode(CRYPT_PROVIDER_DATA *data)
                      CERT_CHAIN_POLICY_IGNORE_NOT_TIME_VALID_FLAG |
                      CERT_CHAIN_POLICY_IGNORE_CTL_NOT_TIME_VALID_FLAG |
                      CERT_CHAIN_POLICY_IGNORE_NOT_TIME_NESTED_FLAG;
-                if (data->dwRegPolicySettings & WTPF_IGNOREREVOKATION)
+                if (data->dwRegPolicySettings & WTPF_REVOCATION_MAY_BE_UNKNOWN)
                     policyPara.dwFlags |=
                      CERT_CHAIN_POLICY_IGNORE_END_REV_UNKNOWN_FLAG |
                      CERT_CHAIN_POLICY_IGNORE_CTL_SIGNER_REV_UNKNOWN_FLAG |
@@ -2354,7 +2360,7 @@ static HRESULT WINAPI WINTRUST_DefaultPolicy(CRYPT_PROVIDER_DATA *pProvData,
              CERT_CHAIN_POLICY_IGNORE_NOT_TIME_VALID_FLAG |
              CERT_CHAIN_POLICY_IGNORE_CTL_NOT_TIME_VALID_FLAG |
              CERT_CHAIN_POLICY_IGNORE_NOT_TIME_NESTED_FLAG;
-        if (dwRegPolicySettings & WTPF_IGNOREREVOKATION)
+        if (dwRegPolicySettings & WTPF_REVOCATION_MAY_BE_UNKNOWN)
             policyPara.dwFlags |=
              CERT_CHAIN_POLICY_IGNORE_END_REV_UNKNOWN_FLAG |
              CERT_CHAIN_POLICY_IGNORE_CTL_SIGNER_REV_UNKNOWN_FLAG |

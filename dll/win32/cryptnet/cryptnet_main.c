@@ -1700,7 +1700,26 @@ static BOOL is_next_update_past(const FILETIME *next_update)
     return CompareFileTime(&now, next_update) > 0;
 }
 
-static DWORD verify_cert_revocation_with_crl_online(const CERT_CONTEXT *cert, const CRL_CONTEXT *crl)
+/* Whether the issuer that the caller gives has issued this certificate. A caller may pass a chain in one call, and then the
+ * issuer is the one of the last certificate only. */
+static BOOL is_cert_issued_by(const CERT_CONTEXT *cert, const CERT_CONTEXT *issuer)
+{
+    if (!CertCompareCertificateName(X509_ASN_ENCODING, &cert->pCertInfo->Issuer, &issuer->pCertInfo->Subject))
+    {
+        WARN("certificate has another issuer\n");
+        return FALSE;
+    }
+    if (!CryptVerifyCertificateSignatureEx(0, X509_ASN_ENCODING, CRYPT_VERIFY_CERT_SIGN_SUBJECT_CERT, (void *)cert,
+                                           CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT, (void *)issuer, 0, NULL))
+    {
+        WARN("signature of the certificate not verified, error %#lx\n", GetLastError());
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static DWORD verify_cert_revocation_with_crl_online(const CERT_CONTEXT *cert, const CERT_CONTEXT *issuer,
+        const CRL_CONTEXT *crl)
 {
     PCRL_ENTRY entry = NULL;
 
@@ -1715,7 +1734,8 @@ static DWORD verify_cert_revocation_with_crl_online(const CERT_CONTEXT *cert, co
         return CRYPT_E_REVOCATION_OFFLINE;
     }
 
-    return ERROR_SUCCESS;
+    /* Nor can a CRL of this issuer, when the cert is from another one. */
+    return is_cert_issued_by(cert, issuer) ? ERROR_SUCCESS : CRYPT_E_REVOCATION_OFFLINE;
 }
 
 /* Whether the CRL is from the issuer of the certificate, and that issuer may sign CRLs. */
@@ -1804,7 +1824,7 @@ static DWORD verify_cert_revocation_from_urls(const CRYPT_URL_ARRAY *array, cons
         if ((crl = retrieve_signed_crl(array->rgwszUrl[i], issuer,
                 !!(verify_flags & CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION), timeout)))
         {
-            error = verify_cert_revocation_with_crl_online(cert, crl);
+            error = verify_cert_revocation_with_crl_online(cert, issuer, crl);
             if (error != CRYPT_E_REVOCATION_OFFLINE)
             {
                 *next_update = crl->pCrlInfo->NextUpdate;
@@ -2327,6 +2347,9 @@ static DWORD verify_cert_revocation_from_aia_ext(const CRYPT_DATA_BLOB *value, c
                 else
                 {
                     error = verify_cert_revocation_with_ocsp(cert, url, pRevPara, next_update);
+                    /* A reply that tells nothing, such as "try later", is no answer of the responder. */
+                    if (error == CRYPT_E_NO_REVOCATION_CHECK)
+                        error = CRYPT_E_REVOCATION_OFFLINE;
                 }
             }
             else
@@ -2340,6 +2363,26 @@ static DWORD verify_cert_revocation_from_aia_ext(const CRYPT_DATA_BLOB *value, c
 
     LocalFree(aia);
     return error;
+}
+
+/* Whether a CRL of the caller's store that does not list a certificate tells that the certificate is good: it is in date,
+ * both now and at the time asked for, and its only extension is the key identifier of the issuer. Others can limit what the
+ * CRL is about, or name another one that is newer.
+ * FIXME: the number of the CRL, which most CRLs have, does neither. */
+static BOOL is_crl_complete_and_in_date(const CRL_CONTEXT *crl, const FILETIME *time)
+{
+    const CRL_INFO *info = crl->pCrlInfo;
+    FILETIME now;
+
+    if (info->cExtension != 1 || info->rgExtension[0].fCritical ||
+        !CertFindExtension(szOID_AUTHORITY_KEY_IDENTIFIER2, info->cExtension, info->rgExtension))
+    {
+        TRACE("%lu extensions\n", info->cExtension);
+        return FALSE;
+    }
+
+    GetSystemTimeAsFileTime(&now);
+    return CompareFileTime(time, &info->NextUpdate) <= 0 && CompareFileTime(&now, &info->NextUpdate) <= 0;
 }
 
 static DWORD verify_cert_revocation_with_crl_offline(PCCERT_CONTEXT cert,
@@ -2362,11 +2405,26 @@ static DWORD verify_cert_revocation_with_crl_offline(PCCERT_CONTEXT cert,
     if (entry)
         return CRYPT_E_REVOKED;
 
-    /* Since the CRL was not retrieved for the cert being checked, there's no
-     * guarantee it's fresh, so the cert *might* be okay, but it's safer not to
-     * guess. */
+    if (is_crl_complete_and_in_date(crl, pTime))
+        return ERROR_SUCCESS;
+
+    /* An old or a partial CRL can tell that the cert was revoked, but not that
+     * it is good. */
     TRACE("certificate not found\n");
     return CRYPT_E_REVOCATION_OFFLINE;
+}
+
+/* Whether a CRL of the caller's store may tell that a certificate is good: only when a chain is checked without asking any
+ * source, and the caller gives neither a time nor a limit for the age of the answer.
+ * FIXME: compare the age of the CRL with the limit. */
+static BOOL may_store_tell_good(DWORD flags, const CERT_REVOCATION_PARA *params)
+{
+    if (flags != (CERT_VERIFY_REV_CHAIN_FLAG | CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION))
+        return FALSE;
+    if (params->cbSize >= RTL_SIZEOF_THROUGH_FIELD(CERT_REVOCATION_PARA, pftTimeToUse) && params->pftTimeToUse)
+        return FALSE;
+    return params->cbSize < RTL_SIZEOF_THROUGH_FIELD(CERT_REVOCATION_PARA, fCheckFreshnessTime) ||
+           !params->fCheckFreshnessTime;
 }
 
 static DWORD verify_cert_revocation(const CERT_CONTEXT *cert, FILETIME *pTime,
@@ -2405,6 +2463,7 @@ static DWORD verify_cert_revocation(const CERT_CONTEXT *cert, FILETIME *pTime,
         {
             PCCRL_CONTEXT crl = NULL;
             BOOL canSignCRLs;
+            DWORD aia_error;
 
             /* If the caller told us about the issuer, make sure the issuer
              * can sign CRLs before looking for one.
@@ -2441,27 +2500,34 @@ static DWORD verify_cert_revocation(const CERT_CONTEXT *cert, FILETIME *pTime,
             }
             else
                 canSignCRLs = TRUE;
-            if (canSignCRLs)
+            aia_error = error;
+            error = CRYPT_E_NO_REVOCATION_CHECK;
+            /* If the caller was helpful enough to tell us where to find CRLs
+             * for the cert, check them: one that lists the cert decides,
+             * otherwise all of them have to tell that it is good.
+             */
+            while (canSignCRLs && error != CRYPT_E_REVOKED &&
+             (crl = CertFindCRLInStore(pRevPara->hCrlStore,
+              cert->dwCertEncodingType,
+              CRL_FIND_ISSUED_BY_SIGNATURE_FLAG |
+              CRL_FIND_ISSUED_BY_AKI_FLAG,
+              CRL_FIND_ISSUED_BY, pRevPara->pIssuerCert, crl)))
             {
-                /* If the caller was helpful enough to tell us where to find a
-                 * CRL for the cert, look for one and check it.
-                 */
-                crl = CertFindCRLInStore(pRevPara->hCrlStore,
-                 cert->dwCertEncodingType,
-                 CRL_FIND_ISSUED_BY_SIGNATURE_FLAG |
-                 CRL_FIND_ISSUED_BY_AKI_FLAG,
-                 CRL_FIND_ISSUED_BY, pRevPara->pIssuerCert, NULL);
+                DWORD crl_error = verify_cert_revocation_with_crl_offline(cert, crl, pTime, pRevStatus);
+
+                if (error == CRYPT_E_NO_REVOCATION_CHECK || crl_error != ERROR_SUCCESS)
+                    error = crl_error;
             }
             if (crl)
-            {
-                error = verify_cert_revocation_with_crl_offline(cert, crl, pTime, pRevStatus);
                 CertFreeCRLContext(crl);
-            }
-            else
-            {
+            if (error == CRYPT_E_NO_REVOCATION_CHECK)
                 TRACE("no CRL found\n");
-                error = CRYPT_E_NO_REVOCATION_CHECK;
-            }
+            /* An authority information access extension from which no answer came leaves it open, and so does an issuer
+             * without a key usage, which does not tell that it may sign CRLs. The CRLs of this issuer tell nothing about a
+             * certificate of another one. */
+            else if (error == ERROR_SUCCESS && (aia_error || !ext || !may_store_tell_good(dwFlags, pRevPara) ||
+                                                !is_cert_issued_by(cert, pRevPara->pIssuerCert)))
+                error = CRYPT_E_REVOCATION_OFFLINE;
         }
         else
         {
