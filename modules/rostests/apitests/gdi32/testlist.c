@@ -218,6 +218,7 @@ extern void func_WidePen(void);
 extern void func_WidePenBrush(void);
 extern void func_WidePenShapes(void);
 extern void func_WindowMemoryDC(void);
+extern void func_SmallFontsWidth(void);
 extern void func_StretchBlt(void);
 extern void func_UniscribeForwarders(void);
 extern void func_UnknownFaceName(void);
@@ -449,6 +450,7 @@ const struct test winetest_testlist[] =
     { "WidePenBrush", func_WidePenBrush },
     { "WidePenShapes", func_WidePenShapes },
     { "WindowMemoryDC", func_WindowMemoryDC },
+    { "SmallFontsWidth", func_SmallFontsWidth },
     { "StretchBlt", func_StretchBlt },
     { "UniscribeForwarders", func_UniscribeForwarders },
     { "UnknownFaceName", func_UnknownFaceName },
