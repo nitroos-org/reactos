@@ -54,6 +54,11 @@ static const struct
     { L".a{x:f(1;2}3);margin-right:1px} .b{margin-right:2px}", 2, L"b", L"2px", TRUE },
     { L".a{x:([)}]);margin-right:1px} .b{margin-right:2px}", 2, L"b", L"2px", TRUE },
     { L"@media all { .a{background:url(x}y.png);margin-right:1px} }", 1, L"a", L"1px", TRUE },
+    /* The name url with escaped letters */
+    { L".a{background:u\\72l(x\"y)} .b{margin-right:2px}", 2, L"b", L"2px", TRUE },
+    { L".a{background:\\75 \\000052\\l(x'}y);margin-right:1px} .b{margin-right:2px}", 2, L"a", L"1px", TRUE },
+    { L".a{background:u\\72 l( \"x)}\" )} .b{margin-right:2px}", 2, L"b", L"2px", TRUE },
+    { L".a{x:u\\72lx(\")}\");margin-right:1px} .b{margin-right:2px}", 2, L"a", L"1px", TRUE },
 };
 
 /* Without the engine the document would ask to download one and wait for a click */
