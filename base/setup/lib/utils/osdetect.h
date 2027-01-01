@@ -192,7 +192,7 @@ IsValidNTOSInstallation(
  * Whether an installation that a boot store lists may be updated or repaired by this Setup. It is ours when the
  * kernel and ntdll.dll name ReactOS as their company (one of them may be unreadable, none may name another one),
  * is of the processor architecture of this Setup, and is not of a later release than this medium. The release of
- * an installation is the NITRO_RELEASE resource of its kernel; an installation without one, and a development
+ * an installation is the NITRO_RELEASE resource of its winver.exe; an installation without one, and a development
  * build on either side, are not ordered and pass.
  */
 typedef struct _NTOS_IMAGE_FACTS

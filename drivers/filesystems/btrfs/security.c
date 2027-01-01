@@ -791,7 +791,7 @@ static NTSTATUS set_file_security(device_extension* Vcb, PFILE_OBJECT FileObject
         }
     }
 
-    if (!fcb || !ccb)
+    if (!fcb || !ccb || fcb == Vcb->volume_fcb)
         return STATUS_INVALID_PARAMETER;
 
     ExAcquireResourceExclusiveLite(fcb->Header.Resource, true);

@@ -1477,7 +1477,14 @@ static HRESULT WINAPI SAXContentHandler_skippedEntity(
     int nname)
 {
     mxwriter *This = impl_from_ISAXContentHandler( iface );
-    FIXME("(%p)->(%s)\n", This, debugstr_wn(name, nname));
+
+    TRACE("%p, %s.\n", This, debugstr_wn(name, nname));
+
+    /* A parameter entity belongs to the DTD, and nothing of that is written by these calls */
+    if (name && nname && *name == '%')
+        return S_OK;
+
+    FIXME("Entity %s is not written.\n", debugstr_wn(name, nname));
     return E_NOTIMPL;
 }
 

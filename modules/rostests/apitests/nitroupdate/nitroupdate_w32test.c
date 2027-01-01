@@ -2033,6 +2033,7 @@ static void row_leftout_cmd(const WCHAR *root, const char *const *idp, size_t ni
 }
 
 static void row_engine_cmd(const WCHAR *root, const char *const *idp, size_t nids);
+static void row_fresh_cmd(const WCHAR *root, const char *const *idp, size_t nids, int64_t now);
 
 static void row_net(const WCHAR *root)
 {
@@ -2245,6 +2246,7 @@ static void row_net(const WCHAR *root)
         free(rootjson);
     }
     row_leftout_cmd(root, idp, nids, now);
+    row_fresh_cmd(root, idp, nids, now);
     row_engine_cmd(root, idp, nids);
     closesocket(g_stub.s);
     WaitForSingleObject(th, 10000);
@@ -4834,6 +4836,106 @@ static void row_engine_cmd(const WCHAR *root, const char *const *idp, size_t nid
         rc = cmd_run(&cfg, 4, 0);
         NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "only the update program is recorded"), "verify says what it looked at (exit %d: %s)\n", rc, g_cmd_out);
     }
+    free(rootjson);
+}
+
+/* check on a system that never applied a release: its files are those its image put there and there is no record. The release is the one of the
+ * left-out vector (2, two files). */
+static void row_fresh_cmd(const WCHAR *root, const char *const *idp, size_t nids, int64_t now)
+{
+    size_t plen = 0;
+    uint8_t *pack = testdata("nitro-update-leftout.nuv", &plen);
+    nu_vecset set;
+    const nu_vfile *pr;
+    char *rootjson;
+    nu_cmd_cfg cfg;
+    wenv e;
+    WCHAR hello[MAX_PATH], nitro[MAX_PATH], record[MAX_PATH];
+    HANDLE hold;
+    int rc;
+
+    printf("== check on a system without a record\n");
+    NUT_CHECK(pack && nu_vec_unpack(pack, plen, &set) && set.n == 1, "the vector is read\n");
+    if (!pack || set.n != 1)
+        return;
+    pr = nu_vec_find(&set.v[0], "pinned-root.json");
+    rootjson = pr ? stub_root(pr, g_stub.port) : NULL;
+    rc = layout_fresh('h', &e);
+    NUT_CHECK(rootjson && rc == NU_OK, "a root for the loopback mirror and a fresh scratch root\n");
+    if (!rootjson || rc)
+    {
+        free(rootjson);
+        return;
+    }
+    wenv_close(&e);
+    g_stub.v = &set.v[0];
+    stub_set("", 0);
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.root = (const uint8_t *)rootjson;
+    cfg.root_len = strlen(rootjson);
+    cfg.sysdir = root;
+    cfg.say = cmd_collect;
+    cfg.test_ids = idp;
+    cfg.ntest_ids = nids;
+    cfg.now = now;
+    cfg.channel = "test";
+    cfg.image_seq = 1;
+    swprintf(hello, L"%ls\\system32\\hello.txt", root);
+    swprintf(nitro, L"%ls\\system32\\nitro", root);
+    swprintf(record, L"%ls\\system32\\nitro\\installed.json", root);
+
+    /* the files of release 2, then no trace of the program that put them there */
+    rc = cmd_run(&cfg, 2, 0);
+    NUT_CHECK(rc == NU_CMD_OK && GetFileAttributesW(hello) != INVALID_FILE_ATTRIBUTES, "release 2 is put there (exit %d: %s)\n", rc, g_cmd_out);
+    rm_tree(nitro);
+
+    cfg.image_seq = 2;
+    rc = cmd_run(&cfg, 0, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "this system is up to date: 2") && !strstr(g_cmd_out, "is available"),
+              "an image of the offered release, as installed: up to date (exit %d: %s)\n", rc, g_cmd_out);
+    NUT_CHECK(GetFileAttributesW(record) == INVALID_FILE_ATTRIBUTES, "...and check wrote no record\n");
+
+    cfg.image_seq = 1;
+    rc = cmd_run(&cfg, 0, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "an update is available: 2") && !strstr(g_cmd_out, "up to date"),
+              "an image of release 1, the channel at 2, no file differs: available (exit %d: %s)\n", rc, g_cmd_out);
+
+    cfg.image_seq = 3;
+    rc = cmd_run(&cfg, 0, 0);
+    NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "RELEASE_OLDER") && !strstr(g_cmd_out, "up to date"),
+              "an image newer than the channel: refused (exit %d: %s)\n", rc, g_cmd_out);
+
+    put_file(hello, "changed", 7);
+    cfg.image_seq = 2;
+    rc = cmd_run(&cfg, 0, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "an update is available: 2") && !strstr(g_cmd_out, "up to date"),
+              "the image's number and a file that differs: available (exit %d: %s)\n", rc, g_cmd_out);
+    DeleteFileW(hello);
+    cfg.image_seq = 1;
+    rc = cmd_run(&cfg, 0, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "an update is available: 2") && !strstr(g_cmd_out, "up to date"),
+              "an image of release 1, the channel at 2, a file missing: available (exit %d: %s)\n", rc, g_cmd_out);
+
+    /* an apply that could not finish leaves no record either: that is not up to date */
+    put_file(hello, "changed", 7);
+    hold = CreateFileW(hello, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    NUT_CHECK(hold != INVALID_HANDLE_VALUE, "a file is held\n");
+    rc = cmd_run(&cfg, 2, 0);
+    NUT_CHECK(rc == NU_CMD_PENDING && GetFileAttributesW(record) == INVALID_FILE_ATTRIBUTES, "the apply waits for it (exit %d: %s)\n", rc, g_cmd_out);
+    cfg.image_seq = 2;
+    rc = cmd_run(&cfg, 0, 0);
+    NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "not finished") && !strstr(g_cmd_out, "up to date"),
+              "check with an unfinished update: refused (exit %d: %s)\n", rc, g_cmd_out);
+    if (hold != INVALID_HANDLE_VALUE)
+        CloseHandle(hold);
+
+    /* the apply finishes it and records the release: up to date by the record */
+    rc = cmd_run(&cfg, 2, 0);
+    rc = cmd_run(&cfg, 0, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "this system is up to date: 2") && GetFileAttributesW(record) != INVALID_FILE_ATTRIBUTES,
+              "with the record: up to date (exit %d: %s)\n", rc, g_cmd_out);
+
+    rm_tree(nitro);
     free(rootjson);
 }
 

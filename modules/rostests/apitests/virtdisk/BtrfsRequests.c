@@ -357,6 +357,101 @@ TestVolumeHandle(VOID)
 }
 
 static
+NTSTATUS
+SetInformation(
+    _In_ HANDLE Handle,
+    _In_ FILE_INFORMATION_CLASS Class,
+    _In_ PVOID Data,
+    _In_ ULONG Length)
+{
+    IO_STATUS_BLOCK IoStatus;
+
+    return NtSetInformationFile(Handle, &IoStatus, Data, Length, Class);
+}
+
+/* File information: set for a file, refused for the volume */
+static
+VOID
+TestSetInformation(VOID)
+{
+    static const WCHAR Name[] = L"requests.new";
+    struct
+    {
+        FILE_RENAME_INFORMATION Info;       /* FILE_LINK_INFORMATION has the same fields */
+        WCHAR Rest[_countof(Name)];
+    } Rename;
+    FILE_BASIC_INFORMATION Basic;
+    FILE_DISPOSITION_INFORMATION Disposition;
+    FILE_ALLOCATION_INFORMATION Allocation;
+    FILE_END_OF_FILE_INFORMATION EndOfFile;
+    FILE_VALID_DATA_LENGTH_INFORMATION ValidLength;
+    FILE_POSITION_INFORMATION Position;
+    struct { FILE_INFORMATION_CLASS Class; PVOID Data; ULONG Length; } Cases[] =
+    {
+        { FileBasicInformation, &Basic, sizeof(Basic) },
+        { FileAllocationInformation, &Allocation, sizeof(Allocation) },
+        { FileEndOfFileInformation, &EndOfFile, sizeof(EndOfFile) },
+        { FileRenameInformation, &Rename, sizeof(Rename) },
+        { FileDispositionInformation, &Disposition, sizeof(Disposition) },
+        { FileLinkInformation, &Rename, sizeof(Rename) },
+        { FileValidDataLengthInformation, &ValidLength, sizeof(ValidLength) },
+    };
+    WCHAR Path[MAX_PATH], NewPath[MAX_PATH];
+    HANDLE Handle;
+    NTSTATUS Status;
+    ULONG i, Pass;
+
+    ZeroMemory(&Basic, sizeof(Basic));      /* nothing to change */
+    Disposition.DeleteFile = FALSE;
+    Allocation.AllocationSize.QuadPart = 8192;
+    EndOfFile.EndOfFile.QuadPart = 4096;
+    ValidLength.ValidDataLength.QuadPart = 4096;
+    Position.CurrentByteOffset.QuadPart = 512;
+    ZeroMemory(&Rename, sizeof(Rename));
+    Rename.Info.FileNameLength = sizeof(Name) - sizeof(WCHAR);
+    CopyMemory(Rename.Info.FileName, Name, Rename.Info.FileNameLength);
+
+    /* A file: everything up to the disposition */
+    wsprintfW(Path, L"%srequests.set", Drive);
+    wsprintfW(NewPath, L"%s%s", Drive, Name);
+    DeleteFileW(NewPath);
+    Handle = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE | DELETE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    ok(Handle != INVALID_HANDLE_VALUE, "error %lu\n", GetLastError());
+    for (i = 0; i < 5; i++)
+    {
+        Status = SetInformation(Handle, Cases[i].Class, Cases[i].Data, Cases[i].Length);
+        ok(Status == STATUS_SUCCESS, "class %d: 0x%lx\n", Cases[i].Class, Status);
+    }
+    Status = SetInformation(Handle, FilePositionInformation, &Position, sizeof(Position));
+    ok(Status == STATUS_SUCCESS, "0x%lx\n", Status);
+    CloseHandle(Handle);
+    ok(GetFileAttributesW(Path) == INVALID_FILE_ATTRIBUTES, "the old name is there\n");
+    ok(DeleteFileW(NewPath), "error %lu\n", GetLastError());
+
+    /* The volume: with a synchronous handle, then with an asynchronous one */
+    wsprintfW(Path, L"\\\\.\\%c:", Drive[0]);
+    for (Pass = 0; Pass < 2; Pass++)
+    {
+        Handle = CreateFileW(Path, GENERIC_READ | GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                             NULL, OPEN_EXISTING, Pass ? FILE_FLAG_OVERLAPPED : 0, NULL);
+        ok(Handle != INVALID_HANDLE_VALUE, "pass %lu: error %lu\n", Pass, GetLastError());
+        if (Handle == INVALID_HANDLE_VALUE)
+            continue;
+        for (i = 0; i < _countof(Cases); i++)
+        {
+            Status = SetInformation(Handle, Cases[i].Class, Cases[i].Data, Cases[i].Length);
+            ok(Status == STATUS_INVALID_PARAMETER, "pass %lu, class %d: 0x%lx\n", Pass, Cases[i].Class, Status);
+        }
+
+        /* The position of a synchronous handle is kept by the I/O manager */
+        Status = SetInformation(Handle, FilePositionInformation, &Position, sizeof(Position));
+        ok(Status == (Pass ? STATUS_INVALID_PARAMETER : STATUS_SUCCESS), "pass %lu: 0x%lx\n", Pass, Status);
+        CloseHandle(Handle);
+    }
+    ok(GetFileAttributesW(NewPath) == INVALID_FILE_ATTRIBUTES, "a file was made\n");
+}
+
+static
 VOID
 TestFindSubvolume(VOID)
 {
@@ -564,6 +659,7 @@ START_TEST(BtrfsRequests)
         TestRanges(CLUSTERS * 4096);
         TestBuffered();
         TestVolumeHandle();
+        TestSetInformation();
         TestLists(ControlDevice);
         TestFindSubvolume();
         if (ControlDevice)

@@ -2542,27 +2542,40 @@ static void saxreader_update_position(struct saxlocator *locator, WCHAR ch)
 
 static void saxlocator_end_entity(struct saxlocator *locator, const struct text_position *position, BSTR name);
 
+/* The whole text of the innermost entity is read, and its end is not reported yet */
+static bool saxreader_is_entity_read(const struct saxlocator *locator)
+{
+    const struct input_buffer *input = &locator->buffer;
+
+    return !list_empty(&input->entities)
+            && !LIST_ENTRY(list_head(&input->entities), struct entity_decl, input_entry)->remaining;
+}
+
+static void saxreader_end_read_entities(struct saxlocator *locator)
+{
+    struct entity_decl *entity;
+
+    while (saxreader_is_entity_read(locator))
+    {
+        entity = LIST_ENTRY(list_head(&locator->buffer.entities), struct entity_decl, input_entry);
+
+        entity->visited = false;
+        list_remove(&entity->input_entry);
+
+        saxlocator_end_entity(locator, &entity->position, entity->name);
+    }
+}
+
+/* Called for each character, returns true if it is not the text of an entity */
 static bool saxreader_pop_entity(struct saxlocator *locator)
 {
     struct input_buffer *input = &locator->buffer;
-    struct entity_decl *entity;
 
+    saxreader_end_read_entities(locator);
     if (list_empty(&input->entities)) return true;
 
-    entity = LIST_ENTRY(list_head(&input->entities), struct entity_decl, input_entry);
-
-    if (entity->remaining)
-    {
-        --entity->remaining;
-        return false;
-    }
-
-    entity->visited = false;
-    list_remove(&entity->input_entry);
-
-    saxlocator_end_entity(locator, &entity->position, entity->name);
-
-    return list_empty(&input->entities);
+    --LIST_ENTRY(list_head(&input->entities), struct entity_decl, input_entry)->remaining;
+    return false;
 }
 
 static void saxreader_string_append(struct saxlocator *locator, struct string_buffer *buffer,
@@ -4805,7 +4818,7 @@ static void saxreader_parse_reference(struct saxlocator *locator)
             {
                 if (entity->unparsed)
                     saxreader_set_error(locator, E_SAX_UNPARSEDENTITYREF);
-                else if (entity->value && *entity->value)
+                else if (entity->value)
                     saxreader_push_entity(locator, &position, entity);
                 else
                     saxlocator_skipped_entity(locator, &position, entity->name);
@@ -4913,18 +4926,42 @@ static void saxreader_parse_characters_newparser(struct saxlocator *locator, str
     ctxt->ch = *saxreader_get_ptr(locator);
 }
 
+static void saxreader_flush_chardata(struct saxlocator *locator, struct chardata_context *ctxt)
+{
+    BSTR chars;
+
+    if (ctxt->buffer.count)
+    {
+        if (locator->saxreader->version >= MSXML4)
+            ctxt->position = locator->buffer.position;
+
+        chars = saxreader_string_to_bstr(locator, &ctxt->buffer);
+        saxlocator_characters(locator, &ctxt->position, chars);
+        SysFreeString(chars);
+    }
+}
+
 /* [14] CharData ::= [^<&]* - ([^<&]* ']]>' [^<&]*) */
 static void saxreader_parse_chardata(struct saxlocator *locator)
 {
     struct chardata_context context = { 0 };
-    BSTR chars;
 
     context.position = locator->buffer.position;
     context.count = locator->buffer.consumed;
     context.ch = *saxreader_get_ptr(locator);
 
-    while (context.ch)
+    while (context.ch && locator->status == S_OK)
     {
+        /* The text of an entity is reported before the end of it */
+        if (saxreader_is_entity_read(locator))
+        {
+            saxreader_flush_chardata(locator, &context);
+            saxreader_end_read_entities(locator);
+            context.position = locator->buffer.position;
+            context.count = locator->buffer.consumed;
+            continue;
+        }
+
         if (saxreader_cmp(locator, L"]]>"))
         {
             saxreader_set_error(locator, E_SAX_INVALID_CDATACLOSINGTAG);
@@ -4933,22 +4970,8 @@ static void saxreader_parse_chardata(struct saxlocator *locator)
 
         if (context.ch == '&' || context.ch == '<')
         {
-            if (context.buffer.count)
-            {
-                if (locator->saxreader->version >= MSXML4)
-                {
-                    context.position.line = locator->buffer.position.line;
-                    context.position.column = locator->buffer.position.column;
-                }
-
-                chars = saxreader_string_to_bstr(locator, &context.buffer);
-                saxlocator_characters(locator, &context.position, chars);
-                SysFreeString(chars);
-            }
-            else
-            {
-                free(context.buffer.data);
-            }
+            saxreader_flush_chardata(locator, &context);
+            free(context.buffer.data);
             return;
         }
 
@@ -5997,10 +6020,13 @@ static void saxreader_parse_pe_reference(struct saxlocator *locator)
     saxreader_string_append_bstr(locator, &buffer, &name);
     name = saxreader_string_to_bstr(locator, &buffer);
 
-    if ((entity = saxreader_get_entity(locator, name)))
+    /* The text of an external entity is not read */
+    if ((entity = saxreader_get_entity(locator, name)) && entity->value)
         saxreader_push_entity(locator, &locator->buffer.position, entity);
     else
         saxlocator_skipped_entity(locator, &position, name);
+
+    SysFreeString(name);
 }
 
 /* [28a] DeclSep ::= PEReference | S
@@ -6944,7 +6970,9 @@ static HRESULT WINAPI isaxxmlreader_getFeature(ISAXXMLReader *iface, const WCHAR
             feature == NamespacePrefixes ||
             feature == ExhaustiveErrors ||
             feature == SchemaValidation ||
-            feature == NormalizeLineBreaks)
+            feature == NormalizeLineBreaks ||
+            feature == ExternalGeneralEntities ||
+            feature == ExternalParameterEntities)
         return get_feature_value(reader, feature, value);
 
     FIXME("%p, %s, %p stub\n", iface, debugstr_w(name), value);

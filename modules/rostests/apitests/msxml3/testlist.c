@@ -20,6 +20,7 @@ extern void func_NodeOfCaller(void);
 extern void func_PersistMoniker(void);
 extern void func_ProcessorParameter(void);
 extern void func_SaxAttributes(void);
+extern void func_SaxEntities(void);
 extern void func_SchemaCache(void);
 extern void func_UntrustedLoad(void);
 extern void func_XPathFunc(void);
@@ -41,6 +42,7 @@ const struct test winetest_testlist[] =
     { "PersistMoniker", func_PersistMoniker },
     { "ProcessorParameter", func_ProcessorParameter },
     { "SaxAttributes", func_SaxAttributes },
+    { "SaxEntities", func_SaxEntities },
     { "SchemaCache", func_SchemaCache },
     { "UntrustedLoad", func_UntrustedLoad },
     { "XPathFunc", func_XPathFunc },
