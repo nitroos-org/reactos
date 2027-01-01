@@ -4462,7 +4462,7 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
 
     if(urlComponents.dwHostNameLength) {
         BOOL same_server = is_redirect_to_same_server(request, &urlComponents);
-        BOOL custom_port = FALSE;
+        BOOL custom_port = FALSE, secure;
         substr_t host;
 
         if(!same_server) {
@@ -4512,11 +4512,13 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
 
         host = substr(urlComponents.lpszHostName, urlComponents.dwHostNameLength);
 
+        /* http and https on one port are two servers: each has its own kept connections */
+        secure = (request->hdr.dwFlags & INTERNET_FLAG_SECURE) != 0;
         if(host.len != lstrlenW(request->server->name) || wcsnicmp(request->server->name, host.str, host.len)
-           || request->server->port != urlComponents.nPort) {
+           || request->server->port != urlComponents.nPort || request->server->is_https != secure) {
             server_t *new_server;
 
-            new_server = get_server(host, urlComponents.nPort, urlComponents.nScheme == INTERNET_SCHEME_HTTPS, TRUE);
+            new_server = get_server(host, urlComponents.nPort, secure, TRUE);
             server_release(request->server);
             request->server = new_server;
         }
@@ -5361,7 +5363,9 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
         if (res != ERROR_SUCCESS)
             break;
 
-        if (!reusing_connection && (request->hdr.dwFlags & INTERNET_FLAG_SECURE))
+        /* Nothing of an https request goes out before the handshake, on a kept connection neither: that to a proxy
+         * which refused the tunnel is still clear */
+        if ((request->hdr.dwFlags & INTERNET_FLAG_SECURE) && !request->netconn->secure)
         {
             if (request->proxy) secure_proxy_connect = TRUE;
             else
