@@ -110,6 +110,13 @@ typedef struct {
 
 static bstr_cache_entry_t bstr_cache[0x10000/BUCKET_SIZE];
 
+/* The block for a string of that many bytes has a size that fits LONG, in which FIELD_OFFSET is computed, in a 64-bit
+ * process too. The heap has no larger blocks. */
+static inline BOOL bstr_size_fits(size_t size)
+{
+    return size <= MAXLONG - FIELD_OFFSET(bstr_t, u.ptr) - sizeof(WCHAR) - (BUCKET_SIZE-1);
+}
+
 static inline size_t bstr_alloc_size(size_t size)
 {
     return (FIELD_OFFSET(bstr_t, u.ptr[size]) + sizeof(WCHAR) + BUCKET_SIZE-1) & ~(BUCKET_SIZE-1);
@@ -141,9 +148,12 @@ static inline bstr_cache_entry_t *get_cache_entry_from_alloc_size(SIZE_T alloc_s
 
 static bstr_t *alloc_bstr(size_t size)
 {
-    bstr_cache_entry_t *cache_entry = get_cache_entry(size);
+    bstr_cache_entry_t *cache_entry;
     bstr_t *ret;
 
+    if(!bstr_size_fits(size)) return NULL;
+
+    cache_entry = get_cache_entry(size);
     if(cache_entry) {
         EnterCriticalSection(&cs_bstr_cache);
 
@@ -391,8 +401,11 @@ int WINAPI SysReAllocStringLen(BSTR* old, const OLECHAR* str, unsigned int len)
     if (*old!=NULL) {
       DWORD newbytelen = len*sizeof(WCHAR);
       bstr_t *old_bstr = bstr_from_str(*old);
-      bstr_t *bstr = CoTaskMemRealloc(old_bstr, bstr_alloc_size(newbytelen));
+      bstr_t *bstr;
 
+      if (!bstr_size_fits(newbytelen)) return FALSE;
+
+      bstr = CoTaskMemRealloc(old_bstr, bstr_alloc_size(newbytelen));
       if (!bstr) return FALSE;
 
       *old = bstr->u.str;
