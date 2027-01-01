@@ -3369,80 +3369,144 @@ static void find_element_with_error(PCCERT_CHAIN_CONTEXT chain, DWORD error,
             }
 }
 
+#define CERT_TRUST_NAME_CONSTRAINT_VIOLATED \
+ (CERT_TRUST_HAS_NOT_PERMITTED_NAME_CONSTRAINT | \
+  CERT_TRUST_HAS_EXCLUDED_NAME_CONSTRAINT)
+
+/* The errors of a chain in the order in which the policies tell them (measured
+ * on Windows 10), with the flag of CERT_CHAIN_POLICY_PARA that ignores each.
+ * An unknown revocation status comes after all of them. */
+static const struct
+{
+    DWORD status;
+    DWORD ignoreFlag;
+    DWORD error;
+} chainErrors[] = {
+ { CERT_TRUST_IS_NOT_SIGNATURE_VALID, 0, TRUST_E_CERT_SIGNATURE },
+ { CERT_TRUST_IS_CYCLIC, 0, CERT_E_CHAINING },
+ { CERT_TRUST_IS_PARTIAL_CHAIN,
+   CERT_CHAIN_POLICY_ALLOW_UNKNOWN_CA_FLAG, CERT_E_CHAINING },
+ { CERT_TRUST_IS_UNTRUSTED_ROOT,
+   CERT_CHAIN_POLICY_ALLOW_UNKNOWN_CA_FLAG, CERT_E_UNTRUSTEDROOT },
+ { CERT_TRUST_IS_REVOKED, 0, CRYPT_E_REVOKED },
+ { CERT_TRUST_IS_NOT_VALID_FOR_USAGE,
+   CERT_CHAIN_POLICY_IGNORE_WRONG_USAGE_FLAG, CERT_E_WRONG_USAGE },
+ { CERT_TRUST_IS_NOT_TIME_VALID,
+   CERT_CHAIN_POLICY_IGNORE_NOT_TIME_VALID_FLAG, CERT_E_EXPIRED },
+ { CERT_TRUST_NAME_CONSTRAINT_VIOLATED,
+   CERT_CHAIN_POLICY_IGNORE_INVALID_NAME_FLAG, CERT_E_INVALID_NAME },
+ { CERT_TRUST_NO_ISSUANCE_CHAIN_POLICY,
+   CERT_CHAIN_POLICY_IGNORE_INVALID_POLICY_FLAG, CERT_E_INVALID_POLICY },
+ { CERT_TRUST_INVALID_BASIC_CONSTRAINTS,
+   CERT_CHAIN_POLICY_IGNORE_INVALID_BASIC_CONSTRAINTS_FLAG,
+   TRUST_E_BASIC_CONSTRAINTS },
+ { CERT_TRUST_HAS_NOT_SUPPORTED_CRITICAL_EXT,
+   CERT_CHAIN_POLICY_IGNORE_NOT_SUPPORTED_CRITICAL_EXT_FLAG, CERT_E_CRITICAL },
+};
+
+/* Sets the first error among errors, a mask of CERT_TRUST_* bits, that flags do
+ * not ignore, and where it is.  Returns whether there is one. */
+static BOOL find_chain_error(PCCERT_CHAIN_CONTEXT chain, DWORD errors,
+ DWORD flags, CERT_CHAIN_POLICY_STATUS *status)
+{
+    DWORD i;
+
+    status->lChainIndex = status->lElementIndex = -1;
+    status->dwError = NO_ERROR;
+    errors &= chain->TrustStatus.dwErrorStatus;
+    /* The name constraints of a chain count only when its root is trusted */
+    if (chain->TrustStatus.dwErrorStatus &
+     (CERT_TRUST_IS_UNTRUSTED_ROOT | CERT_TRUST_IS_PARTIAL_CHAIN))
+        errors &= ~CERT_TRUST_NAME_CONSTRAINT_VIOLATED;
+    for (i = 0; i < ARRAY_SIZE(chainErrors); i++)
+    {
+        if (!(errors & chainErrors[i].status) ||
+         flags & chainErrors[i].ignoreFlag)
+            continue;
+        status->dwError = chainErrors[i].error;
+        if (chainErrors[i].status == CERT_TRUST_IS_PARTIAL_CHAIN)
+            /* The chain ends nowhere: no element is at fault */
+            find_partial_chain(chain, &status->lChainIndex,
+             &status->lElementIndex);
+        else
+            find_element_with_error(chain, chainErrors[i].status,
+             &status->lChainIndex, &status->lElementIndex);
+        /* For a cyclic chain, which element is a cycle isn't meaningful */
+        if (chainErrors[i].status == CERT_TRUST_IS_CYCLIC)
+            status->lElementIndex = -1;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* Sets the error for the first certificate that is not known to be good or
+ * revoked and that flags do not ignore.  A certificate that is revoked in a
+ * chain whose root is not trusted counts as one of them.  For the SSL policy, a
+ * CA that nothing tells anything about is ignored too, but not one that is
+ * offline.
+ * FIXME: the SSL policy ignores an offline certificate only with all the flags,
+ * and in a chain that does not end in a trusted root. */
+static void find_unknown_revocation(PCCERT_CHAIN_CONTEXT chain, DWORD flags,
+ BOOL ssl, CERT_CHAIN_POLICY_STATUS *status)
+{
+    static const DWORD mask = CERT_TRUST_REVOCATION_UNKNOWN |
+     CERT_TRUST_IS_REVOKED;
+    static const DWORD allFlags = CERT_CHAIN_POLICY_IGNORE_END_REV_UNKNOWN_FLAG |
+     CERT_CHAIN_POLICY_IGNORE_CTL_SIGNER_REV_UNKNOWN_FLAG |
+     CERT_CHAIN_POLICY_IGNORE_CA_REV_UNKNOWN_FLAG |
+     CERT_CHAIN_POLICY_IGNORE_ROOT_REV_UNKNOWN_FLAG;
+    BOOL ignoreOffline = !ssl || ((flags & allFlags) == allFlags &&
+     chain->TrustStatus.dwErrorStatus &
+     (CERT_TRUST_IS_UNTRUSTED_ROOT | CERT_TRUST_IS_PARTIAL_CHAIN));
+    DWORD i, j;
+
+    if (!(chain->TrustStatus.dwErrorStatus & mask))
+        return;
+    for (i = 0; i < chain->cChain; i++)
+        for (j = 0; j < chain->rgpChain[i]->cElement; j++)
+        {
+            const CERT_TRUST_STATUS *element =
+             &chain->rgpChain[i]->rgpElement[j]->TrustStatus;
+            DWORD ignoreFlag = CERT_CHAIN_POLICY_IGNORE_CA_REV_UNKNOWN_FLAG;
+
+            if (!i && !j)
+                ignoreFlag = CERT_CHAIN_POLICY_IGNORE_END_REV_UNKNOWN_FLAG;
+            else if (element->dwInfoStatus & CERT_TRUST_IS_SELF_SIGNED)
+                ignoreFlag = CERT_CHAIN_POLICY_IGNORE_ROOT_REV_UNKNOWN_FLAG;
+            if (!(element->dwErrorStatus & mask))
+                continue;
+            if (flags & ignoreFlag && (ignoreOffline ||
+             !(element->dwErrorStatus & CERT_TRUST_IS_OFFLINE_REVOCATION)))
+                continue;
+            if (ssl && (i || j) && (element->dwErrorStatus & mask) ==
+             CERT_TRUST_REVOCATION_STATUS_UNKNOWN)
+                continue;
+            status->dwError = element->dwErrorStatus &
+             (CERT_TRUST_IS_OFFLINE_REVOCATION | CERT_TRUST_IS_REVOKED) ?
+             CRYPT_E_REVOCATION_OFFLINE : CRYPT_E_NO_REVOCATION_CHECK;
+            status->lChainIndex = i;
+            status->lElementIndex = j;
+            return;
+        }
+}
+
+/* The errors that the base and the Authenticode policy look at.  What is told of
+ * revocation under a root that is not trusted is no known revocation. */
+static DWORD get_base_errors(PCCERT_CHAIN_CONTEXT chain)
+{
+    return chain->TrustStatus.dwErrorStatus & CERT_TRUST_IS_UNTRUSTED_ROOT ?
+     ~CERT_TRUST_IS_REVOKED : ~0u;
+}
+
 static BOOL WINAPI verify_base_policy(LPCSTR szPolicyOID,
  PCCERT_CHAIN_CONTEXT pChainContext, PCERT_CHAIN_POLICY_PARA pPolicyPara,
  PCERT_CHAIN_POLICY_STATUS pPolicyStatus)
 {
-    DWORD checks = 0;
+    DWORD flags = pPolicyPara ? pPolicyPara->dwFlags : 0;
 
-    if (pPolicyPara)
-        checks = pPolicyPara->dwFlags;
-    pPolicyStatus->lChainIndex = pPolicyStatus->lElementIndex = -1;
-    pPolicyStatus->dwError = NO_ERROR;
-    if (pChainContext->TrustStatus.dwErrorStatus &
-     CERT_TRUST_IS_NOT_SIGNATURE_VALID)
-    {
-        pPolicyStatus->dwError = TRUST_E_CERT_SIGNATURE;
-        find_element_with_error(pChainContext,
-         CERT_TRUST_IS_NOT_SIGNATURE_VALID, &pPolicyStatus->lChainIndex,
-         &pPolicyStatus->lElementIndex);
-    }
-    else if (pChainContext->TrustStatus.dwErrorStatus & CERT_TRUST_IS_CYCLIC)
-    {
-        pPolicyStatus->dwError = CERT_E_CHAINING;
-        find_element_with_error(pChainContext, CERT_TRUST_IS_CYCLIC,
-         &pPolicyStatus->lChainIndex, &pPolicyStatus->lElementIndex);
-        /* For a cyclic chain, which element is a cycle isn't meaningful */
-        pPolicyStatus->lElementIndex = -1;
-    }
-    else if (pChainContext->TrustStatus.dwErrorStatus &
-     CERT_TRUST_IS_PARTIAL_CHAIN)
-    {
-        /* The issuer of the last certificate was not found: the chain ends
-         * nowhere, which is no more trusted than an untrusted root (and it
-         * is not flagged as one).  Windows fails it the same way. */
-        pPolicyStatus->dwError = CERT_E_CHAINING;
-        find_partial_chain(pChainContext, &pPolicyStatus->lChainIndex,
-         &pPolicyStatus->lElementIndex);
-    }
-    if (!pPolicyStatus->dwError &&
-     pChainContext->TrustStatus.dwErrorStatus & CERT_TRUST_IS_UNTRUSTED_ROOT &&
-     !(checks & CERT_CHAIN_POLICY_ALLOW_UNKNOWN_CA_FLAG))
-    {
-        pPolicyStatus->dwError = CERT_E_UNTRUSTEDROOT;
-        find_element_with_error(pChainContext,
-         CERT_TRUST_IS_UNTRUSTED_ROOT, &pPolicyStatus->lChainIndex,
-         &pPolicyStatus->lElementIndex);
-    }
-    if (!pPolicyStatus->dwError &&
-     pChainContext->TrustStatus.dwErrorStatus & CERT_TRUST_IS_NOT_TIME_VALID &&
-     !(checks & CERT_CHAIN_POLICY_IGNORE_NOT_TIME_VALID_FLAG))
-    {
-        pPolicyStatus->dwError = CERT_E_EXPIRED;
-        find_element_with_error(pChainContext,
-         CERT_TRUST_IS_NOT_TIME_VALID, &pPolicyStatus->lChainIndex,
-         &pPolicyStatus->lElementIndex);
-    }
-    if (!pPolicyStatus->dwError &&
-     pChainContext->TrustStatus.dwErrorStatus &
-     CERT_TRUST_IS_NOT_VALID_FOR_USAGE &&
-     !(checks & CERT_CHAIN_POLICY_IGNORE_WRONG_USAGE_FLAG))
-    {
-        pPolicyStatus->dwError = CERT_E_WRONG_USAGE;
-        find_element_with_error(pChainContext,
-         CERT_TRUST_IS_NOT_VALID_FOR_USAGE, &pPolicyStatus->lChainIndex,
-         &pPolicyStatus->lElementIndex);
-    }
-    if (!pPolicyStatus->dwError &&
-     pChainContext->TrustStatus.dwErrorStatus &
-     CERT_TRUST_HAS_NOT_SUPPORTED_CRITICAL_EXT &&
-     !(checks & CERT_CHAIN_POLICY_IGNORE_NOT_SUPPORTED_CRITICAL_EXT_FLAG))
-    {
-        pPolicyStatus->dwError = CERT_E_CRITICAL;
-        find_element_with_error(pChainContext,
-         CERT_TRUST_HAS_NOT_SUPPORTED_CRITICAL_EXT, &pPolicyStatus->lChainIndex,
-         &pPolicyStatus->lElementIndex);
-    }
+    if (!find_chain_error(pChainContext, get_base_errors(pChainContext), flags,
+     pPolicyStatus))
+        find_unknown_revocation(pChainContext, flags, FALSE, pPolicyStatus);
     return TRUE;
 }
 
@@ -3475,15 +3539,28 @@ static BOOL WINAPI verify_authenticode_policy(LPCSTR szPolicyOID,
  PCCERT_CHAIN_CONTEXT pChainContext, PCERT_CHAIN_POLICY_PARA pPolicyPara,
  PCERT_CHAIN_POLICY_STATUS pPolicyStatus)
 {
-    BOOL ret = verify_base_policy(szPolicyOID, pChainContext, pPolicyPara,
-     pPolicyStatus);
     AUTHENTICODE_EXTRA_CERT_CHAIN_POLICY_PARA *extraPara = NULL;
+    DWORD flags = pPolicyPara ? pPolicyPara->dwFlags : 0;
 
     if (pPolicyPara)
         extraPara = pPolicyPara->pvExtraPolicyPara;
     if (TRACE_ON(chain))
         dump_authenticode_extra_chain_policy_para(extraPara);
-    if (ret && pPolicyStatus->dwError == CERT_E_UNTRUSTEDROOT)
+    /* No flag ignores the basic constraints, and only the end certificate has
+     * to be known to be good. */
+    if (!find_chain_error(pChainContext, get_base_errors(pChainContext), flags,
+     pPolicyStatus) &&
+     !find_chain_error(pChainContext, CERT_TRUST_INVALID_BASIC_CONSTRAINTS, 0,
+     pPolicyStatus))
+        find_unknown_revocation(pChainContext, flags |
+         CERT_CHAIN_POLICY_IGNORE_CA_REV_UNKNOWN_FLAG |
+         CERT_CHAIN_POLICY_IGNORE_ROOT_REV_UNKNOWN_FLAG, FALSE, pPolicyStatus);
+    if (pPolicyStatus->dwError == CRYPT_E_REVOKED)
+        pPolicyStatus->dwError = CERT_E_REVOKED;
+    else if (pPolicyStatus->dwError == CRYPT_E_REVOCATION_OFFLINE ||
+     pPolicyStatus->dwError == CRYPT_E_NO_REVOCATION_CHECK)
+        pPolicyStatus->dwError = CERT_E_REVOCATION_FAILURE;
+    else if (pPolicyStatus->dwError == CERT_E_UNTRUSTEDROOT)
     {
         CERT_PUBLIC_KEY_INFO msPubKey = { { 0 } };
         BOOL isMSTestRoot = FALSE;
@@ -3509,7 +3586,7 @@ static BOOL WINAPI verify_authenticode_policy(LPCSTR szPolicyOID,
         if (isMSTestRoot)
             pPolicyStatus->dwError = CERT_E_UNTRUSTEDTESTROOT;
     }
-    return ret;
+    return TRUE;
 }
 
 static BOOL WINAPI verify_basic_constraints_policy(LPCSTR szPolicyOID,
@@ -3895,91 +3972,36 @@ static BOOL WINAPI verify_ssl_policy(LPCSTR szPolicyOID,
         dump_ssl_extra_chain_policy_para(sslPara);
     if (sslPara && sslPara->cbSize >= sizeof(HTTPSPolicyCallbackData))
         checks = sslPara->fdwChecks;
-    pPolicyStatus->lChainIndex = pPolicyStatus->lElementIndex = -1;
-    if (pChainContext->TrustStatus.dwErrorStatus &
-     CERT_TRUST_IS_NOT_SIGNATURE_VALID)
+    /* These flags of the caller do the same as the ones of the base policy.
+     * SECURITY_FLAG_IGNORE_REVOCATION ignores nothing here, as on Windows. */
+    if (checks & SECURITY_FLAG_IGNORE_UNKNOWN_CA)
+        baseChecks |= CERT_CHAIN_POLICY_ALLOW_UNKNOWN_CA_FLAG;
+    if (checks & SECURITY_FLAG_IGNORE_WRONG_USAGE)
+        baseChecks |= CERT_CHAIN_POLICY_IGNORE_WRONG_USAGE_FLAG;
+    if (checks & SECURITY_FLAG_IGNORE_CERT_DATE_INVALID)
+        baseChecks |= CERT_CHAIN_POLICY_IGNORE_NOT_TIME_VALID_FLAG;
+    /* The server's certificate has to be known to be good.  A CA may have no
+     * revocation information, but what it names has to answer. */
+    if (!find_chain_error(pChainContext, ~0u, baseChecks, pPolicyStatus))
+        find_unknown_revocation(pChainContext, baseChecks, TRUE,
+         pPolicyStatus);
+    switch (pPolicyStatus->dwError)
     {
-        pPolicyStatus->dwError = TRUST_E_CERT_SIGNATURE;
-        find_element_with_error(pChainContext,
-         CERT_TRUST_IS_NOT_SIGNATURE_VALID, &pPolicyStatus->lChainIndex,
-         &pPolicyStatus->lElementIndex);
-    }
-    else if (pChainContext->TrustStatus.dwErrorStatus &
-     CERT_TRUST_IS_UNTRUSTED_ROOT &&
-     !(checks & SECURITY_FLAG_IGNORE_UNKNOWN_CA) &&
-     !(baseChecks & CERT_CHAIN_POLICY_ALLOW_UNKNOWN_CA_FLAG))
-    {
+    case CERT_E_CHAINING:
+        /* A chain that does not reach any root: the server's certificate comes
+         * from an unknown authority. */
         pPolicyStatus->dwError = CERT_E_UNTRUSTEDROOT;
-        find_element_with_error(pChainContext,
-         CERT_TRUST_IS_UNTRUSTED_ROOT, &pPolicyStatus->lChainIndex,
-         &pPolicyStatus->lElementIndex);
+        break;
+    case CERT_E_INVALID_NAME:
+        pPolicyStatus->dwError = CERT_E_CN_NO_MATCH;
+        break;
+    case CERT_E_INVALID_POLICY:
+        pPolicyStatus->dwError = CERT_E_PURPOSE;
+        break;
+    case TRUST_E_BASIC_CONSTRAINTS:
+        pPolicyStatus->dwError = CERT_E_ROLE;
+        break;
     }
-    else if (pChainContext->TrustStatus.dwErrorStatus &
-     CERT_TRUST_IS_PARTIAL_CHAIN &&
-     !(checks & SECURITY_FLAG_IGNORE_UNKNOWN_CA) &&
-     !(baseChecks & CERT_CHAIN_POLICY_ALLOW_UNKNOWN_CA_FLAG))
-    {
-        /* A chain that does not reach any root: as on Windows, the server's
-         * certificate comes from an unknown authority. */
-        pPolicyStatus->dwError = CERT_E_UNTRUSTEDROOT;
-        find_partial_chain(pChainContext, &pPolicyStatus->lChainIndex,
-         &pPolicyStatus->lElementIndex);
-    }
-    else if (pChainContext->TrustStatus.dwErrorStatus & CERT_TRUST_IS_CYCLIC)
-    {
-        pPolicyStatus->dwError = CERT_E_UNTRUSTEDROOT;
-        find_element_with_error(pChainContext,
-         CERT_TRUST_IS_CYCLIC, &pPolicyStatus->lChainIndex,
-         &pPolicyStatus->lElementIndex);
-        /* For a cyclic chain, which element is a cycle isn't meaningful */
-        pPolicyStatus->lElementIndex = -1;
-    }
-    else if (pChainContext->TrustStatus.dwErrorStatus &
-     CERT_TRUST_IS_NOT_TIME_VALID &&
-     !(checks & SECURITY_FLAG_IGNORE_CERT_DATE_INVALID) &&
-     !(baseChecks & CERT_CHAIN_POLICY_IGNORE_NOT_TIME_VALID_FLAG))
-    {
-        pPolicyStatus->dwError = CERT_E_EXPIRED;
-        find_element_with_error(pChainContext,
-         CERT_TRUST_IS_NOT_TIME_VALID, &pPolicyStatus->lChainIndex,
-         &pPolicyStatus->lElementIndex);
-    }
-    else if (pChainContext->TrustStatus.dwErrorStatus &
-     CERT_TRUST_IS_NOT_VALID_FOR_USAGE &&
-     !(checks & SECURITY_FLAG_IGNORE_WRONG_USAGE))
-    {
-        pPolicyStatus->dwError = CERT_E_WRONG_USAGE;
-        find_element_with_error(pChainContext,
-         CERT_TRUST_IS_NOT_VALID_FOR_USAGE, &pPolicyStatus->lChainIndex,
-         &pPolicyStatus->lElementIndex);
-    }
-    else if (pChainContext->TrustStatus.dwErrorStatus &
-     CERT_TRUST_IS_REVOKED && !(checks & SECURITY_FLAG_IGNORE_REVOCATION))
-    {
-        pPolicyStatus->dwError = CERT_E_REVOKED;
-        find_element_with_error(pChainContext,
-         CERT_TRUST_IS_REVOKED, &pPolicyStatus->lChainIndex,
-         &pPolicyStatus->lElementIndex);
-    }
-    else if (pChainContext->TrustStatus.dwErrorStatus &
-     CERT_TRUST_REVOCATION_UNKNOWN &&
-     !(checks & SECURITY_FLAG_IGNORE_REVOCATION))
-    {
-        pPolicyStatus->dwError = CERT_E_REVOCATION_FAILURE;
-        find_element_with_error(pChainContext,
-         CERT_TRUST_REVOCATION_UNKNOWN, &pPolicyStatus->lChainIndex,
-         &pPolicyStatus->lElementIndex);
-    }
-    else if (pChainContext->TrustStatus.dwErrorStatus &
-     CERT_TRUST_HAS_NOT_SUPPORTED_CRITICAL_EXT)
-    {
-        pPolicyStatus->dwError = CERT_E_CRITICAL;
-        find_element_with_error(pChainContext,
-         CERT_TRUST_HAS_NOT_SUPPORTED_CRITICAL_EXT, &pPolicyStatus->lChainIndex,
-         &pPolicyStatus->lElementIndex);
-    }
-    else
-        pPolicyStatus->dwError = NO_ERROR;
     /* We only need bother checking whether the name in the end certificate
      * matches if the chain is otherwise okay.
      */

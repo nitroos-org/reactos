@@ -11,6 +11,7 @@ extern void func_ChainInfoStatus(void);
 extern void func_ChainKeyUsage(void);
 extern void func_ChainRootAdded(void);
 extern void func_ChainServerName(void);
+extern void func_ChainSources(void);
 extern void func_ChainTrust(void);
 extern void func_ProtectDataKeys(void);
 extern void func_RootStoreSeed(void);
@@ -32,6 +33,7 @@ const struct test winetest_testlist[] =
     { "ChainKeyUsage", func_ChainKeyUsage },
     { "ChainRootAdded", func_ChainRootAdded },
     { "ChainServerName", func_ChainServerName },
+    { "ChainSources", func_ChainSources },
     { "ChainTrust", func_ChainTrust },
     { "ProtectDataKeys", func_ProtectDataKeys },
     { "RootStoreSeed", func_RootStoreSeed },

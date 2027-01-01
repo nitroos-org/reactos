@@ -1,8 +1,9 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     The status of certificate chains with one and with two errors (rows measured on Windows 10 x64). The certificates
- *              and CRLs are in stores in memory, the chain engine has a root store of its own, and nothing is retrieved.
+ * PURPOSE:     The status of certificate chains with one and with two errors, and which error each chain policy tells of them
+ *              (rows measured on Windows 10 x64). The certificates and CRLs are in stores in memory, the chain engine has a root
+ *              store of its own, and nothing is retrieved.
  * COPYRIGHT:   Copyright 2027 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -13,10 +14,31 @@
 #include <windef.h>
 #include <winbase.h>
 #include <wincrypt.h>
+#include <wininet.h>
 #include <string.h>
+
+enum { BASE, CODE, SSL, CONSTR };
 
 #include "chainerrors_fixtures.h"
 #include "chainerrors_expected.h"
+
+static const LPCSTR Policies[] =
+{
+    CERT_CHAIN_POLICY_BASE, CERT_CHAIN_POLICY_AUTHENTICODE, CERT_CHAIN_POLICY_SSL, CERT_CHAIN_POLICY_BASIC_CONSTRAINTS
+};
+
+/* The runs: these flags of CERT_CHAIN_POLICY_PARA, then, for the SSL policy, these fdwChecks without flags */
+static const DWORD Flags[] =
+{
+    0, 0xfff, 0x10, 0x1, 0x2, 0x4, 0x8, 0x20, 0x40, 0x80, 0x100, 0x200, 0x400, 0x800, 0x2000
+};
+static const DWORD Checks[] =
+{
+    SECURITY_FLAG_IGNORE_REVOCATION, SECURITY_FLAG_IGNORE_UNKNOWN_CA, SECURITY_FLAG_IGNORE_WRONG_USAGE,
+    SECURITY_FLAG_IGNORE_CERT_DATE_INVALID
+};
+#define RUN_ALL_IGNORED 0x00002
+#define RUN_ROOT_IGNORED 0x10004    /* by the flag, by the check */
 
 enum
 {
@@ -67,7 +89,7 @@ static const CHAIN_CASE Cases[] =
     { "unk-both",      CHAINOF(good), NULL, NULL, NOROOT },
     { "unk-all",       CHAINOF(good), NULL, NULL, CHAIN },
     { "unk-end",       CHAINOF(good), NULL, NULL, END },
-    /* two errors */
+    /* two errors: which one is told */
     { "2 partial+unk",    cp_good_leaf, NULL, cp_root, NULL, NULL, NOROOT },
     { "2 expired+usage",  CHAINOF(expired), NULL, NULL, NOREV, NOTHING, CLIENT },
     { "2 expired+rev",    CHAINOF(expired), cp_crl_root, cp_expired_crlrev, NOROOT, REVOKED },
@@ -205,11 +227,61 @@ static void TestStatus(const CHAIN_CASE *Case, BOOL Trusted, PCCERT_CHAIN_CONTEX
     ok(FALSE, "%s: no expected status\n", Case->Name);
 }
 
+static void TestPolicy(const CHAIN_CASE *Case, BOOL Trusted, PCCERT_CHAIN_CONTEXT Chain, int Policy, DWORD Run)
+{
+    SSL_EXTRA_CERT_CHAIN_POLICY_PARA SslPara;
+    CERT_CHAIN_POLICY_STATUS Status;
+    CERT_CHAIN_POLICY_PARA Para;
+    DWORD Error = 0, i;
+    LONG Element = -1;
+    BOOL Ret, Told;
+
+    memset(&Para, 0, sizeof(Para));
+    memset(&Status, 0, sizeof(Status));
+    Para.cbSize = sizeof(Para);
+    Status.cbSize = sizeof(Status);
+    if (Run < _countof(Flags))
+        Para.dwFlags = Flags[Run];
+    if (Policy == SSL)
+    {
+        memset(&SslPara, 0, sizeof(SslPara));
+        SslPara.cbSize = sizeof(SslPara);
+        SslPara.dwAuthType = AUTHTYPE_SERVER;
+        SslPara.pwszServerName = L"host.test";
+        if (Run >= _countof(Flags))
+            SslPara.fdwChecks = Checks[Run - _countof(Flags)];
+        Para.pvExtraPolicyPara = &SslPara;
+    }
+
+    for (i = 0; i < _countof(ExpectedPolicy); i++)
+    {
+        if (ExpectedPolicy[i].Policy == Policy && ExpectedPolicy[i].Trusted == Trusted &&
+            (ExpectedPolicy[i].Runs & (1 << Run)) && !strcmp(ExpectedPolicy[i].Name, Case->Name))
+        {
+            Error = ExpectedPolicy[i].Error;
+            Element = ExpectedPolicy[i].Element;
+            break;
+        }
+    }
+
+    Status.dwError = 0xdeadbeef;
+    Ret = CertVerifyCertificateChainPolicy(Policies[Policy], Chain, &Para, &Status);
+    /* A server certificate that is revoked fails, as long as an unknown root alone is ignored */
+    Told = !Trusted && Policy == SSL && (Case->Told & REVOKED) && Status.dwError == CRYPT_E_REVOKED &&
+           ((1 << Run) & (RUN_ALL_IGNORED | RUN_ROOT_IGNORED));
+    todo_ros_if(Told)
+    ok(Ret && Status.dwError == Error && Status.lElementIndex == Element &&
+       Status.lChainIndex == (!Error || Error == CERT_E_INVALID_POLICY || Error == CERT_E_PURPOSE ? -1 : 0),
+       "%s, root %strusted, policy %d, run %lu: returned %d, error %lx, chain %ld, element %ld, not error %lx, element %ld\n",
+       Case->Name, Trusted ? "" : "not ", Policy, Run, Ret, Status.dwError, Status.lChainIndex, Status.lElementIndex,
+       Error, Element);
+}
+
 START_TEST(ChainErrors)
 {
     PCCERT_CHAIN_CONTEXT Chain;
-    int Trusted;
-    DWORD i;
+    int Trusted, Policy;
+    DWORD i, Run;
 
     for (Trusted = TRUE; Trusted >= FALSE; Trusted--)
     {
@@ -219,6 +291,12 @@ START_TEST(ChainErrors)
             if (!Chain)
                 continue;
             TestStatus(&Cases[i], Trusted, Chain);
+            /* With a root that is not trusted: no flag, all of them, the one for the root */
+            for (Policy = BASE; Policy <= CONSTR; Policy++)
+                for (Run = 0; Run < (Trusted ? _countof(Flags) : 3); Run++)
+                    TestPolicy(&Cases[i], Trusted, Chain, Policy, Run);
+            for (Run = 0; Run < _countof(Checks); Run++)
+                TestPolicy(&Cases[i], Trusted, Chain, SSL, _countof(Flags) + Run);
             CertFreeCertificateChain(Chain);
         }
     }
