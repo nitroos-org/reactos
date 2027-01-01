@@ -2,7 +2,8 @@
  * PROJECT:     ReactOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
  * PURPOSE:     Test that an interface stub refuses a method number that its interface does not have, or whose
- *              method is local, and that it hands the methods of a base interface to the stub of that
+ *              method is local, and that it hands the methods of a base interface to the stub of that.
+ *              The server functions of the RPC runtime refuse such a number when they are called directly, too
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The channel of a proxy is what IRpcProxyBuffer::Connect receives. To get it, the test puts its own
@@ -15,6 +16,8 @@
 #include <winbase.h>
 #include <winuser.h>
 #include <objbase.h>
+#include <rpcproxy.h>
+#include <pseh/pseh2.h>
 #include <shobjidl.h>
 
 #define CALL_TIMEOUT 20000
@@ -22,6 +25,10 @@
 
 /* IUnknown, CreateInstance and LockServer */
 #define CLASSFACTORY_METHODS 5
+
+/* IUnknown, AddDataBlock, CopyDataBlock, RemoveDataBlock, GetFlags and SetFlags */
+#define DATALIST_METHODS 8
+#define DATALIST_GETFLAGS 6
 
 static const CLSID CLSID_TestProxyFactory =
     { 0x6e0c51a2, 0x2f0b, 0x4c5e, { 0x9a, 0x3d, 0x51, 0x8e, 0x0b, 0x77, 0x24, 0x19 } };
@@ -516,6 +523,181 @@ static void test_server(DWORD model, const char *name)
     IStream_Release(server.stream);
 }
 
+/* Direct calls of the server functions *******************************************/
+
+/* The channel of a direct call: the reply goes into a buffer of the test */
+static DWORD g_reply[64];
+
+static HRESULT WINAPI Channel_QueryInterface(IRpcChannelBuffer *iface, REFIID riid, void **ppv)
+{
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI Channel_AddRef(IRpcChannelBuffer *iface) { return 2; }
+static ULONG WINAPI Channel_Release(IRpcChannelBuffer *iface) { return 1; }
+
+static HRESULT WINAPI Channel_GetBuffer(IRpcChannelBuffer *iface, RPCOLEMESSAGE *message, REFIID riid)
+{
+    if (message->cbBuffer > sizeof(g_reply))
+        return E_OUTOFMEMORY;
+    memset(g_reply, 0, sizeof(g_reply));
+    message->Buffer = g_reply;
+    return S_OK;
+}
+
+static HRESULT WINAPI Channel_SendReceive(IRpcChannelBuffer *iface, RPCOLEMESSAGE *message, ULONG *status)
+{
+    return E_NOTIMPL;
+}
+
+static HRESULT WINAPI Channel_FreeBuffer(IRpcChannelBuffer *iface, RPCOLEMESSAGE *message)
+{
+    return S_OK;
+}
+
+static HRESULT WINAPI Channel_GetDestCtx(IRpcChannelBuffer *iface, DWORD *context, void **data)
+{
+    *context = MSHCTX_INPROC;
+    if (data)
+        *data = NULL;
+    return S_OK;
+}
+
+static HRESULT WINAPI Channel_IsConnected(IRpcChannelBuffer *iface) { return S_OK; }
+
+static IRpcChannelBufferVtbl Channel_Vtbl =
+{
+    Channel_QueryInterface,
+    Channel_AddRef,
+    Channel_Release,
+    Channel_GetBuffer,
+    Channel_SendReceive,
+    Channel_FreeBuffer,
+    Channel_GetDestCtx,
+    Channel_IsConnected
+};
+static IRpcChannelBuffer g_channel = { &Channel_Vtbl };
+
+typedef enum { StubCall2, StubCall, ServerCall2, AsyncServerCall } SERVER_FUNCTION;
+
+/* The exception of a call with an empty argument buffer, 0 for none */
+static DWORD direct_call(SERVER_FUNCTION function, IRpcStubBuffer *stub, void *server_if, ULONG number)
+{
+    static DWORD arguments[64];
+    RPC_MESSAGE message;
+    DWORD phase = STUB_UNMARSHAL, code = 0;
+
+    memset(arguments, 0, sizeof(arguments));
+    memset(&message, 0, sizeof(message));
+    message.DataRepresentation = NDR_LOCAL_DATA_REPRESENTATION;
+    message.Buffer = arguments;
+    message.BufferLength = sizeof(arguments);
+    message.ProcNum = number;
+    message.RpcInterfaceInformation = server_if;
+
+    _SEH2_TRY
+    {
+        switch (function)
+        {
+            case StubCall2: NdrStubCall2(stub, &g_channel, &message, &phase); break;
+            case StubCall: NdrStubCall(stub, &g_channel, &message, &phase); break;
+            case ServerCall2: NdrServerCall2(&message); break;
+            case AsyncServerCall: NdrAsyncServerCall(&message); break;
+        }
+    }
+    _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
+    {
+        code = _SEH2_GetExceptionCode();
+    }
+    _SEH2_END;
+    return code;
+}
+
+static LONG g_procedure_calls;
+static LONG __cdecl procedure(void)
+{
+    InterlockedIncrement(&g_procedure_calls);
+    return 0;
+}
+
+static void test_direct_calls(void)
+{
+    static const ULONG bad[] = { 0, 1, 2, 3, 4, DATALIST_METHODS, DATALIST_METHODS + 1, 1000, 0x7FFFFFFF, 0xFFFFFFFF };
+    static const ULONG bad_procedures[] = { 2, 3, 1000, 0x7FFFFFFF, 0xFFFFFFFF };
+    /* a procedure without arguments and result: FC_AUTO_HANDLE, no flags, stack size 0, then the Oif header */
+    static const unsigned char format[] = { 0x33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x40, 0, 0 };
+    static const unsigned short offsets[] = { 0, 0 };
+    static const unsigned char types[] = { 0, 0, 0 };
+    static const SERVER_ROUTINE routines[] = { (SERVER_ROUTINE)procedure, (SERVER_ROUTINE)procedure };
+    static RPC_DISPATCH_FUNCTION functions[] = { NdrServerCall2, NdrServerCall2 };
+    static RPC_DISPATCH_TABLE table = { ARRAY_SIZE(functions), functions };
+    MIDL_STUB_DESC desc;
+    MIDL_SERVER_INFO info;
+    RPC_SERVER_INTERFACE server_if;
+    IRpcStubBuffer *stub = NULL;
+    const CInterfaceStubVtbl *vtbl;
+    HRESULT hr;
+    DWORD code;
+    unsigned int i;
+
+    /* an interface stub */
+    hr = IPSFactoryBuffer_CreateStub(DATALIST->system_factory, DATALIST->iid, (IUnknown *)&g_datalist, &stub);
+    ok(hr == S_OK, "CreateStub returned %08lx\n", hr);
+    if (hr != S_OK)
+        return;
+    vtbl = CONTAINING_RECORD(stub->lpVtbl, CInterfaceStubVtbl, Vtbl);
+    ok(vtbl->header.DispatchTableCount == DATALIST_METHODS, "%lu methods\n", vtbl->header.DispatchTableCount);
+    ok(vtbl->header.pServerInfo != NULL, "the stub is not interpreted\n");
+    if (vtbl->header.DispatchTableCount == DATALIST_METHODS && vtbl->header.pServerInfo)
+    {
+        g_local_calls = 0;
+        for (i = 0; i < ARRAY_SIZE(bad); i++)
+        {
+            code = direct_call(StubCall2, stub, NULL, bad[i]);
+            ok(code == RPC_S_PROCNUM_OUT_OF_RANGE, "NdrStubCall2, method %lu: exception %lx\n", bad[i], code);
+            code = direct_call(StubCall, stub, NULL, bad[i]);
+            ok(code == RPC_S_PROCNUM_OUT_OF_RANGE, "NdrStubCall, method %lu: exception %lx\n", bad[i], code);
+        }
+        ok(g_local_calls == 0, "the object was called %ld times\n", g_local_calls);
+
+        /* a described one reaches the object */
+        g_flags = 0x5678;
+        code = direct_call(StubCall2, stub, NULL, DATALIST_GETFLAGS);
+        ok(code == 0, "GetFlags: exception %lx\n", code);
+        ok(g_reply[0] == 0x5678 && g_reply[1] == S_OK, "GetFlags: reply %lx %lx\n", g_reply[0], g_reply[1]);
+    }
+    IRpcStubBuffer_Release(stub);
+
+    /* a server interface */
+    memset(&desc, 0, sizeof(desc));
+    desc.pfnAllocate = CoTaskMemAlloc;
+    desc.pfnFree = CoTaskMemFree;
+    desc.pFormatTypes = types;
+    desc.fCheckBounds = 1;
+    desc.Version = 0x50002;
+    desc.MIDLVersion = 0x50100a4;
+    desc.mFlags = 1;
+    memset(&info, 0, sizeof(info));
+    info.pStubDesc = &desc;
+    info.DispatchTable = routines;
+    info.ProcString = format;
+    info.FmtStringOffset = offsets;
+    memset(&server_if, 0, sizeof(server_if));
+    server_if.Length = sizeof(server_if);
+    server_if.DispatchTable = &table;
+    server_if.InterpreterInfo = &info;
+
+    for (i = 0; i < ARRAY_SIZE(bad_procedures); i++)
+    {
+        code = direct_call(ServerCall2, NULL, &server_if, bad_procedures[i]);
+        ok(code == RPC_S_PROCNUM_OUT_OF_RANGE, "NdrServerCall2, %lu: exception %lx\n", bad_procedures[i], code);
+        code = direct_call(AsyncServerCall, NULL, &server_if, bad_procedures[i]);
+        ok(code == RPC_S_PROCNUM_OUT_OF_RANGE, "NdrAsyncServerCall, %lu: exception %lx\n", bad_procedures[i], code);
+    }
+    ok(g_procedure_calls == 0, "the procedure was called %ld times\n", g_procedure_calls);
+}
+
 START_TEST(StubMethodNumber)
 {
     CLSID system_clsid;
@@ -549,6 +731,8 @@ START_TEST(StubMethodNumber)
      * multithreaded apartment through the RPC runtime */
     test_server(COINIT_APARTMENTTHREADED, "STA");
     test_server(COINIT_MULTITHREADED, "MTA");
+
+    test_direct_calls();
 
     CoRevokeClassObject(cookie);
     for (i = 0; i < ARRAY_SIZE(g_routes); i++)
