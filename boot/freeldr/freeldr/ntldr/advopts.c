@@ -29,6 +29,7 @@ typedef enum _ADVOPTS_ACTION
     ActionVGAMode,
     ActionLKGConfig,
     ActionDebugMode,
+    ActionPreviousVersion,
 #if DBG && defined(_M_IX86) // x86 *ONLY*: HAL/Kernel auto-detection override
     ActionBootAcpiApic,
     ActionBootAcpiSmp,
@@ -60,6 +61,7 @@ static ADVBOOT_OPTIONS AdvBootOptions[] = // OptionsMenuList
     {ActionLKGConfig,           "Last Known Good Configuration"},
     {ActionSafeBootDSRepair,    "Directory Services Restore Mode"}, // "(ReactOS domain controllers only)"
     {ActionDebugMode,           "Debugging Mode"},
+    {ActionPreviousVersion,     "Previous Version (before the last update)"},
 
 #if DBG && defined(_M_IX86)
     /* For x86 *ONLY*, allow the user to override HAL/Kernel auto-detection.
@@ -155,6 +157,13 @@ GetBootOptionsDescription(
             RtlStringCbCatA(BootOptsDesc, BootOptsDescSize, ", ");
         RtlStringCbCatA(BootOptsDesc, BootOptsDescSize, AdvBootOptions[8].Item);
     }
+
+    if (BootFlags & BOOT_PREVIOUS_VERSION)
+    {
+        if (*BootOptsDesc)
+            RtlStringCbCatA(BootOptsDesc, BootOptsDescSize, ", ");
+        RtlStringCbCatA(BootOptsDesc, BootOptsDescSize, "Previous Version");
+    }
 }
 
 VOID
@@ -240,6 +249,9 @@ doMenu:
             break;
         case ActionDebugMode:
             BootFlags |= BOOT_DEBUGGING;
+            break;
+        case ActionPreviousVersion:
+            BootFlags |= BOOT_PREVIOUS_VERSION;
             break;
 #if DBG && defined(_M_IX86) // x86 *ONLY*: HAL/Kernel auto-detection override
         case ActionBootAcpiApic:

@@ -17,6 +17,16 @@ SetupCreateSystemDirectory(
     _In_ PCWSTR PathName);
 
 NTSTATUS
+SetupOpenClosedDirectory(
+    _In_ PCWSTR PathName,
+    _Out_ PHANDLE Directory);
+
+NTSTATUS
+SetupDeleteTree(
+    _In_ HANDLE Directory,
+    _In_ PCWSTR FileName);
+
+NTSTATUS
 SetupSecureSystemVolumeRoot(
     _In_ PCWSTR RootPath);
 

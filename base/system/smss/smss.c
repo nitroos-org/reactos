@@ -203,6 +203,51 @@ SmpInvokeAutoChk(IN PUNICODE_STRING FileName,
     return STATUS_SUCCESS;
 }
 
+/*
+ * When the system was started from a boot set, this program was started from it too (system32\nitro\boot\<set>\system32), and
+ * a program of the BootExecute list that is next to it is run instead of the one in system32, so that the files of the
+ * latter are not in use. FileName is an NT path on the process heap.
+ */
+static
+VOID
+SmpUseBootSetProgram(IN OUT PUNICODE_STRING FileName)
+{
+    PUNICODE_STRING Self = &NtCurrentPeb()->ProcessParameters->ImagePathName;
+    UNICODE_STRING Directory, Leaf, Path;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    FILE_BASIC_INFORMATION BasicInfo;
+    USHORT i;
+
+    /* The kernel ends the path of the Session Manager with a null character */
+    if (!Self->Buffer || !wcsstr(Self->Buffer, L"\\nitro\\boot\\")) return;
+
+    /* The directory of this program, with the separator, and the name of the other one */
+    for (i = Self->Length / sizeof(WCHAR); i && Self->Buffer[i - 1] != L'\\'; i--);
+    Directory.Buffer = Self->Buffer;
+    Directory.Length = Directory.MaximumLength = i * sizeof(WCHAR);
+    for (i = FileName->Length / sizeof(WCHAR); i && FileName->Buffer[i - 1] != L'\\'; i--);
+    Leaf.Buffer = &FileName->Buffer[i];
+    Leaf.Length = Leaf.MaximumLength = FileName->Length - i * sizeof(WCHAR);
+
+    Path.Length = 0;
+    Path.MaximumLength = Directory.Length + Leaf.Length + sizeof(UNICODE_NULL);
+    Path.Buffer = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, Path.MaximumLength);
+    if (!Path.Buffer) return;
+    RtlAppendUnicodeStringToString(&Path, &Directory);
+    RtlAppendUnicodeStringToString(&Path, &Leaf);
+
+    InitializeObjectAttributes(&ObjectAttributes, &Path, OBJ_CASE_INSENSITIVE, NULL, NULL);
+    if (!NT_SUCCESS(NtQueryAttributesFile(&ObjectAttributes, &BasicInfo)))
+    {
+        /* Not a file of the set */
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Path.Buffer);
+        return;
+    }
+
+    RtlFreeHeap(RtlGetProcessHeap(), 0, FileName->Buffer);
+    *FileName = Path;
+}
+
 NTSTATUS
 NTAPI
 SmpExecuteCommand(IN PUNICODE_STRING CommandLine,
@@ -229,6 +274,9 @@ SmpExecuteCommand(IN PUNICODE_STRING CommandLine,
                 CommandLine, Status);
         return Status;
     }
+
+    if ((Flags & SMP_BOOT_PROGRAM_FLAG) && !(Flags & SMP_INVALID_PATH))
+        SmpUseBootSetProgram(&FileName);
 
     /* Check if autochk is requested */
     if (Flags & SMP_AUTOCHK_FLAG)
