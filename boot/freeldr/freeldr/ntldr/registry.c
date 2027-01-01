@@ -108,6 +108,10 @@ CmpFreeTemporary(
  * hive as an alternate hive, otherwise FALSE to initialize
  * it as primary.
  *
+ * @param[out] NoMemory
+ * Set to TRUE if the hive could not be checked because
+ * memory is short. Not written otherwise.
+ *
  * @return
  * Returns TRUE if the hive has been initialized
  * and registry data inside the hive is valid, FALSE
@@ -118,7 +122,8 @@ BOOLEAN
 RegInitializeHive(
     _In_ PCMHIVE CmHive,
     _In_ PVOID ChunkBase,
-    _In_ BOOLEAN LoadAlternate)
+    _In_ BOOLEAN LoadAlternate,
+    _Inout_ PBOOLEAN NoMemory)
 {
     NTSTATUS Status;
     CM_CHECK_REGISTRY_STATUS CmStatusCode;
@@ -148,6 +153,8 @@ RegInitializeHive(
     if (!CM_CHECK_REGISTRY_SUCCESS(CmStatusCode))
     {
         ERR("CmCheckRegistry detected problems with the loaded flat hive (check code %lu)\n", CmStatusCode);
+        if (CmStatusCode == CM_CHECK_REGISTRY_ALLOCATE_MEM_STACK_FAIL)
+            *NoMemory = TRUE;
         return FALSE;
     }
 
@@ -531,6 +538,11 @@ RegRecoverHiveFromLog(
  * hive as an alternate hive, otherwise FALSE to initialize
  * it as primary.
  *
+ * @param[out] NoMemory
+ * Receives TRUE if the hive could not be checked because
+ * memory is short, which says nothing about the hive,
+ * FALSE otherwise.
+ *
  * @return
  * Returns TRUE if hive importing and initialization
  * have succeeded, FALSE otherwise.
@@ -540,13 +552,16 @@ RegImportBinaryHive(
     _In_ PVOID ChunkBase,
     _In_ ULONG ChunkSize,
     _In_ PCSTR SearchPath,
-    _In_ BOOLEAN LoadAlternate)
+    _In_ BOOLEAN LoadAlternate,
+    _Out_ PBOOLEAN NoMemory)
 {
     BOOLEAN Success;
     PHBASE_BLOCK BaseBlock;
     PCM_KEY_NODE KeyNode;
 
     TRACE("RegImportBinaryHive(%p, 0x%lx)\n", ChunkBase, ChunkSize);
+
+    *NoMemory = FALSE;
 
     if (ChunkSize < HBLOCK_SIZE)
     {
@@ -570,7 +585,7 @@ RegImportBinaryHive(
             return FALSE;
 
         CmSystemHive = FrLdrTempAlloc(sizeof(CMHIVE), 'eviH');
-        Success = RegInitializeHive(CmSystemHive, ChunkBase, LoadAlternate);
+        Success = RegInitializeHive(CmSystemHive, ChunkBase, LoadAlternate, NoMemory);
         if (!Success)
         {
             ERR("Corrupted clean hive (sequence 0x%lx), not recovered from the log\n", BaseBlock->Sequence1);
@@ -603,7 +618,7 @@ RegImportBinaryHive(
             return FALSE;
 
         CmSystemHive = FrLdrTempAlloc(sizeof(CMHIVE), 'eviH');
-        Success = RegInitializeHive(CmSystemHive, ChunkBase, LoadAlternate);
+        Success = RegInitializeHive(CmSystemHive, ChunkBase, LoadAlternate, NoMemory);
         if (!Success)
         {
             ERR("Corrupted hive (despite recovery) %p\n", ChunkBase);
