@@ -10,6 +10,7 @@ list(APPEND SOURCE
     ChainServerName.c
     ChainSources.c
     ChainTrust.c
+    EmptyObjectId.c
     ProtectDataKeys.c
     RootStoreSeed.c
     UserRootStore.c

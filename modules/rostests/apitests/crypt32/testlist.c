@@ -13,6 +13,7 @@ extern void func_ChainRootAdded(void);
 extern void func_ChainServerName(void);
 extern void func_ChainSources(void);
 extern void func_ChainTrust(void);
+extern void func_EmptyObjectId(void);
 extern void func_ProtectDataKeys(void);
 extern void func_RootStoreSeed(void);
 extern void func_UserRootStore(void);
@@ -37,6 +38,7 @@ const struct test winetest_testlist[] =
     { "ChainServerName", func_ChainServerName },
     { "ChainSources", func_ChainSources },
     { "ChainTrust", func_ChainTrust },
+    { "EmptyObjectId", func_EmptyObjectId },
     { "ProtectDataKeys", func_ProtectDataKeys },
     { "RootStoreSeed", func_RootStoreSeed },
     { "UserRootStore", func_UserRootStore },
