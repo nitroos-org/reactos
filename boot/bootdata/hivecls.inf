@@ -525,7 +525,7 @@ HKCR,".scf","",0x00000000,"SHCmdFile"
 HKCR,"SHCmdFile","",0x00000000,%SCFFILE%
 HKCR,"SHCmdFile","NeverShowExt",0x00000000,""
 HKCR,"SHCmdFile","InfoTip",0x00000000,"prop:DocComments"
-HKCR,"SHCmdFile\shell\open\command","",0x00000000,"%systemroot%\explorer.exe"
+HKCR,"SHCmdFile\shell\open\command","",0x00020000,"%systemroot%\explorer.exe"
 HKCR,"SHCmdFile\shell\open\ddeexec","",0x00000000,"[ShellFile(\"%1\",\"%1\",%S)]"
 HKCR,"SHCmdFile\shell\open\ddeexec\Application","",0x00000000,"Folders"
 HKCR,"SHCmdFile\shell\open\ddeexec\Topic","",0x00000000,"AppProperties"

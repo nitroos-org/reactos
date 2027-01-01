@@ -312,6 +312,8 @@ static void ParseTildeEffect(PWSTR &res, LPCWSTR &args, DWORD &len, DWORD &used,
  * %I address of a global item ID (explorer switch /idlist)
  * %L seems to be %1 as long filename followed by the 8+3 variation
  * %S ???
+ * %h 0
+ * %u no value, left out (programs register "%u" in front of "%1")
  * %W Working directory
  * %V Use either %L or %W
  * %* all following parameters (see batfile)
@@ -330,7 +332,6 @@ static void ParseTildeEffect(PWSTR &res, LPCWSTR &args, DWORD &len, DWORD &used,
 
 static BOOL SHELL_ArgifyW(WCHAR* out, DWORD len, const WCHAR* fmt, const WCHAR* lpFile, LPITEMIDLIST pidl, LPCWSTR args, DWORD* out_len, const WCHAR* lpDir)
 {
-    BOOL    done = FALSE;
     BOOL    found_p1 = FALSE;
     PWSTR   res = out;
     DWORD   used = 0;
@@ -410,7 +411,7 @@ static BOOL SHELL_ArgifyW(WCHAR* out, DWORD len, const WCHAR* fmt, const WCHAR* 
                 break;
 
                 case '1':
-                    if ((!done || (*fmt == '1')) && lpFile)
+                    if (lpFile)
                     {
                         SIZE_T filelen = wcslen(lpFile);
                         used += filelen;
@@ -506,46 +507,25 @@ static BOOL SHELL_ArgifyW(WCHAR* out, DWORD len, const WCHAR* fmt, const WCHAR* 
                     found_p1 = TRUE;
                     break;
 
+                case 's':
+                case 'S':
+                case 'u':
+                case 'U':
+                    /* There is no value for it here, so nothing is put in its place */
+                    break;
+
+                case 'h':
+                case 'H':
+                    used++;
+                    if (used < len)
+                        *res++ = '0';
+                    break;
+
                 default:
-                    /*
-                     * Check if this is an env-variable here...
-                     */
-
-                    /* Make sure that we have at least one more %.*/
-                    if (strchrW(fmt, '%'))
-                    {
-                        WCHAR   tmpBuffer[1024];
-                        PWSTR   tmpB = tmpBuffer;
-                        WCHAR   tmpEnvBuff[MAX_PATH];
-                        DWORD   envRet;
-
-                        while (*fmt != '%')
-                            *tmpB++ = *fmt++;
-                        *tmpB++ = 0;
-
-                        TRACE("Checking %s to be an env-var\n", debugstr_w(tmpBuffer));
-
-                        envRet = GetEnvironmentVariableW(tmpBuffer, tmpEnvBuff, MAX_PATH);
-                        if (envRet == 0 || envRet > MAX_PATH)
-                        {
-                            used += wcslen(tmpBuffer);
-                            if (used < len)
-                            {
-                                wcscpy( res, tmpBuffer );
-                                res += wcslen(tmpBuffer);
-                            }
-                        }
-                        else
-                        {
-                            used += wcslen(tmpEnvBuff);
-                            if (used < len)
-                            {
-                                wcscpy( res, tmpEnvBuff );
-                                res += wcslen(tmpEnvBuff);
-                            }
-                        }
-                    }
-                    done = TRUE;
+                    /* Any other character stands for itself. Variables were expanded when the command was read from the registry */
+                    used++;
+                    if (used < len)
+                        *res++ = *fmt;
                     break;
             }
             /* Don't skip past terminator (catch a single '%' at the end) */
@@ -1022,6 +1002,37 @@ end:
 }
 
 /*************************************************************************
+ *     SHELL_QueryCommandW [Internal]
+ *
+ * Reads the default value of a key like RegQueryValueW: no default value is an empty string.
+ * Variables are expanded in a REG_EXPAND_SZ value, and only there.
+ */
+static LONG SHELL_QueryCommandW(HKEY hkRoot, LPCWSTR key, LPWSTR command, LONG *commandlen)
+{
+    HKEY hKey;
+    /* A value of another type comes without a terminator, so the last character stays ours */
+    DWORD cb = *commandlen - sizeof(WCHAR);
+    LONG ret;
+
+    ZeroMemory(command, *commandlen);
+    ret = RegOpenKeyExW(hkRoot, key, 0, KEY_READ, &hKey);
+    if (ret != ERROR_SUCCESS)
+        return ret;
+
+    ret = RegGetValueW(hKey, NULL, NULL, RRF_RT_ANY, NULL, command, &cb);
+    RegCloseKey(hKey);
+    if (ret == ERROR_FILE_NOT_FOUND)
+    {
+        cb = sizeof(WCHAR);
+        ret = ERROR_SUCCESS;
+    }
+    if (ret != ERROR_SUCCESS)
+        *command = UNICODE_NULL;
+    *commandlen = cb;
+    return ret;
+}
+
+/*************************************************************************
  *     SHELL_FindExecutableByVerb [Internal]
  *
  * called from SHELL_FindExecutable or SHELL_execute_class
@@ -1055,10 +1066,9 @@ static UINT SHELL_FindExecutableByVerb(LPCWSTR lpVerb, LPWSTR key, LPWSTR classn
     wcscat(classname, verb);
     wcscat(classname, L"\\command");
 
-    if (RegQueryValueW(HKEY_CLASSES_ROOT, classname, command,
-                       &commandlen) == ERROR_SUCCESS)
+    if (SHELL_QueryCommandW(HKEY_CLASSES_ROOT, classname, command,
+                            &commandlen) == ERROR_SUCCESS)
     {
-        commandlen /= sizeof(WCHAR);
         if (key) wcscpy(key, classname);
 #if 0
         LPWSTR tmp;
@@ -1084,8 +1094,6 @@ static UINT SHELL_FindExecutableByVerb(LPCWSTR lpVerb, LPWSTR key, LPWSTR classn
             commandlen += paramlen;
         }
 #endif
-
-        command[commandlen] = '\0';
 
         return 33; /* FIXME see SHELL_FindExecutable() */
     }
@@ -1517,7 +1525,7 @@ static unsigned dde_connect(HKEY hkRoot, const WCHAR* key, const WCHAR* start, W
         /* A value without data leaves the buffer as it is, one without a terminator fills it */
         ifexec[0] = UNICODE_NULL;
         ifexeclen = sizeof(ifexec);
-        lRet = RegQueryValueW(hkRoot, regkey, ifexec, &ifexeclen);
+        lRet = SHELL_QueryCommandW(hkRoot, regkey, ifexec, &ifexeclen);
         ifexec[ARRAY_SIZE(ifexec) - 1] = UNICODE_NULL;
         if (lRet == ERROR_SUCCESS && ifexec[0])
         {
@@ -1590,7 +1598,7 @@ static UINT_PTR execute_from_key(HKEY hkRoot, LPCWSTR key, LPCWSTR lpFile, WCHAR
                                  SHELL_ExecuteW32 execfunc,
                                  LPSHELLEXECUTEINFOW psei, LPSHELLEXECUTEINFOW psei_out)
 {
-    WCHAR cmd[256], paramBuffer[1024], ddeexec[256];
+    WCHAR cmd[1024], paramBuffer[1024], ddeexec[1024];
     LPWSTR param = paramBuffer;
     CHeapPtr<WCHAR, CLocalAllocator> paramAlloc;
     DWORD cmdlen = sizeof(cmd), ddeexeclen = sizeof(ddeexec);
@@ -1605,7 +1613,7 @@ static UINT_PTR execute_from_key(HKEY hkRoot, LPCWSTR key, LPCWSTR lpFile, WCHAR
     param[0] = '\0';
 
     /* Get the application from the registry */
-    if (RegQueryValueW(hkRoot, key, cmd, (LONG *)&cmdlen) == ERROR_SUCCESS)
+    if (SHELL_QueryCommandW(hkRoot, key, cmd, (LONG *)&cmdlen) == ERROR_SUCCESS)
     {
         TRACE("got cmd: %s\n", debugstr_w(cmd));
 
@@ -1636,7 +1644,7 @@ static UINT_PTR execute_from_key(HKEY hkRoot, LPCWSTR key, LPCWSTR lpFile, WCHAR
     assert(tmp);
     wcscpy(tmp, L"ddeexec");
 
-    if (RegQueryValueW(hkRoot, key, ddeexec, (LONG *)&ddeexeclen) == ERROR_SUCCESS)
+    if (SHELL_QueryCommandW(hkRoot, key, ddeexec, (LONG *)&ddeexeclen) == ERROR_SUCCESS)
     {
         TRACE("Got ddeexec %s => %s\n", debugstr_w(key), debugstr_w(ddeexec));
         if (!param[0]) strcpyW(param, executable_name);
