@@ -59,9 +59,10 @@ static NTSTATUS get_res_nameW( LPCWSTR name, UNICODE_STRING *str )
     }
     if (name[0] == '#')
     {
+        UNICODE_STRING digits;  /* the caller's text: str->Buffer is freed by the callers */
         ULONG value;
-        RtlInitUnicodeString( str, name + 1 );
-        if (RtlUnicodeStringToInteger( str, 10, &value ) != STATUS_SUCCESS || HIWORD(value))
+        RtlInitUnicodeString( &digits, name + 1 );
+        if (RtlUnicodeStringToInteger( &digits, 10, &value ) != STATUS_SUCCESS || HIWORD(value))
             return STATUS_INVALID_PARAMETER;
         str->Buffer = ULongToPtr(value);
         return STATUS_SUCCESS;
