@@ -94,6 +94,7 @@ list(APPEND SOURCE
     ShellExecuteExLnk.cpp
     ShellExecuteLinkDir.cpp
     ShellExecCmdLineAppPaths.cpp
+    ShellExecuteCommandAddress.cpp
     ShellExecuteDdeClassKey.cpp
     ShellExecuteDdeFirstTry.cpp
     ShellExecuteIfExec.cpp
