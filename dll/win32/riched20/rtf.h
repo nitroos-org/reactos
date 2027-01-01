@@ -1022,6 +1022,8 @@ struct RTFCell
 };
 
 
+#define MAX_TABLE_NESTING 15
+
 struct RTFTable
 {
 	RTFCell cells[MAX_TABLE_CELLS];
@@ -1172,6 +1174,8 @@ struct _RTF_Info {
 
     RTFTable *tableDef;
     int nestingLevel;
+    BOOL refuseCell; /* the current nest level is above MAX_TABLE_NESTING and the control does not take that */
+    BOOL tooDeep;    /* the reader stopped at such a cell */
     BOOL canInheritInTbl;
     int borderType; /* value corresponds to the RTFBorder constants. */
 

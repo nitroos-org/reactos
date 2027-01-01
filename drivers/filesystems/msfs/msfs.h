@@ -63,6 +63,9 @@ typedef struct _MSFS_CCB
 {
     LIST_ENTRY CcbListEntry;
     PMSFS_FCB Fcb;
+    /* The last handle of the file object is closed: no read is queued for it any more.
+     * Set and read under the queue lock of the mailslot */
+    BOOLEAN CleanedUp;
 } MSFS_CCB, *PMSFS_CCB;
 
 
@@ -119,9 +122,9 @@ NTSTATUS NTAPI
 DriverEntry(PDRIVER_OBJECT DriverObject,
             PUNICODE_STRING RegistryPath);
 
-IO_CSQ_INSERT_IRP MsfsInsertIrp;
-VOID NTAPI
-MsfsInsertIrp(PIO_CSQ Csq, PIRP Irp);
+IO_CSQ_INSERT_IRP_EX MsfsInsertIrp;
+NTSTATUS NTAPI
+MsfsInsertIrp(PIO_CSQ Csq, PIRP Irp, PVOID InsertContext);
 
 IO_CSQ_REMOVE_IRP MsfsRemoveIrp;
 VOID NTAPI

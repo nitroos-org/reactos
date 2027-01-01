@@ -17,6 +17,7 @@ extern void func_UdfRemoval(void);
 extern void func_UdfVolumeLabel(void);
 extern void func_UdfRemount(void);
 extern void func_DriveSecurity(void);
+extern void func_UdfRequests(void);
 extern void func_DeviceChange(void);
 extern void func_DeviceChangeStuckWindow(void);
 extern void func_DvdKeyRequests(void);
@@ -38,6 +39,7 @@ const struct test winetest_testlist[] =
     { "UdfVolumeLabel", func_UdfVolumeLabel },
     { "UdfRemount", func_UdfRemount },
     { "DriveSecurity", func_DriveSecurity },
+    { "UdfRequests", func_UdfRequests },
     { "DeviceChange", func_DeviceChange },
     { "DeviceChangeStuckWindow", func_DeviceChangeStuckWindow },
     { "DvdKeyRequests", func_DvdKeyRequests },

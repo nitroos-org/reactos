@@ -49,13 +49,35 @@ MsfsTimerGone(PMSFS_FCB Fcb)
         KeSetEvent(&Fcb->TimersIdle, IO_NO_INCREMENT, FALSE);
 }
 
-VOID NTAPI
-MsfsInsertIrp(PIO_CSQ Csq, PIRP Irp)
+/*
+ * A read is queued only if it has something to wait for; decided here, under the queue lock:
+ *
+ * - not after the cleanup of its handle (STATUS_CANCELLED): the cleanup marks the handle and
+ *   empties the queue under this lock, so a read that comes later, or one that a writer took
+ *   out and brings back, cannot stay behind in a queue that nobody empties again;
+ * - not while a message is there (STATUS_RETRY, the caller reads again): a writer puts its
+ *   message into the list first and looks for a waiting read afterwards, under this lock.
+ *   Either the message is seen here, or the read is in the queue before the writer looks.
+ */
+NTSTATUS NTAPI
+MsfsInsertIrp(PIO_CSQ Csq, PIRP Irp, PVOID InsertContext)
 {
     PMSFS_FCB Fcb;
+    PMSFS_CCB Ccb = InsertContext;
     PMSFS_DPC_CTX Context;
+    BOOLEAN MessageWaits;
 
     Fcb = CONTAINING_RECORD(Csq, MSFS_FCB, CancelSafeQueue);
+
+    if (Ccb->CleanedUp)
+        return STATUS_CANCELLED;
+
+    KeAcquireSpinLockAtDpcLevel(&Fcb->MessageListLock);
+    MessageWaits = (Fcb->MessageCount > 0);
+    KeReleaseSpinLockFromDpcLevel(&Fcb->MessageListLock);
+    if (MessageWaits)
+        return STATUS_RETRY;
+
     InsertTailList(&Fcb->PendingIrpQueue, &Irp->Tail.Overlay.ListEntry);
 
     Context = Irp->Tail.Overlay.DriverContext[0];
@@ -66,6 +88,8 @@ MsfsInsertIrp(PIO_CSQ Csq, PIRP Irp)
             KeClearEvent(&Fcb->TimersIdle);
         KeSetTimer(&Context->Timer, Context->Timeout, &Context->Dpc);
     }
+
+    return STATUS_SUCCESS;
 }
 
 VOID NTAPI

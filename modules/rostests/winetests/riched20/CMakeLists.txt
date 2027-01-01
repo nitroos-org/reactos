@@ -4,6 +4,7 @@ add_definitions(-DUSE_WINE_TODOS)
 list(APPEND SOURCE
     cjk_ros.c
     editor.c
+    nesting_ros.c
     paste_ros.c
     richole.c
     testlist.c

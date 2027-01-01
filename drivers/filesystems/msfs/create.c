@@ -197,6 +197,7 @@ MsfsCreate(PDEVICE_OBJECT DeviceObject,
     Fcb->ReferenceCount++;
 
     Ccb->Fcb = Fcb;
+    Ccb->CleanedUp = FALSE;
 
     KeUnlockMutex(&DeviceExtension->FcbListLock);
 
@@ -312,7 +313,7 @@ MsfsCreateMailslot(PDEVICE_OBJECT DeviceObject,
     InitializeListHead(&Fcb->PendingIrpQueue);
     Fcb->ArmedTimers = 0;
     KeInitializeEvent(&Fcb->TimersIdle, NotificationEvent, TRUE);
-    IoCsqInitialize(&Fcb->CancelSafeQueue,
+    IoCsqInitializeEx(&Fcb->CancelSafeQueue,
                     MsfsInsertIrp,
                     MsfsRemoveIrp,
                     MsfsPeekNextIrp,
@@ -365,6 +366,7 @@ MsfsCreateMailslot(PDEVICE_OBJECT DeviceObject,
     Fcb->ReferenceCount++;
     Fcb->ServerCcb = Ccb;
     Ccb->Fcb = Fcb;
+    Ccb->CleanedUp = FALSE;
 
     KeUnlockMutex(&DeviceExtension->FcbListLock);
 
@@ -402,6 +404,13 @@ MsfsCleanup(PDEVICE_OBJECT DeviceObject,
 
     if (Fcb != NULL && Ccb != NULL && Fcb->ServerCcb == Ccb)
     {
+        KIRQL OldIrql;
+
+        /* No read is queued from here on (MsfsInsertIrp): the queue stays empty after the loop */
+        KeAcquireSpinLock(&Fcb->QueueLock, &OldIrql);
+        Ccb->CleanedUp = TRUE;
+        KeReleaseSpinLock(&Fcb->QueueLock, OldIrql);
+
         while ((PendingIrp = IoCsqRemoveNextIrp(&Fcb->CancelSafeQueue, NULL)) != NULL)
         {
             PendingIrp->IoStatus.Status = STATUS_CANCELLED;

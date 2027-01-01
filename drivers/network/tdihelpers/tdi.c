@@ -65,6 +65,32 @@ static NTSTATUS TdiCall(
 }
 
 
+BOOLEAN TdiIsTransportFileObject(
+    PFILE_OBJECT FileObject)
+/*!
+ * @brief Tells whether an open file is a file of a transport device
+ *
+ * The object itself is examined, not the name it was opened by: whatever links or
+ * reparse points the name went through, the answer is about where the open ended.
+ * A transport is a device object of type FILE_DEVICE_NETWORK or FILE_DEVICE_TRANSPORT
+ * that carries no volume: a disk, a volume, a file of a file system, a named pipe,
+ * a mailslot or any other device is not one.
+ *
+ * @param    FileObject = The open file
+ *
+ * @return   TRUE if TDI requests may be sent to it
+ */
+{
+    PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
+
+    if (!DeviceObject || FileObject->Vpb || DeviceObject->Vpb)
+        return FALSE;
+
+    return DeviceObject->DeviceType == FILE_DEVICE_NETWORK ||
+           DeviceObject->DeviceType == FILE_DEVICE_TRANSPORT;
+}
+
+
 static NTSTATUS TdiOpenDevice(
     PUNICODE_STRING DeviceName,
     ULONG EaLength,
@@ -119,7 +145,7 @@ static NTSTATUS TdiOpenDevice(
                           0,                                    /* Initial allocation size */
                           FILE_ATTRIBUTE_NORMAL,                /* File attributes */
                           ShareAccess,                          /* Share access */
-                          FILE_OPEN_IF,                         /* Create disposition */
+                          FILE_OPEN,                            /* Create disposition: nothing is ever created */
                           0,                                    /* Create options */
                           EaInfo,                               /* EA buffer */
                           EaLength);                            /* EA length */
@@ -133,6 +159,12 @@ static NTSTATUS TdiOpenDevice(
         if (!NT_SUCCESS(Status)) {
             DPRINT("ObReferenceObjectByHandle() failed with status (0x%X).\n", Status);
             ZwClose(*Handle);
+        } else if (!TdiIsTransportFileObject(*Object)) {
+            /* The object that was opened is not a file of a transport device: no request is sent to it */
+            DPRINT("%wZ is not a transport\n", DeviceName);
+            ObDereferenceObject(*Object);
+            ZwClose(*Handle);
+            Status = STATUS_OBJECT_TYPE_MISMATCH;
         } else {
             DPRINT("Got handle (%p)  Object (%p)\n", *Handle, *Object);
         }

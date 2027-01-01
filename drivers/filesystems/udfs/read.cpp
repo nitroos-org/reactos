@@ -64,9 +64,14 @@ UDFRead(
     ASSERT(DeviceObject);
     ASSERT(Irp);
 
+    if (UDFIsFSDevObj(DeviceObject)) {
+        RC = UDFRefuseRequest(Irp);
+        FsRtlExitFileSystem();
+        return(RC);
+    }
+
     // set the top level context
     AreWeTopLevel = UDFIsIrpTopLevel(Irp);
-    ASSERT(!UDFIsFSDevObj(DeviceObject));
 
     _SEH2_TRY {
 
@@ -793,15 +798,19 @@ try_exit:   NOTHING;
             UDFReleaseResource(PtrResourceAcquired);
         }
 
+        // Lock the callers buffer before the request is posted: its address
+        // means nothing in the context of the worker thread. A buffer that
+        // cannot be locked fails the request.
+        if(RC == STATUS_PENDING && !(IrpSp->MinorFunction & IRP_MN_MDL)) {
+            RC = UDFLockCallersBuffer(PtrIrpContext, Irp, TRUE, ReadLength);
+            if(NT_SUCCESS(RC))
+                RC = STATUS_PENDING;
+        }
+
         // Post IRP if required
         if(RC == STATUS_PENDING) {
 
-            // Lock the callers buffer here. Then invoke a common routine to
-            // perform the post operation.
-            if (!(IrpSp->MinorFunction & IRP_MN_MDL)) {
-                RC = UDFLockCallersBuffer(PtrIrpContext, Irp, TRUE, ReadLength);
-                ASSERT(NT_SUCCESS(RC));
-            }
+            // Invoke a common routine to perform the post operation.
             if(PagingIo) {
                 if(Res1Acq) {
                     PtrIrpContext->IrpContextFlags |= UDF_IRP_CONTEXT_RES1_ACQ;

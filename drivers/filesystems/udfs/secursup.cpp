@@ -69,9 +69,14 @@ UDFGetSecurity(
     ASSERT(DeviceObject);
     ASSERT(Irp);
 
+    if (UDFIsFSDevObj(DeviceObject)) {
+        RC = UDFRefuseRequest(Irp);
+        FsRtlExitFileSystem();
+        return(RC);
+    }
+
     // set the top level context
     AreWeTopLevel = UDFIsIrpTopLevel(Irp);
-    ASSERT(!UDFIsFSDevObj(DeviceObject));
     //  Call the common Lock Control routine, with blocking allowed if
     //  synchronous
     _SEH2_TRY {
@@ -247,6 +252,12 @@ UDFSetSecurity(
     FsRtlEnterFileSystem();
     ASSERT(DeviceObject);
     ASSERT(Irp);
+
+    if (UDFIsFSDevObj(DeviceObject)) {
+        RC = UDFRefuseRequest(Irp);
+        FsRtlExitFileSystem();
+        return(RC);
+    }
 
     // set the top level context
     AreWeTopLevel = UDFIsIrpTopLevel(Irp);

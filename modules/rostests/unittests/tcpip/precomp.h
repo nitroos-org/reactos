@@ -32,9 +32,10 @@ typedef struct _NPAGED_LOOKASIDE_LIST {
 #define PAGED_CODE()
 #define TI_DbgPrint(Level, Args)
 #define DISPLAY_IP_PACKET(Packet)
-#define IP4_COUNT(Field) ((void)0)
+#define IP4_COUNT(Field) ((void)TestCounters.Field++)
 #define NonPagedPool 0
 #define PACKET_BUFFER_TAG 'pbPI'
+#define FRAGMENT_DATA_TAG 'dfPI'
 #define WN2H(w) ((USHORT)((((w) & 0xFF) << 8) | (((w) >> 8) & 0xFF)))
 #define WH2N(w) WN2H(w)
 
@@ -45,6 +46,13 @@ typedef struct _NPAGED_LOOKASIDE_LIST {
 #define TcpipReleaseSpinLockFromDpcLevel(Lock)
 #define KeTryToAcquireSpinLockAtDpcLevel(Lock) TRUE
 #define TcpipInterlockedInsertTailList(Head, Entry, Lock) InsertTailList((Head), (Entry))
+
+/* The counters receive.c uses (Ip4Counters in the driver) */
+typedef struct _TEST_COUNTERS
+{
+    ULONG InReceives, InHdrErrors, InDiscards, ReasmReqds, ReasmOks, ReasmFails;
+} TEST_COUNTERS;
+extern TEST_COUNTERS TestCounters;
 
 /* Allocation accounting, so a test can tell that nothing leaked */
 extern LONG TestPoolBlocks;

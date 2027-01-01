@@ -42,6 +42,17 @@ NTSTATUS WarmSocketForBind( PAFD_FCB FCB, ULONG ShareType ) {
     if (!NT_SUCCESS(Status))
         return Status;
 
+    /* The address file must be a file of the device the creator of the socket was given: it is closed with no
+       request sent to it otherwise (the name was rebound in the object namespace since the socket was made) */
+    if (FCB->AddressFile.Object->DeviceObject != FCB->TdiDeviceObject)
+    {
+        ObDereferenceObject(FCB->AddressFile.Object);
+        ZwClose(FCB->AddressFile.Handle);
+        FCB->AddressFile.Object = NULL;
+        FCB->AddressFile.Handle = INVALID_HANDLE_VALUE;
+        return STATUS_OBJECT_TYPE_MISMATCH;
+    }
+
     if (FCB->Flags & AFD_ENDPOINT_CONNECTIONLESS)
     {
         /* The receive reports the source address and, through the Options, the packet

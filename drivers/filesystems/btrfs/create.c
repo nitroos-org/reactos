@@ -4071,7 +4071,8 @@ static NTSTATUS open_file2(device_extension* Vcb, ULONG RequestedDisposition, fi
         ExAcquireResourceSharedLite(sd_fcb->Header.Resource, true);
 
         if (!SeAccessCheck(sd_fcb->sd, &IrpSp->Parameters.Create.SecurityContext->AccessState->SubjectSecurityContext,
-                           true, IrpSp->Parameters.Create.SecurityContext->DesiredAccess, 0, NULL,
+                           true, IrpSp->Parameters.Create.SecurityContext->DesiredAccess,
+                           IrpSp->Parameters.Create.SecurityContext->AccessState->PreviouslyGrantedAccess, NULL,
                            IoGetFileObjectGenericMapping(), IrpSp->Flags & SL_FORCE_ACCESS_CHECK ? UserMode : Irp->RequestorMode,
                            granted_access, &Status)) {
             ExReleaseResourceLite(sd_fcb->Header.Resource);
@@ -4083,8 +4084,8 @@ static NTSTATUS open_file2(device_extension* Vcb, ULONG RequestedDisposition, fi
         ExReleaseResourceLite(sd_fcb->Header.Resource);
 
         SeUnlockSubjectContext(&IrpSp->Parameters.Create.SecurityContext->AccessState->SubjectSecurityContext);
-    } else
-        *granted_access = 0;
+    } else // a privilege can grant all of the access, the I/O manager checks that
+        *granted_access = IrpSp->Parameters.Create.SecurityContext->AccessState->PreviouslyGrantedAccess;
 
     TRACE("deleted = %s\n", fileref->deleted ? "true" : "false");
 

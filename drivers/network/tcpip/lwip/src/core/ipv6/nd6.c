@@ -340,6 +340,32 @@ nd6_process_autoconfig_prefix(struct netif *netif,
 #endif /* LWIP_IPV6_AUTOCONFIG */
 
 /**
+ * NitroOS: check the options of a neighbor discovery message for one of length zero, with which the
+ * message must be dropped (RFC 4861 6.1.1, 6.1.2, 7.1.1, 7.1.2 and 8.1)
+ *
+ * @param p the nd packet, p->payload pointing to the icmpv6 header
+ * @param offset where the options start
+ * @return 1 if an option has the length zero, 0 otherwise
+ */
+static u8_t
+nd6_has_empty_option(const struct pbuf *p, u16_t offset)
+{
+  const u8_t *payload = (const u8_t *)p->payload;
+
+  while ((u32_t)offset + 2 <= p->len) {
+    if (payload[offset + 1] == 0) {
+      return 1;
+    }
+    /* cannot wrap: offset is below p->len, and an option that ends past it ends the loop */
+    if ((u32_t)offset + ((u32_t)payload[offset + 1] << 3) >= p->len) {
+      break;
+    }
+    offset = (u16_t)(offset + (payload[offset + 1] << 3));
+  }
+  return 0;
+}
+
+/**
  * Process an incoming neighbor discovery message
  *
  * @param p the nd packet, p->payload pointing to the icmpv6 header
@@ -379,7 +405,7 @@ nd6_input(struct pbuf *p, struct netif *inp)
 
     /* Check a subset of the other RFC 4861 Sec. 7.1.2 requirements. */
     if (IP6H_HOPLIM(ip6_current_header()) != ND6_HOPLIM || na_hdr->code != 0 ||
-        ip6_addr_ismulticast(&target_address)) {
+        ip6_addr_ismulticast(&target_address) || nd6_has_empty_option(p, sizeof(struct na_header))) {
       pbuf_free(p);
       ND6_STATS_INC(nd6.proterr);
       ND6_STATS_INC(nd6.drop);
@@ -387,7 +413,6 @@ nd6_input(struct pbuf *p, struct netif *inp)
     }
 
     /* @todo RFC MUST: if IP destination is multicast, Solicited flag is zero */
-    /* @todo RFC MUST: all included options have a length greater than zero */
 
     /* Unsolicited NA?*/
     if (ip6_addr_ismulticast(ip6_current_dest_addr())) {
@@ -514,14 +539,13 @@ nd6_input(struct pbuf *p, struct netif *inp)
 
     /* Check a subset of the other RFC 4861 Sec. 7.1.1 requirements. */
     if (IP6H_HOPLIM(ip6_current_header()) != ND6_HOPLIM || ns_hdr->code != 0 ||
-       ip6_addr_ismulticast(&target_address)) {
+       ip6_addr_ismulticast(&target_address) || nd6_has_empty_option(p, sizeof(struct ns_header))) {
       pbuf_free(p);
       ND6_STATS_INC(nd6.proterr);
       ND6_STATS_INC(nd6.drop);
       return;
     }
 
-    /* @todo RFC MUST: all included options have a length greater than zero */
     /* @todo RFC MUST: if IP source is 'any', destination is solicited-node multicast address */
     /* @todo RFC MUST: if IP source is 'any', there is no source LL address option */
 
@@ -984,19 +1008,22 @@ nd6_input(struct pbuf *p, struct netif *inp)
     ip6_addr_copy_from_packed(destination_address, redir_hdr->destination_address);
     ip6_addr_assign_zone(&destination_address, IP6_UNICAST, inp);
 
-    /* Check a subset of the other RFC 4861 Sec. 8.1 requirements. */
+    /* Create an aligned, zoned copy of the target address. */
+    ip6_addr_copy_from_packed(target_address, redir_hdr->target_address);
+    ip6_addr_assign_zone(&target_address, IP6_UNICAST, inp);
+
+    /* NitroOS: check the other RFC 4861 Sec. 8.1 requirements (the sender being the first-hop router: below).
+     * The target is a router (its link-local address) or the destination itself. */
     if (!ip6_addr_islinklocal(ip6_current_src_addr()) ||
         IP6H_HOPLIM(ip6_current_header()) != ND6_HOPLIM ||
-        redir_hdr->code != 0 || ip6_addr_ismulticast(&destination_address)) {
+        redir_hdr->code != 0 || ip6_addr_ismulticast(&destination_address) ||
+        (!ip6_addr_islinklocal(&target_address) && !ip6_addr_eq(&target_address, &destination_address)) ||
+        nd6_has_empty_option(p, sizeof(struct redirect_header))) {
       pbuf_free(p);
       ND6_STATS_INC(nd6.proterr);
       ND6_STATS_INC(nd6.drop);
       return;
     }
-
-    /* @todo RFC MUST: IP source address equals first-hop router for destination_address */
-    /* @todo RFC MUST: ICMP target address is either link-local address or same as destination_address */
-    /* @todo RFC MUST: all included options have a length greater than zero */
 
     if (p->len >= (sizeof(struct redirect_header) + 2)) {
       lladdr_opt = (struct lladdr_option *)((u8_t*)p->payload + sizeof(struct redirect_header));
@@ -1015,9 +1042,13 @@ nd6_input(struct pbuf *p, struct netif *inp)
       return;
     }
 
-    /* Create an aligned, zoned copy of the target address. */
-    ip6_addr_copy_from_packed(target_address, redir_hdr->target_address);
-    ip6_addr_assign_zone(&target_address, IP6_UNICAST, inp);
+    /* NitroOS: only the current first hop for the destination can redirect it (RFC 4861 8.1) */
+    if (!ip6_addr_eq(ip6_current_src_addr(), &destination_cache[dest_idx].next_hop_addr)) {
+      pbuf_free(p);
+      ND6_STATS_INC(nd6.proterr);
+      ND6_STATS_INC(nd6.drop);
+      return;
+    }
 
     /* Set the new target address. */
     ip6_addr_copy(destination_cache[dest_idx].next_hop_addr, target_address);

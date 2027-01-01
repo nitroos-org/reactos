@@ -10,7 +10,10 @@
  *                  the mailslot is free again,
  *                - a read keeps the time limit it was started with when the timeout of the mailslot
  *                  is changed while it waits,
- *              each once and then many times in a row, and with a writer running in another thread.
+ *              each once and then many times in a row, and with a writer running in another thread,
+ *                - a read without a time limit gets the message that is written at about the time
+ *                  the read starts,
+ *                - the reads of a thread end when the handle is closed under them.
  *              Every read ends exactly once: its event is set and its status block is written once.
  */
 
@@ -406,6 +409,177 @@ TestWriterThread(PPENDING_READ Read)
     CloseHandle(hSlot);
 }
 
+static HANDLE WriteOne;
+
+static DWORD WINAPI
+SingleWriterThread(PVOID Parameter)
+{
+    HANDLE hClient = Parameter;
+    ULONG i = 0;
+
+    for (;;)
+    {
+        WaitForSingleObject(WriteOne, INFINITE);
+        if (StopWriter)
+            break;
+        if (!WriteMessage(hClient, 0x50DD0000 + i))
+            break;
+        i++;
+    }
+    return 0;
+}
+
+/* A read without a time limit that starts at about the time its message is written: the message
+   ends the read whichever of the two comes first */
+static void
+TestMessageMeetsRead(PPENDING_READ Read)
+{
+    HANDLE hSlot, hClient, hThread;
+    NTSTATUS Status;
+    ULONG i, Delivered = 0;
+
+    hSlot = CreateSlot(FOREVER);
+    if (hSlot == INVALID_HANDLE_VALUE)
+        return;
+    hClient = OpenClient();
+
+    StopWriter = 0;
+    WriteOne = CreateSemaphoreW(NULL, 0, MAXLONG, NULL);
+    hThread = CreateThread(NULL, 0, SingleWriterThread, hClient, 0, NULL);
+    ok(WriteOne != NULL && hThread != NULL, "No semaphore or no thread, error %lu\n", GetLastError());
+    if (WriteOne != NULL && hThread != NULL)
+    {
+        for (i = 0; i < 10 * ROUNDS; i++)
+        {
+            ReleaseSemaphore(WriteOne, 1, NULL);
+            if ((i & 3) == 1)
+                SwitchToThread();
+            StartRead(hSlot, Read);
+            Status = FinishRead(Read, 5000);
+            if (Status != STATUS_SUCCESS || Read->Iosb.Information != sizeof(ULONG) || Read->Message != 0x50DD0000 + i)
+                break;
+            Delivered++;
+        }
+        ok(Delivered == 10 * ROUNDS, "%lu of %u messages were read; the last read ended with 0x%08lx, message 0x%08lx\n",
+           Delivered, 10 * ROUNDS, FinishRead(Read, 0), Read->Message);
+        if (Delivered != 10 * ROUNDS)
+            NtCancelIoFile(hSlot, &Read->Iosb);
+    }
+
+    StopWriter = 1;
+    if (WriteOne != NULL)
+        ReleaseSemaphore(WriteOne, 1, NULL);
+    if (hThread != NULL)
+    {
+        WaitForSingleObject(hThread, 10000);
+        CloseHandle(hThread);
+    }
+    if (WriteOne != NULL)
+        CloseHandle(WriteOne);
+    CloseHandle(hClient);
+    CloseHandle(hSlot);
+}
+
+typedef struct _READER
+{
+    HANDLE hSlot;
+    HANDLE Event;
+    ULONG Messages;
+    ULONG Cancelled;
+    BOOL Stuck;
+    NTSTATUS Last;
+} READER, *PREADER;
+
+/* Reads until the handle is no good any more */
+static DWORD WINAPI
+ReaderThread(PVOID Parameter)
+{
+    PREADER Reader = Parameter;
+    PENDING_READ Read;
+    NTSTATUS Status;
+
+    Read.Event = Reader->Event;
+    for (;;)
+    {
+        StartRead(Reader->hSlot, &Read);
+        Status = FinishRead(&Read, 10000);
+        Reader->Last = Status;
+        if (Status == STATUS_SUCCESS)
+        {
+            Reader->Messages++;
+        }
+        else if (Status == STATUS_CANCELLED)
+        {
+            Reader->Cancelled++;
+        }
+        else
+        {
+            /* STATUS_PENDING: the read did not end. Anything else is what a closed handle gives */
+            Reader->Stuck = (Status == STATUS_PENDING);
+            break;
+        }
+    }
+    return 0;
+}
+
+/* The handle of the mailslot is closed while another thread reads from it without a time limit:
+   every read of that thread ends, and the name of the mailslot is free again */
+static void
+TestCloseMeetsRead(void)
+{
+    HANDLE hSlot, hClient, hThread;
+    READER Reader;
+    ULONG i, j, Ended = 0, Recreated = 0, Messages = 0, Cancelled = 0;
+    NTSTATUS LastStuck = STATUS_SUCCESS;
+
+    Reader.Event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    ok(Reader.Event != NULL, "CreateEvent failed, error %lu\n", GetLastError());
+    if (Reader.Event == NULL)
+        return;
+
+    for (i = 0; i < ROUNDS; i++)
+    {
+        hSlot = CreateMailslotW(SLOT_NAME, 0, FOREVER, NULL);
+        if (hSlot == INVALID_HANDLE_VALUE)
+            continue;
+        Recreated++;
+        hClient = OpenClient();
+
+        Reader.hSlot = hSlot;
+        Reader.Messages = 0;
+        Reader.Cancelled = 0;
+        Reader.Stuck = FALSE;
+        Reader.Last = STATUS_SUCCESS;
+        hThread = CreateThread(NULL, 0, ReaderThread, &Reader, 0, NULL);
+        if (hThread == NULL)
+        {
+            CloseHandle(hClient);
+            CloseHandle(hSlot);
+            continue;
+        }
+
+        /* Keep the reader going in and out of its reads, then close under it */
+        for (j = 0; j < 8 + (i & 31); j++)
+            WriteMessage(hClient, 0x50DE0000 + j);
+        CloseHandle(hSlot);
+
+        /* The reader waits 10 seconds for a read of its own, so this is long enough for it to tell */
+        if (WaitForSingleObject(hThread, 30000) == WAIT_OBJECT_0 && !Reader.Stuck)
+            Ended++;
+        else
+            LastStuck = Reader.Last;
+        CloseHandle(hThread);
+        CloseHandle(hClient);
+        Messages += Reader.Messages;
+        Cancelled += Reader.Cancelled;
+    }
+
+    trace("%lu messages read, %lu reads cancelled by the close\n", Messages, Cancelled);
+    ok(Recreated == ROUNDS, "The mailslot was created %lu of %u times\n", Recreated, ROUNDS);
+    ok(Ended == ROUNDS, "The reads ended in %lu of %u rounds (0x%08lx)\n", Ended, ROUNDS, LastStuck);
+    CloseHandle(Reader.Event);
+}
+
 START_TEST(MsfsReadTimeout)
 {
     PENDING_READ Read;
@@ -426,6 +600,8 @@ START_TEST(MsfsReadTimeout)
     TestTimeoutChange(&Read);
     TestRounds(&Read);
     TestWriterThread(&Read);
+    TestMessageMeetsRead(&Read);
+    TestCloseMeetsRead();
 
     CloseHandle(Read.Event);
     trace("The test took %lu ms\n", GetTickCount() - Start);

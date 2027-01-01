@@ -150,11 +150,13 @@ extern void func_ScsiPassThrough(void);
 extern void func_DiskPortAccess(void);
 extern void func_NtQueryInformationFile(void);
 extern void func_NtQueryInformationFileNormalizedName(void);
+extern void func_NtOpenFileBackupIntent(void);
 extern void func_NtQueryInformationProcess(void);
 extern void func_NtQueryInformationThread(void);
 extern void func_NtQueryInformationToken(void);
 extern void func_NtQueryKey(void);
 extern void func_NtSetInformationKey(void);
+extern void func_NtQueryDirectoryObject(void);
 extern void func_NtQueryObject(void);
 extern void func_NtQueryOpenSubKeys(void);
 extern void func_NtOpenSubKeysRace(void);
@@ -206,6 +208,7 @@ extern void func_NtRestoreKey(void);
 extern void func_NtSaveKey(void);
 extern void func_NtSaveMergedKeys(void);
 extern void func_NtSetDefaultLocale(void);
+extern void func_NtWmiDataDevice(void);
 extern void func_NtSetInformationDebugObject(void);
 extern void func_NtSetInformationFile(void);
 extern void func_NtSetInformationProcess(void);
@@ -533,11 +536,13 @@ const struct test winetest_testlist[] =
     { "DiskPortAccess",                 func_DiskPortAccess },
     { "NtQueryInformationFile",         func_NtQueryInformationFile },
     { "NtQueryInformationFileNormalizedName", func_NtQueryInformationFileNormalizedName },
+    { "NtOpenFileBackupIntent", func_NtOpenFileBackupIntent },
     { "NtQueryInformationProcess",      func_NtQueryInformationProcess },
     { "NtQueryInformationThread",       func_NtQueryInformationThread },
     { "NtQueryInformationToken",        func_NtQueryInformationToken },
     { "NtQueryKey",                     func_NtQueryKey },
     { "NtSetInformationKey",            func_NtSetInformationKey },
+    { "NtQueryDirectoryObject",         func_NtQueryDirectoryObject },
     { "NtQueryObject",                  func_NtQueryObject },
     { "NtQueryOpenSubKeys",             func_NtQueryOpenSubKeys },
     { "NtOpenSubKeysRace",              func_NtOpenSubKeysRace },
@@ -589,6 +594,7 @@ const struct test winetest_testlist[] =
     { "NtSaveKey",                      func_NtSaveKey},
     { "NtSaveMergedKeys",               func_NtSaveMergedKeys },
     { "NtSetDefaultLocale",             func_NtSetDefaultLocale },
+    { "NtWmiDataDevice",                func_NtWmiDataDevice },
     { "NtSetInformationDebugObject",   func_NtSetInformationDebugObject },
     { "NtSetInformationFile",           func_NtSetInformationFile },
     { "NtSetInformationProcess",        func_NtSetInformationProcess },

@@ -1369,7 +1369,7 @@ static struct ngf_dirv *ngf_dir_load(struct ngf *f, struct mft_record *m)
 		goto fail;
 	if (!alloc)
 		return dv;		/* the root holds the whole index */
-	if (!bmp || ibs < 512 || ibs > 65536 || (ibs & (ibs - 1)))
+	if (!bmp || !ngf_ibs_ok(ibs))
 		goto fail;
 	size = le64_to_cpu(alloc->data.non_resident.data_size);
 	if (size > le64_to_cpu(alloc->data.non_resident.allocated_size) || size > NGF_MAX_DIRMEM ||
@@ -2010,7 +2010,7 @@ static void ngf_ow_raw(struct ngf *f, u64 dir, struct mft_record *m)
 	if (alloc) {
 		u64 size = le64_to_cpu(alloc->data.non_resident.data_size);
 		/* Sizes from disk capped by the volume: the walk's per-block bitmaps are sized from it. */
-		if (!bmp || rd.ibs < 512 || rd.ibs > 65536 || (rd.ibs & (rd.ibs - 1)) ||
+		if (!bmp || !ngf_ibs_ok(rd.ibs) ||
 		    size > le64_to_cpu(alloc->data.non_resident.allocated_size) ||
 		    size > ((u64)vol->nr_clusters << vol->cluster_size_bits) ||
 		    le64_to_cpu(alloc->data.non_resident.highest_vcn) + 1 <
@@ -2111,7 +2111,7 @@ static void ngf_dir_core(struct ngf *f, u64 dir)
 	ibs = le32_to_cpu(((struct index_root *)root)->index_block_size);
 	large = !!(((struct index_root *)root)->index.flags & LARGE_INDEX);
 	if (large) {
-		if (ibs < 512 || ibs > 65536 || (ibs & (ibs - 1)))
+		if (!ngf_ibs_ok(ibs))
 			goto out;
 		/* The core refuses (and reports an error) an index allocation without its bitmap: damage of the structure. */
 		{
@@ -2157,6 +2157,17 @@ static void ngf_dir_core(struct ngf *f, u64 dir)
 			rl = ani->runlist.rl;
 		} else {
 			up_write(&ani->runlist.lock);
+		}
+	}
+	if (!large && ngf_ih_has_node(&((struct index_root *)root)->index, rlen - offsetof(struct index_root, index))) {
+		/* As above: no memory is not "missing". */
+		int ha = ntfs_attr_present(dni, AT_INDEX_ALLOCATION, I30, 4);
+		if (ha < 0)
+			goto out;
+		if (!ha) {
+			ngf_struct(f, dir, "directory %llu: a node entry in the root of an index without its $INDEX_ALLOCATION", dir);
+			walked = true;
+			goto out;
 		}
 	}
 	/* Reachability: the ordered walk through the core; one that cannot finish leaves the directory not checked. */
@@ -2220,7 +2231,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 	int rerr;
 	struct attr_record *alloc = NULL, *bmp = NULL, *a;
 	u8 *bits = NULL;
-	bool alist = false, bad;
+	bool alist = false, bad, rnode = false;
 	/* The unlinked-block bits start empty for each directory (an earlier one may have returned before clearing them). */
 	if (f->lokb && f->lhi) {
 		size_t nb = (size_t)((f->lhi + 7) / 8);
@@ -2249,6 +2260,7 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 			f->libs = ibs;
 			f->lvbits = vol->cluster_size <= ibs ? vol->cluster_size_bits : vol->sector_size_bits;
 			f->cur_node = -1;
+			rnode = ngf_ih_has_node(&ir->index, vlen - offsetof(struct index_root, index));
 			ngf_entries(f, dir, &ir->index, vlen - offsetof(struct index_root, index));
 		} else if (a->name_length == 4 && a->type == AT_INDEX_ALLOCATION && a->non_resident &&
 			   !(s64)le64_to_cpu(a->data.non_resident.lowest_vcn)) {
@@ -2276,7 +2288,12 @@ static void ngf_dir(struct ngf *f, u64 dir, struct mft_record *m)
 		ngf_dir_core(f, dir);
 		return;
 	}
-	if (alloc && ibs >= 512 && ibs <= 65536 && !(ibs & (ibs - 1))) {
+	/* The subtree of such an entry is nowhere: its names are lost, and a lookup that goes there fails in the core. */
+	if (rnode && !alloc) {
+		ngf_struct(f, dir, "directory %llu: a node entry in the root of an index without its $INDEX_ALLOCATION", dir);
+		return;
+	}
+	if (alloc && ngf_ibs_ok(ibs)) {
 		size_t cnt = 0;
 		u64 size = le64_to_cpu(alloc->data.non_resident.data_size), pos, limit;
 		u64 asize = le64_to_cpu(alloc->data.non_resident.allocated_size);
@@ -4293,7 +4310,7 @@ static int ngf_cut_bits(u8 *base, u32 rs, u64 have, bool fix)
 				bmp = a;
 		}
 	}
-	if (bad || !bmp || ibs < 512 || ibs > 65536 || (ibs & (ibs - 1)))
+	if (bad || !bmp || !ngf_ibs_ok(ibs))
 		return -1;
 	if (fix) {
 		u8 *bits = (u8 *)bmp + le16_to_cpu(bmp->data.resident.value_offset);
@@ -4416,7 +4433,7 @@ static const char *ngf_past_exact(struct ngf *f, struct ngf_ale *e, int n)
 	    le32_to_cpu(root_a->data.resident.value_length) < sizeof(struct index_root))
 		return "the index attributes are not all there";
 	ibs = le32_to_cpu(((struct index_root *)((u8 *)root_a + le16_to_cpu(root_a->data.resident.value_offset)))->index_block_size);
-	if (ibs < 512 || ibs > 65536 || (ibs & (ibs - 1)))
+	if (!ngf_ibs_ok(ibs))
 		return "the index block size is not valid";
 	alloc = le64_to_cpu(alloc_a->data.non_resident.allocated_size);
 	nblk = alloc / ibs;

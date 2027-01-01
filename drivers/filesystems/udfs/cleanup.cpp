@@ -62,11 +62,6 @@ UDFCleanup(
         Irp->IoStatus.Status = RC;
         Irp->IoStatus.Information = 0;
 
-        if(UDFGlobalData.AutoFormatCount == IoGetCurrentIrpStackLocation(Irp)->FileObject) {
-            UDFPrint(("Deregister Autoformat\n"));
-            UDFGlobalData.AutoFormatCount = NULL;
-        }
-
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
         FsRtlExitFileSystem();
         return(RC);

@@ -15,10 +15,8 @@
 /* IP datagram fragment descriptor. Used to store IP datagram fragments */
 typedef struct IP_FRAGMENT {
     LIST_ENTRY ListEntry; /* Entry on list */
-    PNDIS_PACKET Packet;  /* NDIS packet containing fragment data */
-    BOOLEAN ReturnPacket; /* States whether to call NdisReturnPackets */
-    UINT PacketOffset;    /* Offset into NDIS packet where data is */
-    UINT Offset;          /* Offset into datagram where this fragment is */
+    PVOID Data;           /* Copy of the fragment's data (FRAGMENT_DATA_TAG) */
+    UINT Offset;         /* Offset into datagram where this fragment is */
     UINT Size;            /* Size of this fragment */
 } IP_FRAGMENT, *PIP_FRAGMENT;
 
@@ -46,6 +44,7 @@ typedef struct IPDATAGRAM_REASSEMBLY {
     LIST_ENTRY HoleListHead;     /* IP datagram hole list */
     UINT TimeoutCount;           /* Timeout counter */
     UINT FragmentCount;          /* Fragments held in FragmentListHead */
+    UINT FragmentBytes;          /* Sum of their sizes */
     BOOLEAN AllFromOwnLink;      /* Every fragment's frame carried the adapter's own source MAC */
 } IPDATAGRAM_REASSEMBLY, *PIPDATAGRAM_REASSEMBLY;
 

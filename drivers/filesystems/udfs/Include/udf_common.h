@@ -177,8 +177,6 @@ typedef struct _UDFVolumeControlBlock {
     ULONG           FileIdCount;
     //
     ULONG           MediaLockCount;
-
-    BOOLEAN         IsVolumeJustMounted;
 #else
 
     //---------------
@@ -611,9 +609,6 @@ typedef struct _UDFData {
     ULONG                       CPU_Count;
     LARGE_INTEGER               UDFLargeZero;
 
-    // mount event (for udf gui app)
-    PKEVENT                     MountEvent;
-
 #endif //_UDF_STRUCTURES_H_
     //HKEY                        hUdfRootKey;
     UNICODE_STRING              SavedRegPath;
@@ -629,8 +624,6 @@ typedef struct _UDFData {
 
     // some state information is maintained in the flags field
     uint32                      UDFFlags;
-
-    PVOID                       AutoFormatCount;
 
 } UDFData, *PtrUDFData;
 

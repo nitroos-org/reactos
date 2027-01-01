@@ -185,11 +185,13 @@ list(APPEND SOURCE
     DiskPortAccess.c
     NtQueryInformationFile.c
     NtQueryInformationFileNormalizedName.c
+    NtOpenFileBackupIntent.c
     NtQueryInformationProcess.c
     NtQueryInformationThread.c
     NtQueryInformationToken.c
     NtQueryKey.c
     NtSetInformationKey.c
+    NtQueryDirectoryObject.c
     NtQueryObject.c
     NtQueryOpenSubKeys.c
     NtOpenSubKeysRace.c
@@ -226,6 +228,7 @@ list(APPEND SOURCE
     NtSaveKey.c
     NtSaveMergedKeys.c
     NtSetDefaultLocale.c
+    NtWmiDataDevice.c
     NtSetInformationDebugObject.c
     NtSetInformationFile.c
     NtSetInformationProcess.c
