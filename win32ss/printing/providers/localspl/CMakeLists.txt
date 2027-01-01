@@ -16,6 +16,7 @@ list(APPEND SOURCE
     printingthread.c
     printprocessors.c
     security.c
+    shadowfile.c
     spoolfile.c
     tools.c
     xcv.c)

@@ -30,6 +30,7 @@
 #define SKIPLIST_LEVELS 16
 #include <skiplist.h>
 #include <spoolss.h>
+#include "shadowfile.h"
 
 #include <wine/debug.h>
 WINE_DEFAULT_DEBUG_CHANNEL(localspl);
@@ -39,7 +40,6 @@ WINE_DEFAULT_DEBUG_CHANNEL(localspl);
 #define IS_VALID_PRIORITY(P)    (P >= MIN_PRIORITY && P <= MAX_PRIORITY)
 
 // Constants
-#define SHD_WIN2003_SIGNATURE   0x4968
 
 // Function pointers
 typedef BOOL (WINAPI *PClosePrintProcessor)(HANDLE);
@@ -62,7 +62,6 @@ typedef struct _LOCAL_PRINT_PROCESSOR   LOCAL_PRINT_PROCESSOR, *PLOCAL_PRINT_PRO
 typedef struct _LOCAL_PRINTER           LOCAL_PRINTER, *PLOCAL_PRINTER;
 typedef struct _LOCAL_PRINTER_HANDLE    LOCAL_PRINTER_HANDLE, *PLOCAL_PRINTER_HANDLE;
 typedef struct _LOCAL_XCV_HANDLE        LOCAL_XCV_HANDLE, *PLOCAL_XCV_HANDLE;
-typedef struct _SHD_HEADER              SHD_HEADER, *PSHD_HEADER;
 
 // Structures
 /**
@@ -221,43 +220,6 @@ struct _LOCAL_HANDLE
     }
     HandleType;
     PVOID pSpecificHandle;
-};
-
-/**
- * Describes the header of a print job serialized into a shadow file (.SHD)
- * Documented in http://www.undocprint.org/formats/winspool/shd
- * Compatible with Windows Server 2003
- */
-struct _SHD_HEADER
-{
-    DWORD dwSignature;
-    DWORD cbHeader;
-    WORD wStatus;
-    WORD wUnknown1;
-    DWORD dwJobID;
-    DWORD dwPriority;
-    DWORD offUserName;
-    DWORD offNotifyName;
-    DWORD offDocumentName;
-    DWORD offPort;
-    DWORD offPrinterName;
-    DWORD offDriverName;
-    DWORD offDevMode;
-    DWORD offPrintProcessor;
-    DWORD offDatatype;
-    DWORD offPrintProcessorParameters;
-    SYSTEMTIME stSubmitted;
-    DWORD dwStartTime;
-    DWORD dwUntilTime;
-    DWORD dwUnknown6;
-    DWORD dwTotalPages;
-    DWORD cbSecurityDescriptor;
-    DWORD offSecurityDescriptor;
-    DWORD dwUnknown3;
-    DWORD dwUnknown4;
-    DWORD dwUnknown5;
-    DWORD offMachineName;
-    DWORD dwSPLSize;
 };
 
 // forms.c
