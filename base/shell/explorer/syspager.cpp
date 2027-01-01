@@ -1627,6 +1627,67 @@ LRESULT CSysPagerWnd::OnTimer(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHa
     return 0;
 }
 
+#ifdef _WIN64
+/* NOTIFYICONDATAW as a 32-bit shell32 sends it: the handles are 32 bits wide */
+struct NOTIFYICONDATA32W
+{
+    DWORD cbSize;
+    LONG hWnd;
+    UINT uID;
+    UINT uFlags;
+    UINT uCallbackMessage;
+    LONG hIcon;
+    WCHAR szTip[128];
+    DWORD dwState;
+    DWORD dwStateMask;
+    WCHAR szInfo[256];
+    UINT uTimeout;
+    WCHAR szInfoTitle[64];
+    DWORD dwInfoFlags;
+    GUID guidItem;
+    LONG hBalloonIcon;
+};
+C_ASSERT(FIELD_OFFSET(NOTIFYICONDATA32W, hBalloonIcon) == 952);
+
+/* The size tells the two layouts apart: a 64-bit structure is never this small */
+static BOOL
+ConvertNotifyIconData32(_In_ CONST COPYDATASTRUCT *cpData, _Out_ NOTIFYICONDATA *pDest)
+{
+    /* The 32-bit layout starts right after the two DWORDs of the header */
+    const DWORD cbHeader = 2 * sizeof(DWORD);
+    const NOTIFYICONDATA32W *pSource;
+    DWORD cbData;
+
+    if (cpData->cbData < cbHeader + FIELD_OFFSET(NOTIFYICONDATA32W, hBalloonIcon) ||
+        cpData->cbData > cbHeader + sizeof(NOTIFYICONDATA32W))
+    {
+        return FALSE;
+    }
+
+    pSource = (const NOTIFYICONDATA32W *)((const BYTE *)cpData->lpData + cbHeader);
+    cbData = cpData->cbData - cbHeader;
+    if (pSource->cbSize != cbData)
+        return FALSE;
+
+    ZeroMemory(pDest, sizeof(*pDest));
+    pDest->cbSize = sizeof(*pDest);
+    pDest->hWnd = (HWND)LongToHandle(pSource->hWnd);
+    pDest->uID = pSource->uID;
+    pDest->uFlags = pSource->uFlags;
+    pDest->uCallbackMessage = pSource->uCallbackMessage;
+    pDest->hIcon = (HICON)LongToHandle(pSource->hIcon);
+    CopyMemory(pDest->szTip, pSource->szTip, sizeof(pDest->szTip));
+    pDest->dwState = pSource->dwState;
+    pDest->dwStateMask = pSource->dwStateMask;
+    CopyMemory(pDest->szInfo, pSource->szInfo, sizeof(pDest->szInfo));
+    pDest->uTimeout = pSource->uTimeout;
+    CopyMemory(pDest->szInfoTitle, pSource->szInfoTitle, sizeof(pDest->szInfoTitle));
+    pDest->dwInfoFlags = pSource->dwInfoFlags;
+    pDest->guidItem = pSource->guidItem;
+    return TRUE;
+}
+#endif
+
 LRESULT CSysPagerWnd::OnCopyData(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled)
 {
     PCOPYDATASTRUCT cpData = (PCOPYDATASTRUCT)lParam;
@@ -1635,7 +1696,14 @@ LRESULT CSysPagerWnd::OnCopyData(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& 
         /* A taskbar NotifyIcon notification */
         PTRAYNOTIFYDATAW pData = (PTRAYNOTIFYDATAW)cpData->lpData;
         if (pData->dwSignature == NI_NOTIFY_SIG)
+        {
+#ifdef _WIN64
+            NOTIFYICONDATA nid32;
+            if (ConvertNotifyIconData32(cpData, &nid32))
+                return NotifyIcon(pData->dwMessage, &nid32);
+#endif
             return NotifyIcon(pData->dwMessage, &pData->nid);
+        }
     }
     else if (cpData->dwData == TABDMC_LOADINPROC)
     {

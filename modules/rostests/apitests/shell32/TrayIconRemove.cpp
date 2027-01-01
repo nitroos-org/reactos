@@ -13,6 +13,14 @@
 #define TEST_COLOR      RGB(255, 0, 255)
 #define MIN_PIXELS      40
 
+static BOOL IsOurShell(void)
+{
+    WCHAR szPath[MAX_PATH];
+    UINT cch = GetWindowsDirectoryW(szPath, _countof(szPath));
+
+    return cch >= 7 && cch < _countof(szPath) && !lstrcmpiW(szPath + cch - 7, L"ReactOS");
+}
+
 static HWND CreateTestWindow(void)
 {
     return CreateWindowW(L"STATIC", L"TrayIconRemove", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100,
@@ -132,6 +140,10 @@ START_TEST(TrayIconRemove)
     ok(ret, "NIM_ADD failed\n");
 
     nCount = PaintAndCount(hwndNotify, 3000);
+    /* Another shell may hide a new icon, ours shows it (for 32-bit and 64-bit programs) */
+    if (IsOurShell())
+        ok(nCount >= MIN_PIXELS, "The test icon is not on the screen, %d pixels\n", nCount);
+
     if (nCount < MIN_PIXELS)
     {
         skip("The test icon is not on the screen (%d pixels)\n", nCount);
