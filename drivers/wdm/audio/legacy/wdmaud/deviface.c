@@ -49,10 +49,11 @@ DeviceInterfaceChangeCallback(
     IN PVOID NotificationStructure,
     IN PVOID Context)
 {
-    DEVICE_INTERFACE_CHANGE_NOTIFICATION * Event = (DEVICE_INTERFACE_CHANGE_NOTIFICATION*)NotificationStructure;
-
-    DPRINT1("DeviceInterfaceChangeCallback called %p\n", Event);
-    DbgBreakPoint();
+    /*
+     * Nothing to do: the worker routine, which the timer starts, counts the
+     * audio devices again and initializes the mixer when there are others.
+     */
+    DPRINT("DeviceInterfaceChangeCallback called %p\n", NotificationStructure);
     return STATUS_SUCCESS;
 }
 
