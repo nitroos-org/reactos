@@ -288,6 +288,7 @@ int nu_component_has(size_t i, const char *dest)
 int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, const char **offender)
 {
     size_t n = 0, nk = 0;
+    const char *boot = NULL;      /* the first boot-critical file that refuses the release */
 
     memset(plan, 0, sizeof(*plan));
     if (offender)
@@ -373,10 +374,10 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
                 plan->foreign[plan->nforeign++] = f;
                 continue;
             }
-            if (offender)
-                *offender = f->dest;
-            nu_plan_free(plan);
-            return NU_E_BOOT_CRITICAL;
+            /* the other files are still asked: this answer means that nothing else refuses the release (see nu_txn_engine_offer) */
+            if (!boot)
+                boot = f->dest;
+            continue;
         }
         if (!f->is_config && exists && marked_as_kept(host, f, h))
         {
@@ -397,6 +398,13 @@ int nu_plan_delta(const nu_release *rel, const nu_host *host, nu_plan *plan, con
             }
         }
         plan->change[n++] = f;
+    }
+    if (boot)
+    {
+        if (offender)
+            *offender = boot;
+        nu_plan_free(plan);
+        return NU_E_BOOT_CRITICAL;
     }
     plan->nchange = n;
     plan->nkept = nk;

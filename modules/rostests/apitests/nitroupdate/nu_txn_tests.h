@@ -3731,6 +3731,295 @@ static void t_left_out(void)
     trel_free(&r1); trel_free(&r2); w_free(&s1);
 }
 
+/* ---- the update program alone, from a release the plan refuses as boot-critical ---- */
+#define EF_K   "system32/ntoskrnl.exe"
+#define EF_P   "system32/nitro-update.exe"
+#define EF_A   "system32/a.dll"
+
+/* release seq: kernel version k, update program version p, a.dll version a */
+static void ef_rel(trel *r, int seq, int k, int p, int a)
+{
+    char kc[96], pc[96], ac[96];
+
+    snprintf(kc, sizeof(kc), "KERNEL%d" PAD, k);
+    snprintf(pc, sizeof(pc), "ENGINE%d" PAD, p);
+    snprintf(ac, sizeof(ac), "A%d" PAD, a);
+    trel_init(r, seq);
+    trel_add(r, EF_K, kc, 0);
+    trel_add(r, EF_A, ac, 0);
+    trel_add(r, EF_P, pc, 0);
+}
+
+static void ef_put(world *w, const trel *r)
+{
+    for (size_t i = 0; i < r->n; i++)
+        nufs_put(&w->fs, r->files[i].dest, r->plain[i], strlen(r->plain[i]));
+}
+
+/* the machine has exactly these versions */
+static int ef_is(world *w, int k, int p, int a)
+{
+    char kc[96], pc[96], ac[96];
+
+    snprintf(kc, sizeof(kc), "KERNEL%d" PAD, k);
+    snprintf(pc, sizeof(pc), "ENGINE%d" PAD, p);
+    snprintf(ac, sizeof(ac), "A%d" PAD, a);
+    return content_is(&w->fs, EF_K, kc) && content_is(&w->fs, EF_P, pc) && content_is(&w->fs, EF_A, ac);
+}
+
+/* installed as setup does it (release 1), then release 1 applied so that there is a record, or not */
+static void ef_machine(world *w, trel *r1, int record)
+{
+    nu_txn_result res;
+    nu_txn_blobs b;
+    int rc;
+
+    w_init(w);
+    ef_put(w, r1);
+    if (record)
+    {
+        b.get = blob_get; b.ctx = r1;
+        rc = nu_txn_apply(&w->env, &r1->rel, &b, &res);
+        NUT_CHECK(rc == NU_OK && installed_seq(w) == 1, "release 1 recorded: %s\n", nu_code_name(rc));
+        nu_txn_result_free(&res);
+    }
+    w->fs.ops = 0;
+}
+
+static int ef_apply(world *w, trel *r, int *state)
+{
+    nu_txn_result res;
+    nu_txn_blobs b;
+    int rc;
+
+    b.get = blob_get; b.ctx = r;
+    rc = nu_txn_apply(&w->env, &r->rel, &b, &res);
+    if (state) *state = res.state;
+    nu_txn_result_free(&res);
+    return rc;
+}
+
+static int ef_engine(world *w, trel *r, int64_t image_seq, int *state)
+{
+    nu_txn_result res;
+    nu_txn_blobs b;
+    int rc;
+
+    b.get = blob_get; b.ctx = r;
+    rc = nu_txn_apply_engine(&w->env, &r->rel, image_seq, &b, &res);
+    if (state) *state = res.state;
+    nu_txn_result_free(&res);
+    return rc;
+}
+
+static int ef_offered(world *w, trel *r, int64_t image_seq)
+{
+    const nu_file *f = NULL;
+    int rc = nu_txn_engine_offer(&w->env, &r->rel, image_seq, &f);
+    return !rc && f;
+}
+
+static int ef_record_clean(world *w)
+{
+    nu_txn_report rep;
+    int stale = 1, good;
+
+    good = !nu_txn_record_stale(&w->env, &stale) && !stale;
+    if (nu_txn_verify(&w->env, &rep))
+        return 0;
+    good = good && !rep.nbad;
+    nu_txn_report_free(&rep);
+    return good;
+}
+
+static void t_engine_first(void)
+{
+    trel r1, r2, r3, r2n, r4, rx;
+    world w, s;
+    nu_txn_result res;
+    int rc, state, record;
+
+    ef_rel(&r1, 1, 1, 1, 1);
+    ef_rel(&r2, 2, 2, 2, 2);            /* changes the kernel */
+    ef_rel(&r3, 3, 3, 3, 3);            /* changes the kernel */
+    ef_rel(&r2n, 2, 1, 2, 4);           /* an ordinary release */
+    ef_rel(&r4, 4, 1, 4, 5);            /* an ordinary release after 3 */
+
+    for (record = 0; record < 2; record++)
+    {
+        ef_machine(&s, &r1, record);
+        rc = ef_apply(&s, &r3, NULL);
+        NUT_CHECK(rc == NU_E_BOOT_CRITICAL && ef_is(&s, 1, 1, 1), "release 3 is refused whole (record %d): %s\n", record, nu_code_name(rc));
+        NUT_CHECK(ef_offered(&s, &r3, 1), "its update program is offered (record %d)\n", record);
+        w_clone(&w, &s);
+        rc = ef_engine(&w, &r3, 1, &state);
+        NUT_CHECK(rc == NU_OK && state == NU_TX_COMMITTED && ef_is(&w, 1, 3, 1) && !any_stage_file(&w),
+                  "only the update program is installed (record %d): %s state %d\n", record, nu_code_name(rc), state);
+        NUT_CHECK(installed_seq(&w) == 1 && ef_record_clean(&w), "the installed release stays 1 and the record is not stale (%d)\n", installed_seq(&w));
+        NUT_CHECK(!ef_offered(&w, &r3, 1) && ef_engine(&w, &r3, 1, NULL) == NU_E_NOTHING, "not offered twice\n");
+        NUT_CHECK(ef_apply(&w, &r3, NULL) == NU_E_BOOT_CRITICAL && ef_is(&w, 1, 3, 1), "release 3 stays refused\n");
+        rc = nu_txn_rollback(&w.env, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == NU_E_NOTHING && ef_is(&w, 1, 3, 1), "a roll-back does not bring the older program back: %s\n", nu_code_name(rc));
+
+        /* nothing older than release 3 replaces its program */
+        NUT_CHECK(!ef_offered(&w, &r2, 1), "release 2 offers no older program\n");
+        rc = ef_apply(&w, &r2n, &state);
+        NUT_CHECK(rc == NU_OK && state == NU_TX_COMMITTED && ef_is(&w, 1, 3, 4) && installed_seq(&w) == 2 && ef_record_clean(&w),
+                  "an ordinary release 2 installs its files and leaves the newer program: %s\n", nu_code_name(rc));
+        NUT_CHECK(!ef_offered(&w, &r2, 1), "still remembered after that install\n");
+        nufs_put(&w.fs, EF_A, "damaged", 7);
+        {
+            nu_txn_blobs b;
+            b.get = blob_get; b.ctx = &r2n;
+            rc = nu_txn_repair(&w.env, &r2n.rel, &b, &res);
+            nu_txn_result_free(&res);
+        }
+        NUT_CHECK(rc == NU_OK && ef_is(&w, 1, 3, 4) && ef_record_clean(&w), "a repair of release 2 leaves the newer program: %s\n", nu_code_name(rc));
+        rc = ef_apply(&w, &r4, NULL);
+        NUT_CHECK(rc == NU_OK && ef_is(&w, 1, 4, 5) && installed_seq(&w) == 4 && ef_record_clean(&w), "release 4 installs its program: %s\n", nu_code_name(rc));
+        rc = nu_txn_rollback(&w.env, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == NU_OK && ef_is(&w, 1, 3, 4) && installed_seq(&w) == 2 && ef_record_clean(&w), "and can be rolled back: %s\n", nu_code_name(rc));
+        rc = nu_txn_rollback(&w.env, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == NU_OK && ef_is(&w, 1, 4, 5) && installed_seq(&w) == 4, "and done again: %s\n", nu_code_name(rc));
+        w_free(&w);
+
+        /* what gets no offer; nothing is written */
+        w_clone(&w, &s);
+        w.fs.mutations = 0;
+        NUT_CHECK(!ef_offered(&w, &r3, 3) && !ef_offered(&w, &r3, 4), "an image of release 3 or newer takes nothing from release 3\n");
+        NUT_CHECK(!ef_offered(&w, &r2n, 1), "a release that can be installed is not split\n");
+        r3.rel.requires_reinstall = 1;
+        NUT_CHECK(!ef_offered(&w, &r3, 1) && ef_engine(&w, &r3, 1, NULL) == NU_E_NOTHING, "a release that needs a new image\n");
+        r3.rel.requires_reinstall = 0;
+        r3.files[2].boot_critical = 1;
+        NUT_CHECK(!ef_offered(&w, &r3, 1), "a release that calls its program boot-critical\n");
+        r3.files[2].boot_critical = 0;
+        ef_rel(&rx, 3, 3, 1, 3);
+        NUT_CHECK(!ef_offered(&w, &rx, 1), "a release with the same program\n");
+        trel_free(&rx);
+        strcpy(w.boot, EF_P);
+        NUT_CHECK(!ef_offered(&w, &r3, 1), "a machine that needs the program to start\n");
+        w.boot[0] = 0;
+        w.boot_unknown = 1;
+        NUT_CHECK(!ef_offered(&w, &r3, 1) && ef_engine(&w, &r3, 1, NULL) == NU_E_BOOT_LIST, "a machine whose boot list cannot be read\n");
+        w.boot_unknown = 0;
+        /* another rule refuses the release too, whether its file comes before or after the boot file */
+        for (int first = 0; first < 2; first++)
+        {
+            trel_init(&rx, 3);
+            if (first)
+                trel_add(&rx, "nosuchdir/x.dll", "X" PAD, 0);
+            trel_add(&rx, EF_K, "KERNEL3" PAD, 0);
+            trel_add(&rx, EF_P, "ENGINE3" PAD, 0);
+            if (!first)
+                trel_add(&rx, "nosuchdir/x.dll", "X" PAD, 0);
+            rc = ef_engine(&w, &rx, 1, NULL);
+            NUT_CHECK(rc == NU_E_DIR_REFUSED && !ef_offered(&w, &rx, 1), "a refused directory (%d): %s\n", first, nu_code_name(rc));
+            trel_free(&rx);
+        }
+        r3.files[1].is_config = 1;
+        strcpy(w.boot, EF_A);
+        rc = ef_engine(&w, &r3, 1, NULL);
+        NUT_CHECK(rc == NU_E_CONFIG_CLASS, "a config file that the machine boots with: %s\n", nu_code_name(rc));
+        r3.files[1].is_config = 0;
+        w.boot[0] = 0;
+        NUT_CHECK(w.fs.mutations == 0 && ef_is(&w, 1, 1, 1), "none of this wrote anything (%u)\n", w.fs.mutations);
+        w.fs.hash_fail_path = EF_A;
+        rc = ef_engine(&w, &r3, 1, NULL);
+        NUT_CHECK(rc == NU_E_MISSING && !ef_offered(&w, &r3, 1) && w.fs.mutations == 0, "a file of the release that cannot be read: %s\n", nu_code_name(rc));
+        w.fs.hash_fail_path = NULL;
+        w.fs.untrusted_all = 1;
+        rc = ef_engine(&w, &r3, 1, NULL);
+        NUT_CHECK(rc == NU_E_DIR_REFUSED && ef_is(&w, 1, 1, 1) && w.fs.mutations == 0, "a volume without access control: %s\n", nu_code_name(rc));
+        w.fs.untrusted_all = 0;
+        NUT_CHECK(!nu_hold_set(&w.env) && ef_engine(&w, &r3, 1, NULL) == NU_E_HELD && ef_is(&w, 1, 1, 1), "updates on hold\n");
+        w_free(&w);
+
+        /* the program runs while it is replaced: the step before the logon finishes it */
+        w_clone(&w, &s);
+        nufs_set_busy(&w.fs, EF_P, 1);
+        rc = ef_engine(&w, &r3, 1, &state);
+        NUT_CHECK(rc == NU_OK && state == NU_TX_PENDING && ef_is(&w, 1, 1, 1), "waits for the restart: %s state %d\n", nu_code_name(rc), state);
+        {
+            int needed = 0, unfinished = 0;
+            NUT_CHECK(!nu_txn_unfinished(&w.env, &unfinished) && unfinished && !nu_txn_boot_pending(&w.env, &needed) && needed,
+                      "it is an unfinished update with work for the boot step\n");
+        }
+        nufs_reboot(&w.fs, FF_KEPT);
+        rc = nu_txn_recover(&w.env, &res);
+        nu_txn_result_free(&res);
+        NUT_CHECK(rc == NU_OK && ef_is(&w, 1, 3, 1) && installed_seq(&w) == 1 && ef_record_clean(&w), "finished after the restart: %s\n", nu_code_name(rc));
+        w_free(&w);
+
+        /* power cut at every operation, the program free or in use */
+        for (int busy = 0; busy < 2; busy++)
+        {
+            unsigned nops, bad = 0, runs = 0, nold = 0, nnew = 0;
+
+            w_clone(&w, &s);
+            nufs_set_busy(&w.fs, EF_P, busy);
+            w.fs.ops = 0;
+            ef_engine(&w, &r3, 1, NULL);
+            nops = w.fs.ops;
+            w_free(&w);
+            for (unsigned k = 1; k <= nops; k++)
+                for (int v = 0; v < FF_NVARIANT; v++)
+                {
+                    int needed = 0, old, good;
+
+                    w_clone(&w, &s);
+                    nufs_set_busy(&w.fs, EF_P, busy);
+                    w.fs.ops = 0;
+                    w.fs.crash_at = k;
+                    ef_engine(&w, &r3, 1, NULL);
+                    nufs_reboot(&w.fs, v);
+                    rc = nu_txn_boot_pending(&w.env, &needed);
+                    if (!rc)
+                    {
+                        rc = nu_txn_recover(&w.env, &res);
+                        nu_txn_result_free(&res);
+                    }
+                    old = ef_is(&w, 1, 1, 1);
+                    good = !rc && (old || ef_is(&w, 1, 3, 1)) && !any_stage_file(&w) && installed_seq(&w) == (record ? 1 : old ? 0 : 1);
+                    if (good && (record || !old))
+                        good = ef_record_clean(&w);
+                    if (good && old)                      /* and the next run does it */
+                        good = ef_engine(&w, &r3, 1, NULL) == NU_OK && ef_is(&w, 1, 3, 1) && ef_record_clean(&w);
+                    if (good)
+                        good = !ef_offered(&w, &r2, 1);
+                    old ? nold++ : nnew++;
+                    bad += !good;
+                    runs++;
+                    w_free(&w);
+                }
+            NUT_CHECK(!bad && nold && nnew, "power cuts (record %d busy %d): %u of %u runs wrong; %u ended with the old program, %u with the new\n",
+                      record, busy, bad, runs, nold, nnew);
+        }
+        w_free(&s);
+    }
+
+    /* a file the release no longer has and the machine boots with is a boot-critical refusal too */
+    {
+        trel o1;
+
+        ef_rel(&o1, 1, 1, 1, 1);
+        trel_add(&o1, "system32/drivers/old.sys", "OLD" PAD, 0);
+        ef_machine(&w, &o1, 1);
+        strcpy(w.boot, "system32/drivers/old.sys");
+        ef_rel(&rx, 3, 1, 3, 3);
+        rc = ef_apply(&w, &rx, NULL);
+        NUT_CHECK(rc == NU_E_BOOT_CRITICAL, "a release that removes a boot file is refused: %s\n", nu_code_name(rc));
+        rc = ef_engine(&w, &rx, 1, &state);
+        NUT_CHECK(rc == NU_OK && state == NU_TX_COMMITTED && ef_is(&w, 1, 3, 1) && nufs_find(&w.fs, "system32/drivers/old.sys") && ef_record_clean(&w),
+                  "and its update program is taken: %s\n", nu_code_name(rc));
+        trel_free(&rx); trel_free(&o1); w_free(&w);
+    }
+    trel_free(&r1); trel_free(&r2); trel_free(&r3); trel_free(&r2n); trel_free(&r4);
+}
+
 static void nut_run(int quick)
 {
     t_left_out();
@@ -3758,6 +4047,7 @@ static void nut_run(int quick)
     t_matrix(quick);
     t_fakefs();
     t_engine_rules();
+    t_engine_first();
     t_pending_then_changed();
     t_pending_freed_same_boot();
     t_engine_checks();

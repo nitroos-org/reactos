@@ -14,6 +14,9 @@
 /* exit codes of a command */
 enum { NU_CMD_OK = 0, NU_CMD_PENDING = 10, NU_CMD_FAILED = 11, NU_CMD_BUSY = 12, NU_CMD_FORMAT = 14, NU_CMD_NOT_NTFS = 15 };
 
+/* apply: the release cannot be installed by this program; only its newer update program was (restart and run the command again) */
+enum { NU_CMD_ENGINE_UPDATED = 16 };
+
 typedef struct nu_cmd_cfg
 {
     const uint8_t *root;                /* the pinned root file; NULL when the build has none: the commands that need one refuse */
