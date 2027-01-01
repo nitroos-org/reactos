@@ -1511,6 +1511,9 @@ PrnDcCreate(
         goto Fail;
     }
 
+    /* The metric and inch mapping modes measure the page, not the display that a memory DC stands for */
+    NtGdiSetVirtualResolution(hdc, cx, cy, caps.ulHorzSize, caps.ulVertSize);
+
     cbStride = (cx * 3 + 3) & ~3;
     if (!bInfo)
     {

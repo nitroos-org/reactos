@@ -8,6 +8,7 @@
 #include <apitest.h>
 
 #include <stdarg.h>
+#include <stdlib.h>
 
 #include <windef.h>
 #include <winbase.h>
@@ -188,6 +189,42 @@ TestEscapesOfScreenMetafile(HDC hdcScreen)
 }
 
 /* A Letter page is 215.9 mm x 279.4 mm, HORZSIZE and VERTSIZE are the nearest whole numbers */
+/* A logical inch of the metric and inch mapping modes is the inch of the page, not of the screen */
+static void
+TestMapModes(PCSTR pszWhat, HDC hdc)
+{
+    static const struct
+    {
+        int nMode;
+        PCSTR pszName;
+        int nInch; /* logical units in ten inches */
+    } Modes[] =
+    {
+        { MM_LOMETRIC, "MM_LOMETRIC", 2540 },
+        { MM_HIMETRIC, "MM_HIMETRIC", 25400 },
+        { MM_LOENGLISH, "MM_LOENGLISH", 1000 },
+        { MM_HIENGLISH, "MM_HIENGLISH", 10000 },
+        { MM_TWIPS, "MM_TWIPS", 14400 },
+    };
+    int nDpiX = GetDeviceCaps(hdc, LOGPIXELSX);
+    int nDpiY = GetDeviceCaps(hdc, LOGPIXELSY);
+    int i, nSaved;
+
+    for (i = 0; i < _countof(Modes); i++)
+    {
+        POINT pt = { Modes[i].nInch, -Modes[i].nInch };
+
+        nSaved = SaveDC(hdc);
+        ok(SetMapMode(hdc, Modes[i].nMode) == MM_TEXT, "%s: %s: SetMapMode failed\n", pszWhat, Modes[i].pszName);
+        ok(LPtoDP(hdc, &pt, 1), "%s: %s: LPtoDP failed\n", pszWhat, Modes[i].pszName);
+        /* The page is rounded to whole millimetres */
+        ok(abs(pt.x - 10 * nDpiX) <= nDpiX / 20 && abs(pt.y - 10 * nDpiY) <= nDpiY / 20,
+           "%s: %s: ten inches are %ld x %ld pixels, at %d x %d dpi\n",
+           pszWhat, Modes[i].pszName, pt.x, pt.y, nDpiX, nDpiY);
+        RestoreDC(hdc, nSaved);
+    }
+}
+
 static void
 TestLetterSize(PWSTR pszPrinter)
 {
@@ -267,6 +304,7 @@ START_TEST(PrinterPage)
     if (hdc)
     {
         TestEscapes("Printer IC", hdc, hdc);
+        TestMapModes("Printer IC", hdc);
         TestMetafile("Metafile of a printer IC", hdc, hdc, TRUE);
         DeleteDC(hdc);
     }
@@ -276,6 +314,7 @@ START_TEST(PrinterPage)
     if (hdc)
     {
         TestEscapes("Printer DC", hdc, hdc);
+        TestMapModes("Printer DC", hdc);
         TestMetafile("Metafile of a printer DC", hdc, hdc, TRUE);
         DeleteDC(hdc);
     }
