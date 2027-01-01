@@ -515,6 +515,14 @@ LRESULT CMenuFocusManager::MsgFilterHook(INT nCode, WPARAM hookWParam, LPARAM ho
         BOOL callNext = TRUE;
         MSG* msg = reinterpret_cast<MSG*>(hookLParam);
 
+        /* What ends the popup of a menu bar: Escape leaves the keyboard on the bar */
+        if (m_menuBar && m_parent == m_menuBar &&
+            (msg->message == WM_KEYDOWN || msg->message == WM_SYSKEYDOWN ||
+             msg->message == WM_LBUTTONDOWN || msg->message == WM_RBUTTONDOWN))
+        {
+            m_menuBar->mb->_SetPopupEscape(msg->message == WM_KEYDOWN && msg->wParam == VK_ESCAPE);
+        }
+
         switch (msg->message)
         {
         case WM_LBUTTONDOWN:
@@ -583,6 +591,33 @@ LRESULT CMenuFocusManager::GetMsgHook(INT nCode, WPARAM hookWParam, LPARAM hookL
         MSG* msg = reinterpret_cast<MSG*>(hookLParam);
         POINT pt = msg->pt;
 
+        /* The keyboard is on the menu bar: a click ends that and goes on to its window, a key is for the bar */
+        if (hookWParam == PM_REMOVE && m_current->type == MenuBarEntry && m_current->mb->_HasBarFocus())
+        {
+            switch (msg->message)
+            {
+            case WM_LBUTTONDOWN:
+            case WM_RBUTTONDOWN:
+            case WM_MBUTTONDOWN:
+            case WM_NCLBUTTONDOWN:
+            case WM_NCRBUTTONDOWN:
+            case WM_NCMBUTTONDOWN:
+                m_current->mb->_SetBarFocus(FALSE);
+                break;
+
+            case WM_KEYDOWN:
+            case WM_SYSKEYDOWN:
+            {
+                UINT vk = (UINT)msg->wParam;
+                msg->message = WM_NULL;
+                msg->lParam = 0;
+                msg->wParam = 0;
+                m_current->mb->_BarKeyDown(vk);
+                return CallNextHookEx(m_hGetMsgHook, nCode, hookWParam, hookLParam);
+            }
+            }
+        }
+
         switch (msg->message)
         {
         case WM_CAPTURECHANGED:
@@ -646,6 +681,8 @@ LRESULT CMenuFocusManager::GetMsgHook(INT nCode, WPARAM hookWParam, LPARAM hookL
             if (m_current->type == MenuPopupEntry)
             {
                 DisableMouseTrack(m_current->hwnd, TRUE);
+                if (m_menuBar)
+                    m_menuBar->mb->_SetPopupEscape(msg->wParam == VK_ESCAPE);
                 switch (msg->wParam)
                 {
                 case VK_ESCAPE:
@@ -653,6 +690,10 @@ LRESULT CMenuFocusManager::GetMsgHook(INT nCode, WPARAM hookWParam, LPARAM hookL
                 case VK_LMENU:
                 case VK_RMENU:
                     m_current->mb->_MenuItemSelect(MPOS_FULLCANCEL);
+                    break;
+                case VK_F10:
+                    if (m_menuBar)
+                        m_current->mb->_MenuItemSelect(MPOS_FULLCANCEL);
                     break;
                 case VK_RETURN:
                     m_current->mb->_MenuItemSelect(MPOS_EXECUTE);

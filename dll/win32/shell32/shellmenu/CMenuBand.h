@@ -73,6 +73,10 @@ private:
     HMENU m_trackedPopup;
     HWND m_trackedHwnd;
 
+    BOOL m_barFocus;    /* menu bar only: the keyboard is used on the bar (after Alt, F10, or Escape in a popup) */
+    BOOL m_openByKey;   /* the next popup is opened with the keyboard: its first item gets selected */
+    BOOL m_popupEscape; /* the last key in the open popup was Escape */
+
 public:
     CMenuBand();
     virtual ~CMenuBand();
@@ -203,6 +207,11 @@ public:
     HRESULT _MenuBarMouseDown(HWND hwnd, INT item, BOOL isLButton);
     HRESULT _MenuBarMouseUp(HWND hwnd, INT item, BOOL isLButton);
     HRESULT _HasSubMenu();
+    HRESULT _SetBarFocus(BOOL focus);
+    BOOL _HasBarFocus() { return m_barFocus; }
+    HRESULT _BarKeyDown(UINT vk);
+    void _SetOpenByKey(BOOL byKey) { m_openByKey = byKey; }
+    void _SetPopupEscape(BOOL escape) { m_popupEscape = escape; }
 
     HRESULT AdjustForTheme(BOOL bFlatStyle);
 
@@ -213,5 +222,8 @@ public:
 
 private:
     HRESULT _KeyboardItemChange(DWORD change);
+    void _BarPopupClosed(CMenuToolbarBase * tb, INT id);
+    HRESULT _OpenBarItem(CMenuToolbarBase * tb, INT id);
+    HRESULT _OpenBarItemByChar(WCHAR ch);
     HRESULT _CallCB(UINT uMsg, WPARAM wParam, LPARAM lParam, UINT id = 0, LPITEMIDLIST pidl = NULL);
 };
