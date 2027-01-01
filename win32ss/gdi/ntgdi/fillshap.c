@@ -1781,7 +1781,7 @@ NtGdiExtFloodFill(
     SURFACE    *psurf;
     EXLATEOBJ  exlo;
     BOOL       Ret = FALSE;
-    RECTL      DestRect;
+    RECTL      DestRect, SurfRect;
     POINTL     Pt;
     ULONG      ConvColor;
     PREGION    prgn;
@@ -1846,9 +1846,17 @@ NtGdiExtFloodFill(
      * Version b: create a flood mask and let MaskBlt blit a masked brush */
     ConvColor = XLATEOBJ_iXlate(&exlo.xlo, Color);
 
+    /* From here on in the coordinates of the surface, and nothing outside it: the fill writes the pixels itself */
+    RECTL_vOffsetRect(&DestRect, dc->ptlDCOrig.x, dc->ptlDCOrig.y);
+    Pt.x += dc->ptlDCOrig.x;
+    Pt.y += dc->ptlDCOrig.y;
+    RECTL_vSetRect(&SurfRect, 0, 0, psurf->SurfObj.sizlBitmap.cx, psurf->SurfObj.sizlBitmap.cy);
+
     /* A device managed surface has no bits: fill a copy of the area, which
      * IntEngEnter gets and IntEngLeave puts back through DrvCopyBits */
-    if (IntEngEnter(&EnterLeave, &psurf->SurfObj, &DestRect, FALSE, &Translate, &psoOutput))
+    if (RECTL_bIntersectRect(&DestRect, &DestRect, &SurfRect) &&
+        RECTL_bPointInRect(&DestRect, Pt.x, Pt.y) &&
+        IntEngEnter(&EnterLeave, &psurf->SurfObj, &DestRect, FALSE, &Translate, &psoOutput))
     {
         RECTL_vOffsetRect(&DestRect, Translate.x, Translate.y);
         Pt.x += Translate.x;

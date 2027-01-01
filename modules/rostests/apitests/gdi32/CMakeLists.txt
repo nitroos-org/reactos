@@ -114,6 +114,7 @@ list(APPEND SOURCE
     ExtTextOutMono.c
     ExtTextOutW.c
     FloodFillArea.c
+    FloodFillWindow.c
     GetClipBox.c
     GetNearestColor.c
     GetClipRgn.c
