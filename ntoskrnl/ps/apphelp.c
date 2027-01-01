@@ -273,6 +273,14 @@ ApphelpShimCacheFreeRoutine(
     ApphelpFree(Buffer);
 }
 
+/*
+ * Adds the entries of a stored cache to the table. The caller holds the cache lock.
+ *
+ * Every count, offset and length in the data is checked against the length of the data before it is used.
+ * The data is stored newest entry first, and the table never holds more than MAX_SHIM_ENTRIES: what comes
+ * after that many is not taken. A name that the table already has stays as it is (the entry in the table is
+ * the newer one) and is not linked a second time.
+ */
 NTSTATUS
 ApphelpCacheParse(
     _In_reads_(DataLength) PUCHAR Data,
@@ -285,6 +293,8 @@ ApphelpCacheParse(
     SHIM_CACHE_ENTRY Entry = EMPTY_SHIM_ENTRY;
     PSHIM_CACHE_ENTRY Result;
     PSHIM_PERSISTENT_CACHE_ENTRY Persistent;
+    BOOLEAN NewElement;
+    ULONG_PTR NameOffset;
 
     if (DataLength < CACHE_HEADER_SIZE_NT_52)
     {
@@ -308,41 +318,61 @@ ApphelpCacheParse(
     DPRINT("SHIMS: ApphelpCacheParse walking %d entries\n", NumEntries);
     for (Cur = 0; Cur < NumEntries; ++Cur)
     {
+        /* The table is full: the rest of the data is older than what was taken */
+        if (RtlNumberGenericTableElementsAvl(&ApphelpShimCache) >= MAX_SHIM_ENTRIES)
+        {
+            break;
+        }
+
         Persistent = (PSHIM_PERSISTENT_CACHE_ENTRY)(Data + SHIM_CACHE_HEADER_SIZE +
                                                     (Cur * SHIM_PERSISTENT_CACHE_ENTRY_SIZE));
-        /* The entry in the Persistent storage is not really a UNICODE_STRING,
-            so we have to convert the offset into a real pointer before using it. */
-        String.Length = Persistent->ImageName.Length;
-        String.MaximumLength = Persistent->ImageName.MaximumLength;
-        String.Buffer = (PWCHAR)((ULONG_PTR)Persistent->ImageName.Buffer + Data);
-
-        /* Now we copy all data to a local buffer, that can be safely duplicated by RtlInsert */
-        Entry.Persistent = *Persistent;
-        /* The name has to lie inside the data */
-        if ((ULONG_PTR)Persistent->ImageName.Buffer > DataLength ||
-            Persistent->ImageName.Length > DataLength - (ULONG_PTR)Persistent->ImageName.Buffer ||
-            !NT_SUCCESS(ApphelpDuplicateUnicodeString(&Entry.Persistent.ImageName, &String)))
+        /* The entry in the Persistent storage is not really a UNICODE_STRING:
+            its Buffer is the offset of the name in the data. The name has to lie inside the data
+            and to have characters. */
+        NameOffset = (ULONG_PTR)Persistent->ImageName.Buffer;
+        if (NameOffset > DataLength ||
+            Persistent->ImageName.Length > DataLength - NameOffset ||
+            Persistent->ImageName.Length == 0)
         {
             DPRINT1("SHIMS: ApphelpCacheParse invalid image name\n");
             return STATUS_INVALID_PARAMETER;
         }
+        String.Length = Persistent->ImageName.Length;
+        String.MaximumLength = Persistent->ImageName.Length;
+        String.Buffer = (PWCHAR)(Data + NameOffset);
+
+        /* Now we copy all data to a local buffer, that can be safely duplicated by RtlInsert */
+        Entry.Persistent = *Persistent;
+        if (!NT_SUCCESS(ApphelpDuplicateUnicodeString(&Entry.Persistent.ImageName, &String)))
+        {
+            DPRINT1("SHIMS: ApphelpCacheParse invalid image name\n");
+            return STATUS_INVALID_PARAMETER;
+        }
+        NewElement = FALSE;
         Result = RtlInsertElementGenericTableAvl(&ApphelpShimCache,
                                                  &Entry,
                                                  sizeof(Entry),
-                                                 NULL);
+                                                 &NewElement);
         if (!Result)
         {
             DPRINT1("SHIMS: ApphelpCacheParse insert failed\n");
             ApphelpFreeUnicodeString(&Entry.Persistent.ImageName);
             return STATUS_INVALID_PARAMETER;
         }
+        if (!NewElement)
+        {
+            /* The table has this name, and its entry is in the list once: only the copy of the name goes */
+            ApphelpFreeUnicodeString(&Entry.Persistent.ImageName);
+            continue;
+        }
         InsertTailList(&ApphelpShimCacheAge, &Result->List);
     }
     return STATUS_SUCCESS;
 }
 
-NTSTATUS ApphelpCacheFlush(VOID);
+VOID ApphelpCacheFlushNolock(VOID);
 
+/* Adds what the registry has stored to the table. The caller holds the cache lock. */
 BOOLEAN
 ApphelpCacheRead(VOID)
 {
@@ -388,7 +418,7 @@ ApphelpCacheRead(VOID)
         if (!NT_SUCCESS(Status))
         {
             /* Data of another format or damaged: whatever was taken from it is dropped, the cache starts empty */
-            ApphelpCacheFlush();
+            ApphelpCacheFlushNolock();
             Status = STATUS_SUCCESS;
         }
     }
@@ -437,6 +467,11 @@ ApphelpCacheWrite(VOID)
 
     /* Now we allocate and prepare some helpers */
     Buffer = ApphelpAlloc(Length);
+    if (!Buffer)
+    {
+        ApphelpCacheReleaseLock();
+        return FALSE;
+    }
     BufferNamePos = Buffer + Length;
     Header = (PSHIM_PERSISTENT_CACHE_HEADER)Buffer;
     WriteEntry = (PSHIM_PERSISTENT_CACHE_ENTRY)(Buffer + SHIM_CACHE_HEADER_SIZE);
@@ -460,8 +495,9 @@ ApphelpCacheWrite(VOID)
         ++WriteEntry;
         ListEntry = ListEntry->Flink;
     }
-    ApphelpCacheReleaseLock();
 
+    /* The value is stored with the lock still held: of two writers, the one that took its copy of the
+       cache last also stores last, and a reload never reads between the two */
     Status = ZwCreateKey(&KeyHandle, KEY_SET_VALUE, &AppCompatKeyAttributes, 0, NULL, REG_OPTION_NON_VOLATILE, NULL);
     if (NT_SUCCESS(Status))
     {
@@ -477,6 +513,7 @@ ApphelpCacheWrite(VOID)
     {
         DPRINT1("SHIMS: ApphelpCacheWrite could not even open Session Manager\\AppCompatCache (0x%x)\n", Status);
     }
+    ApphelpCacheReleaseLock();
 
     ApphelpFree(Buffer);
     return NT_SUCCESS(Status);
@@ -504,7 +541,9 @@ ApphelpCacheInitialize(VOID)
                                      ApphelpShimCacheFreeRoutine,
                                      NULL);
         InitializeListHead(&ApphelpShimCacheAge);
+        ApphelpCacheAcquireLock();
         ApphelpCacheEnabled = ApphelpCacheRead();
+        ApphelpCacheReleaseLock();
     }
     DPRINT("SHIMS: ApphelpCacheInitialize: %d\n", ApphelpCacheEnabled);
     return STATUS_SUCCESS;
@@ -567,7 +606,7 @@ ApphelpCacheRemoveEntryNolock(
     {
         PWSTR Buffer = Entry->Persistent.ImageName.Buffer;
         RemoveEntryList(&Entry->List);
-        if (RtlDeleteElementGenericTableAvl(&ApphelpShimCache, Entry))
+        if (RtlDeleteElementGenericTableAvl(&ApphelpShimCache, Entry) && Buffer)
         {
             ApphelpFree(Buffer);
         }
@@ -738,19 +777,39 @@ Cleanup:
     return Status;
 }
 
-NTSTATUS
-ApphelpCacheFlush(VOID)
+/* Empties the table and the list. The caller holds the cache lock. */
+VOID
+ApphelpCacheFlushNolock(VOID)
 {
     PVOID p;
 
-    DPRINT("SHIMS: ApphelpCacheFlush\n");
-    ApphelpCacheAcquireLock();
     while ((p = RtlEnumerateGenericTableAvl(&ApphelpShimCache, TRUE)))
     {
         ApphelpCacheRemoveEntryNolock((PSHIM_CACHE_ENTRY)p);
     }
+}
+
+NTSTATUS
+ApphelpCacheFlush(VOID)
+{
+    DPRINT("SHIMS: ApphelpCacheFlush\n");
+    ApphelpCacheAcquireLock();
+    ApphelpCacheFlushNolock();
     ApphelpCacheReleaseLock();
     return STATUS_SUCCESS;
+}
+
+/* Replaces the cache by what the registry has stored: nothing sees the cache between the two steps */
+BOOLEAN
+ApphelpCacheReload(VOID)
+{
+    BOOLEAN Result;
+
+    ApphelpCacheAcquireLock();
+    ApphelpCacheFlushNolock();
+    Result = ApphelpCacheRead();
+    ApphelpCacheReleaseLock();
+    return Result;
 }
 
 NTSTATUS
@@ -824,14 +883,22 @@ NtApphelpCacheControl(
             Status = ApphelpCacheDump();
             break;
         case ApphelpDBGReadRegistry:
-            DPRINT1("SHIMS: NtApphelpCacheControl( ApphelpDBGReadRegistry ): flushing cache.\n");
-            ApphelpCacheFlush();
-            DPRINT1("SHIMS: NtApphelpCacheControl( ApphelpDBGReadRegistry ): reading cache.\n");
-            Status = ApphelpCacheRead() ? STATUS_SUCCESS : STATUS_NOT_FOUND;
+            /* Replacing the cache of the machine is for the callers that may fill it */
+            Status = ApphelpCacheAccessCheck();
+            if (NT_SUCCESS(Status))
+            {
+                DPRINT1("SHIMS: NtApphelpCacheControl( ApphelpDBGReadRegistry ): reloading cache.\n");
+                Status = ApphelpCacheReload() ? STATUS_SUCCESS : STATUS_NOT_FOUND;
+            }
             break;
         case ApphelpDBGWriteRegistry:
-            DPRINT1("SHIMS: NtApphelpCacheControl( ApphelpDBGWriteRegistry ): writing cache.\n");
-            Status = ApphelpCacheWrite() ? STATUS_SUCCESS : STATUS_NOT_FOUND;
+            /* And so is storing it */
+            Status = ApphelpCacheAccessCheck();
+            if (NT_SUCCESS(Status))
+            {
+                DPRINT1("SHIMS: NtApphelpCacheControl( ApphelpDBGWriteRegistry ): writing cache.\n");
+                Status = ApphelpCacheWrite() ? STATUS_SUCCESS : STATUS_NOT_FOUND;
+            }
             break;
         default:
             DPRINT1("SHIMS: NtApphelpCacheControl( Invalid service requested )\n");

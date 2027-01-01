@@ -14,6 +14,8 @@ enum ServiceCommands
 {
     RegisterShimCacheWithHandle = 128,
     RegisterShimCacheWithoutHandle = 129,
+    StoreShimCache = 130,
+    ReloadShimCache = 131,
 };
 
 static NTSTATUS (NTAPI *pNtApphelpCacheControl)(APPHELPCACHESERVICECLASS, PAPPHELP_CACHE_SERVICE_LOOKUP);
@@ -103,6 +105,84 @@ static BOOLEAN RequestAddition(SC_HANDLE service_handle, BOOLEAN WithMapping)
     return TRUE;
 }
 
+/* The two services that store the cache in the registry and replace it by what is stored are for the callers
+   that may fill the cache: a caller without privileges is refused, and the cache answers as before */
+static void CheckStoreAndReloadRefused(UNICODE_STRING* PathName)
+{
+    HANDLE Token = NULL, Restricted = NULL, Impersonation = NULL;
+    NTSTATUS Status;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY, &Token) ||
+        !CreateRestrictedToken(Token, DISABLE_MAX_PRIVILEGE, 0, NULL, 0, NULL, 0, NULL, &Restricted) ||
+        !DuplicateToken(Restricted, SecurityImpersonation, &Impersonation) ||
+        !SetThreadToken(NULL, Impersonation))
+    {
+        skip("No token without privileges (%lu)\n", GetLastError());
+    }
+    else
+    {
+        Status = pNtApphelpCacheControl(ApphelpDBGReadRegistry, NULL);
+        ok_ntstatus(Status, STATUS_ACCESS_DENIED);
+        Status = pNtApphelpCacheControl(ApphelpDBGWriteRegistry, NULL);
+        ok_ntstatus(Status, STATUS_ACCESS_DENIED);
+        ok(RevertToSelf(), "RevertToSelf failed (%lu)\n", GetLastError());
+
+        /* The entry that was there is still there */
+        Status = CallCacheControl(PathName, FALSE, ApphelpCacheServiceLookup);
+        ok_ntstatus(Status, STATUS_SUCCESS);
+    }
+    if (Impersonation)
+        CloseHandle(Impersonation);
+    if (Restricted)
+        CloseHandle(Restricted);
+    if (Token)
+        CloseHandle(Token);
+}
+
+/* From the service: the cache is stored, replaced by what is stored, and answers as it did */
+static void CheckStoreAndReload(SC_HANDLE service_handle, UNICODE_STRING* PathName)
+{
+    SERVICE_STATUS ServiceStatus;
+    NTSTATUS Status;
+
+    RequestAddition(service_handle, TRUE);
+    Status = CallCacheControl(PathName, TRUE, ApphelpCacheServiceLookup);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+    CheckStoreAndReloadRefused(PathName);
+
+    ok(ControlService(service_handle, StoreShimCache, &ServiceStatus), "store: %lu\n", GetLastError());
+    ok(ControlService(service_handle, ReloadShimCache, &ServiceStatus), "reload: %lu\n", GetLastError());
+    Status = CallCacheControl(PathName, TRUE, ApphelpCacheServiceLookup);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    Status = CallCacheControl(PathName, FALSE, ApphelpCacheServiceLookup);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+    /* Removed from the cache but not from what is stored: the reload brings it back */
+    Status = CallCacheControl(PathName, FALSE, ApphelpCacheServiceRemove);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    Status = CallCacheControl(PathName, FALSE, ApphelpCacheServiceLookup);
+    ok_ntstatus(Status, STATUS_NOT_FOUND);
+    ok(ControlService(service_handle, ReloadShimCache, &ServiceStatus), "reload: %lu\n", GetLastError());
+    Status = CallCacheControl(PathName, FALSE, ApphelpCacheServiceLookup);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+
+    /* A second reload does not make a second entry of it: one remove and it is gone */
+    ok(ControlService(service_handle, ReloadShimCache, &ServiceStatus), "reload: %lu\n", GetLastError());
+    Status = CallCacheControl(PathName, FALSE, ApphelpCacheServiceRemove);
+    ok_ntstatus(Status, STATUS_SUCCESS);
+    Status = CallCacheControl(PathName, FALSE, ApphelpCacheServiceLookup);
+    ok_ntstatus(Status, STATUS_NOT_FOUND);
+    Status = CallCacheControl(PathName, FALSE, ApphelpCacheServiceRemove);
+    ok_ntstatus(Status, STATUS_NOT_FOUND);
+
+    /* What is stored no longer has the entry of this test */
+    ok(ControlService(service_handle, StoreShimCache, &ServiceStatus), "store: %lu\n", GetLastError());
+    ok(ControlService(service_handle, ReloadShimCache, &ServiceStatus), "reload: %lu\n", GetLastError());
+    Status = CallCacheControl(PathName, FALSE, ApphelpCacheServiceLookup);
+    ok_ntstatus(Status, STATUS_NOT_FOUND);
+}
+
 static void RunApphelpCacheControlTests(SC_HANDLE service_handle)
 {
     WCHAR szPath[MAX_PATH];
@@ -183,6 +263,8 @@ static void RunApphelpCacheControlTests(SC_HANDLE service_handle)
     Status = pNtApphelpCacheControl(ApphelpCacheServiceLookup, &CacheEntry);
     ok_ntstatus(Status, IsWindows7OrGreater() ? STATUS_NOT_FOUND : STATUS_INVALID_PARAMETER);
 
+    CheckStoreAndReload(service_handle, &ntPath);
+
     RtlFreeHeap(RtlGetProcessHeap(), 0, ntPath.Buffer);
 }
 
@@ -247,6 +329,12 @@ static DWORD WINAPI service_handler(DWORD ctrl, DWORD event_type, void *event_da
         {
             /* TODO: how should we communicate a failure? */
         }
+        break;
+    case StoreShimCache:
+        pNtApphelpCacheControl(ApphelpDBGWriteRegistry, NULL);
+        break;
+    case ReloadShimCache:
+        pNtApphelpCacheControl(ApphelpDBGReadRegistry, NULL);
         break;
     default:
         DbgPrint("Unhandled: %d\n", ctrl);
@@ -347,7 +435,8 @@ START_TEST(NtApphelpCacheControl)
     char **argv;
     int argc;
 
-    pRegisterServiceCtrlHandlerExA = (void*)GetProcAddress(GetModuleHandleA("advapi32.dll"), "RegisterServiceCtrlHandlerExA");
+    /* advapi32 is loaded on first use by this program: load it here, GetModuleHandle would not find it yet */
+    pRegisterServiceCtrlHandlerExA = (void*)GetProcAddress(LoadLibraryA("advapi32.dll"), "RegisterServiceCtrlHandlerExA");
     if (!pRegisterServiceCtrlHandlerExA)
     {
         win_skip("RegisterServiceCtrlHandlerExA not available, skipping tests\n");
