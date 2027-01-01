@@ -804,15 +804,51 @@ static HRESULT WINAPI HTMLStyleSheet_get_media(IHTMLStyleSheet *iface, BSTR *p)
     return E_NOTIMPL;
 }
 
-/* Whether the parenthesis at ptr begins an address without quotes, as in url(x). name is the start of the text */
-static BOOL is_css_plain_url(const WCHAR *name, const WCHAR *ptr)
+static BOOL is_css_hex_digit(WCHAR c)
 {
-    if(ptr - name < 3 || wcsnicmp(ptr - 3, L"url", 3))
-        return FALSE;
-    /* The end of a longer name is something else */
-    if(ptr - name > 3 && (iswalnum(ptr[-4]) || ptr[-4] >= 0x80 || wcschr(L"-_\\", ptr[-4])))
-        return FALSE;
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
 
+/* Returns the end of the name that begins at ptr, or ptr if none does. A name has letters, digits, hyphens, underscores, any character
+ * that is not ASCII, and escaped characters: a backslash with up to six hexadecimal digits and one white space, or with any other character.
+ * is_url: whether the name is url */
+static const WCHAR *skip_css_name(const WCHAR *ptr, BOOL *is_url)
+{
+    unsigned int len = 0, i, c;
+
+    *is_url = TRUE;
+    for(;; len++) {
+        if((*ptr >= 'a' && *ptr <= 'z') || (*ptr >= 'A' && *ptr <= 'Z') || (*ptr >= '0' && *ptr <= '9') ||
+           *ptr == '-' || *ptr == '_' || *ptr >= 0x80) {
+            c = *ptr++;
+        }else if(*ptr == '\\' && ptr[1] && !wcschr(L"\r\n\f", ptr[1])) {
+            ptr++;
+            if(is_css_hex_digit(*ptr)) {
+                for(c = 0, i = 0; i < 6 && is_css_hex_digit(*ptr); i++, ptr++)
+                    c = c * 16 + (*ptr <= '9' ? *ptr - '0' : (*ptr | 0x20) - 'a' + 10);
+                if(ptr[0] == '\r' && ptr[1] == '\n')
+                    ptr += 2;
+                else if(*ptr && wcschr(L" \t\r\n\f", *ptr))
+                    ptr++;
+            }else {
+                c = *ptr++;
+            }
+        }else {
+            break;
+        }
+        if(len >= 3 || (c | 0x20) != L"url"[len])
+            *is_url = FALSE;
+    }
+    if(len != 3)
+        *is_url = FALSE;
+    return ptr;
+}
+
+/* Whether the parenthesis at ptr, behind the name url, begins an address without quotes, as in url(x) */
+static BOOL is_css_plain_url(const WCHAR *ptr)
+{
+    if(*ptr != '(')
+        return FALSE;
     ptr++;
     while(*ptr && wcschr(L" \t\r\n\f", *ptr))
         ptr++;
@@ -824,12 +860,35 @@ static BOOL is_css_plain_url(const WCHAR *name, const WCHAR *ptr)
  * open has room for one character for each character of the text. */
 static const WCHAR *skip_css_rule(const WCHAR *ptr, WCHAR *open)
 {
-    const WCHAR *start = ptr, *end;
+    const WCHAR *end;
     size_t depth = 0;
+    BOOL is_url;
     WCHAR quote;
 
     for(; *ptr; ptr++) {
+        end = skip_css_name(ptr, &is_url);
+        if(end != ptr) {
+            ptr = end;
+            if(is_url && is_css_plain_url(ptr)) {
+                /* Only a closing parenthesis ends the address, whatever else is in it */
+                for(ptr++; *ptr && *ptr != ')'; ptr++) {
+                    if(*ptr == '\\' && ptr[1])
+                        ptr++;
+                }
+                if(!*ptr)
+                    return ptr;
+            }else {
+                ptr--; /* What follows the name is next */
+            }
+            continue;
+        }
+
         switch(*ptr) {
+        case '@':
+        case '#':
+            /* The name belongs to this character: it is not the one of an address */
+            ptr = skip_css_name(ptr + 1, &is_url) - 1;
+            break;
         case '\\':
             if(ptr[1])
                 ptr++;
@@ -855,17 +914,7 @@ static const WCHAR *skip_css_rule(const WCHAR *ptr, WCHAR *open)
                 return ptr;
             break;
         case '(':
-            if(!is_css_plain_url(start, ptr)) {
-                open[depth++] = ')';
-                break;
-            }
-            /* Only a closing parenthesis ends the address, whatever else is in it */
-            for(ptr++; *ptr && *ptr != ')'; ptr++) {
-                if(*ptr == '\\' && ptr[1])
-                    ptr++;
-            }
-            if(!*ptr)
-                return ptr;
+            open[depth++] = ')';
             break;
         case '[':
             open[depth++] = ']';
@@ -920,11 +969,19 @@ static const WCHAR *skip_css_space(const WCHAR *ptr)
 
 static void delete_css_rules(HTMLStyleSheet *This)
 {
+    nsIDOMCSSRuleList *rules = NULL;
+    UINT32 len = 0;
     nsresult nsres;
 
-    do {
-        nsres = nsIDOMCSSStyleSheet_DeleteRule(This->nsstylesheet, 0);
-    }while(NS_SUCCEEDED(nsres));
+    nsres = nsIDOMCSSStyleSheet_GetCssRules(This->nsstylesheet, &rules);
+    if(NS_SUCCEEDED(nsres) && rules) {
+        nsIDOMCSSRuleList_GetLength(rules, &len);
+        nsIDOMCSSRuleList_Release(rules);
+    }
+
+    /* From the last one: the engine moves the rules behind a deleted one */
+    while(len && NS_SUCCEEDED(nsres))
+        nsres = nsIDOMCSSStyleSheet_DeleteRule(This->nsstylesheet, --len);
 }
 
 static HRESULT WINAPI HTMLStyleSheet_put_cssText(IHTMLStyleSheet *iface, BSTR v)
