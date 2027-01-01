@@ -185,6 +185,7 @@ list(APPEND SOURCE
     DiskPortAccess.c
     NtQueryInformationFile.c
     NtQueryInformationFileNormalizedName.c
+    NtOpenFileBackupIntent.c
     NtQueryInformationProcess.c
     NtQueryInformationThread.c
     NtQueryInformationToken.c
