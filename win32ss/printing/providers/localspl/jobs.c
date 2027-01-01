@@ -78,6 +78,7 @@ _FreeUnlistedJob(PLOCAL_JOB pJob)
     DllFreeSplStr(pJob->pwszDocumentName);
     DllFreeSplStr(pJob->pwszMachineName);
     DllFreeSplStr(pJob->pwszNotifyName);
+    DllFreeSplStr(pJob->pwszPrintProcessorParameters);
     DllFreeSplStr(pJob->pwszUserName);
 
     if (pJob->pOwner)
@@ -86,24 +87,49 @@ _FreeUnlistedJob(PLOCAL_JOB pJob)
     DllFreeSplMem(pJob);
 }
 
+// Is there something in the job directory under a name of this Job ID?
+static BOOL
+_JobFileExists(PCWSTR pwszExtension, DWORD dwJobID)
+{
+    WCHAR wszFullPath[MAX_PATH];
+    DWORD dwErrorCode;
+
+    GetJobFilePath(pwszExtension, dwJobID, wszFullPath);
+    if (GetFileAttributesW(wszFullPath) != INVALID_FILE_ATTRIBUTES)
+        return TRUE;
+
+    dwErrorCode = GetLastError();
+    return dwErrorCode == ERROR_ACCESS_DENIED || dwErrorCode == ERROR_SHARING_VIOLATION;
+}
+
 static BOOL
 _GetNextJobID(PDWORD dwJobID)
 {
-    ++_dwLastJobID;
+    DWORD dwID;
 
-    while (LookupElementSkiplist(&GlobalJobList, &_dwLastJobID, NULL))
+    // Documents can be started at the same time, so one ID is handed out at a time.
+    // The lock is also the one under which jobs enter and leave the GlobalJobList.
+    EnterCriticalSection(&PrinterDeletionSection);
+
+    dwID = ++_dwLastJobID;
+
+    while (IS_VALID_JOB_ID(dwID) &&
+           (LookupElementSkiplist(&GlobalJobList, &dwID, NULL) ||
+            _JobFileExists(L"SPL", dwID) || _JobFileExists(L"SHD", dwID)))
     {
         // This ID is already taken. Try the next one.
-        ++_dwLastJobID;
+        dwID = ++_dwLastJobID;
     }
 
-    if (!IS_VALID_JOB_ID(_dwLastJobID))
+    LeaveCriticalSection(&PrinterDeletionSection);
+
+    if (!IS_VALID_JOB_ID(dwID))
     {
-        ERR("Job ID %lu isn't valid!\n", _dwLastJobID);
+        ERR("Job ID %lu isn't valid!\n", dwID);
         return FALSE;
     }
 
-    *dwJobID = _dwLastJobID;
+    *dwJobID = dwID;
     return TRUE;
 }
 
@@ -188,7 +214,6 @@ InitializeGlobalJobList(void)
     DWORD dwJobID;
     HANDLE hFind;
     PLOCAL_JOB pJob = NULL;
-    PWSTR p;
     WCHAR wszFullPath[MAX_PATH];
     WIN32_FIND_DATAW FindData;
 
@@ -220,13 +245,8 @@ InitializeGlobalJobList(void)
         if (FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
             continue;
 
-        // Extract the Job ID and verify the file name format at the same time.
-        // This includes all valid names (like "00005.SHD") and excludes invalid ones (like "10ABC.SHD").
-        dwJobID = wcstoul(FindData.cFileName, &p, 10);
-        if (!IS_VALID_JOB_ID(dwJobID))
-            continue;
-
-        if (_wcsicmp(p, L".SHD") != 0)
+        // Only files with the names the spooler gives are job files. The Job ID is in the name.
+        if (!ParseShadowFileName(FindData.cFileName, &dwJobID))
             continue;
 
         // This shadow file has a valid name. Construct the full path and try to load it.
@@ -235,23 +255,32 @@ InitializeGlobalJobList(void)
         if (!pJob)
             continue;
 
-        // Add it to the Global Job List.
-        if (!InsertElementSkiplist(&GlobalJobList, pJob))
+        // The file belongs to the job of its name only.
+        if (pJob->dwJobID != dwJobID)
         {
-            dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
-            ERR("InsertElementSkiplist failed for job %lu for the GlobalJobList!\n", pJob->dwJobID);
-            goto Cleanup;
+            ERR("Shadow file \"%S\" is for job %lu!\n", wszFullPath, pJob->dwJobID);
+            _FreeUnlistedJob(pJob);
+            continue;
         }
 
-        InterlockedIncrement(&pJob->pPrinter->lJobCount);
+        // Add it to the Global Job List. A job that can't be added doesn't keep the others from loading.
+        if (!InsertElementSkiplist(&GlobalJobList, pJob))
+        {
+            ERR("InsertElementSkiplist failed for job %lu for the GlobalJobList!\n", pJob->dwJobID);
+            _FreeUnlistedJob(pJob);
+            continue;
+        }
 
         // Add it to the Printer's Job List.
         if (!InsertElementSkiplist(&pJob->pPrinter->JobList, pJob))
         {
-            dwErrorCode = ERROR_NOT_ENOUGH_MEMORY;
             ERR("InsertElementSkiplist failed for job %lu for the Printer's Job List!\n", pJob->dwJobID);
-            goto Cleanup;
+            DeleteElementSkiplist(&GlobalJobList, pJob);
+            _FreeUnlistedJob(pJob);
+            continue;
         }
+
+        InterlockedIncrement(&pJob->pPrinter->lJobCount);
     }
     while (FindNextFileW(hFind, &FindData));
 
@@ -259,7 +288,7 @@ InitializeGlobalJobList(void)
 
 Cleanup:
     // Outside the loop
-    if (hFind)
+    if (hFind != INVALID_HANDLE_VALUE)
         FindClose(hFind);
 
     SetLastError(dwErrorCode);
@@ -1410,6 +1439,8 @@ ReadJobShadowFile(PCWSTR pwszFilePath)
 {
     DWORD cbFileSize;
     DWORD cbRead;
+    LARGE_INTEGER liFileSize;
+    WCHAR wszSpoolFile[MAX_PATH];
     HANDLE hFile = INVALID_HANDLE_VALUE;
     PLOCAL_JOB pJob;
     PLOCAL_JOB pReturnValue = NULL;
@@ -1422,15 +1453,33 @@ ReadJobShadowFile(PCWSTR pwszFilePath)
     TRACE("ReadJobShadowFile(%S)\n", pwszFilePath);
 
     // Try to open the file.
-    hFile = CreateFileW(pwszFilePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    hFile = OpenJobFile(pwszFilePath, GENERIC_READ, FILE_SHARE_READ);
     if (hFile == INVALID_HANDLE_VALUE)
     {
-        ERR("CreateFileW failed with error %lu for file \"%S\"!\n", GetLastError(), pwszFilePath);
+        ERR("OpenJobFile failed with error %lu for file \"%S\"!\n", GetLastError(), pwszFilePath);
+        goto Cleanup;
+    }
+
+    // The Spool File of the job has to be a plain file as well.
+    if (FAILED(StringCchCopyW(wszSpoolFile, _countof(wszSpoolFile), pwszFilePath)))
+        goto Cleanup;
+
+    wcscpy(wcsrchr(wszSpoolFile, L'.'), L".SPL");
+    if (!IsSpoolFileUsable(wszSpoolFile))
+    {
+        ERR("Spool File \"%S\" is not a plain file!\n", wszSpoolFile);
         goto Cleanup;
     }
 
     // Get its file size (small enough for a single DWORD) and allocate memory for all of it.
-    cbFileSize = GetFileSize(hFile, NULL);
+    if (!GetFileSizeEx(hFile, &liFileSize) || liFileSize.HighPart ||
+        liFileSize.LowPart < sizeof(SHD_HEADER) || liFileSize.LowPart > MAX_SHADOW_FILE_SIZE)
+    {
+        ERR("Invalid size of file \"%S\"!\n", pwszFilePath);
+        goto Cleanup;
+    }
+
+    cbFileSize = liFileSize.LowPart;
     pShadowFile = DllAllocSplMem(cbFileSize);
     if (!pShadowFile)
     {
@@ -1439,16 +1488,16 @@ ReadJobShadowFile(PCWSTR pwszFilePath)
     }
 
     // Read the entire file.
-    if (!ReadFile(hFile, pShadowFile, cbFileSize, &cbRead, NULL))
+    if (!ReadFile(hFile, pShadowFile, cbFileSize, &cbRead, NULL) || cbRead != cbFileSize)
     {
         ERR("ReadFile failed with error %lu for file \"%S\"!\n", GetLastError(), pwszFilePath);
         goto Cleanup;
     }
 
-    // Check signature and header size.
-    if (pShadowFile->dwSignature != SHD_WIN2003_SIGNATURE || pShadowFile->cbHeader != sizeof(SHD_HEADER))
+    // Check signature, header size and that everything the header refers to is inside the file.
+    if (!IsShadowFileComplete(pShadowFile, cbFileSize))
     {
-        ERR("Signature or Header Size mismatch for file \"%S\"!\n", pwszFilePath);
+        ERR("Invalid header or contents in file \"%S\"!\n", pwszFilePath);
         goto Cleanup;
     }
 
@@ -1489,6 +1538,13 @@ ReadJobShadowFile(PCWSTR pwszFilePath)
     pJob->pwszDatatype = AllocSplStr((PCWSTR)((ULONG_PTR)pShadowFile + pShadowFile->offDatatype));
     pJob->pwszMachineName = AllocSplStr((PCWSTR)((ULONG_PTR)pShadowFile + pShadowFile->offMachineName));
     CopyMemory(&pJob->stSubmitted, &pShadowFile->stSubmitted, sizeof(SYSTEMTIME));
+
+    if (!pJob->pDevMode || !pJob->pwszDatatype || !pJob->pwszMachineName)
+    {
+        ERR("Out of memory for file \"%S\"!\n", pwszFilePath);
+        _FreeUnlistedJob(pJob);
+        goto Cleanup;
+    }
 
     // Copy the optional values.
     if (pShadowFile->offDocumentName)
@@ -1542,10 +1598,10 @@ WriteJobShadowFile(PWSTR pwszFilePath, const PLOCAL_JOB pJob)
     TRACE("WriteJobShadowFile(%S, %p)\n", pwszFilePath, pJob);
 
     // Try to open the SHD file.
-    hSHDFile = CreateFileW(pwszFilePath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+    hSHDFile = OpenJobFileForWriting(pwszFilePath);
     if (hSHDFile == INVALID_HANDLE_VALUE)
     {
-        ERR("CreateFileW failed with error %lu for file \"%S\"!\n", GetLastError(), pwszFilePath);
+        ERR("OpenJobFileForWriting failed with error %lu for file \"%S\"!\n", GetLastError(), pwszFilePath);
         goto Cleanup;
     }
 
@@ -1586,7 +1642,7 @@ WriteJobShadowFile(PWSTR pwszFilePath, const PLOCAL_JOB pJob)
 
     // Determine the file size of the .SPL file
     wcscpy(wcsrchr(pwszFilePath, L'.'), L".SPL");
-    hSPLFile = CreateFileW(pwszFilePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    hSPLFile = OpenJobFile(pwszFilePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE);
     if (hSPLFile != INVALID_HANDLE_VALUE)
         pShadowFile->dwSPLSize = GetFileSize(hSPLFile, NULL);
 
