@@ -64,9 +64,18 @@ static void
 TestReleaseResource(void)
 {
     char Release[32];
+    BOOL Wow64 = FALSE;
 
     ReadRelease(L"winver.exe", Release, sizeof(Release));
     ok(!strcmp(Release, NITRO_VERSION_STR), "winver.exe says '%s', this build is '%s'\n", Release, NITRO_VERSION_STR);
+
+    /* The system directory of a 32-bit program on a 64-bit system holds no kernel */
+    IsWow64Process(GetCurrentProcess(), &Wow64);
+    if (Wow64)
+    {
+        skip("No ntoskrnl.exe in the system directory of a WoW64 process\n");
+        return;
+    }
 
     ReadRelease(L"ntoskrnl.exe", Release, sizeof(Release));
     ok(!Release[0], "ntoskrnl.exe carries the release '%s'\n", Release);
