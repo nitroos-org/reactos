@@ -1291,6 +1291,28 @@ static LONG_PTR *stub_do_args(MIDL_STUB_MESSAGE *pStubMsg,
     return retval_ptr;
 }
 
+/* The procedure number comes from the caller. The tables of the stub or of the server interface are indexed with it */
+static void check_proc_number(IRpcStubBuffer *stub, const RPC_MESSAGE *msg)
+{
+    BOOL valid = TRUE;
+
+    if (stub)
+        valid = CStdStubBuffer_HasMethod(stub, msg->ProcNum);
+    else
+    {
+        const RPC_SERVER_INTERFACE *server_if = msg->RpcInterfaceInformation;
+
+        if (server_if->DispatchTable)
+            valid = msg->ProcNum < server_if->DispatchTable->DispatchTableCount;
+    }
+
+    if (!valid)
+    {
+        WARN("procedure number %u out of range\n", msg->ProcNum);
+        RpcRaiseException(RPC_S_PROCNUM_OUT_OF_RANGE);
+    }
+}
+
 /***********************************************************************
  *            NdrStubCall2 [RPCRT4.@]
  *
@@ -1331,6 +1353,8 @@ LONG WINAPI NdrStubCall2(
     ULONG_PTR NdrCorrCache[256];
 
     TRACE("pThis %p, pChannel %p, pRpcMsg %p, pdwStubPhase %p\n", pThis, pChannel, pRpcMsg, pdwStubPhase);
+
+    check_proc_number(pThis, pRpcMsg);
 
     if (pThis)
         pServerInfo = CStdStubBuffer_GetServerInfo(pThis);
@@ -2042,6 +2066,8 @@ void RPC_ENTRY NdrAsyncServerCall(PRPC_MESSAGE pRpcMsg)
     RPC_STATUS status;
 
     TRACE("%p\n", pRpcMsg);
+
+    check_proc_number(NULL, pRpcMsg);
 
     pServerInfo = ((RPC_SERVER_INTERFACE *)pRpcMsg->RpcInterfaceInformation)->InterpreterInfo;
 

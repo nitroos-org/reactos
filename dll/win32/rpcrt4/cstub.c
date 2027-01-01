@@ -443,6 +443,14 @@ const IRpcStubBufferVtbl CStdStubBuffer_Delegating_Vtbl =
     CStdStubBuffer_DebugServerRelease
 };
 
+/* whether the tables of the stub have an entry and a description for the method */
+BOOL CStdStubBuffer_HasMethod(IRpcStubBuffer *iface, ULONG method)
+{
+    const CInterfaceStubHeader *header = get_stub_header(impl_from_IRpcStubBuffer(iface));
+
+    return method >= 3 && method < header->DispatchTableCount && !is_undescribed(header, method);
+}
+
 const MIDL_SERVER_INFO *CStdStubBuffer_GetServerInfo(IRpcStubBuffer *iface)
 {
     CStdStubBuffer *stub = impl_from_IRpcStubBuffer(iface);
