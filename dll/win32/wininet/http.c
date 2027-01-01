@@ -162,6 +162,7 @@ void server_release(server_t *server)
 
     if(server->cert_chain)
         CertFreeCertificateChain(server->cert_chain);
+    NETCON_forget_answer(server);
     free(server->name);
     free(server->scheme_host_port);
     free(server->header_name);
@@ -2063,12 +2064,21 @@ static void HTTPREQ_Destroy(object_header_t *hdr)
     free(request->app_cookies);
 }
 
+/* The query of the security flags after the connection has gone */
+static void keep_last_flags(http_request_t *req)
+{
+    req->last_flags = req->netconn->security_flags & (_SECURITY_ERROR_FLAGS_MASK | SECURITY_FLAG_SECURE
+        | SECURITY_FLAG_STRENGTH_WEAK | SECURITY_FLAG_STRENGTH_MEDIUM | SECURITY_FLAG_STRENGTH_STRONG);
+}
+
 static void http_release_netconn(http_request_t *req, BOOL reuse)
 {
     TRACE("%p %p %x\n",req, req->netconn, reuse);
 
     if(!is_valid_netconn(req->netconn))
         return;
+
+    keep_last_flags(req);
 
     if(reuse && req->netconn->keep_alive) {
         BOOL run_collector;
@@ -2276,7 +2286,8 @@ static DWORD HTTPREQ_QueryOption(object_header_t *hdr, DWORD option, void *buffe
             return ERROR_INSUFFICIENT_BUFFER;
 
         *size = sizeof(DWORD);
-        flags = is_valid_netconn(req->netconn) ? req->netconn->security_flags : req->security_flags | req->server->security_flags;
+        flags = is_valid_netconn(req->netconn) ? req->netconn->security_flags
+              : req->security_flags | req->last_flags | NETCON_answered_flags(req->server);
         *(DWORD *)buffer = flags;
 
         TRACE("INTERNET_OPTION_SECURITY_FLAGS %lx\n", flags);
@@ -3642,6 +3653,8 @@ static const object_vtbl_t HTTPREQVtbl = {
     HTTPREQ_LockRequestFile
 };
 
+static LONG last_request_id;
+
 /***********************************************************************
  *           HTTP_HttpOpenRequestW (internal)
  *
@@ -3672,6 +3685,7 @@ static DWORD HTTP_HttpOpenRequestW(http_session_t *session,
     request->hdr.dwContext = dwContext;
     request->hdr.decoding = session->hdr.decoding;
     request->contentLength = ~0;
+    request->id = InterlockedIncrement(&last_request_id);
 
     request->netconn_stream.data_stream.vtbl = &netconn_stream_vtbl;
     request->data_stream = &request->netconn_stream.data_stream;
@@ -4488,7 +4502,9 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
     /* The certificate errors that the client accepts end with every redirection, one to the same server too. It can
        accept them again. SECURITY_FLAG_IGNORE_REVOCATION accepts no certificate by itself and stays. */
     request->security_flags &= ~(SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_WRONG_USAGE
-                                 | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID);
+                                 | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID
+                                 | _SECURITY_ERROR_FLAGS_MASK | SECURITY_FLAG_SECURE);
+    request->cert_question = FALSE;
 
     if(urlComponents.dwHostNameLength) {
         BOOL same_server = is_redirect_to_same_server(request, &urlComponents);
@@ -4551,6 +4567,8 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
             new_server = get_server(host, urlComponents.nPort, secure, TRUE);
             server_release(request->server);
             request->server = new_server;
+            /* What the last connection found out is about another server */
+            request->last_flags = 0;
         }
 
         if (custom_port)
@@ -5182,7 +5200,7 @@ static const char *connect_peer_addr_str(http_request_t *request)
 /* fresh: connect anew even when the pool holds a connection of the host (the retry of a tunnel) */
 static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL fresh)
 {
-    netconn_t *netconn = NULL;
+    netconn_t *netconn = NULL, *iter, *next;
     DWORD res;
 
     if (request->netconn)
@@ -5196,6 +5214,8 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL f
         }
 
         TRACE("freeing netconn\n");
+        if (is_valid_netconn(request->netconn))
+            keep_last_flags(request);
         free_netconn(request->netconn);
         request->netconn = NULL;
     }
@@ -5208,16 +5228,21 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL f
 
     EnterCriticalSection(&connection_pool_cs);
 
-    while(!fresh && !list_empty(&request->server->conn_pool)) {
-        netconn = LIST_ENTRY(list_head(&request->server->conn_pool), netconn_t, pool_entry);
-        list_remove(&netconn->pool_entry);
+    if(!fresh) {
+        LIST_FOR_EACH_ENTRY_SAFE(iter, next, &request->server->conn_pool, netconn_t, pool_entry) {
+            /* Certificate errors that another request accepted are not accepted by this one */
+            if(iter->request_id != request->id && NETCON_errors_left(iter, request->security_flags))
+                continue;
 
-        if(is_valid_netconn(netconn) && NETCON_is_alive(netconn))
-            break;
+            list_remove(&iter->pool_entry);
+            if(is_valid_netconn(iter) && NETCON_is_alive(iter)) {
+                netconn = iter;
+                break;
+            }
 
-        TRACE("connection %p closed during idle\n", netconn);
-        free_netconn(netconn);
-        netconn = NULL;
+            TRACE("connection %p closed during idle\n", iter);
+            free_netconn(iter);
+        }
     }
 
     LeaveCriticalSection(&connection_pool_cs);
@@ -5240,7 +5265,8 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL f
                               INTERNET_STATUS_CONNECTING_TO_SERVER, (void *)cb, strlen(cb)+1);
     }
 
-    res = create_netconn(request->proxy ? request->proxy : request->server, request->security_flags,
+    request->last_flags &= _SECURITY_ERROR_FLAGS_MASK;
+    res = create_netconn(request->proxy ? request->proxy : request->server, request->security_flags | request->last_flags,
                          (request->hdr.ErrorMask & INTERNET_ERROR_MASK_COMBINED_SEC_CERT) != 0,
                          request->hdr.connect_timeout, &netconn);
     if(res != ERROR_SUCCESS) {
@@ -5248,6 +5274,8 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL f
         return res;
     }
 
+    netconn->request_id = request->id;
+    netconn->answer = request->cert_question;
     request->netconn = netconn;
 
     {
@@ -5261,6 +5289,26 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL f
     *reusing = FALSE;
     TRACE("Created connection to %s: %p\n", debugstr_w(request->server->name), netconn);
     return ERROR_SUCCESS;
+}
+
+static DWORD secure_http_connection(http_request_t *request, DWORD flags)
+{
+    DWORD res = NETCON_secure_connect(request->netconn, request->server, flags);
+
+    switch(res) {
+    case ERROR_SUCCESS:
+        request->cert_question = FALSE;
+        break;
+    case ERROR_INTERNET_SEC_CERT_DATE_INVALID:
+    case ERROR_INTERNET_SEC_CERT_CN_INVALID:
+    case ERROR_INTERNET_INVALID_CA:
+    case ERROR_INTERNET_SEC_CERT_ERRORS:
+    case ERROR_INTERNET_SEC_CERT_REV_FAILED:
+    case ERROR_INTERNET_SEC_INVALID_CERT:
+        request->cert_question = TRUE;
+        break;
+    }
+    return res;
 }
 
 static char *build_ascii_request( const WCHAR *str, void *data, DWORD data_len, DWORD *out_len )
@@ -5402,7 +5450,7 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
             if (request->proxy) secure_proxy_connect = TRUE;
             else
             {
-                res = NETCON_secure_connect(request->netconn, request->server, 0);
+                res = secure_http_connection(request, 0);
                 if (res != ERROR_SUCCESS)
                 {
                     WARN("failed to upgrade to secure connection\n");
@@ -5616,8 +5664,8 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
             }
             if (secure_proxy_connect && request->status_code == HTTP_STATUS_OK)
             {
-                res = NETCON_secure_connect(request->netconn, request->server,
-                                            tls_compat_retry ? NETCON_TLS_COMPAT : NETCON_TLS_NO_FALLBACK);
+                res = secure_http_connection(request,
+                                             tls_compat_retry ? NETCON_TLS_COMPAT : NETCON_TLS_NO_FALLBACK);
                 if (res == ERROR_INTERNET_SECURITY_CHANNEL_ERROR && !tls_compat_retry && NETCON_have_tls_compat())
                 {
                     /* The handshake without TLS 1.1/1.2 needs a new connection to the proxy (not to the host,

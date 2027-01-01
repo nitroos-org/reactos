@@ -51,8 +51,12 @@ typedef struct {
 
     LONG ref;
 
-    DWORD security_flags;
+    DWORD security_flags; /* the certificate errors, for InternetGetSecurityInfoByURL only */
     const CERT_CHAIN_CONTEXT *cert_chain;
+
+    /* The certificate whose errors a client accepted after a request had failed with them, and the flags of that request */
+    const CERT_CONTEXT *answered_cert;
+    DWORD answered_flags;
 
     struct list entry;
     struct list conn_pool;
@@ -85,6 +89,10 @@ typedef struct
     size_t peek_len;
     DWORD security_flags;
     BOOL mask_errors;
+    const CERT_CONTEXT *cert;   /* the certificate of the server */
+    DWORD ignored_errors;       /* its errors that were accepted (SECURITY_FLAG_IGNORE_*) */
+    LONG request_id;            /* the request that made the connection */
+    BOOL answer;                /* that request had failed with a certificate error before */
 
     BOOL keep_alive;
     DWORD64 keep_until;
@@ -326,7 +334,10 @@ typedef struct
     LPWSTR path;
     LPWSTR verb;
     netconn_t *netconn;
-    DWORD security_flags;
+    LONG id;
+    DWORD security_flags;       /* what the client accepts for this request */
+    DWORD last_flags;           /* security, strength and certificate errors of the last connection */
+    BOOL cert_question;         /* the last handshake failed with a certificate error */
     LPWSTR version;
     DWORD status_code;
     LPWSTR statusText;
@@ -413,6 +424,9 @@ WCHAR *INTERNET_FindProxyForProtocol(LPCWSTR szProxy, LPCWSTR proto);
 
 DWORD create_netconn(server_t*,DWORD,BOOL,DWORD,netconn_t**);
 void free_netconn(netconn_t*);
+DWORD NETCON_errors_left(netconn_t*,DWORD);
+DWORD NETCON_answered_flags(server_t*);
+void NETCON_forget_answer(server_t*);
 void NETCON_unload(void);
 #define NETCON_TLS_NO_FALLBACK 1
 #define NETCON_TLS_COMPAT      2
