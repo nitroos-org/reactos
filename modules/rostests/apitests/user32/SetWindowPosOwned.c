@@ -181,6 +181,47 @@ static void TestGroupLosesTopmost(void)
     }
 }
 
+static HWND s_hwndLeaves;
+
+/* One popup goes to the bottom as soon as it is moved */
+static LRESULT CALLBACK LeavesProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+{
+    if (uMsg == WM_WINDOWPOSCHANGED && hwnd == s_hwndLeaves)
+    {
+        s_hwndLeaves = NULL;
+        SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, FLAGS);
+    }
+    return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+}
+
+/* The owner is topmost, whatever a popup does in between */
+static void TestPopupLeaves(void)
+{
+    HWND hwndOwner, hwndPopup[2], hwndPlain;
+    HINSTANCE hInst = GetModuleHandleW(NULL);
+    UINT i, k;
+
+    for (k = 0; k < 2; k++)
+    {
+        hwndPlain = CreateWindowExW(WS_EX_TOOLWINDOW, L"SetWindowPosOwnedTest", L"plain", WS_POPUP | WS_VISIBLE, 300, 70, 50, 50, NULL, NULL, hInst, NULL);
+        hwndOwner = CreateWindowExW(WS_EX_TOOLWINDOW, L"SetWindowPosOwnedTest", L"owner", WS_POPUP | WS_VISIBLE, 10, 10, 200, 60, NULL, NULL, hInst, NULL);
+        for (i = 0; i < 2; i++)
+        {
+            hwndPopup[i] = CreateWindowExW(WS_EX_TOOLWINDOW, L"SetWindowPosOwnedTest", L"popup", WS_POPUP | WS_VISIBLE, 20 + 10 * i, 20 + 10 * i, 100, 40,
+                                           hwndOwner, NULL, hInst, NULL);
+            SetWindowLongPtrW(hwndPopup[i], GWLP_WNDPROC, (LONG_PTR)LeavesProc);
+        }
+        s_hwndLeaves = hwndPopup[k];
+        ok(SetWindowPos(hwndOwner, HWND_TOPMOST, 0, 0, 0, 0, FLAGS & ~SWP_NOOWNERZORDER), "SetWindowPos failed\n");
+        ok(s_hwndLeaves == NULL, "popup %u was not moved\n", k);
+        ok(IsTopmost(hwndOwner), "popup %u leaves: the owner is not topmost\n", k);
+        ok(ZPos(hwndOwner) < ZPos(hwndPlain), "popup %u leaves: the owner is below a window that is not topmost\n", k);
+        s_hwndLeaves = NULL;
+        DestroyOwnerAndPopups(hwndOwner, hwndPopup[0], hwndPopup[1]);
+        DestroyWindow(hwndPlain);
+    }
+}
+
 START_TEST(SetWindowPosOwned)
 {
     WNDCLASSW wc;
@@ -249,6 +290,7 @@ START_TEST(SetWindowPosOwned)
     TestTopmostOnOff(TRUE, 2, TRUE);
     TestTopmostOnOff(FALSE, 3, FALSE);
     TestGroupLosesTopmost();
+    TestPopupLeaves();
 
     UnregisterClassW(wc.lpszClassName, hInst);
 }

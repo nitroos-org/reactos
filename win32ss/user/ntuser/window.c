@@ -1352,8 +1352,8 @@ VOID FASTCALL IntLinkHwnd(PWND Wnd, HWND hWndPrev)
         }
         else
         {
-            /* A window above a topmost one is topmost */
-            if (Wnd->spwndNext &&
+            /* A top-level window above a topmost one is topmost */
+            if (Wnd->spwndNext && UserIsDesktopWindow(Wnd->spwndParent) &&
                 (Wnd->spwndNext->ExStyle & WS_EX_TOPMOST))
             {
                 Wnd->ExStyle |= WS_EX_TOPMOST;

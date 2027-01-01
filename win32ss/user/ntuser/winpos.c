@@ -2028,17 +2028,59 @@ done:
    return hWndInsertAfter;
 }
 
+/* TRUE if Window owns Wnd, or owns an owner of it */
+static
+BOOL FASTCALL
+WinPosIsOwnedBy(PWND Wnd, PWND Window)
+{
+   PWND Owner;
+
+   for (Owner = Wnd->spwndOwner; Owner; Owner = Owner->spwndOwner)
+   {
+      if (Owner == Window) return TRUE;
+   }
+   return FALSE;
+}
+
+/*
+ * The place of a window that is to be topmost, behind its popups. Usually this is the last popup that was moved. A popup can have left the
+ * topmost windows in its window procedure since: then it is the last one of them that is still there, or the top.
+ */
+static
+HWND FASTCALL
+WinPosTopmostPlace(PWND Window, HWND hWndInsertAfter)
+{
+   PWND Wnd;
+
+   if (hWndInsertAfter == HWND_TOPMOST)
+      return hWndInsertAfter;
+
+   /* The popups behind the first one do not have the state yet when no other topmost window is there */
+   Wnd = ValidateHwndNoErr(hWndInsertAfter);
+   while (Wnd && !(Wnd->ExStyle & WS_EX_TOPMOST) && WinPosIsOwnedBy(Wnd, Window))
+      Wnd = Wnd->spwndPrev;
+   if (Wnd && (Wnd->ExStyle & WS_EX_TOPMOST))
+      return hWndInsertAfter;
+
+   hWndInsertAfter = HWND_TOPMOST;
+   for (Wnd = Window->spwndParent->spwndChild; Wnd && (Wnd->ExStyle & WS_EX_TOPMOST); Wnd = Wnd->spwndNext)
+   {
+      if (WinPosIsOwnedBy(Wnd, Window))
+         hWndInsertAfter = UserHMGetHandle(Wnd);
+   }
+   return hWndInsertAfter;
+}
+
 /* A window became topmost after its popups: the windows it owns (or their popups) that stand above it are topmost too, not only the first one */
 static
 VOID FASTCALL
 WinPosPopupsTopmost(PWND Window)
 {
-   PWND Wnd, Owner;
+   PWND Wnd;
 
    for (Wnd = Window->spwndPrev; Wnd && !(Wnd->ExStyle & WS_EX_TOPMOST); Wnd = Wnd->spwndPrev)
    {
-      for (Owner = Wnd->spwndOwner; Owner && Owner != Window; Owner = Owner->spwndOwner);
-      if (Owner)
+      if (WinPosIsOwnedBy(Wnd, Window))
          Wnd->ExStyle |= WS_EX_TOPMOST;
    }
 }
@@ -2713,6 +2755,8 @@ co_WinPosSetWindowPosEx(
    /* Validate link windows. (also take into account shell window in hwndShellWindow) */
    if (!(WinPos.flags & SWP_NOZORDER) && WinPos.hwnd != UserGetShellWindow())
    {
+      if (MakeTopmost)
+         WinPos.hwndInsertAfter = WinPosTopmostPlace(Window, WinPos.hwndInsertAfter);
       IntLinkHwnd(Window, WinPos.hwndInsertAfter);
       /* The window was linked behind its popups, but it is asked to be topmost, or not to be, all the same */
       if (MakeTopmost)
