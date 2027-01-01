@@ -80,6 +80,7 @@ extern void func_ConsoleWinEvents(void);
 extern void func_ConsoleRedraw(void);
 extern void func_GetModuleHandleLoaderLock(void);
 extern void func_GetProcAddressLoaderLock(void);
+extern void func_ConsoleTitleBytes(void);
 extern void func_ConsoleUtf8CP(void);
 extern void func_ConsoleCreateRace(void);
 extern void func_ConsoleOrphanChild(void);
@@ -509,6 +510,7 @@ const struct test winetest_testlist[] =
     { "ConsoleRedraw",               func_ConsoleRedraw },
     { "GetModuleHandleLoaderLock",   func_GetModuleHandleLoaderLock },
     { "GetProcAddressLoaderLock",    func_GetProcAddressLoaderLock },
+    { "ConsoleTitleBytes",           func_ConsoleTitleBytes },
     { "ConsoleUtf8CP",               func_ConsoleUtf8CP },
     { "ConsoleCreateRace",           func_ConsoleCreateRace },
     { "ConsoleOrphanChild",          func_ConsoleOrphanChild },

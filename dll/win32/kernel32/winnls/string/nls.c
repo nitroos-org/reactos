@@ -987,7 +987,7 @@ IntWideCharToMultiByteUTF8(UINT CodePage,
             if (!TempLength)
             {
                 SetLastError(ERROR_INSUFFICIENT_BUFFER);
-                return MultiByteCount - TempLength;
+                return 0;
             }
             TempLength--;
             *MultiByteString++ = (CHAR)Char;
@@ -999,7 +999,7 @@ IntWideCharToMultiByteUTF8(UINT CodePage,
             if (TempLength < 2)
             {
                 SetLastError(ERROR_INSUFFICIENT_BUFFER);
-                return MultiByteCount - TempLength;
+                return 0;
             }
             MultiByteString[1] = 0x80 | (Char & 0x3f); Char >>= 6;
             MultiByteString[0] = 0xc0 | Char;
@@ -1019,7 +1019,7 @@ IntWideCharToMultiByteUTF8(UINT CodePage,
             if (TempLength < 4)
             {
                 SetLastError(ERROR_INSUFFICIENT_BUFFER);
-                return MultiByteCount - TempLength;
+                return 0;
             }
 
             Char = (Char - 0xd800) << 10;
@@ -1048,7 +1048,7 @@ IntWideCharToMultiByteUTF8(UINT CodePage,
         if (TempLength < 3)
         {
             SetLastError(ERROR_INSUFFICIENT_BUFFER);
-            return MultiByteCount - TempLength;
+            return 0;
         }
         MultiByteString[2] = 0x80 | (Char & 0x3f); Char >>= 6;
         MultiByteString[1] = 0x80 | (Char & 0x3f); Char >>= 6;
