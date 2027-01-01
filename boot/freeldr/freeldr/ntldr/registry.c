@@ -65,13 +65,18 @@ CmpFree(
     FrLdrHeapFree(Ptr, 0);
 }
 
-/* The check of a hive frees these before it returns */
+/*
+ * The memory of the check of a hive: a few blocks, one of which, the cell map,
+ * grows with the hive. A block of a loader heap is less than 512 KB, enough
+ * for a hive of about 11 million bytes. These are pages of their own, limited
+ * by the free memory only. The kernel takes them as free memory.
+ */
 PVOID
 NTAPI
 CmpAllocateTemporary(
     IN SIZE_T Size)
 {
-    return FrLdrTempAlloc(Size, TAG_CM);
+    return MmAllocateMemoryWithType(Size, LoaderFirmwareTemporary);
 }
 
 VOID
@@ -79,7 +84,7 @@ NTAPI
 CmpFreeTemporary(
     IN PVOID Ptr)
 {
-    FrLdrTempFree(Ptr, TAG_CM);
+    MmFreeMemory(Ptr);
 }
 
 /**
