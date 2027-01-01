@@ -652,7 +652,7 @@ static NTSTATUS create_snapshot(device_extension* Vcb, PFILE_OBJECT FileObject, 
     }
 
     subvol_fcb = subvol_obj->FsContext;
-    if (!subvol_fcb) {
+    if (!subvol_fcb || !subvol_fcb->subvol) { // the volume itself is in no subvolume
         Status = STATUS_INVALID_PARAMETER;
         goto end;
     }
@@ -1191,6 +1191,10 @@ static NTSTATUS get_inode_info(PFILE_OBJECT FileObject, void* data, ULONG length
     if (fcb->ads)
         fcb = ccb->fileref->parent->fcb;
 
+    // the volume itself is in no subvolume
+    if (!fcb->subvol)
+        return STATUS_INVALID_PARAMETER;
+
     old_style = length < offsetof(btrfs_inode_info, sparse_size) + sizeof(((btrfs_inode_info*)NULL)->sparse_size);
 
     ExAcquireResourceSharedLite(fcb->Header.Resource, true);
@@ -1355,6 +1359,10 @@ static NTSTATUS set_inode_info(PFILE_OBJECT FileObject, void* data, ULONG length
 
     if (fcb->ads)
         fcb = ccb->fileref->parent->fcb;
+
+    // the volume itself is in no subvolume
+    if (!fcb->subvol)
+        return STATUS_INVALID_PARAMETER;
 
     if (is_subvol_readonly(fcb->subvol, Irp)) {
         WARN("trying to change inode on readonly subvolume\n");
