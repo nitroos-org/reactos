@@ -557,6 +557,94 @@ static void Test_GlassReshow(BOOL bPaintMsg)
 }
 
 /*
+ * A window below a glass popup draws while the popup is open (the page of a browser moves under an open panel): the
+ * transparent margin of the popup shows what is there now, the card of it stays. What is drawn below a window that lies
+ * between the two is not seen.
+ */
+static void Test_GlassBelowDraws(void)
+{
+    HRESULT (WINAPI *pExtend)(HWND, const LC_MARGINS *);
+    LC_MARGINS Glass = { -1, -1, -1, -1 };
+    HMODULE hDwm = LoadLibraryW(L"dwmapi.dll");
+    HWND hBack, hGreen, hWnd;
+    HDC hdc, hdcWnd;
+    HBITMAP hbm;
+    HBRUSH hbr;
+    DWORD *Bits = NULL;
+    RECT rc = { 50, 50, 90, 60 }; /* (100,100)-(140,110) on the screen: in the margin, its top left part */
+    COLORREF c;
+    int x, y;
+
+    pExtend = hDwm ? (PVOID)GetProcAddress(hDwm, "DwmExtendFrameIntoClientArea") : NULL;
+    if (pExtend && GlassRefused(hDwm, "Test_GlassBelowDraws"))
+        return;
+    if (!pExtend)
+    {
+        skip("DwmExtendFrameIntoClientArea is not available\n");
+        return;
+    }
+    hBack = CreateBack();
+    /* Between the two, over the right end of the margin */
+    hGreen = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, L"LcGreen", L"", WS_POPUP | WS_VISIBLE,
+                             285, 100, 40, 150, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    UpdateWindow(hGreen);
+    hbm = MakeDib(&hdc, 0, GR_CX, GR_CY, &Bits);
+    g_hdcGlassSrc = hdc;
+    for (y = GR_MARGIN; Bits && y < GR_CY - GR_MARGIN; y++)
+        for (x = GR_MARGIN; x < GR_CX - GR_MARGIN; x++)
+            Bits[y * GR_CX + x] = 0xFFFFFFFF;
+    hWnd = CreateTop(L"LcGlassPaint", 0, FALSE);
+    ok(pExtend(hWnd, &Glass) == S_OK, "DwmExtendFrameIntoClientArea failed\n");
+    ShowWindow(hWnd, SW_SHOWNOACTIVATE);
+    Pump();
+    c = ScreenPixel(105, 105);
+    ok(Near(c, RGB(200, 0, 0)), "margin: 0x%06lx, expected what is below (200,0,0)\n", c);
+    c = ScreenPixel(292, 175);
+    ok(Near(c, RGB(0, 200, 0)), "margin over the window between: 0x%06lx, expected (0,200,0)\n", c);
+
+    /* A part of the window below changes */
+    hbr = CreateSolidBrush(RGB(0, 0, 200));
+    hdcWnd = GetDC(hBack);
+    FillRect(hdcWnd, &rc, hbr);
+    ReleaseDC(hBack, hdcWnd);
+    DeleteObject(hbr);
+    Pump();
+    c = ScreenPixel(105, 105);
+    todo_ros_if(g_Level < 2)
+    ok(Near(c, RGB(0, 0, 200)), "margin where the window below drew: 0x%06lx, expected (0,0,200)\n", c);
+    c = ScreenPixel(145, 105);
+    ok(Near(c, RGB(200, 0, 0)), "margin beside what was drawn: 0x%06lx, expected (200,0,0)\n", c);
+
+    /* All of it changes */
+    BackToBlack(hBack);
+    Pump();
+    c = ScreenPixel(105, 105);
+    todo_ros_if(g_Level < 2)
+    ok(Near(c, RGB(0, 0, 0)), "margin over a window that turned black, where it drew before: 0x%06lx, expected black\n", c);
+    c = ScreenPixel(200, 245);
+    todo_ros_if(g_Level < 2)
+    ok(Near(c, RGB(0, 0, 0)), "margin over a window that turned black: 0x%06lx, expected black\n", c);
+    c = ScreenPixel(200, 175);
+    ok(Near(c, RGB(255, 255, 255)), "card over a window that turned black: 0x%06lx, expected white\n", c);
+    c = ScreenPixel(292, 175);
+    ok(Near(c, RGB(0, 200, 0)), "margin over the window between, after the lower one drew: 0x%06lx, expected (0,200,0)\n", c);
+
+    /* The popup goes: what is below it */
+    DestroyWindow(hWnd);
+    Pump();
+    c = ScreenPixel(200, 175);
+    ok(Near(c, RGB(0, 0, 0)), "after the glass popup is gone: 0x%06lx, expected black\n", c);
+
+    DestroyWindow(hGreen);
+    RestoreBack(hBack);
+    DestroyWindow(hBack);
+    g_hdcGlassSrc = NULL;
+    DeleteDC(hdc);
+    DeleteObject(hbm);
+    FreeLibrary(hDwm);
+}
+
+/*
  * A glass popup that keeps its DC and copies its content to it while it is hidden (the copy is not seen), then is shown
  * and copied to again: the margin of the shown window shows what is below it, and a window that was hidden with its
  * content copied once more shows the same after the next show. Nothing here depends on whether the copy to the hidden
@@ -1294,6 +1382,7 @@ START_TEST(LayeredCompose)
     Test_GlassFollows();
     Test_GlassReshow(FALSE);
     Test_GlassReshow(TRUE);
+    Test_GlassBelowDraws();
     Test_GlassHiddenCopy();
     Test_GlassBlackFill();
     Test_GlassOtherDesktop();
