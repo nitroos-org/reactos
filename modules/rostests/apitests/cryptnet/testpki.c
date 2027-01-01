@@ -25,7 +25,7 @@ static struct
     const char *Path;
     DER Body;
     LONG Requests;
-} g_Pages[8];
+} g_Pages[24];
 
 static BYTE *Allocate(DWORD Size)
 {
@@ -310,7 +310,7 @@ const CERT_CONTEXT *MakeCertificate(DWORD Number, const char *Subject, const TES
     if (Extensions->KeyUsage)
     {
         BYTE Bits[2] = { 0, (BYTE)Extensions->KeyUsage };
-        All[Count++] = Extension(szOID_KEY_USAGE, Wrap(0x03, Bits, sizeof(Bits)));
+        All[Count++] = Extension(szOID_KEY_USAGE, Wrap(0x03, Bits, Extensions->KeyUsage == NO_BITS ? 1 : sizeof(Bits)));
     }
     if (Extensions->Usage)
         All[Count++] = Extension(szOID_ENHANCED_KEY_USAGE, Tlv(0x30, 1, Oid(Extensions->Usage)));
