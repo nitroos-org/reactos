@@ -1718,7 +1718,8 @@ static BOOL is_cert_issued_by(const CERT_CONTEXT *cert, const CERT_CONTEXT *issu
     return TRUE;
 }
 
-static DWORD verify_cert_revocation_with_crl_online(const CERT_CONTEXT *cert, const CRL_CONTEXT *crl)
+static DWORD verify_cert_revocation_with_crl_online(const CERT_CONTEXT *cert, const CERT_CONTEXT *issuer,
+        const CRL_CONTEXT *crl)
 {
     PCRL_ENTRY entry = NULL;
 
@@ -1733,7 +1734,8 @@ static DWORD verify_cert_revocation_with_crl_online(const CERT_CONTEXT *cert, co
         return CRYPT_E_REVOCATION_OFFLINE;
     }
 
-    return ERROR_SUCCESS;
+    /* Nor can a CRL of this issuer, when the cert is from another one. */
+    return is_cert_issued_by(cert, issuer) ? ERROR_SUCCESS : CRYPT_E_REVOCATION_OFFLINE;
 }
 
 /* Whether the CRL is from the issuer of the certificate, and that issuer may sign CRLs. */
@@ -1822,7 +1824,7 @@ static DWORD verify_cert_revocation_from_urls(const CRYPT_URL_ARRAY *array, cons
         if ((crl = retrieve_signed_crl(array->rgwszUrl[i], issuer,
                 !!(verify_flags & CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION), timeout)))
         {
-            error = verify_cert_revocation_with_crl_online(cert, crl);
+            error = verify_cert_revocation_with_crl_online(cert, issuer, crl);
             if (error != CRYPT_E_REVOCATION_OFFLINE)
             {
                 *next_update = crl->pCrlInfo->NextUpdate;
