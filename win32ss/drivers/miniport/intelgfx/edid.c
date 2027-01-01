@@ -280,6 +280,70 @@ ParseCtaBlocks(
     }
 }
 
+static ULONG
+ModeRate(
+    _In_ const IGFX_MODE *Mode)
+{
+    return (IgfxModeMilliHz(Mode) + 500) / 1000;
+}
+
+static BOOLEAN
+SameSize(
+    _In_ const IGFX_MODE *A,
+    _In_ const IGFX_MODE *B)
+{
+    return A->HDisplay == B->HDisplay && A->VDisplay == B->VDisplay;
+}
+
+/* Whether A is the better mode of its size for a request without a rate */
+static BOOLEAN
+RateIsBetter(
+    _In_ const IGFX_MODE *A,
+    _In_ const IGFX_MODE *B,
+    _In_ const IGFX_MODE *Preferred)
+{
+    ULONG RateA = ModeRate(A), RateB = ModeRate(B);
+
+    if (Preferred->Clock != 0 && SameSize(A, Preferred))
+    {
+        if (RateA == ModeRate(Preferred) || RateB == ModeRate(Preferred))
+            return RateB != ModeRate(Preferred);
+    }
+
+    /* The highest one up to 60 Hz, else the lowest one */
+    if ((RateA <= 60) != (RateB <= 60))
+        return RateA <= 60;
+    return (RateA <= 60) ? RateA > RateB : RateA < RateB;
+}
+
+/*
+ * The system does not tell the driver that a request has no refresh rate. It
+ * takes the last listed mode of that size, unless a rate is stored to compare
+ * with. So the best mode of each size comes last.
+ */
+static VOID
+OrderRates(
+    _Inout_ PIGFX_SINK Sink,
+    _In_ const IGFX_MODE *Preferred)
+{
+    ULONG i, k;
+    IGFX_MODE Mode;
+
+    for (i = 0; i < Sink->ModeCount; i++)
+    {
+        for (k = i + 1; k < Sink->ModeCount; k++)
+        {
+            if (SameSize(&Sink->Modes[i], &Sink->Modes[k]) &&
+                RateIsBetter(&Sink->Modes[i], &Sink->Modes[k], Preferred))
+            {
+                Mode = Sink->Modes[i];
+                Sink->Modes[i] = Sink->Modes[k];
+                Sink->Modes[k] = Mode;
+            }
+        }
+    }
+}
+
 /*
  * Lists the modes of a monitor that a port of MaxClock kHz can carry. The first
  * block must be valid; the second one is used if it is a valid CTA extension.
@@ -294,6 +358,7 @@ IgfxParseEdid(
 {
     static const UCHAR Aspects[4][2] = { { 16, 10 }, { 4, 3 }, { 5, 4 }, { 16, 9 } };
     const UCHAR *Cta = NULL;
+    IGFX_MODE Preferred = { 0 };
     ULONG i, Width, Height;
 
     memset(Sink, 0, sizeof(*Sink));
@@ -315,7 +380,11 @@ IgfxParseEdid(
 
     /* The first descriptor is the preferred mode */
     for (i = 54; i <= 108; i += 18)
+    {
         AddDetailedTiming(Sink, &Edid[i]);
+        if (i == 54 && Sink->ModeCount != 0)
+            Preferred = Sink->Modes[0];
+    }
 
     if (Cta)
     {
@@ -342,5 +411,6 @@ IgfxParseEdid(
     if (Edid[35] & 0x20)
         AddDmtMode(Sink, 640, 480);
 
+    OrderRates(Sink, &Preferred);
     return Sink->ModeCount != 0;
 }
