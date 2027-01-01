@@ -35,6 +35,7 @@ typedef struct tagDEVICE
     LIST_ENTRY ListEntry;
     const DEVVTBL* FuncTable;     ///< Driver function table.
     const DEVVTBL* FileFuncTable; ///< Used only by mounted storage devices.
+    PVOID Volume;                 ///< What the file system keeps about the mounted volume.
     PSTR DeviceName;
     ULONG DeviceId; ///< Entry ID in FileData when the device gets referenced.
     ULONG ReferenceCount;
@@ -692,6 +693,51 @@ FsRegisterDevice(
 
     InsertHeadList(&DeviceListHead, &pNewEntry->ListEntry);
     return TRUE;
+}
+
+/*
+ * What a file system keeps about a volume belongs to the device.  A device ID does not say which device it is: it
+ * is an entry of FileData, and the next device that is opened after the device was closed gets the same one.
+ */
+VOID
+FsSetVolume(
+    _In_ ULONG DeviceId,
+    _In_ PVOID Volume)
+{
+    DEVICE* pDevice = FsGetDeviceById(DeviceId);
+
+    if (pDevice)
+        pDevice->Volume = Volume;
+}
+
+PVOID
+FsGetVolume(
+    _In_ ULONG DeviceId)
+{
+    DEVICE* pDevice = FsGetDeviceById(DeviceId);
+
+    return pDevice ? pDevice->Volume : NULL;
+}
+
+/* The device has other contents from now on: the next open looks for the file system again */
+VOID
+FsForgetVolume(
+    _In_ PCSTR DeviceName)
+{
+    PLIST_ENTRY pEntry;
+
+    for (pEntry = DeviceListHead.Flink;
+         pEntry != &DeviceListHead;
+         pEntry = pEntry->Flink)
+    {
+        DEVICE* pDevice = CONTAINING_RECORD(pEntry, DEVICE, ListEntry);
+
+        if (strcmp(pDevice->DeviceName, DeviceName) == 0)
+        {
+            pDevice->FileFuncTable = NULL;
+            pDevice->Volume = NULL;
+        }
+    }
 }
 
 PCWSTR FsGetServiceName(ULONG FileId)
