@@ -1424,6 +1424,8 @@ PrnDcReset(HDC hdc, const DEVMODEW *pdmInit, PBOOL pbHandled)
 
     /* Nothing can fail from here on; restore saved levels before the bitmap goes */
     PrnDcResetAttributes(hdc);
+    /* Behind the reset: restoring a saved level would bring the old page back */
+    NtGdiSetVirtualResolution(hdc, cx, cy, caps.ulHorzSize, caps.ulVertSize);
     if (hbm)
     {
         SelectObject(hdc, hbm);
