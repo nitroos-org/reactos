@@ -983,22 +983,27 @@ BOOL CNotifyToolbar::RemoveButton(_In_ CONST NOTIFYICONDATA *iconData)
         TBBUTTON btn;
         GetButton(index, &btn);
         int oldIconIndex = btn.iBitmap;
-        ImageList_Remove(m_ImageList, oldIconIndex);
 
-        // Update other icons!
-        int count = GetButtonCount();
-        for (int i = 0; i < count; i++)
+        /* An icon may have no image (-1), and for ImageList_Remove that index means every image */
+        if (oldIconIndex >= 0)
         {
-            TBBUTTON btn;
-            GetButton(i, &btn);
+            ImageList_Remove(m_ImageList, oldIconIndex);
 
-            if (btn.iBitmap > oldIconIndex)
+            // Update other icons!
+            int count = GetButtonCount();
+            for (int i = 0; i < count; i++)
             {
-                TBBUTTONINFO tbbi2 = { 0 };
-                tbbi2.cbSize = sizeof(tbbi2);
-                tbbi2.dwMask = TBIF_BYINDEX | TBIF_IMAGE;
-                tbbi2.iImage = btn.iBitmap-1;
-                SetButtonInfo(i, &tbbi2);
+                TBBUTTON btn;
+                GetButton(i, &btn);
+
+                if (btn.iBitmap > oldIconIndex)
+                {
+                    TBBUTTONINFO tbbi2 = { 0 };
+                    tbbi2.cbSize = sizeof(tbbi2);
+                    tbbi2.dwMask = TBIF_BYINDEX | TBIF_IMAGE;
+                    tbbi2.iImage = btn.iBitmap-1;
+                    SetButtonInfo(i, &tbbi2);
+                }
             }
         }
     }
