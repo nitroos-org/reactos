@@ -80,6 +80,7 @@ extern void func_CopyImage(void);
 extern void func_CallbackStateCallNextUnhooked(void);
 extern void func_CalculatePopupWindowPosition(void);
 extern void func_ChangeDisplaySettings(void);
+extern void func_ChangeDisplaySettingsPanning(void);
 extern void func_CreateDialog(void);
 extern void func_CreateIconFromResourceEx(void);
 extern void func_CreateWindowAnsiName(void);
@@ -513,6 +514,7 @@ const struct test winetest_testlist[] =
     { "CallbackStateCallNextUnhooked", func_CallbackStateCallNextUnhooked },
     { "CalculatePopupWindowPosition", func_CalculatePopupWindowPosition },
     { "ChangeDisplaySettings", func_ChangeDisplaySettings },
+    { "ChangeDisplaySettingsPanning", func_ChangeDisplaySettingsPanning },
     { "CreateDialog", func_CreateDialog },
     { "CreateIconFromResourceEx", func_CreateIconFromResourceEx },
     { "CreateWindowAnsiName", func_CreateWindowAnsiName },
