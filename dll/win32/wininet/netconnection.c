@@ -1032,6 +1032,17 @@ BOOL NETCON_is_alive(netconn_t *netconn)
     int len;
     char b;
 
+    /* A server that closes a TLS connection sends a last record first, so there is something to read in a closed connection
+     * too. It may also be in extra_buf, read together with the last data. Data goes to peek_msg and is not lost. */
+    if (netconn->secure && !netconn->peek_msg)
+    {
+        SIZE_T size;
+        BOOL eof;
+        DWORD res = read_ssl_chunk(netconn, &b, 0, FALSE, &size, &eof);
+
+        return res == WSAEWOULDBLOCK || (res == ERROR_SUCCESS && netconn->peek_msg);
+    }
+
     set_socket_blocking(netconn, FALSE);
     len = sock_recv(netconn->socket, &b, 1, MSG_PEEK);
 
