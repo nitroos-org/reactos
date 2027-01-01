@@ -6087,7 +6087,7 @@ IntGetRealGlyph(
     FT_Render_Mode RenderMode = (FT_Render_Mode)Cache->Hashed.Aspect.RenderMode;
     FT_Int32 LoadFlags = FT_LOAD_DEFAULT;
     FT_Pos AdvanceX = 0, AdvanceY = 0, InkRight = 0;
-    BOOL bKeepAdvance = FALSE;
+    BOOL bKeepAdvance = FALSE, bStrikeAdvance = FALSE;
 
     ASSERT_FREETYPE_LOCK_HELD();
 
@@ -6113,8 +6113,9 @@ IntGetRealGlyph(
         /* Layout must not depend on how the glyph is drawn: take the advance from the regular hinted load, which
            for a font with embedded strikes can differ from the outline's */
         bKeepAdvance = (IntLoadGlyphAdvance(Cache, &AdvanceX, &AdvanceY) == FT_Err_Ok);
-        if (bKeepAdvance && !Cache->Hashed.Aspect.NaturalWidth &&
-            Cache->Hashed.Face->glyph->format == FT_GLYPH_FORMAT_BITMAP)
+        bStrikeAdvance = (bKeepAdvance && !Cache->Hashed.Aspect.NaturalWidth &&
+                          Cache->Hashed.Face->glyph->format == FT_GLYPH_FORMAT_BITMAP);
+        if (bStrikeAdvance)
         {
             /* Right edge of the strike's ink, the extent the layout was made for */
             InkRight = (FT_Pos)(Cache->Hashed.Face->glyph->bitmap_left +
@@ -6161,31 +6162,42 @@ IntGetRealGlyph(
     if (LoadFlags & FT_LOAD_NO_AUTOHINT)
         IntKeepThinStrokes(glyph);
 
-    /* The outline can be hinted wider than the embedded strike the advance came from (Tahoma's "m" at 11 ppem:
-       9 px against 8). The ink then runs into the cell of the next glyph, and a following narrow glyph such as the
-       dot merges with it. Bring the ink of such an outline inside the ink extent of the strike: move it left as far
-       as its left bearing allows, then narrow what is still outside. */
-    if (bKeepAdvance && InkRight > 0 && !Cache->Hashed.Aspect.Emu.Bold && !Cache->Hashed.Aspect.Emu.Italic &&
-        glyph->format == FT_GLYPH_FORMAT_OUTLINE && glyph->advance.x > AdvanceX &&
+    /* The strike the advance came from can be narrower or wider than the outline (Tahoma's "l" at 11 ppem: 2 px for
+       2.52) */
+    if (bStrikeAdvance && !Cache->Hashed.Aspect.Emu.Bold && !Cache->Hashed.Aspect.Emu.Italic &&
+        glyph->format == FT_GLYPH_FORMAT_OUTLINE &&
         memcmp(&Cache->Hashed.matTransform, &identityMat, sizeof(identityMat)) == 0)
     {
-        FT_BBox bbox;
-        FT_Outline_Get_CBox(&glyph->outline, &bbox);
-        if (bbox.xMax > InkRight)
+        if (RenderMode == FT_RENDER_MODE_LCD)
         {
-            FT_Pos shift = min(max(bbox.xMin, 0), bbox.xMax - InkRight);
+            /* The outline is drawn in the middle of the strike's advance, so that the letters keep even distances */
+            FT_Pos Exact = FT_MulFix(glyph->linearHoriAdvance, Cache->Hashed.Face->size->metrics.x_scale);
 
-            if (shift)
-            {
-                FT_Outline_Translate(&glyph->outline, -shift, 0);
-                bbox.xMin -= shift;
-                bbox.xMax -= shift;
-            }
+            FT_Outline_Translate(&glyph->outline, (AdvanceX - Exact) / 2, 0);
+        }
+        else if (InkRight > 0 && glyph->advance.x > AdvanceX)
+        {
+            /* The ink of a wider outline is brought inside the ink of the strike: moved left as far as its left
+               bearing allows, then narrowed */
+            FT_BBox bbox;
+
+            FT_Outline_Get_CBox(&glyph->outline, &bbox);
             if (bbox.xMax > InkRight)
             {
-                FT_Matrix mat = identityMat;
-                mat.xx = FT_DivFix(InkRight, bbox.xMax);
-                FT_Outline_Transform(&glyph->outline, &mat);
+                FT_Pos shift = min(max(bbox.xMin, 0), bbox.xMax - InkRight);
+
+                if (shift)
+                {
+                    FT_Outline_Translate(&glyph->outline, -shift, 0);
+                    bbox.xMin -= shift;
+                    bbox.xMax -= shift;
+                }
+                if (bbox.xMax > InkRight)
+                {
+                    FT_Matrix mat = identityMat;
+                    mat.xx = FT_DivFix(InkRight, bbox.xMax);
+                    FT_Outline_Transform(&glyph->outline, &mat);
+                }
             }
         }
     }

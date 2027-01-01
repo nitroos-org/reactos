@@ -135,6 +135,7 @@ list(APPEND SOURCE
     TahomaWidths.c
     TextClipped.c
     TextGlyphGap.c
+    SmoothedLetterPlace.c
     TextOutPosition.c
     GetCharPlacementReorder.c
     GetTextExtentKerning.c

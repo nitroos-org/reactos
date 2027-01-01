@@ -136,6 +136,7 @@ extern void func_GetTextExtentExPoint(void);
 extern void func_TahomaWidths(void);
 extern void func_TextClipped(void);
 extern void func_TextGlyphGap(void);
+extern void func_SmoothedLetterPlace(void);
 extern void func_GetCharPlacementReorder(void);
 extern void func_GetTextExtentKerning(void);
 extern void func_GetTextExtentQuality(void);
@@ -361,6 +362,7 @@ const struct test winetest_testlist[] =
     { "TahomaWidths", func_TahomaWidths },
     { "TextClipped", func_TextClipped },
     { "TextGlyphGap", func_TextGlyphGap },
+    { "SmoothedLetterPlace", func_SmoothedLetterPlace },
     { "GetCharPlacementReorder", func_GetCharPlacementReorder },
     { "GetTextExtentKerning", func_GetTextExtentKerning },
     { "GetTextExtentQuality", func_GetTextExtentQuality },
