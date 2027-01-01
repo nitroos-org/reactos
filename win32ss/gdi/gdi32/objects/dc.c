@@ -1296,6 +1296,17 @@ ResetDCW(
     _In_ HDC hdc,
     _In_ CONST DEVMODEW *lpInitData)
 {
+    HDC hdcRet;
+    BOOL bPrinterDc;
+
+    hdcRet = PrnDcReset(hdc, lpInitData, &bPrinterDc);
+    if (bPrinterDc)
+        return hdcRet;
+
+    /* A DC of the screen cannot be reset */
+    if (GetObjectType(hdc) == OBJ_DC)
+        return NULL;
+
     NtGdiResetDC ( hdc, (PDEVMODEW)lpInitData, NULL, NULL, NULL);
     return hdc;
 }
@@ -1311,12 +1322,23 @@ ResetDCA(
     _In_ CONST DEVMODEA *lpInitData)
 {
     LPDEVMODEW InitDataW;
+    HDC hdcRet;
+    BOOL bPrinterDc;
 
-    InitDataW = GdiConvertToDevmodeW((LPDEVMODEA)lpInitData);
+    InitDataW = lpInitData ? GdiConvertToDevmodeW((LPDEVMODEA)lpInitData) : NULL;
 
-    NtGdiResetDC ( hdc, InitDataW, NULL, NULL, NULL);
+    hdcRet = PrnDcReset(hdc, InitDataW, &bPrinterDc);
+    if (!bPrinterDc && GetObjectType(hdc) == OBJ_DC)
+    {
+        hdcRet = NULL;
+    }
+    else if (!bPrinterDc)
+    {
+        NtGdiResetDC ( hdc, InitDataW, NULL, NULL, NULL);
+        hdcRet = hdc;
+    }
     HEAP_free(InitDataW);
-    return hdc;
+    return hdcRet;
 }
 
 
