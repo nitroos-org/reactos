@@ -10,6 +10,7 @@ extern void func_ImageDecode(void);
 extern void func_ImageSizes(void);
 extern void func_NestedMetafile(void);
 extern void func_PixelOffset(void);
+extern void func_ScaledImageEdge(void);
 
 const struct test winetest_testlist[] =
 {
@@ -22,5 +23,6 @@ const struct test winetest_testlist[] =
     { "ImageSizes", func_ImageSizes },
     { "NestedMetafile", func_NestedMetafile },
     { "PixelOffset", func_PixelOffset },
+    { "ScaledImageEdge", func_ScaledImageEdge },
     { 0, 0 }
 };

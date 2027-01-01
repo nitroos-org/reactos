@@ -9,6 +9,7 @@ list(APPEND SOURCE
     ImageSizes.c
     NestedMetafile.c
     PixelOffset.c
+    ScaledImageEdge.c
     testlist.c)
 
 add_executable(gdiplus_apitest ${SOURCE})
