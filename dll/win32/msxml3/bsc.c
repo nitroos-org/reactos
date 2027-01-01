@@ -455,6 +455,30 @@ HRESULT create_uri(IUri *base, const WCHAR *url, IUri **uri)
     return hr;
 }
 
+/* The address of something to load, if it can be loaded */
+HRESULT create_uri_for_origin(const struct load_origin *origin, IUri *base, const WCHAR *url, IUri **uri)
+{
+    HRESULT hr;
+
+    *uri = NULL;
+
+    /* A relative address is one on the server of the page, not a file in the current directory */
+    if (is_untrusted(origin->safety_options) && origin->uri && url && PathIsRelativeW(url))
+        hr = CoInternetCombineUrlEx(origin->uri, url, 0, uri, 0);
+    else
+        hr = create_uri(base, url, uri);
+    if (FAILED(hr))
+        return hr;
+
+    if (FAILED(hr = check_load_origin(origin, *uri)))
+    {
+        IUri_Release(*uri);
+        *uri = NULL;
+    }
+
+    return hr;
+}
+
 HRESULT create_moniker_from_url(LPCWSTR url, IMoniker **mon)
 {
     HRESULT hr;

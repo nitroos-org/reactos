@@ -1,7 +1,8 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     What a document, a stylesheet and a request load and save when a page uses them:
+ * PURPOSE:     What a document, a stylesheet, a request and a schema collection load and
+ *              save when a page uses them:
  *              only from the scheme and the host of the page, also after a redirection, and no
  *              file is written. An object without safety options is not restricted.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
@@ -27,6 +28,13 @@ DEFINE_CLSID(TEST_DOMDocument30, 0xF5078F32, 0xC551, 0x11D3, 0x89, 0xB9, 0x00, 0
 DEFINE_CLSID(TEST_DOMDocument60, 0x88D96A05, 0xF192, 0x11D4, 0xA6, 0x5F, 0x00, 0x40, 0x96, 0x32, 0x51, 0xE5);
 DEFINE_CLSID(TEST_XMLHTTP30, 0xF5078F35, 0xC551, 0x11D3, 0x89, 0xB9, 0x00, 0x00, 0xF8, 0x1F, 0xE2, 0x21);
 
+DEFINE_CLSID(TEST_XMLSchemaCache30, 0xF5078F34, 0xC551, 0x11D3, 0x89, 0xB9, 0x00, 0x00, 0xF8, 0x1F, 0xE2, 0x21);
+DEFINE_CLSID(TEST_XMLSchemaCache60, 0x88D96A07, 0xF192, 0x11D4, 0xA6, 0x5F, 0x00, 0x40, 0x96, 0x32, 0x51, 0xE5);
+
+#define SCHEMA(Inner) "<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' xmlns:s='urn:s' targetNamespace='urn:s'>" \
+                      Inner "</xs:schema>"
+#define SCHEMA_TEXT SCHEMA("<xs:simpleType name='t'><xs:restriction base='xs:string'/></xs:simpleType>")
+
 #define CALLER  INTERFACESAFE_FOR_UNTRUSTED_CALLER
 #define DATA    INTERFACESAFE_FOR_UNTRUSTED_DATA
 #define MANAGER INTERFACE_USES_SECURITY_MANAGER
@@ -36,6 +44,7 @@ static LONG g_Subset;    /* requests for the external subset */
 static LONG g_OtherHost; /* requests that came to the other name of this machine */
 static LONG g_Delay;     /* before the server redirects, in ms */
 static WCHAR g_PageUrl[100], g_File[MAX_PATH], g_FileUrl[MAX_PATH + 10];
+static WCHAR g_SchemaFile[MAX_PATH], g_SchemaUrl[MAX_PATH + 10];
 
 /* A server with a few answers, for as long as the test runs */
 static DWORD WINAPI Server(void *Argument)
@@ -43,6 +52,7 @@ static DWORD WINAPI Server(void *Argument)
     SOCKET Listener = (SOCKET)Argument, Client;
     char Request[2048], Answer[1024], Location[MAX_PATH + 60], Path[64];
     const char *Body;
+    char Schema[512];
     int Length, Got;
     char Method[16], Echo[200];
     const char *Status, *Size;
@@ -96,6 +106,20 @@ static DWORD WINAPI Server(void *Argument)
         }
         else if (!strcmp(Path, "/dir/file"))
             sprintf(Location, "%S", g_FileUrl);
+        else if (!strcmp(Path, "/dir/other.xdr") || !strcmp(Path, "/dir/other.xsd"))
+            sprintf(Location, "http://localhost:%u/dir/schema.%s", g_Port, Path + 11);
+        else if (!strcmp(Path, "/dir/schema.xdr"))
+            Body = "<Schema xmlns='urn:schemas-microsoft-com:xml-data'><ElementType name='s'/></Schema>";
+        else if (!strcmp(Path, "/dir/schema.xsd"))
+            Body = SCHEMA_TEXT;
+        else if (!strcmp(Path, "/dir/include-same.xsd"))
+            Body = SCHEMA("<xs:include schemaLocation='schema.xsd'/><xs:element name='i' type='s:t'/>");
+        else if (!strcmp(Path, "/dir/needs-other.xsd") || !strcmp(Path, "/dir/include-other.xsd"))
+        {
+            sprintf(Schema, SCHEMA("<xs:include schemaLocation='http://localhost:%u/dir/schema.xsd'/><xs:element name='i' type='%s'/>"),
+                    g_Port, Path[5] == 'n' ? "s:t" : "xs:string");
+            Body = Schema;
+        }
         else if (!strcmp(Path, "/dir/sheet.xsl"))
             Body = "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>"
                    "<xsl:template match='/'><imported/></xsl:template></xsl:stylesheet>";
@@ -985,15 +1009,209 @@ static void TestValidate(REFCLSID Clsid, const char *Class)
     SysFreeString(Name);
 }
 
+/* Writes a file, and gives its address */
+static void WriteOwnFile(PCWSTR Name, WCHAR *Url, const char *Text)
+{
+    HANDLE File = CreateFileW(Name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    DWORD Written;
+
+    ok(File != INVALID_HANDLE_VALUE, "no file, %lu\n", GetLastError());
+    WriteFile(File, Text, (DWORD)strlen(Text), &Written, NULL);
+    CloseHandle(File);
+    wsprintfW(Url, L"file:///%s", Name);
+    for (; *Url; Url++)
+        if (*Url == '\\')
+            *Url = '/';
+}
+
+static IXMLDOMSchemaCollection *CreateCollection(REFCLSID Clsid, DWORD Options, BOOL WithSite)
+{
+    IXMLDOMSchemaCollection *Schemas = NULL;
+    HRESULT hr;
+
+    hr = CoCreateInstance(Clsid, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLDOMSchemaCollection, (void **)&Schemas);
+    ok(hr == S_OK, "CoCreateInstance returned 0x%lx\n", hr);
+    if (hr != S_OK)
+        return NULL;
+    Restrict((IUnknown *)Schemas, Options, WithSite);
+    return Schemas;
+}
+
+/* S is the file with a schema */
+static HRESULT AddUrl(IXMLDOMSchemaCollection *Schemas, PCWSTR Name)
+{
+    WCHAR Url[MAX_PATH + 20];
+    VARIANT Source;
+    LONG Length = -1;
+    HRESULT hr;
+    BSTR Str;
+
+    if (Name[0] == 'S')
+        wcscpy(Url, g_SchemaUrl);
+    else
+        MakeUrl(Url, Name);
+    Str = SysAllocString(L"urn:s");
+    V_VT(&Source) = VT_BSTR;
+    V_BSTR(&Source) = SysAllocString(Url);
+    hr = IXMLDOMSchemaCollection_add(Schemas, Str, Source);
+    VariantClear(&Source);
+    SysFreeString(Str);
+    IXMLDOMSchemaCollection_get_length(Schemas, &Length);
+    ok(Length == (hr == S_OK), "%S: returned 0x%lx, length %ld\n", Name, hr, Length);
+    return hr;
+}
+
+static HRESULT AddText(IXMLDOMSchemaCollection *Schemas, PCWSTR Namespace, PCWSTR Text)
+{
+    IXMLDOMDocument2 *Doc = CreateDocument(&TEST_DOMDocument60, 0, FALSE);
+    VARIANT Source;
+    HRESULT hr;
+    BSTR Str;
+
+    if (!Doc)
+        return E_OUTOFMEMORY;
+    LoadText(Doc, Text);
+    V_VT(&Source) = VT_DISPATCH;
+    V_DISPATCH(&Source) = (IDispatch *)Doc;
+    Str = SysAllocString(Namespace);
+    hr = IXMLDOMSchemaCollection_add(Schemas, Str, Source);
+    SysFreeString(Str);
+    IXMLDOMDocument2_Release(Doc);
+    return hr;
+}
+
+static void TestSchemas30(void)
+{
+    static const struct
+    {
+        DWORD Options;
+        BOOL Page;
+        PCWSTR Name;
+        HRESULT Expected;
+    } Tests[] =
+    {
+        { CALLER | MANAGER, TRUE, L"P/dir/schema.xdr", S_OK },
+        { CALLER | MANAGER, TRUE, L"schema.xdr", S_OK },
+        { CALLER | MANAGER, TRUE, L"O/dir/schema.xdr", E_ACCESSDENIED },
+        { CALLER | MANAGER, TRUE, L"P/dir/other.xdr", E_ACCESSDENIED },
+        { CALLER | MANAGER, TRUE, L"S", E_ACCESSDENIED },
+        { CALLER | MANAGER, TRUE, L"P/dir/schema.xsd", E_FAIL },
+        { CALLER | MANAGER, FALSE, L"P/dir/schema.xdr", E_ACCESSDENIED },
+        { DATA, TRUE, L"P/dir/schema.xdr", S_OK },
+        { DATA, TRUE, L"O/dir/schema.xdr", E_ACCESSDENIED },
+        { 0, FALSE, L"O/dir/schema.xdr", S_OK },
+        { 0, FALSE, L"P/dir/other.xdr", S_OK },
+        { 0, FALSE, L"P/dir/schema.xsd", E_FAIL },
+    };
+    IXMLDOMSchemaCollection *Schemas;
+    IXMLDOMDocument *Doc;
+    IXMLDOMNode *Node;
+    char What[100];
+    BSTR Str;
+    HRESULT hr;
+    UINT i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
+    {
+        if (!(Schemas = CreateCollection(&TEST_XMLSchemaCache30, Tests[i].Options, Tests[i].Page)))
+            return;
+        hr = AddUrl(Schemas, Tests[i].Name);
+        ok(hr == Tests[i].Expected, "%u, %S: add returned 0x%lx\n", i, Tests[i].Name, hr);
+
+        /* The document that the collection gives out is as restricted */
+        Node = NULL;
+        Doc = NULL;
+        Str = SysAllocString(L"urn:s");
+        IXMLDOMSchemaCollection_get(Schemas, Str, &Node);
+        SysFreeString(Str);
+        ok(!Node == FAILED(Tests[i].Expected), "%u: node %p\n", i, Node);
+        if (Node)
+        {
+            IXMLDOMNode_QueryInterface(Node, &IID_IXMLDOMDocument, (void **)&Doc);
+            IXMLDOMNode_Release(Node);
+        }
+        if (Doc)
+        {
+            sprintf(What, "%u, get", i);
+            ExpectLoad(Doc, What, L"F", !Tests[i].Options);
+            ExpectLoad(Doc, What, L"O/data.xml", !Tests[i].Options);
+            ExpectLoad(Doc, What, L"P/data.xml", TRUE);
+            IXMLDOMDocument_Release(Doc);
+        }
+        IXMLDOMSchemaCollection_Release(Schemas);
+    }
+}
+
+static void TestSchemas60(void)
+{
+    static const struct
+    {
+        DWORD Options;
+        BOOL Page;
+        PCWSTR Name;
+        HRESULT Expected;
+        BOOL Contacted; /* the other name may be asked, the answer is not used */
+    } Tests[] =
+    {
+        { CALLER | MANAGER, TRUE, L"P/dir/schema.xsd", S_OK },
+        { CALLER | MANAGER, TRUE, L"schema.xsd", S_OK },
+        { CALLER | MANAGER, TRUE, L"O/dir/schema.xsd", E_ACCESSDENIED },
+        { CALLER | MANAGER, TRUE, L"P/dir/other.xsd", E_ACCESSDENIED, TRUE },
+        { CALLER | MANAGER, TRUE, L"S", E_ACCESSDENIED },
+        { CALLER | MANAGER, FALSE, L"P/dir/schema.xsd", E_ACCESSDENIED },
+        { DATA, TRUE, L"P/dir/schema.xsd", S_OK },
+        { DATA, TRUE, L"O/dir/schema.xsd", E_ACCESSDENIED },
+        { DATA, FALSE, L"S", E_ACCESSDENIED },
+        { 0, FALSE, L"O/dir/schema.xsd", S_OK },
+        { 0, FALSE, L"P/dir/other.xsd", S_OK },
+        { 0, TRUE, L"S", S_OK },
+        /* The first two use what they include, so they need it. The last one does not */
+        { CALLER | MANAGER, TRUE, L"P/dir/include-same.xsd", S_OK },
+        { CALLER | MANAGER, TRUE, L"P/dir/needs-other.xsd", E_FAIL },
+        { CALLER | MANAGER, TRUE, L"P/dir/include-other.xsd", S_OK },
+    };
+    static const WCHAR Include[] = L"<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' xmlns:s='urn:s' targetNamespace='urn:s'>"
+        L"<xs:include schemaLocation='%s'/><xs:element name='i' type='s:t'/></xs:schema>";
+    static const WCHAR Import[] = L"<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' xmlns:s='urn:s' targetNamespace='urn:i'>"
+        L"<xs:import namespace='urn:s'/><xs:element name='i' type='s:t'/></xs:schema>";
+    IXMLDOMSchemaCollection *Schemas;
+    WCHAR Text[1100];
+    HRESULT hr;
+    UINT i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
+    {
+        if (!(Schemas = CreateCollection(&TEST_XMLSchemaCache60, Tests[i].Options, Tests[i].Page)))
+            return;
+        g_OtherHost = 0;
+        hr = AddUrl(Schemas, Tests[i].Name);
+        ok(hr == Tests[i].Expected, "%u, %S: add returned 0x%lx\n", i, Tests[i].Name, hr);
+        ok(!Tests[i].Options || Tests[i].Contacted || !g_OtherHost, "%u, %S: asked the other host\n", i, Tests[i].Name);
+
+        /* A schema of the collection is there for another one, whoever uses it */
+        if (hr == S_OK && !wcsstr(Tests[i].Name, L"include"))
+        {
+            hr = AddText(Schemas, L"urn:i", Import);
+            ok(hr == S_OK, "%u: a schema that imports from the collection returned 0x%lx\n", i, hr);
+        }
+
+        /* A schema that needs the file */
+        wsprintfW(Text, Include, g_SchemaUrl);
+        hr = AddText(Schemas, L"urn:s", Text);
+        ok(hr == (Tests[i].Options ? E_FAIL : S_OK), "%u: a schema that includes a file returned 0x%lx\n", i, hr);
+        IXMLDOMSchemaCollection_Release(Schemas);
+    }
+}
+
 START_TEST(UntrustedLoad)
 {
     struct sockaddr_in Address = { AF_INET };
     int Size = sizeof(Address);
-    HANDLE Thread, File;
+    HANDLE Thread;
     SOCKET Listener;
     WSADATA Data;
-    DWORD Written, Id;
-    WCHAR *Char, Subset[MAX_PATH];
+    DWORD Id;
+    WCHAR Subset[MAX_PATH], SubsetUrl[MAX_PATH + 10];
 
     if (WSAStartup(MAKEWORD(2, 2), &Data))
     {
@@ -1013,22 +1231,15 @@ START_TEST(UntrustedLoad)
     /* A relative name is one of the page's directory; the server has the same document there */
 
     GetTempPathW(MAX_PATH - 20, g_File);
-    wcscat(g_File, L"loadorigin.xml");
-    File = CreateFileW(g_File, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    ok(File != INVALID_HANDLE_VALUE, "no file, %lu\n", GetLastError());
-    WriteFile(File, "<d/>", 4, &Written, NULL);
-    CloseHandle(File);
-    /* A document type that says nothing about the element of the test */
     wcscpy(Subset, g_File);
-    wcscpy(Subset + wcslen(Subset) - 3, L"dtd");
-    File = CreateFileW(Subset, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    ok(File != INVALID_HANDLE_VALUE, "no file, %lu\n", GetLastError());
-    WriteFile(File, "<!ELEMENT e EMPTY>", 18, &Written, NULL);
-    CloseHandle(File);
-    wsprintfW(g_FileUrl, L"file:///%s", g_File);
-    for (Char = g_FileUrl; *Char; Char++)
-        if (*Char == '\\')
-            *Char = '/';
+    wcscpy(g_SchemaFile, g_File);
+    wcscat(g_File, L"loadorigin.xml");
+    wcscat(Subset, L"loadorigin.dtd");
+    wcscat(g_SchemaFile, L"loadorigin.xsd");
+    /* A document type that says nothing about the element of the test */
+    WriteOwnFile(Subset, SubsetUrl, "<!ELEMENT e EMPTY>");
+    WriteOwnFile(g_File, g_FileUrl, "<d/>");
+    WriteOwnFile(g_SchemaFile, g_SchemaUrl, SCHEMA_TEXT);
 
     Thread = CreateThread(NULL, 0, Server, (void *)Listener, 0, &Id);
     CoInitialize(NULL);
@@ -1049,6 +1260,8 @@ START_TEST(UntrustedLoad)
     TestReleasedByHandler();
     TestTransform(&TEST_DOMDocument30, FALSE);
     TestTransform(&TEST_DOMDocument60, TRUE);
+    TestSchemas30();
+    TestSchemas60();
 
     CoUninitialize();
     closesocket(Listener);
@@ -1059,5 +1272,6 @@ START_TEST(UntrustedLoad)
     }
     DeleteFileW(g_File);
     DeleteFileW(Subset);
+    DeleteFileW(g_SchemaFile);
     WSACleanup();
 }

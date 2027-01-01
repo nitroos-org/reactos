@@ -242,6 +242,8 @@ struct domdoc_properties
     bool external_entities; /* in what a transform loads; without an answer of the program this is
                                not always the value of resolve_externals */
     bool normalize_attribute_values;
+    bool multiple_error_messages;
+    bool use_inline_schema;
     int max_element_depth;
     IUri *uri;
 
@@ -481,7 +483,7 @@ extern void node_unlink_children(struct domnode *);
 
 extern UINT get_codepage_for_encoding(const WCHAR *encoding);
 
-extern HRESULT SchemaCache_validate_tree(IXMLDOMSchemaCollection2*, xmlNodePtr);
+extern HRESULT SchemaCache_validate_tree(IXMLDOMSchemaCollection2*, xmlNodePtr, LONG *errors);
 extern XDR_DT SchemaCache_get_node_dt(IXMLDOMSchemaCollection2 *, const WCHAR *name, const WCHAR *uri);
 extern HRESULT cache_from_doc_ns(IXMLDOMSchemaCollection2*, struct domnode *);
 
@@ -595,6 +597,7 @@ static inline HRESULT return_var_false(VARIANT_BOOL *p)
 }
 
 extern HRESULT create_parse_error(LONG code, BSTR reason, IXMLDOMParseError **err);
+extern HRESULT create_validation_error(LONG code, bool list, LONG count, IXMLDOMParseError **err);
 extern HRESULT SchemaCache_create(MSXML_VERSION, void**);
 extern HRESULT XMLDocument_create(void**);
 extern HRESULT SAXXMLReader_create(MSXML_VERSION, void**);

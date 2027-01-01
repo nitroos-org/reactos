@@ -26,7 +26,7 @@
 #include "ole2.h"
 #include "msxml6.h"
 
-#include "msxml_dispex.h"
+#include "msxml_private.h"
 
 #include "wine/debug.h"
 
@@ -39,6 +39,8 @@ typedef struct
     LONG ref;
     LONG code, line, linepos, filepos;
     BSTR url, reason, srcText;
+    bool validation;                     /* the result of a validation, not of a load */
+    IXMLDOMParseErrorCollection *errors; /* NULL without the MultipleErrorMessages property */
 } parse_error_t;
 
 static inline parse_error_t *impl_from_IXMLDOMParseError2( IXMLDOMParseError2 *iface )
@@ -100,6 +102,8 @@ static ULONG WINAPI parseError_Release(
         SysFreeString(This->url);
         SysFreeString(This->reason);
         SysFreeString(This->srcText);
+        if (This->errors)
+            IXMLDOMParseErrorCollection_Release(This->errors);
         free(This);
     }
 
@@ -255,13 +259,237 @@ static HRESULT WINAPI parseError_get_errorXPath(
     return E_NOTIMPL;
 }
 
+/* The errors of one validation. They all have the same code */
+struct error_collection
+{
+    DispatchEx dispex;
+    IXMLDOMParseErrorCollection IXMLDOMParseErrorCollection_iface;
+    LONG refcount;
+    LONG code, count, next;
+};
+
+static inline struct error_collection *impl_from_IXMLDOMParseErrorCollection(IXMLDOMParseErrorCollection *iface)
+{
+    return CONTAINING_RECORD(iface, struct error_collection, IXMLDOMParseErrorCollection_iface);
+}
+
+static HRESULT WINAPI error_collection_QueryInterface(IXMLDOMParseErrorCollection *iface, REFIID riid, void **obj)
+{
+    struct error_collection *collection = impl_from_IXMLDOMParseErrorCollection(iface);
+
+    TRACE("%p, %s, %p.\n", iface, debugstr_guid(riid), obj);
+
+    if (IsEqualGUID(riid, &IID_IUnknown) ||
+        IsEqualGUID(riid, &IID_IDispatch) ||
+        IsEqualGUID(riid, &IID_IXMLDOMParseErrorCollection))
+    {
+        *obj = iface;
+    }
+    else if (dispex_query_interface(&collection->dispex, riid, obj))
+    {
+        return *obj ? S_OK : E_NOINTERFACE;
+    }
+    else
+    {
+        FIXME("interface %s not implemented\n", debugstr_guid(riid));
+        *obj = NULL;
+        return E_NOINTERFACE;
+    }
+
+    IXMLDOMParseErrorCollection_AddRef(iface);
+    return S_OK;
+}
+
+static ULONG WINAPI error_collection_AddRef(IXMLDOMParseErrorCollection *iface)
+{
+    struct error_collection *collection = impl_from_IXMLDOMParseErrorCollection(iface);
+    ULONG refcount = InterlockedIncrement(&collection->refcount);
+
+    TRACE("%p, refcount %lu.\n", iface, refcount);
+    return refcount;
+}
+
+static ULONG WINAPI error_collection_Release(IXMLDOMParseErrorCollection *iface)
+{
+    struct error_collection *collection = impl_from_IXMLDOMParseErrorCollection(iface);
+    ULONG refcount = InterlockedDecrement(&collection->refcount);
+
+    TRACE("%p, refcount %lu.\n", iface, refcount);
+
+    if (!refcount)
+        free(collection);
+
+    return refcount;
+}
+
+static HRESULT WINAPI error_collection_GetTypeInfoCount(IXMLDOMParseErrorCollection *iface, UINT *count)
+{
+    struct error_collection *collection = impl_from_IXMLDOMParseErrorCollection(iface);
+    return IDispatchEx_GetTypeInfoCount(&collection->dispex.IDispatchEx_iface, count);
+}
+
+static HRESULT WINAPI error_collection_GetTypeInfo(IXMLDOMParseErrorCollection *iface, UINT index, LCID lcid, ITypeInfo **ti)
+{
+    struct error_collection *collection = impl_from_IXMLDOMParseErrorCollection(iface);
+    return IDispatchEx_GetTypeInfo(&collection->dispex.IDispatchEx_iface, index, lcid, ti);
+}
+
+static HRESULT WINAPI error_collection_GetIDsOfNames(IXMLDOMParseErrorCollection *iface, REFIID riid,
+        LPOLESTR *names, UINT count, LCID lcid, DISPID *dispid)
+{
+    struct error_collection *collection = impl_from_IXMLDOMParseErrorCollection(iface);
+    return IDispatchEx_GetIDsOfNames(&collection->dispex.IDispatchEx_iface, riid, names, count, lcid, dispid);
+}
+
+static HRESULT WINAPI error_collection_Invoke(IXMLDOMParseErrorCollection *iface, DISPID dispid, REFIID riid, LCID lcid,
+        WORD flags, DISPPARAMS *params, VARIANT *result, EXCEPINFO *ei, UINT *argerr)
+{
+    struct error_collection *collection = impl_from_IXMLDOMParseErrorCollection(iface);
+    return IDispatchEx_Invoke(&collection->dispex.IDispatchEx_iface, dispid, riid, lcid, flags, params,
+            result, ei, argerr);
+}
+
+static HRESULT WINAPI error_collection_get_item(IXMLDOMParseErrorCollection *iface, LONG index, IXMLDOMParseError2 **error)
+{
+    struct error_collection *collection = impl_from_IXMLDOMParseErrorCollection(iface);
+
+    TRACE("%p, %ld, %p.\n", iface, index, error);
+
+    if (!error)
+        return E_INVALIDARG;
+
+    *error = NULL;
+
+    if (index < 0 || index >= collection->count)
+        return S_FALSE;
+
+    return create_validation_error(collection->code, false, 1, (IXMLDOMParseError **)error);
+}
+
+static HRESULT WINAPI error_collection_get_length(IXMLDOMParseErrorCollection *iface, LONG *length)
+{
+    struct error_collection *collection = impl_from_IXMLDOMParseErrorCollection(iface);
+
+    TRACE("%p, %p.\n", iface, length);
+
+    if (!length)
+        return E_INVALIDARG;
+
+    *length = collection->count;
+    return S_OK;
+}
+
+static HRESULT WINAPI error_collection_get_next(IXMLDOMParseErrorCollection *iface, IXMLDOMParseError2 **error)
+{
+    struct error_collection *collection = impl_from_IXMLDOMParseErrorCollection(iface);
+    HRESULT hr;
+
+    TRACE("%p, %p.\n", iface, error);
+
+    hr = IXMLDOMParseErrorCollection_get_item(iface, collection->next, error);
+    if (hr == S_OK)
+        collection->next++;
+
+    return hr;
+}
+
+static HRESULT WINAPI error_collection_reset(IXMLDOMParseErrorCollection *iface)
+{
+    struct error_collection *collection = impl_from_IXMLDOMParseErrorCollection(iface);
+
+    TRACE("%p.\n", iface);
+
+    collection->next = 0;
+    return S_OK;
+}
+
+static HRESULT error_collection_get_enum_item(IUnknown *iface, LONG index, VARIANT *item)
+{
+    V_VT(item) = VT_DISPATCH;
+    return IXMLDOMParseErrorCollection_get_item((IXMLDOMParseErrorCollection *)iface, index,
+            (IXMLDOMParseError2 **)&V_DISPATCH(item));
+}
+
+static const struct enumvariant_funcs error_collection_enumvariant =
+{
+    error_collection_get_enum_item,
+    NULL
+};
+
+static HRESULT WINAPI error_collection_get__newEnum(IXMLDOMParseErrorCollection *iface, IUnknown **enumv)
+{
+    TRACE("%p, %p.\n", iface, enumv);
+
+    return create_enumvariant((IUnknown *)iface, TRUE, &error_collection_enumvariant, (IEnumVARIANT **)enumv);
+}
+
+static const IXMLDOMParseErrorCollectionVtbl error_collection_vtbl =
+{
+    error_collection_QueryInterface,
+    error_collection_AddRef,
+    error_collection_Release,
+    error_collection_GetTypeInfoCount,
+    error_collection_GetTypeInfo,
+    error_collection_GetIDsOfNames,
+    error_collection_Invoke,
+    error_collection_get_item,
+    error_collection_get_length,
+    error_collection_get_next,
+    error_collection_reset,
+    error_collection_get__newEnum
+};
+
+static const tid_t error_collection_iface_tids[] =
+{
+    IXMLDOMParseErrorCollection_tid,
+    0
+};
+
+static dispex_static_data_t error_collection_dispex =
+{
+    NULL,
+    IXMLDOMParseErrorCollection_tid,
+    NULL,
+    error_collection_iface_tids
+};
+
+static HRESULT create_error_collection(LONG code, LONG count, IXMLDOMParseErrorCollection **ret)
+{
+    struct error_collection *object;
+
+    if (!(object = calloc(1, sizeof(*object))))
+        return E_OUTOFMEMORY;
+
+    object->IXMLDOMParseErrorCollection_iface.lpVtbl = &error_collection_vtbl;
+    object->refcount = 1;
+    object->code = code;
+    object->count = count;
+    init_dispex(&object->dispex, (IUnknown *)&object->IXMLDOMParseErrorCollection_iface, &error_collection_dispex);
+
+    *ret = &object->IXMLDOMParseErrorCollection_iface;
+    return S_OK;
+}
+
 static HRESULT WINAPI parseError_get_AllErrors(
     IXMLDOMParseError2 *iface,
     IXMLDOMParseErrorCollection **allErrors)
 {
     parse_error_t *This = impl_from_IXMLDOMParseError2( iface );
-    FIXME("(%p)->(%p)\n", This, allErrors);
-    return E_NOTIMPL;
+
+    if (!This->validation)
+    {
+        FIXME("(%p)->(%p)\n", This, allErrors);
+        return E_NOTIMPL;
+    }
+
+    TRACE("(%p)->(%p)\n", This, allErrors);
+
+    if (!allErrors) return E_INVALIDARG;
+
+    *allErrors = This->errors;
+    if (This->errors)
+        IXMLDOMParseErrorCollection_AddRef(This->errors);
+    return S_OK;
 }
 
 static HRESULT WINAPI parseError_errorParameters(
@@ -334,5 +562,28 @@ HRESULT create_parse_error(LONG code, BSTR reason, IXMLDOMParseError **ret)
 
     *ret = (IXMLDOMParseError *)&object->IXMLDOMParseError2_iface;
 
+    return S_OK;
+}
+
+/* With list the object has the collection of all errors, count of them */
+HRESULT create_validation_error(LONG code, bool list, LONG count, IXMLDOMParseError **ret)
+{
+    IXMLDOMParseErrorCollection *errors = NULL;
+    parse_error_t *object;
+    HRESULT hr;
+
+    if (list && FAILED(hr = create_error_collection(code, count, &errors)))
+        return hr;
+
+    if (FAILED(hr = create_parse_error(code, NULL, ret)))
+    {
+        if (errors)
+            IXMLDOMParseErrorCollection_Release(errors);
+        return hr;
+    }
+
+    object = impl_from_IXMLDOMParseError2((IXMLDOMParseError2 *)*ret);
+    object->validation = true;
+    object->errors = errors;
     return S_OK;
 }

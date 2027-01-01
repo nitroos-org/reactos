@@ -6,6 +6,7 @@
  *              encoding="utf-16" schema resource) must succeed. A schema that imports a namespace
  *              without a schemaLocation, or uses it without an import, takes its types from the schema in
  *              the collection. While validateOnLoad is off, added schemas wait for a validation.
+ *              Safety options of a collection, and the list of all errors of a validation.
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -16,6 +17,7 @@
 #include <ole2.h>
 #include <oleauto.h>
 #include <ocidl.h>
+#include <objsafe.h>
 #include <msxml2.h>
 
 #define DEFINE_CLSID(name, a, b, c, d0, d1, d2, d3, d4, d5, d6, d7)     static const CLSID name = { a, b, c, { d0, d1, d2, d3, d4, d5, d6, d7 } }
@@ -600,6 +602,265 @@ static void TestSite(REFCLSID Clsid, PCSTR Name, HRESULT hrNone)
     ok(Site.Refs == 1, "%s: %ld references at the end\n", Name, Site.Refs);
 }
 
+static void TestSafety(REFCLSID Clsid, PCSTR Name)
+{
+    static const IID *Ids[] = { &IID_IUnknown, &IID_IDispatch, &TEST_IXMLDOMSchemaCollection2 };
+    static const struct { DWORD Mask, Set; HRESULT hr; DWORD Enabled; } Steps[] =
+    {
+        { INTERFACESAFE_FOR_UNTRUSTED_CALLER | INTERFACESAFE_FOR_UNTRUSTED_DATA, 3, S_OK, 3 },
+        { INTERFACE_USES_DISPEX, 4, E_FAIL, 3 },
+        { INTERFACE_USES_SECURITY_MANAGER, 8, S_OK, 0xb },
+        { INTERFACESAFE_FOR_UNTRUSTED_DATA, 0, S_OK, 9 },
+    };
+    IObjectSafety *Safety;
+    DWORD Supported, Enabled;
+    IUnknown *Cache, *Identity[2];
+    HRESULT hr;
+    UINT i, j;
+
+    for (i = 0; i < _countof(Ids); i++)
+    {
+        winetest_push_context("%s, id %u", Name, i);
+        Cache = NULL;
+        Safety = NULL;
+        hr = CoCreateInstance(Clsid, NULL, CLSCTX_INPROC_SERVER, &IID_IUnknown, (void **)&Cache);
+        ok(hr == S_OK, "CoCreateInstance returned 0x%lx\n", hr);
+        if (Cache)
+        {
+            hr = IUnknown_QueryInterface(Cache, &IID_IObjectSafety, (void **)&Safety);
+            ok(hr == S_OK && Safety, "IObjectSafety returned 0x%lx\n", hr);
+        }
+        if (Safety)
+        {
+            Supported = Enabled = 0xdeadbeef;
+            hr = IObjectSafety_GetInterfaceSafetyOptions(Safety, Ids[i], &Supported, &Enabled);
+            ok(hr == S_OK && Supported == 0xb && !Enabled, "at first 0x%lx, 0x%lx, 0x%lx\n", hr, Supported, Enabled);
+            for (j = 0; j < _countof(Steps); j++)
+            {
+                hr = IObjectSafety_SetInterfaceSafetyOptions(Safety, Ids[i], Steps[j].Mask, Steps[j].Set);
+                ok(hr == Steps[j].hr, "step %u: set returned 0x%lx\n", j, hr);
+                hr = IObjectSafety_GetInterfaceSafetyOptions(Safety, Ids[i], &Supported, &Enabled);
+                ok(hr == S_OK && Supported == 0xb && Enabled == Steps[j].Enabled, "step %u: 0x%lx, 0x%lx, 0x%lx\n", j, hr, Supported, Enabled);
+            }
+            IUnknown_QueryInterface(Cache, &IID_IUnknown, (void **)&Identity[0]);
+            IObjectSafety_QueryInterface(Safety, &IID_IUnknown, (void **)&Identity[1]);
+            ok(Identity[0] == Identity[1], "another object\n");
+            IUnknown_Release(Identity[0]);
+            IUnknown_Release(Identity[1]);
+            IObjectSafety_Release(Safety);
+        }
+        if (Cache)
+        {
+            j = IUnknown_Release(Cache);
+            ok(!j, "%u references at the end\n", j);
+        }
+        winetest_pop_context();
+    }
+}
+
+static HRESULT GetBool(IXMLDOMDocument2 *Doc, PCWSTR Name, VARIANT_BOOL *Value)
+{
+    BSTR Property = SysAllocString(Name);
+    VARIANT Var;
+    HRESULT hr;
+
+    VariantInit(&Var);
+    hr = IXMLDOMDocument2_getProperty(Doc, Property, &Var);
+    if (hr == S_OK)
+    {
+        ok(V_VT(&Var) == VT_BOOL, "%S: type %u\n", Name, V_VT(&Var));
+        *Value = V_BOOL(&Var);
+    }
+    SysFreeString(Property);
+    VariantClear(&Var);
+    return hr;
+}
+
+static HRESULT SetBool(IXMLDOMDocument2 *Doc, PCWSTR Name, VARIANT_BOOL Value)
+{
+    BSTR Property = SysAllocString(Name);
+    VARIANT Var;
+    HRESULT hr;
+
+    V_VT(&Var) = VT_BOOL;
+    V_BOOL(&Var) = Value;
+    hr = IXMLDOMDocument2_setProperty(Doc, Property, Var);
+    SysFreeString(Property);
+    return hr;
+}
+
+/* A document of 3.0 does not have the properties */
+static void TestProperties(REFCLSID Clsid, BOOL Has)
+{
+    static const PCWSTR Names[] = { L"MultipleErrorMessages", L"UseInlineSchema" };
+    IXMLDOMDocument2 *Doc = NULL;
+    IXMLDOMNode *Copy;
+    IXMLDOMDocument2 *Clone;
+    VARIANT_BOOL Value;
+    HRESULT hr, Expected = Has ? S_OK : E_FAIL;
+    UINT i;
+
+    hr = CoCreateInstance(Clsid, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLDOMDocument2, (void **)&Doc);
+    ok(hr == S_OK, "CoCreateInstance returned 0x%lx\n", hr);
+    if (!Doc)
+        return;
+    for (i = 0; i < _countof(Names); i++)
+    {
+        Value = 5;
+        hr = GetBool(Doc, Names[i], &Value);
+        ok(hr == Expected && Value == (Has ? VARIANT_FALSE : 5), "%S: 0x%lx, %d at first\n", Names[i], hr, Value);
+        hr = SetBool(Doc, Names[i], VARIANT_TRUE);
+        ok(hr == Expected, "%S: set returned 0x%lx\n", Names[i], hr);
+        hr = GetBool(Doc, Names[i], &Value);
+        ok(hr == Expected && Value == (Has ? VARIANT_TRUE : 5), "%S: 0x%lx, %d after true\n", Names[i], hr, Value);
+        if (Has && IXMLDOMDocument2_cloneNode(Doc, VARIANT_TRUE, &Copy) == S_OK)
+        {
+            if (IXMLDOMNode_QueryInterface(Copy, &IID_IXMLDOMDocument2, (void **)&Clone) == S_OK)
+            {
+                Value = 5;
+                hr = GetBool(Clone, Names[i], &Value);
+                ok(hr == S_OK && Value == VARIANT_TRUE, "%S: 0x%lx, %d in a copy\n", Names[i], hr, Value);
+                IXMLDOMDocument2_Release(Clone);
+            }
+            IXMLDOMNode_Release(Copy);
+        }
+        Value = 5;
+        hr = SetBool(Doc, Names[i], VARIANT_FALSE);
+        ok(hr == Expected, "%S: set returned 0x%lx\n", Names[i], hr);
+        hr = GetBool(Doc, Names[i], &Value);
+        ok(hr == Expected && Value == (Has ? VARIANT_FALSE : 5), "%S: 0x%lx, %d after false\n", Names[i], hr, Value);
+    }
+    IXMLDOMDocument2_Release(Doc);
+}
+
+/* Set: MultipleErrorMessages is not set, false or true */
+static void TestErrors(int Set)
+{
+    static const PCWSTR Texts[] =
+    {
+        L"<r xmlns='urn:t'><n>1</n></r>",
+        L"<r xmlns='urn:t'><n>1</n>\n<n>y</n></r>",
+        L"<r xmlns='urn:t'>\n<n>x</n>\n<n>y</n>\n</r>",
+    };
+    IXMLDOMSchemaCollection2 *Cache = NULL;
+    IXMLDOMParseErrorCollection *Errors;
+    IXMLDOMParseError2 *Error2, *Item;
+    IXMLDOMParseError *Error;
+    IXMLDOMDocument2 *Doc;
+    IEnumVARIANT *Enum;
+    VARIANT_BOOL Loaded;
+    VARIANT Schemas, Result;
+    LONG Code, ItemCode, Length;
+    ULONG Fetched;
+    BSTR Text;
+    HRESULT hr;
+    LONG i, j;
+
+    hr = CoCreateInstance(&TEST_XMLSchemaCache60, NULL, CLSCTX_INPROC_SERVER, &TEST_IXMLDOMSchemaCollection2, (void **)&Cache);
+    ok(hr == S_OK, "CoCreateInstance returned 0x%lx\n", hr);
+    if (!Cache)
+        return;
+    AddSchema(Cache, L"errors", L"urn:t", L"<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema' targetNamespace='urn:t' "
+              L"elementFormDefault='qualified'><xs:element name='r'><xs:complexType><xs:sequence>"
+              L"<xs:element name='n' type='xs:int' maxOccurs='unbounded'/></xs:sequence></xs:complexType></xs:element></xs:schema>", S_OK);
+
+    for (i = 0; i < (LONG)_countof(Texts); i++)
+    {
+        winetest_push_context("property %d, %ld errors", Set, i);
+        Doc = NULL;
+        hr = CoCreateInstance(&TEST_DOMDocument60, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLDOMDocument2, (void **)&Doc);
+        ok(hr == S_OK, "CoCreateInstance returned 0x%lx\n", hr);
+        if (!Doc)
+            break;
+        if (Set >= 0)
+        {
+            hr = SetBool(Doc, L"MultipleErrorMessages", Set ? VARIANT_TRUE : VARIANT_FALSE);
+            ok(hr == S_OK, "setProperty returned 0x%lx\n", hr);
+        }
+        Text = SysAllocString(Texts[i]);
+        hr = IXMLDOMDocument2_loadXML(Doc, Text, &Loaded);
+        ok(hr == S_OK && Loaded == VARIANT_TRUE, "loadXML returned 0x%lx\n", hr);
+        SysFreeString(Text);
+        V_VT(&Schemas) = VT_DISPATCH;
+        V_DISPATCH(&Schemas) = (IDispatch *)Cache;
+        hr = IXMLDOMDocument2_putref_schemas(Doc, Schemas);
+        ok(hr == S_OK, "schemas returned 0x%lx\n", hr);
+        Error = NULL;
+        hr = IXMLDOMDocument2_validate(Doc, &Error);
+        ok(hr == (i ? S_FALSE : S_OK) && Error, "validate returned 0x%lx\n", hr);
+        if (Error)
+        {
+            Code = 0;
+            IXMLDOMParseError_get_errorCode(Error, &Code);
+            ok(!Code == !i, "code 0x%lx\n", Code);
+            hr = IXMLDOMParseError_QueryInterface(Error, &IID_IXMLDOMParseError2, (void **)&Error2);
+            ok(hr == S_OK, "IXMLDOMParseError2 returned 0x%lx\n", hr);
+            IXMLDOMParseError_Release(Error);
+            Errors = (IXMLDOMParseErrorCollection *)&Errors;
+            hr = IXMLDOMParseError2_get_allErrors(Error2, &Errors);
+            ok(hr == S_OK, "allErrors returned 0x%lx\n", hr);
+            if (hr != S_OK)
+                Errors = NULL;
+            ok(!Errors == (Set <= 0), "the list is %p\n", Errors);
+            if (Errors)
+            {
+                /* The list stays when its error is gone */
+                IXMLDOMParseError2_Release(Error2);
+                Error2 = NULL;
+                Length = -1;
+                hr = IXMLDOMParseErrorCollection_get_length(Errors, &Length);
+                ok(hr == S_OK && Length == i, "length returned 0x%lx, %ld\n", hr, Length);
+                for (j = 0; j < i; j++)
+                {
+                    Item = NULL;
+                    hr = IXMLDOMParseErrorCollection_get_item(Errors, j, &Item);
+                    ok(hr == S_OK && Item, "item %ld returned 0x%lx\n", j, hr);
+                    if (!Item)
+                        continue;
+                    ItemCode = 0;
+                    IXMLDOMParseError2_get_errorCode(Item, &ItemCode);
+                    ok(ItemCode == Code, "item %ld: code 0x%lx\n", j, ItemCode);
+                    IXMLDOMParseError2_Release(Item);
+                }
+                for (j = 0; j < 10 && IXMLDOMParseErrorCollection_get_next(Errors, &Item) == S_OK && Item; j++)
+                    IXMLDOMParseError2_Release(Item);
+                ok(j == i, "next gave %ld\n", j);
+                hr = IXMLDOMParseErrorCollection_reset(Errors);
+                ok(hr == S_OK, "reset returned 0x%lx\n", hr);
+                for (j = 0; j < 10 && IXMLDOMParseErrorCollection_get_next(Errors, &Item) == S_OK && Item; j++)
+                    IXMLDOMParseError2_Release(Item);
+                ok(j == i, "next gave %ld after reset\n", j);
+
+                /* As a script does it: by name, and one after the other */
+                VariantInit(&Result);
+                hr = Invoke((IDispatch *)Errors, L"length", DISPATCH_PROPERTYGET, NULL, 0, &Result);
+                ok(hr == S_OK && V_VT(&Result) == VT_I4 && V_I4(&Result) == i, "length by name returned 0x%lx\n", hr);
+                VariantClear(&Result);
+                Enum = NULL;
+                hr = IXMLDOMParseErrorCollection_get__newEnum(Errors, (IUnknown **)&Enum);
+                ok(hr == S_OK && Enum, "_newEnum returned 0x%lx\n", hr);
+                if (Enum)
+                {
+                    for (j = 0; j < 10 && IEnumVARIANT_Next(Enum, 1, &Result, &Fetched) == S_OK; j++)
+                    {
+                        ok(V_VT(&Result) == VT_DISPATCH && V_DISPATCH(&Result), "type %u\n", V_VT(&Result));
+                        VariantClear(&Result);
+                    }
+                    ok(j == i, "the enumeration gave %ld\n", j);
+                    IEnumVARIANT_Release(Enum);
+                }
+                Length = IXMLDOMParseErrorCollection_Release(Errors);
+                ok(!Length, "%ld references at the end\n", Length);
+            }
+            if (Error2)
+                IXMLDOMParseError2_Release(Error2);
+        }
+        IXMLDOMDocument2_Release(Doc);
+        winetest_pop_context();
+    }
+    IXMLDOMSchemaCollection2_Release(Cache);
+}
+
 START_TEST(SchemaCache)
 {
     HRESULT hr;
@@ -620,6 +881,13 @@ START_TEST(SchemaCache)
     TestThreads();
     TestSite(&TEST_XMLSchemaCache30, "3.0", S_OK);
     TestSite(&TEST_XMLSchemaCache60, "6.0", E_FAIL);
+    TestSafety(&TEST_XMLSchemaCache30, "3.0");
+    TestSafety(&TEST_XMLSchemaCache60, "6.0");
+    TestProperties(&TEST_DOMDocument30, FALSE);
+    TestProperties(&TEST_DOMDocument60, TRUE);
+    TestErrors(-1);
+    TestErrors(FALSE);
+    TestErrors(TRUE);
 
     for (i = 0; i < _countof(ImportTests); i++)
     {

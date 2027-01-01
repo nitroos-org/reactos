@@ -1790,6 +1790,8 @@ static struct domdoc_properties* domdoc_properties_clone(struct domdoc_propertie
         pcopy->resolve_externals = properties->version == MSXML3 ? properties->resolve_externals : VARIANT_FALSE;
         pcopy->external_entities = properties->external_entities && properties->version != MSXML6;
         pcopy->normalize_attribute_values = properties->normalize_attribute_values;
+        pcopy->multiple_error_messages = properties->multiple_error_messages;
+        pcopy->use_inline_schema = properties->use_inline_schema;
         pcopy->schemaCache = properties->schemaCache;
         if (pcopy->schemaCache)
             IXMLDOMSchemaCollection2_AddRef(pcopy->schemaCache);
@@ -6233,13 +6235,14 @@ static void LIBXML2_LOG_CALLBACK validate_warning(void* ctx, char const* msg, ..
     va_end(ap);
 }
 
-static HRESULT return_validation_error(LONG code, IXMLDOMParseError **err)
+/* count is the number of errors, all of them with the same code */
+static HRESULT return_validation_error(const struct domnode *doc, LONG code, LONG count, IXMLDOMParseError **err)
 {
     HRESULT hr;
 
     if (err)
     {
-        if (FAILED(hr = create_parse_error(code, NULL, err)))
+        if (FAILED(hr = create_validation_error(code, doc->properties->multiple_error_messages, count, err)))
             return hr;
     }
 
@@ -6361,7 +6364,7 @@ static HRESULT validate_node(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOM
     struct validation_context ctxt = { 0 };
     struct domnode *node, *root, *dtd;
     IXMLDOMSchemaCollection2 *schema;
-    LONG err_code = 0;
+    LONG err_code = 0, count = 0;
     HRESULT hr = S_OK;
     int validated = 0;
     xmlDocPtr xmldoc;
@@ -6374,7 +6377,7 @@ static HRESULT validate_node(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOM
 
         if (node->owner != doc && node != doc)
         {
-            return_validation_error(err_code, err);
+            return_validation_error(doc, err_code, 0, err);
             return E_FAIL;
         }
 
@@ -6383,7 +6386,7 @@ static HRESULT validate_node(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOM
             case NODE_DOCUMENT:
             case NODE_DOCUMENT_TYPE:
             case NODE_DOCUMENT_FRAGMENT:
-                return return_validation_error(E_DOM_INVALIDTYPE, err);
+                return return_validation_error(doc, E_DOM_INVALIDTYPE, 1, err);
             default:
                 ;
         }
@@ -6396,7 +6399,7 @@ static HRESULT validate_node(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOM
     if (node->type == NODE_DOCUMENT)
     {
         if (!node_validate_root(&ctxt, node))
-            return return_validation_error(ctxt.code, err);
+            return return_validation_error(doc, ctxt.code, 1, err);
     }
 
     if ((dtd = domnode_get_dtd(node_get_doc(node))))
@@ -6407,7 +6410,7 @@ static HRESULT validate_node(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOM
             root = node;
 
         if (!node_dtd_validate_node(&ctxt, dtd->dtd, root))
-            return return_validation_error(ctxt.code, err);
+            return return_validation_error(doc, ctxt.code, 1, err);
     }
 
     xmldoc = create_xmldoc_from_domdoc(node, &xmlnode);
@@ -6448,7 +6451,7 @@ static HRESULT validate_node(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOM
     if (hr == S_OK && schema)
     {
 
-        hr = SchemaCache_validate_tree(schema, xmlnode);
+        hr = SchemaCache_validate_tree(schema, xmlnode, &count);
         if (SUCCEEDED(hr))
         {
             ++validated;
@@ -6478,7 +6481,7 @@ static HRESULT validate_node(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOM
         hr = S_FALSE;
     }
 
-    return_validation_error(err_code, err);
+    return_validation_error(doc, err_code, err_code ? max(count, 1) : 0, err);
 
     return hr;
 }
