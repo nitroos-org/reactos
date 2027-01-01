@@ -383,8 +383,8 @@ static HRESULT BmpFrameDecode_ReadUncompressed(BmpDecoder* This)
     }
 
     /* row sizes in BMP files must be divisible by 4 bytes */
-    bytesperrow = (((width * This->bitsperpixel)+31)/32)*4;
-    datasize = bytesperrow * height;
+    if (!get_image_size(width, This->bitsperpixel, height, 4, &bytesperrow, &datasize))
+        return E_FAIL;
 
     This->imagedata = malloc(datasize);
     if (!This->imagedata) return E_OUTOFMEMORY;
@@ -506,8 +506,8 @@ static HRESULT BmpFrameDecode_ReadRLE8(BmpDecoder* This)
 
     width = This->bih.bV5Width;
     height = abs(This->bih.bV5Height);
-    bytesperrow = width * 4;
-    datasize = bytesperrow * height;
+    if (!get_image_size(width, 32, height, 1, &bytesperrow, &datasize))
+        return E_FAIL;
     if (This->bih.bV5ClrUsed && This->bih.bV5ClrUsed < 256)
         palettesize = 4 * This->bih.bV5ClrUsed;
     else
@@ -630,8 +630,8 @@ static HRESULT BmpFrameDecode_ReadRLE4(BmpDecoder* This)
 
     width = This->bih.bV5Width;
     height = abs(This->bih.bV5Height);
-    bytesperrow = width * 4;
-    datasize = bytesperrow * height;
+    if (!get_image_size(width, 32, height, 1, &bytesperrow, &datasize))
+        return E_FAIL;
     if (This->bih.bV5ClrUsed && This->bih.bV5ClrUsed < 16)
         palettesize = 4 * This->bih.bV5ClrUsed;
     else

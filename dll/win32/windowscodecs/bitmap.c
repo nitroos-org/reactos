@@ -794,16 +794,18 @@ HRESULT BitmapImpl_Create(UINT uiWidth, UINT uiHeight, UINT stride, UINT datasiz
     HRESULT hr;
     BitmapImpl *This;
     BYTE *data;
-    UINT bpp;
+    UINT bpp, size;
 
     hr = get_pixelformat_bpp(pixelFormat, &bpp);
     if (FAILED(hr)) return hr;
 
-    if (!stride) stride = (((bpp*uiWidth)+31)/32)*4;
+    if (!stride && !get_image_size(uiWidth, bpp, 1, 4, &stride, &size)) return E_OUTOFMEMORY;
+    if ((ULONGLONG)stride * uiHeight > ~0u)
+        return datasize ? WINCODEC_ERR_INSUFFICIENTBUFFER : E_OUTOFMEMORY;
     if (!datasize) datasize = stride * uiHeight;
 
     if (datasize < stride * uiHeight) return WINCODEC_ERR_INSUFFICIENTBUFFER;
-    if (stride < ((bpp*uiWidth)+7)/8) return E_INVALIDARG;
+    if (stride < ((ULONGLONG)bpp * uiWidth + 7) / 8) return E_INVALIDARG;
 
     This = malloc(sizeof(BitmapImpl));
     if (!This) return E_OUTOFMEMORY;

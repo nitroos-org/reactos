@@ -89,6 +89,7 @@ HRESULT copy_pixels(UINT bpp, const BYTE *srcbuffer,
 {
     UINT bytesperrow;
     UINT row_offset; /* number of bits into the source rows where the data starts */
+    ULONGLONG rowbytes;
     WICRect rect;
 
     if (!rc)
@@ -105,12 +106,16 @@ HRESULT copy_pixels(UINT bpp, const BYTE *srcbuffer,
             return E_INVALIDARG;
     }
 
-    bytesperrow = ((bpp * rc->Width)+7)/8;
+    /* in 64 bits: neither the bits of a row nor the bytes of all rows may wrap */
+    rowbytes = ((ULONGLONG)bpp * (UINT)rc->Width + 7) / 8;
 
-    if (dststride < bytesperrow)
+    if (dststride < rowbytes)
         return E_INVALIDARG;
 
-    if ((dststride * (rc->Height-1)) + bytesperrow > dstbuffersize)
+    bytesperrow = rowbytes;
+
+    if (rc->Height > 0 ? (ULONGLONG)dststride * (rc->Height - 1) + bytesperrow > dstbuffersize
+                       : (dststride * (rc->Height - 1)) + bytesperrow > dstbuffersize)
         return E_INVALIDARG;
 
     /* if the whole bitmap is copied and the buffer format matches then it's a matter of a single memcpy */
@@ -130,7 +135,7 @@ HRESULT copy_pixels(UINT bpp, const BYTE *srcbuffer,
         const BYTE *src;
         BYTE *dst;
 
-        src = srcbuffer + (row_offset / 8) + srcstride * rc->Y;
+        src = srcbuffer + (row_offset / 8) + (INT_PTR)srcstride * rc->Y;
         dst = dstbuffer;
         for (row=0; row < rc->Height; row++)
         {
