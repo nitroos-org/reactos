@@ -695,7 +695,7 @@ static void test_release_limits(void)
         { "2027\\nx", "abc123", "", 10, 10, 0, "a control character in os_version" },
         { "", "abc123", "", 10, 10, 0, "an empty os_version" },
         { "2027.01-1", "a\\\"b", "", 10, 10, 0, "a quote in build_id" },
-        { "2027.01-1", "abc123", "{}", 10, 10, 0, "a registry operation" },
+        { "2027.01-1", "abc123", "{}", 10, 10, 1, "a registry operation (read; every plan refuses it)" },
         { "2027.01-1", "abc123", "", 536870913, 10, 0, "a file too large" },
         { "2027.01-1", "abc123", "", 10, 537919489, 0, "a blob too large" },
     };
@@ -936,6 +936,33 @@ static void test_large_vectors(void)
     nu_vecset_free(&set);
 }
 
+/* releases with registry operations: the verification answers as for any release, and the plan refuses a verified one */
+static void test_regops_vectors(void)
+{
+    nu_vecset set;
+    size_t len = 0, i;
+    uint8_t *pack = read_file("nitro-update-regops.nuv", &len);
+
+    ok(pack != NULL, "cannot read testdata\\nitro-update-regops.nuv\n");
+    if (!pack)
+        return;
+    ok(nu_vec_unpack(pack, len, &set), "the vector pack does not parse\n");
+    free(pack);
+    ok(set.n == 9, "%u vectors\n", (unsigned)set.n);
+    for (i = 0; i < set.n; i++)
+    {
+        int rc = nu_vec_run(&set.v[i]);
+        char got[64];
+
+        if (rc)
+            sprintf(got, "FAIL:%s", nu_code_name(rc));
+        else
+            strcpy(got, "OK");
+        ok(!strcmp(got, set.v[i].expect), "vector %s: got %s, expected %s\n", set.v[i].name, got, set.v[i].expect);
+    }
+    nu_vecset_free(&set);
+}
+
 static void test_vectors(void)
 {
     nu_vecset set;
@@ -1058,8 +1085,8 @@ static void test_vectors(void)
         enum { MAXID = 64 };
         char listed[MAXID][17], found[MAXID][17];
         size_t ilen = 0, nl = 0, nf = 0, k, q, j, s;
-        nu_vecset extra = { 0 };
-        const nu_vecset *packs[2] = { &set, &extra };
+        nu_vecset extra = { 0 }, regops = { 0 };
+        const nu_vecset *packs[3] = { &set, &extra, &regops };
         uint8_t *ids = read_file("nitro-update-test-key-ids.txt", &ilen);
 
         ok(ids != NULL, "cannot read testdata\\nitro-update-test-key-ids.txt\n");
@@ -1089,8 +1116,11 @@ static void test_vectors(void)
             uint8_t *x = read_file("nitro-update-leftout.nuv", &xlen);
 
             ok(x && nu_vec_unpack(x, xlen, &extra), "cannot read testdata\\nitro-update-leftout.nuv\n");
+            free(x);
+            x = read_file("nitro-update-regops.nuv", &xlen);
+            ok(x && nu_vec_unpack(x, xlen, &regops), "cannot read testdata\\nitro-update-regops.nuv\n");
         }
-        for (s = 0; s < 2; s++)                        /* both packs: the vectors, and the one of the left-out component row */
+        for (s = 0; s < 3; s++)                        /* every pack that has keys of its own */
         for (i = 0; i < packs[s]->n; i++)
             for (k = 0; k < packs[s]->v[i].nfiles; k++)
             {
@@ -1129,6 +1159,7 @@ static void test_vectors(void)
         }
         ok(nl >= 1 && nf == nl, "key id list: %u listed, %u keys in the packed roots\n", (unsigned)nl, (unsigned)nf);
         nu_vecset_free(&extra);
+        nu_vecset_free(&regops);
     }
     nu_vecset_free(&set);
 }
@@ -1203,6 +1234,7 @@ START_TEST(nitroupdate)
     test_state();
     test_state_channels();
     test_vectors();
+    test_regops_vectors();
     test_large_vectors();
     test_http_policy();
     nut_run(1);

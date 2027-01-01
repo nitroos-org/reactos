@@ -4020,6 +4020,31 @@ static void t_engine_first(void)
         w_free(&s);
     }
 
+    /* a release that lists registry operations: refused whole by an apply and a repair, its update program taken */
+    {
+        trel q;
+
+        ef_rel(&q, 3, 1, 3, 3);
+        q.rel.nregops = 1;
+        ef_machine(&w, &r1, 1);
+        w.fs.mutations = 0;
+        rc = ef_apply(&w, &q, NULL);
+        NUT_CHECK(rc == NU_E_REGISTRY_OPS && w.fs.mutations == 0 && ef_is(&w, 1, 1, 1), "an apply refuses it: %s\n", nu_code_name(rc));
+        r1.rel.nregops = 1;
+        {
+            nu_txn_blobs b;
+            b.get = blob_get; b.ctx = &r1;
+            rc = nu_txn_repair(&w.env, &r1.rel, &b, &res);
+            nu_txn_result_free(&res);
+        }
+        r1.rel.nregops = 0;
+        NUT_CHECK(rc == NU_E_REGISTRY_OPS && w.fs.mutations == 0, "a repair refuses one too: %s\n", nu_code_name(rc));
+        rc = ef_engine(&w, &q, 1, &state);
+        NUT_CHECK(rc == NU_OK && state == NU_TX_COMMITTED && ef_is(&w, 1, 3, 1) && installed_seq(&w) == 1 && ef_record_clean(&w),
+                  "its update program is taken alone: %s\n", nu_code_name(rc));
+        trel_free(&q); w_free(&w);
+    }
+
     /* a file the release no longer has and the machine boots with is a boot-critical refusal too */
     {
         trel o1;

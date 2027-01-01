@@ -2304,7 +2304,7 @@ out:
 /* 1 when the refusal says that this engine cannot do what the release asks, which a newer update program may be able to */
 int nu_txn_engine_cannot(int rc)
 {
-    return rc == NU_E_BOOT_CRITICAL || rc == NU_E_DIR_REFUSED;
+    return rc == NU_E_BOOT_CRITICAL || rc == NU_E_DIR_REFUSED || rc == NU_E_REGISTRY_OPS;
 }
 
 /* *file is the release's update program when a plan answered such a refusal for this release (so no rule of another kind refuses it), the program on
@@ -2686,6 +2686,7 @@ int nu_txn_repair(const nu_txn_env *env, const nu_release *rel, const nu_txn_blo
     if (in.stale) { inst_free(&in); return NU_E_STALE_RECORD; }
     if (!in.present) { inst_free(&in); return NU_E_NOTHING; }
     if (in.seq != rel->seq) { inst_free(&in); return NU_E_SEQ_MISMATCH; }
+    if (rel->nregops) { inst_free(&in); return NU_E_REGISTRY_OPS; }
     m.type = "repair";
     m.from = m.to = rel->seq;
     m.f = calloc(rel->nfiles ? rel->nfiles : 1, sizeof(mf));
