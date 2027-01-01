@@ -40,8 +40,8 @@ static const struct
     { "external, twice", L"<!DOCTYPE r [<!ENTITY e " EXTERNAL L">]><r>&e;a<x>&e;</x></r>", L"e e ", L"a" },
     { "external in an internal one", L"<!DOCTYPE r [<!ENTITY e " EXTERNAL L"><!ENTITY i 'x&e;y'>]><r>a&i;b</r>", L"e ", L"axyb" },
     { "internal", L"<!DOCTYPE r [<!ENTITY i 'xy'>]><r>a&i;b</r>", L"", L"axyb" },
-    { "internal, empty", L"<!DOCTYPE r [<!ENTITY i ''>]><r>a&i;b</r>", L"i ", L"ab" },
-    { "parameter", L"<!DOCTYPE r [<!ENTITY % p " EXTERNAL L"> %p;]><r>ab</r>", NULL, L"ab" },
+    { "internal, empty", L"<!DOCTYPE r [<!ENTITY i ''>]><r>a&i;b</r>", L"", L"ab" },
+    { "parameter", L"<!DOCTYPE r [<!ENTITY % p " EXTERNAL L"> %p;]><r>ab</r>", L"%p ", L"ab" },
 };
 
 static WCHAR s_Skipped[64], s_Text[64];
@@ -137,8 +137,7 @@ static void TestReader(REFCLSID Clsid, UINT Version, UINT Test)
     hr = ISAXXMLReader_parse(Reader, Text);
     ok(hr == S_OK, "parse returned 0x%lx\n", hr);
     ok(!lstrcmpW(s_Text, Tests[Test].Text), "text '%ls'\n", s_Text);
-    if (Tests[Test].Skipped)
-        ok(!lstrcmpW(s_Skipped, Tests[Test].Skipped), "skipped '%ls'\n", s_Skipped);
+    ok(!lstrcmpW(s_Skipped, Tests[Test].Skipped), "skipped '%ls'\n", s_Skipped);
     VariantClear(&Text);
     ISAXXMLReader_Release(Reader);
 }

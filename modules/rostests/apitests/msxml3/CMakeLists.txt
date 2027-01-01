@@ -12,6 +12,7 @@ list(APPEND SOURCE
     PersistMoniker.c
     ProcessorParameter.c
     SaxAttributes.c
+    SaxEntities.c
     SchemaCache.c
     UntrustedLoad.c
     XPathFunc.c
