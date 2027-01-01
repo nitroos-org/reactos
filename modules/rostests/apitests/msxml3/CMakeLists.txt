@@ -1,5 +1,6 @@
 
 list(APPEND SOURCE
+    AppendChild.c
     AttributeEntities.c
     BoundsCheck.c
     DOMDocument.c

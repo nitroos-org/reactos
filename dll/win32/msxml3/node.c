@@ -877,6 +877,17 @@ static void domnode_unlink_child(struct domnode *child)
         domnode_destroy_tree(top);
 }
 
+static bool domnode_is_same_or_ancestor(const struct domnode *ancestor, const struct domnode *node)
+{
+    for (; node; node = node->parent)
+    {
+        if (node == ancestor)
+            return true;
+    }
+
+    return false;
+}
+
 static void domnode_add_refs(struct domnode *node, unsigned int count)
 {
     struct domnode *p = node;
@@ -959,7 +970,16 @@ static HRESULT insert_before(struct domnode *node, IXMLDOMNode *new_child, const
         return E_FAIL;
     }
 
-    domnode_insert_domnode(node, child_node, ref_node);
+    /* That covers the children of a fragment, their only ancestor is the fragment */
+    if (domnode_is_same_or_ancestor(child_node, node))
+    {
+        WARN("Attempt to create a cycle.\n");
+        return E_FAIL;
+    }
+
+    /* A node is already in front of itself */
+    if (child_node != ref_node)
+        domnode_insert_domnode(node, child_node, ref_node);
 
     if (ret)
     {
@@ -997,7 +1017,7 @@ HRESULT node_insert_before(struct domnode *node, IXMLDOMNode *new_child, const V
 static HRESULT replace_child(struct domnode *node, IXMLDOMNode *newChild, IXMLDOMNode *oldChild,
         IXMLDOMNode **ret)
 {
-    struct domnode *old_child, *new_child, *curr;
+    struct domnode *old_child, *new_child;
     VARIANT ref;
     HRESULT hr;
 
@@ -1019,15 +1039,21 @@ static HRESULT replace_child(struct domnode *node, IXMLDOMNode *newChild, IXMLDO
         return E_INVALIDARG;
     }
 
-    curr = node;
-    while (curr)
+    if (domnode_is_same_or_ancestor(new_child, node))
     {
-        if (curr == new_child)
+        WARN("Attempt to create a cycle.\n");
+        return E_FAIL;
+    }
+
+    /* A node that replaces itself stays */
+    if (new_child == old_child && domnode_is_valid_child_type(node, new_child))
+    {
+        if (ret)
         {
-            WARN("Attempt to create a cycle.\n");
-            return E_FAIL;
+            *ret = oldChild;
+            IXMLDOMNode_AddRef(*ret);
         }
-        curr = curr->parent;
+        return S_OK;
     }
 
     V_VT(&ref) = VT_DISPATCH;
