@@ -665,15 +665,15 @@ static void TestRedirectedRequest(void)
 
             g_OtherHost = 0;
             hr = IXMLHTTPRequest_send(Request, Tests[i].Method[0] == 'P' ? Body : Empty);
-            /* An answer that comes at once is handled inside send() */
+            /* The caller of an asynchronous request hears of a refusal by the state */
             if (Tests[i].Text || (j & 2))
-                ok(SUCCEEDED(hr) || (!Tests[i].Text && (hr == E_ACCESSDENIED || hr == INET_E_REDIRECT_FAILED)), "%u, %u: send returned 0x%lx\n", i, j, hr);
+                ok(SUCCEEDED(hr), "%u, %u: send returned 0x%lx\n", i, j, hr);
             else
                 ok(FAILED(hr), "%u, %u: send returned 0x%lx\n", i, j, hr);
 
             State = 0;
             Start = GetTickCount();
-            while ((j & 2) && GetTickCount() - Start < (Tests[i].Text ? 5000 : 500))
+            while ((j & 2) && GetTickCount() - Start < 5000)
             {
                 while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
                     DispatchMessageW(&Msg);
@@ -681,9 +681,11 @@ static void TestRedirectedRequest(void)
                     break;
                 MsgWaitForMultipleObjects(0, NULL, FALSE, 20, QS_ALLINPUT);
             }
+            hr = IXMLHTTPRequest_get_readyState(Request, &State);
+            ok(hr == S_OK && State == 4, "%u, %u: state 0x%lx %ld\n", i, j, hr, State);
 
             Text = NULL;
-            Status = 0;
+            Status = -1;
             hr = IXMLHTTPRequest_get_responseText(Request, &Text);
             if (Tests[i].Text)
             {
@@ -693,7 +695,9 @@ static void TestRedirectedRequest(void)
             }
             else
             {
-                ok(FAILED(hr) || !SysStringLen(Text), "%u, %u: text 0x%lx %S\n", i, j, hr, Text);
+                ok(hr == S_OK && !SysStringLen(Text), "%u, %u: text 0x%lx %S\n", i, j, hr, Text);
+                hr = IXMLHTTPRequest_get_status(Request, &Status);
+                ok(hr == S_OK && Status == 0, "%u, %u: status 0x%lx %ld\n", i, j, hr, Status);
                 ok(!g_OtherHost, "%u, %u: asked the other host\n", i, j);
             }
             SysFreeString(Text);
@@ -737,8 +741,7 @@ static void TestReleasedRequest(void)
         ok(hr == S_OK, "%u: open returned 0x%lx\n", i, hr);
         SysFreeString(Str);
         hr = IXMLHTTPRequest_send(Request, Empty);
-        /* The last two fail, inside send() if the answers come at once */
-        ok(SUCCEEDED(hr) || (i % 4 >= 2 && (hr == E_ACCESSDENIED || hr == INET_E_REDIRECT_FAILED)), "%u: send returned 0x%lx\n", i, hr);
+        ok(SUCCEEDED(hr), "%u: send returned 0x%lx\n", i, hr);
         for (Start = GetTickCount(); GetTickCount() - Start < i / 4 * 3; Sleep(1))
             while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
                 DispatchMessageW(&Msg);
@@ -753,6 +756,8 @@ static void TestReleasedRequest(void)
 /* A handler that lets the request go when it comes to a state */
 static IXMLHTTPRequest *g_Request;
 static LONG g_ReleaseState; /* -1: not now */
+static LONG g_Completed;    /* how often it came to state 4 */
+static LONG g_Empty;        /* ... and had no status then */
 
 static HRESULT WINAPI Handler_QueryInterface(IDispatch *This, REFIID Iid, void **Object)
 {
@@ -774,10 +779,16 @@ static HRESULT WINAPI Handler_Invoke(IDispatch *This, DISPID Id, REFIID Iid, LCI
                                      VARIANT *Result, EXCEPINFO *Exception, UINT *Error)
 {
     IXMLHTTPRequest *Request = g_Request;
-    LONG State = -2;
+    LONG State = -2, Status = 0;
     ULONG Refs;
 
-    if (Request && IXMLHTTPRequest_get_readyState(Request, &State) == S_OK && State == g_ReleaseState)
+    if (Request && IXMLHTTPRequest_get_readyState(Request, &State) == S_OK && State == 4)
+    {
+        g_Completed++;
+        if (IXMLHTTPRequest_get_status(Request, &Status) != S_OK || !Status)
+            g_Empty++;
+    }
+    if (Request && State == g_ReleaseState)
     {
         g_Request = NULL;
         Refs = IXMLHTTPRequest_Release(Request);
@@ -819,6 +830,9 @@ static void TestReleasedByHandler(void)
         { L"P/dir/to-echo", FALSE, FALSE, 2 },
         { L"P/dir/to-echo", FALSE, FALSE, 3 },
         { L"P/dir/to-echo", FALSE, FALSE, 4 },
+        /* Refused for a page */
+        { L"P/dir/other", TRUE, FALSE, 4 },
+        { L"P/dir/other", FALSE, FALSE, 4 },
     };
     IXMLHTTPRequest *Request;
     VARIANT Async, Empty;
@@ -880,6 +894,119 @@ static void TestReleasedByHandler(void)
             g_Request = NULL;
             IXMLHTTPRequest_Release(Request);
         }
+    }
+    g_Delay = 0;
+    SysFreeString(Method);
+}
+
+/* A request that is refused after the caller has given it up says nothing any more */
+static void TestRefusedRequestGivenUp(SOCKET Listener)
+{
+    static const struct
+    {
+        BOOL Abort, Open;  /* what comes after the first send() */
+        PCWSTR Name;       /* the second request: answered at once, or redirected and so after the refusal */
+        BOOL Async;
+    } Tests[] =
+    {
+        { TRUE, TRUE, L"P/data.xml", TRUE },
+        { FALSE, TRUE, L"P/data.xml", TRUE },
+        { TRUE, TRUE, L"P/data.xml", FALSE },
+        { FALSE, TRUE, L"P/data.xml", FALSE },
+        { TRUE, TRUE, L"P/dir/same", TRUE },
+        { FALSE, TRUE, L"P/dir/same", TRUE },
+        { TRUE, TRUE, L"P/dir/same", FALSE },
+        { FALSE, TRUE, L"P/dir/same", FALSE },
+        { FALSE, TRUE },
+        { TRUE, FALSE },
+    };
+    IXMLHTTPRequest *Request;
+    VARIANT Async, Empty;
+    WCHAR Url[MAX_PATH + 20];
+    BSTR Method, Str, Text;
+    LONG State, Status;
+    HANDLE Thread;
+    DWORD Start;
+    HRESULT hr;
+    UINT i;
+    MSG Msg;
+
+    /* The second request must not wait for the answer of the first one. This ends with the listener */
+    Thread = CreateThread(NULL, 0, Server, (void *)Listener, 0, NULL);
+    ok(Thread != NULL, "no second thread for the server\n");
+    if (Thread)
+        CloseHandle(Thread);
+
+    VariantInit(&Empty);
+    V_VT(&Async) = VT_BOOL;
+    Method = SysAllocString(L"GET");
+    g_ReleaseState = -1;
+    g_Delay = 100;
+    for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
+    {
+        hr = CoCreateInstance(&TEST_XMLHTTP30, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLHTTPRequest, (void **)&Request);
+        ok(hr == S_OK, "CoCreateInstance returned 0x%lx\n", hr);
+        if (hr != S_OK)
+            break;
+        Restrict((IUnknown *)Request, CALLER | MANAGER, TRUE);
+        hr = IXMLHTTPRequest_put_onreadystatechange(Request, &g_Handler);
+        ok(hr == S_OK, "%u: put_onreadystatechange returned 0x%lx\n", i, hr);
+        g_Request = Request;
+        g_OtherHost = g_Completed = g_Empty = 0;
+
+        MakeUrl(Url, L"P/dir/other");
+        Str = SysAllocString(Url);
+        V_BOOL(&Async) = VARIANT_TRUE;
+        hr = IXMLHTTPRequest_open(Request, Method, Str, Async, Empty, Empty);
+        ok(hr == S_OK, "%u: open returned 0x%lx\n", i, hr);
+        SysFreeString(Str);
+        hr = IXMLHTTPRequest_send(Request, Empty);
+        ok(SUCCEEDED(hr), "%u: send returned 0x%lx\n", i, hr);
+
+        if (Tests[i].Abort)
+        {
+            hr = IXMLHTTPRequest_abort(Request);
+            ok(hr == S_OK, "%u: abort returned 0x%lx\n", i, hr);
+        }
+        if (Tests[i].Open)
+        {
+            MakeUrl(Url, Tests[i].Name ? Tests[i].Name : L"P/data.xml");
+            Str = SysAllocString(Url);
+            V_BOOL(&Async) = Tests[i].Async ? VARIANT_TRUE : VARIANT_FALSE;
+            hr = IXMLHTTPRequest_open(Request, Method, Str, Async, Empty, Empty);
+            ok(hr == S_OK, "%u: second open returned 0x%lx\n", i, hr);
+            SysFreeString(Str);
+        }
+        if (Tests[i].Name)
+        {
+            hr = IXMLHTTPRequest_send(Request, Empty);
+            ok(SUCCEEDED(hr), "%u: second send returned 0x%lx\n", i, hr);
+        }
+
+        /* Both have come to their end after this */
+        for (Start = GetTickCount(); GetTickCount() - Start < 600; Sleep(1))
+            while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+                DispatchMessageW(&Msg);
+        g_Request = NULL;
+
+        State = Status = -1;
+        Text = NULL;
+        IXMLHTTPRequest_get_readyState(Request, &State);
+        ok(g_Completed == (Tests[i].Name ? 1 : 0), "%u: came to state 4 %ld times\n", i, g_Completed);
+        ok(!g_Empty, "%u: came to state 4 without a status\n", i);
+        if (Tests[i].Name)
+        {
+            ok(State == 4, "%u: state %ld\n", i, State);
+            hr = IXMLHTTPRequest_get_status(Request, &Status);
+            ok(hr == S_OK && Status == 200, "%u: status 0x%lx %ld\n", i, hr, Status);
+            hr = IXMLHTTPRequest_get_responseText(Request, &Text);
+            ok(hr == S_OK && Text && !wcscmp(Text, L"<d/>"), "%u: text 0x%lx %S\n", i, hr, Text);
+            SysFreeString(Text);
+        }
+        else
+            ok(State != 4, "%u: state %ld\n", i, State);
+        ok(!g_OtherHost, "%u: asked the other host\n", i);
+        ok(IXMLHTTPRequest_Release(Request) == 0, "%u: still used\n", i);
     }
     g_Delay = 0;
     SysFreeString(Method);
@@ -1258,6 +1385,7 @@ START_TEST(UntrustedLoad)
     TestRedirectedRequest();
     TestReleasedRequest();
     TestReleasedByHandler();
+    TestRefusedRequestGivenUp(Listener);
     TestTransform(&TEST_DOMDocument30, FALSE);
     TestTransform(&TEST_DOMDocument60, TRUE);
     TestSchemas30();

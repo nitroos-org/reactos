@@ -90,6 +90,7 @@ typedef struct
     /* bind callback */
     BindStatusCallback *bsc;
     struct list running; /* the ones that have no answer yet */
+    const BindStatusCallback *current; /* of the last send(), only to compare; NULL after open() and abort() */
     LONG status;
     BSTR status_text;
 
@@ -432,6 +433,34 @@ static void set_redirection(BindStatusCallback *This, const WCHAR *location)
     This->again = TRUE;
 }
 
+/* A refused request is complete too, and there is nothing in it. The handler may release it here */
+static void complete_refused_request(BindStatusCallback *This)
+{
+    httprequest *request = This->request;
+
+    set_not_running(This);
+    if (request->current != This)
+    {
+        /* The caller has given it up, the state and the answer belong to another one */
+        This->request = NULL;
+        IBindStatusCallback_Release(&This->IBindStatusCallback_iface);
+        return;
+    }
+
+    BindStatusCallback_Detach(request->bsc);
+    request->bsc = This;
+
+    if (This->stream) IStream_Release(This->stream);
+    This->stream = NULL;
+    CreateStreamOnHGlobal(NULL, TRUE, &This->stream);
+    request->status = 0;
+    free_response_headers(request);
+    SysFreeString(request->status_text);
+    request->status_text = NULL;
+
+    httprequest_setreadystate(request, READYSTATE_COMPLETE);
+}
+
 static HRESULT BindStatusCallback_bind(BindStatusCallback *This)
 {
     IMoniker *moniker;
@@ -478,6 +507,9 @@ static HRESULT WINAPI BindStatusCallback_OnStopBinding(IBindStatusCallback *ifac
         This->request->bsc = This;
         httprequest_setreadystate(This->request, READYSTATE_COMPLETE);
     }
+
+    if (This->request && FAILED(This->refused) && !list_empty(&This->entry))
+        complete_refused_request(This);
 
     /* Nobody waits for an asynchronous request, so the next one starts here */
     if (This->again && This->request && This->request->async)
@@ -876,6 +908,7 @@ static const IBindCallbackRedirectVtbl RedirectVtbl = {
 
 static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback **obj, const VARIANT *body)
 {
+    BOOL async = This->async;
     BindStatusCallback *bsc;
     HRESULT hr;
     LONG size;
@@ -998,6 +1031,7 @@ static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback *
     if ((bsc->origin.uri = This->base_uri))
         IUri_AddRef(bsc->origin.uri);
     set_running(This, bsc);
+    This->current = bsc;
     /* The handler of the caller may release the request, and the callback with it */
     IBindStatusCallback_AddRef(&bsc->IBindStatusCallback_iface);
     do
@@ -1007,9 +1041,14 @@ static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback *
     } while (bsc->again);
 
     if (FAILED(bsc->refused))
-        hr = bsc->refused;
-
-    if (FAILED(hr))
+    {
+        /* An asynchronous binding that goes on ends the request later */
+        if (bsc->request && !list_empty(&bsc->entry) && (!async || FAILED(hr)))
+            complete_refused_request(bsc);
+        /* The caller of an asynchronous request hears of it by the state only */
+        hr = async ? S_OK : bsc->refused;
+    }
+    else if (FAILED(hr))
     {
         /* With an answer it belongs to the request */
         if (!list_empty(&bsc->entry))
@@ -1037,6 +1076,8 @@ static HRESULT httprequest_open(httprequest *This, BSTR method, BSTR url,
     HRESULT hr;
 
     if (!method || !url) return E_INVALIDARG;
+
+    This->current = NULL;
 
     /* free previously set data */
     if(This->uri) {
@@ -1243,6 +1284,7 @@ static HRESULT httprequest_send(httprequest *This, VARIANT body)
 
 static HRESULT httprequest_abort(httprequest *This)
 {
+    This->current = NULL;
     BindStatusCallback_Detach(This->bsc);
 
     httprequest_setreadystate(This, READYSTATE_UNINITIALIZED);
@@ -2240,6 +2282,7 @@ static void init_httprequest(httprequest *req)
     req->sink = NULL;
 
     req->bsc = NULL;
+    req->current = NULL;
     req->status = 0;
     req->status_text = NULL;
     req->reqheader_size = 0;
