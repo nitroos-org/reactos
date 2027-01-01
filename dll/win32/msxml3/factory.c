@@ -292,6 +292,7 @@ static HRESULT DOMClassFactory_Create(const GUID *clsid, REFIID riid, void **ppv
 
 static ClassFactory xmldoccf = { { &ClassFactoryVtbl }, XMLDocument_create };
 static ClassFactory httpreqcf = { { &ClassFactoryVtbl }, XMLHTTPRequest_create };
+static ClassFactory httpreq60cf = { { &ClassFactoryVtbl }, XMLHTTPRequest60_create };
 static ClassFactory serverhttp = { { &ClassFactoryVtbl }, ServerXMLHTTP_create };
 static ClassFactory xsltemplatecf = { { &ClassFactoryVtbl }, XSLTemplate_create };
 static ClassFactory mxnsmanagercf = { {&ClassFactoryVtbl }, MXNamespaceManager_create };
@@ -348,10 +349,13 @@ HRESULT WINAPI DllGetClassObject( REFCLSID rclsid, REFIID riid, void **ppv )
              IsEqualCLSID( rclsid, &CLSID_XMLHTTP) ||
              IsEqualCLSID( rclsid, &CLSID_XMLHTTP26 ) ||
              IsEqualCLSID( rclsid, &CLSID_XMLHTTP30 ) ||
-             IsEqualCLSID( rclsid, &CLSID_XMLHTTP40 ) ||
-             IsEqualCLSID( rclsid, &CLSID_XMLHTTP60 ))
+             IsEqualCLSID( rclsid, &CLSID_XMLHTTP40 ))
     {
         cf = &httpreqcf.IClassFactory_iface;
+    }
+    else if( IsEqualCLSID( rclsid, &CLSID_XMLHTTP60 ))
+    {
+        cf = &httpreq60cf.IClassFactory_iface;
     }
     else if( IsEqualCLSID( rclsid, &CLSID_ServerXMLHTTP ) ||
              IsEqualCLSID( rclsid, &CLSID_ServerXMLHTTP30 ) ||

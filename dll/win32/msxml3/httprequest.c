@@ -66,6 +66,8 @@ typedef struct
 
     READYSTATE state;
     IDispatch *sink;
+    BOOL *released; /* set while the handler runs: where to tell that the object is gone */
+    BOOL version6;
 
     /* request */
     BINDVERB verb;
@@ -88,7 +90,7 @@ typedef struct
     BSTR password;
 
     /* bind callback */
-    BindStatusCallback *bsc;
+    BindStatusCallback *bsc; /* NULL in READYSTATE_COMPLETE if the request was given up */
     struct list running; /* the ones that have no answer yet */
     const BindStatusCallback *current; /* of the last send(), only to compare; NULL after open() and abort() */
     LONG status;
@@ -148,10 +150,16 @@ static void httprequest_setreadystate(httprequest *This, READYSTATE state)
 
     if (This->sink && last != state)
     {
+        BOOL released = FALSE, *outer = This->released;
         DISPPARAMS params;
 
+        This->released = &released;
         memset(&params, 0, sizeof(params));
         IDispatch_Invoke(This->sink, 0, &IID_NULL, LOCALE_SYSTEM_DEFAULT, DISPATCH_METHOD, &params, 0, 0, 0);
+        if (!released)
+            This->released = outer;
+        else if (outer)
+            *outer = TRUE;
     }
 }
 
@@ -254,7 +262,7 @@ static void set_not_running(BindStatusCallback *bsc)
     list_init(&bsc->entry);
 }
 
-/* The request goes away before its answers came */
+/* Nothing of a request that is given up comes to the object any more */
 static void abort_running(httprequest *request)
 {
     BindStatusCallback *bsc;
@@ -267,6 +275,25 @@ static void abort_running(httprequest *request)
         if (bsc->binding) IBinding_Abort(bsc->binding);
         IBindStatusCallback_Release(&bsc->IBindStatusCallback_iface);
     }
+}
+
+/* The caller gives up what was sent. Returns whether an answer was still to come */
+static BOOL give_up_requests(httprequest *request)
+{
+    BOOL running = !list_empty(&request->running);
+
+    request->current = NULL;
+    abort_running(request);
+    BindStatusCallback_Detach(request->bsc);
+    if (running)
+    {
+        request->status = 0;
+        free_response_headers(request);
+        SysFreeString(request->status_text);
+        request->status_text = NULL;
+    }
+
+    return running;
 }
 
 static HRESULT WINAPI BindStatusCallback_QueryInterface(IBindStatusCallback *iface,
@@ -352,12 +379,13 @@ static HRESULT WINAPI BindStatusCallback_OnStartBinding(IBindStatusCallback *ifa
     TRACE("%p, %ld, %p.\n", iface, reserved, pbind);
 
     if (!pbind) return E_INVALIDARG;
+    if (!This->request) return E_ABORT;
 
     This->binding = pbind;
     IBinding_AddRef(pbind);
 
     httprequest_setreadystate(This->request, READYSTATE_LOADED);
-    /* The handler may have released the request */
+    /* The handler may have released the request or given it up */
     if (!This->request)
         return E_ABORT;
 
@@ -1038,7 +1066,7 @@ static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback *
     {
         bsc->again = FALSE;
         hr = BindStatusCallback_bind(bsc);
-    } while (bsc->again);
+    } while (bsc->again && bsc->request);
 
     if (FAILED(bsc->refused))
     {
@@ -1050,8 +1078,11 @@ static HRESULT BindStatusCallback_create(httprequest* This, BindStatusCallback *
     }
     else if (FAILED(hr))
     {
+        /* The handler has given it up or released the object, that is no error of send() */
+        if (!bsc->request)
+            hr = S_OK;
         /* With an answer it belongs to the request */
-        if (!list_empty(&bsc->entry))
+        else if (!list_empty(&bsc->entry))
         {
             set_not_running(bsc);
             bsc->request = NULL;
@@ -1175,7 +1206,14 @@ static HRESULT httprequest_open(httprequest *This, BSTR method, BSTR url,
     hr = VariantChangeType(&is_async, &async, 0, VT_BOOL);
     This->async = hr == S_OK && V_BOOL(&is_async);
 
-    httprequest_setreadystate(This, READYSTATE_LOADING);
+    /* The handler may release the object */
+    IXMLHTTPRequest_AddRef(&This->IXMLHTTPRequest_iface);
+    if (give_up_requests(This) && !This->released)
+        httprequest_setreadystate(This, READYSTATE_COMPLETE);
+    /* What the handler has started stays */
+    if (list_empty(&This->running) && !This->bsc)
+        httprequest_setreadystate(This, READYSTATE_LOADING);
+    IXMLHTTPRequest_Release(&This->IXMLHTTPRequest_iface);
 
     return S_OK;
 }
@@ -1284,10 +1322,16 @@ static HRESULT httprequest_send(httprequest *This, VARIANT body)
 
 static HRESULT httprequest_abort(httprequest *This)
 {
-    This->current = NULL;
-    BindStatusCallback_Detach(This->bsc);
-
-    httprequest_setreadystate(This, READYSTATE_UNINITIALIZED);
+    /* The handler may release the object */
+    IXMLHTTPRequest_AddRef(&This->IXMLHTTPRequest_iface);
+    if (give_up_requests(This) && !This->version6 && !This->released)
+    {
+        httprequest_setreadystate(This, READYSTATE_COMPLETE);
+        give_up_requests(This);
+    }
+    /* The handler does not hear of this state */
+    This->state = READYSTATE_UNINITIALIZED;
+    IXMLHTTPRequest_Release(&This->IXMLHTTPRequest_iface);
 
     return S_OK;
 }
@@ -1369,7 +1413,7 @@ static HRESULT httprequest_get_responseText(httprequest *This, BSTR *body)
     HRESULT hr;
 
     if (!body) return E_POINTER;
-    if (This->state != READYSTATE_COMPLETE) return E_FAIL;
+    if (This->state != READYSTATE_COMPLETE || !This->bsc) return E_FAIL;
 
     hr = GetHGlobalFromStream(This->bsc->stream, &hglobal);
     if (hr == S_OK)
@@ -1421,7 +1465,7 @@ static HRESULT httprequest_get_responseXML(httprequest *This, IDispatch **body)
     BSTR str;
 
     if (!body) return E_INVALIDARG;
-    if (This->state != READYSTATE_COMPLETE) return E_FAIL;
+    if (This->state != READYSTATE_COMPLETE || !This->bsc) return E_FAIL;
 
     hr = dom_document_create(MSXML_DEFAULT, (void**)&doc);
     if (hr != S_OK) return hr;
@@ -1454,7 +1498,7 @@ static HRESULT httprequest_get_responseBody(httprequest *This, VARIANT *body)
     if (!body) return E_INVALIDARG;
     V_VT(body) = VT_EMPTY;
 
-    if (This->state != READYSTATE_COMPLETE) return E_PENDING;
+    if (This->state != READYSTATE_COMPLETE || !This->bsc) return E_PENDING;
 
     hr = GetHGlobalFromStream(This->bsc->stream, &hglobal);
     if (hr == S_OK)
@@ -1505,7 +1549,7 @@ static HRESULT httprequest_get_responseStream(httprequest *This, VARIANT *body)
     if (!body) return E_INVALIDARG;
     V_VT(body) = VT_EMPTY;
 
-    if (This->state != READYSTATE_COMPLETE) return E_PENDING;
+    if (This->state != READYSTATE_COMPLETE || !This->bsc) return E_PENDING;
 
     hr = IStream_Clone(This->bsc->stream, &stream);
 
@@ -1536,6 +1580,9 @@ static HRESULT httprequest_put_onreadystatechange(httprequest *This, IDispatch *
 
 static void httprequest_release(httprequest *This)
 {
+    if (This->released)
+        *This->released = TRUE;
+
     abort_running(This);
 
     if (This->site)
@@ -2264,7 +2311,7 @@ static const struct IServerXMLHTTPRequestVtbl ServerXMLHTTPRequestVtbl =
     ServerXMLHTTPRequest_setOption
 };
 
-static void init_httprequest(httprequest *req)
+static void init_httprequest(httprequest *req, BOOL version6)
 {
     req->IXMLHTTPRequest_iface.lpVtbl = &XMLHTTPRequestVtbl;
     req->IObjectWithSite_iface.lpVtbl = &ObjectWithSiteVtbl;
@@ -2280,6 +2327,8 @@ static void init_httprequest(httprequest *req)
 
     req->state = READYSTATE_UNINITIALIZED;
     req->sink = NULL;
+    req->released = NULL;
+    req->version6 = version6;
 
     req->bsc = NULL;
     req->current = NULL;
@@ -2297,22 +2346,32 @@ static void init_httprequest(httprequest *req)
     req->safeopt = 0;
 }
 
-HRESULT XMLHTTPRequest_create(void **obj)
+static HRESULT create_httprequest(BOOL version6, void **obj)
 {
     httprequest *req;
 
-    TRACE("(%p)\n", obj);
+    TRACE("(%d, %p)\n", version6, obj);
 
     req = malloc(sizeof(*req));
     if( !req )
         return E_OUTOFMEMORY;
 
-    init_httprequest(req);
+    init_httprequest(req, version6);
     *obj = &req->IXMLHTTPRequest_iface;
 
     TRACE("returning iface %p\n", *obj);
 
     return S_OK;
+}
+
+HRESULT XMLHTTPRequest_create(void **obj)
+{
+    return create_httprequest(FALSE, obj);
+}
+
+HRESULT XMLHTTPRequest60_create(void **obj)
+{
+    return create_httprequest(TRUE, obj);
 }
 
 HRESULT ServerXMLHTTP_create(void **obj)
@@ -2325,7 +2384,7 @@ HRESULT ServerXMLHTTP_create(void **obj)
     if( !req )
         return E_OUTOFMEMORY;
 
-    init_httprequest(&req->req);
+    init_httprequest(&req->req, FALSE);
     req->IServerXMLHTTPRequest_iface.lpVtbl = &ServerXMLHTTPRequestVtbl;
 
     *obj = &req->IServerXMLHTTPRequest_iface;

@@ -26,6 +26,7 @@
 
 DEFINE_CLSID(TEST_DOMDocument30, 0xF5078F32, 0xC551, 0x11D3, 0x89, 0xB9, 0x00, 0x00, 0xF8, 0x1F, 0xE2, 0x21);
 DEFINE_CLSID(TEST_DOMDocument60, 0x88D96A05, 0xF192, 0x11D4, 0xA6, 0x5F, 0x00, 0x40, 0x96, 0x32, 0x51, 0xE5);
+DEFINE_CLSID(TEST_XMLHTTP60, 0x88D96A0A, 0xF192, 0x11D4, 0xA6, 0x5F, 0x00, 0x40, 0x96, 0x32, 0x51, 0xE5);
 DEFINE_CLSID(TEST_XMLHTTP30, 0xF5078F35, 0xC551, 0x11D3, 0x89, 0xB9, 0x00, 0x00, 0xF8, 0x1F, 0xE2, 0x21);
 
 DEFINE_CLSID(TEST_XMLSchemaCache30, 0xF5078F34, 0xC551, 0x11D3, 0x89, 0xB9, 0x00, 0x00, 0xF8, 0x1F, 0xE2, 0x21);
@@ -812,27 +813,22 @@ static void TestReleasedByHandler(void)
     static const struct
     {
         PCWSTR Name;
-        BOOL Async, Abort; /* Abort: the first request goes on after abort() and is redirected */
+        BOOL Async;
         LONG State;
     } Tests[] =
     {
-        { L"P/dir/to-echo", TRUE, TRUE, 2 },
-        { L"P/dir/to-echo", TRUE, TRUE, 3 },
-        { L"P/dir/to-echo", TRUE, TRUE, 4 },
-        { L"P/dir/keep", TRUE, TRUE, 2 },
-        { L"P/dir/twice", TRUE, TRUE, 2 },
-        { L"P/dir/to-echo", TRUE, FALSE, 2 },
-        { L"P/dir/to-echo", TRUE, FALSE, 3 },
-        { L"P/dir/to-echo", TRUE, FALSE, 4 },
-        { L"P/dir/echo", FALSE, FALSE, 2 },
-        { L"P/dir/echo", FALSE, FALSE, 3 },
-        { L"P/dir/echo", FALSE, FALSE, 4 },
-        { L"P/dir/to-echo", FALSE, FALSE, 2 },
-        { L"P/dir/to-echo", FALSE, FALSE, 3 },
-        { L"P/dir/to-echo", FALSE, FALSE, 4 },
+        { L"P/dir/to-echo", TRUE, 2 },
+        { L"P/dir/to-echo", TRUE, 3 },
+        { L"P/dir/to-echo", TRUE, 4 },
+        { L"P/dir/echo", FALSE, 2 },
+        { L"P/dir/echo", FALSE, 3 },
+        { L"P/dir/echo", FALSE, 4 },
+        { L"P/dir/to-echo", FALSE, 2 },
+        { L"P/dir/to-echo", FALSE, 3 },
+        { L"P/dir/to-echo", FALSE, 4 },
         /* Refused for a page */
-        { L"P/dir/other", TRUE, FALSE, 4 },
-        { L"P/dir/other", FALSE, FALSE, 4 },
+        { L"P/dir/other", TRUE, 4 },
+        { L"P/dir/other", FALSE, 4 },
     };
     IXMLHTTPRequest *Request;
     VARIANT Async, Empty;
@@ -850,9 +846,6 @@ static void TestReleasedByHandler(void)
     {
         /* First without a restriction, then for a page */
         j = i % RTL_NUMBER_OF(Tests);
-        /* Without a restriction the redirection is in the same binding, state 2 does not come again */
-        if (i == j && Tests[j].Abort && Tests[j].State == 2)
-            continue;
         hr = CoCreateInstance(&TEST_XMLHTTP30, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLHTTPRequest, (void **)&Request);
         ok(hr == S_OK, "CoCreateInstance returned 0x%lx\n", hr);
         if (hr != S_OK)
@@ -868,17 +861,9 @@ static void TestReleasedByHandler(void)
         ok(hr == S_OK, "%u: put_onreadystatechange returned 0x%lx\n", i, hr);
 
         g_OtherHost = 0;
-        g_Delay = Tests[j].Abort ? 100 : 0; /* the answer comes after abort() */
         g_Request = Request;
-        g_ReleaseState = Tests[j].Abort ? -1 : Tests[j].State;
-        hr = IXMLHTTPRequest_send(Request, Empty);
-        if (Tests[j].Abort)
-        {
-            ok(SUCCEEDED(hr), "%u: send returned 0x%lx\n", i, hr);
-            hr = IXMLHTTPRequest_abort(Request);
-            ok(hr == S_OK, "%u: abort returned 0x%lx\n", i, hr);
-            g_ReleaseState = Tests[j].State;
-        }
+        g_ReleaseState = Tests[j].State;
+        IXMLHTTPRequest_send(Request, Empty);
         for (Start = GetTickCount(); g_Request && GetTickCount() - Start < 1000; Sleep(1))
             while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
                 DispatchMessageW(&Msg);
@@ -895,6 +880,212 @@ static void TestReleasedByHandler(void)
             IXMLHTTPRequest_Release(Request);
         }
     }
+    SysFreeString(Method);
+}
+
+/* A handler that writes down the states, and calls abort() or releases the request in one of them */
+static char g_Heard[64];
+static LONG g_AbortState;
+
+static HRESULT WINAPI Listener_Invoke(IDispatch *This, DISPID Id, REFIID Iid, LCID Lcid, WORD Flags, DISPPARAMS *Params,
+                                      VARIANT *Result, EXCEPINFO *Exception, UINT *Error)
+{
+    IXMLHTTPRequest *Request = g_Request;
+    LONG State = -1;
+    BSTR Text = NULL;
+    HRESULT hr;
+    size_t Length = strlen(g_Heard);
+
+    if (!Request || IXMLHTTPRequest_get_readyState(Request, &State) != S_OK)
+        return S_OK;
+    if (Length < sizeof(g_Heard) - 1)
+        g_Heard[Length] = (char)('0' + State);
+    if (State == 4)
+    {
+        /* Whatever it says for a request that was given up, it can be asked */
+        IXMLHTTPRequest_get_responseText(Request, &Text);
+        SysFreeString(Text);
+    }
+    if (State == g_AbortState)
+    {
+        g_AbortState = -1;
+        hr = IXMLHTTPRequest_abort(Request);
+        ok(hr == S_OK, "abort in state %ld returned 0x%lx\n", State, hr);
+        ok(strlen(g_Heard) == Length + 1, "heard %s in abort\n", g_Heard);
+        IXMLHTTPRequest_get_readyState(Request, &State);
+        ok(State == 0, "state %ld after abort\n", State);
+    }
+    if (State == g_ReleaseState)
+    {
+        g_Request = NULL;
+        IXMLHTTPRequest_Release(Request);
+    }
+    return S_OK;
+}
+
+static const IDispatchVtbl g_ListenerVtbl =
+{
+    .QueryInterface = Handler_QueryInterface,
+    .AddRef = Handler_AddRef,
+    .Release = Handler_AddRef,
+    .Invoke = Listener_Invoke,
+};
+static IDispatch g_Listener = { (IDispatchVtbl *)&g_ListenerVtbl };
+
+static void PumpFor(DWORD Time)
+{
+    DWORD Start;
+    MSG Msg;
+
+    for (Start = GetTickCount(); GetTickCount() - Start < Time; Sleep(1))
+        while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageW(&Msg);
+}
+
+/* abort() and open() give up what was sent, nothing of it comes to the object any more */
+static void TestRequestGivenUp(REFCLSID Clsid, BOOL Version6)
+{
+    static const struct
+    {
+        /* o: open, the answer takes a while; f, F: open, answered at once, F synchronous; s: send; S: send that fails; a: abort; w: wait */
+        PCSTR Calls;
+        LONG AbortState;     /* the handler calls abort() then */
+        PCSTR Heard, Heard6; /* the states that the handler hears in the last abort() and in the last open() */
+        LONG State;          /* at the end */
+        PCWSTR Text;
+    } Tests[] =
+    {
+        { "oa", -1, "/1", "/1", 0 },
+        { "osa", -1, "4/1", "/1", 0 },
+        { "fswa", -1, "/1", "/1", 0 },
+        { "osaS", -1, "4/1", "/1", 0 },
+        { "oaS", -1, "/1", "/1", 0 },
+        { "osf", -1, "/41", "/41", 1 },
+        { "osfs", -1, "/41", "/41", 4, L"<d/>" },
+        { "osFs", -1, "/41", "/41", 4, L"<d/>" },
+        { "osafs", -1, "4/1", "/1", 4, L"<d/>" },
+        { "osaFs", -1, "4/1", "/1", 4, L"<d/>" },
+        { "osS", -1, "/1", "/1", 4, L"<d>GET, size 0,</d>" },
+        { "oS", 1, "/1", "/1", 0 },
+        { "os", 2, "/1", "/1", 0 },
+        { "os", 3, "/1", "/1", 0 },
+        { "fs", 2, "/1", "/1", 0 },
+        { "fs", 3, "/1", "/1", 0 },
+        { "Fs", 2, "/1", "/1", 0 },
+        { "Fs", 3, "/1", "/1", 0 },
+    };
+    CHAR InAbort[8], InOpen[8], Heard[20];
+    IXMLHTTPRequest *Request;
+    VARIANT Async, Empty;
+    WCHAR Url[MAX_PATH + 20];
+    BSTR Method, Str, Text;
+    LONG State;
+    HRESULT hr;
+    PCSTR Call;
+    UINT i;
+
+    VariantInit(&Empty);
+    V_VT(&Async) = VT_BOOL;
+    Method = SysAllocString(L"GET");
+    g_ReleaseState = -1;
+    g_Delay = 100;
+    for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
+    {
+        hr = CoCreateInstance(Clsid, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLHTTPRequest, (void **)&Request);
+        ok(hr == S_OK, "CoCreateInstance returned 0x%lx\n", hr);
+        if (hr != S_OK)
+            break;
+        hr = IXMLHTTPRequest_put_onreadystatechange(Request, &g_Listener);
+        ok(hr == S_OK, "%u: put_onreadystatechange returned 0x%lx\n", i, hr);
+        g_Request = Request;
+        g_AbortState = Tests[i].AbortState;
+        InAbort[0] = InOpen[0] = 0;
+        for (Call = Tests[i].Calls; *Call; Call++)
+        {
+            ZeroMemory(g_Heard, sizeof(g_Heard));
+            switch (*Call)
+            {
+                case 'o':
+                case 'f':
+                case 'F':
+                    MakeUrl(Url, *Call == 'o' ? L"P/dir/to-echo" : L"P/data.xml");
+                    Str = SysAllocString(Url);
+                    V_BOOL(&Async) = *Call == 'F' ? VARIANT_FALSE : VARIANT_TRUE;
+                    hr = IXMLHTTPRequest_open(Request, Method, Str, Async, Empty, Empty);
+                    ok(hr == S_OK, "%d, %u: open returned 0x%lx\n", Version6, i, hr);
+                    SysFreeString(Str);
+                    lstrcpynA(InOpen, g_Heard, sizeof(InOpen));
+                    break;
+                case 's':
+                    hr = IXMLHTTPRequest_send(Request, Empty);
+                    ok(SUCCEEDED(hr), "%d, %u: send returned 0x%lx\n", Version6, i, hr);
+                    break;
+                case 'S':
+                    hr = IXMLHTTPRequest_send(Request, Empty);
+                    ok(FAILED(hr), "%d, %u: send returned 0x%lx\n", Version6, i, hr);
+                    break;
+                case 'a':
+                    hr = IXMLHTTPRequest_abort(Request);
+                    ok(hr == S_OK, "%d, %u: abort returned 0x%lx\n", Version6, i, hr);
+                    lstrcpynA(InAbort, g_Heard, sizeof(InAbort));
+                    break;
+                case 'w':
+                    PumpFor(300);
+                    break;
+            }
+        }
+        sprintf(Heard, "%s/%s", InAbort, InOpen);
+        ok(!strcmp(Heard, Version6 ? Tests[i].Heard6 : Tests[i].Heard), "%d, %u: heard %s\n", Version6, i, Heard);
+
+        /* What was given up has its answer after this */
+        ZeroMemory(g_Heard, sizeof(g_Heard));
+        PumpFor(400);
+        if (Tests[i].State != 4 && Tests[i].AbortState == -1)
+            ok(!g_Heard[0], "%d, %u: heard %s later\n", Version6, i, g_Heard);
+        ok(g_AbortState == -1, "%d, %u: state %ld did not come\n", Version6, i, g_AbortState);
+        State = -1;
+        IXMLHTTPRequest_get_readyState(Request, &State);
+        ok(State == Tests[i].State, "%d, %u: state %ld\n", Version6, i, State);
+        Text = NULL;
+        hr = IXMLHTTPRequest_get_responseText(Request, &Text);
+        if (Tests[i].Text)
+            ok(hr == S_OK && Text && !wcscmp(Text, Tests[i].Text), "%d, %u: text 0x%lx %S\n", Version6, i, hr, Text ? Text : L"(null)");
+        else
+            ok(FAILED(hr), "%d, %u: text 0x%lx\n", Version6, i, hr);
+        SysFreeString(Text);
+        g_Request = NULL;
+        ok(IXMLHTTPRequest_Release(Request) == 0, "%d, %u: still used\n", Version6, i);
+    }
+
+    /* The handler releases the request inside abort() and open() */
+    for (i = 0; i < 2; i++)
+    {
+        hr = CoCreateInstance(Clsid, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLHTTPRequest, (void **)&Request);
+        ok(hr == S_OK, "CoCreateInstance returned 0x%lx\n", hr);
+        if (hr != S_OK)
+            break;
+        g_ReleaseState = -1;
+        g_AbortState = -1;
+        g_Request = Request;
+        IXMLHTTPRequest_put_onreadystatechange(Request, &g_Listener);
+        MakeUrl(Url, L"P/dir/to-echo");
+        Str = SysAllocString(Url);
+        V_BOOL(&Async) = VARIANT_TRUE;
+        IXMLHTTPRequest_open(Request, Method, Str, Async, Empty, Empty);
+        IXMLHTTPRequest_send(Request, Empty);
+        g_ReleaseState = 4;
+        hr = i ? IXMLHTTPRequest_open(Request, Method, Str, Async, Empty, Empty) : IXMLHTTPRequest_abort(Request);
+        ok(hr == S_OK, "%d, released %u: returned 0x%lx\n", Version6, i, hr);
+        SysFreeString(Str);
+        ok(!g_Request || (Version6 && !i), "%d, released %u: state 4 did not come\n", Version6, i);
+        if (g_Request)
+        {
+            g_Request = NULL;
+            IXMLHTTPRequest_Release(Request);
+        }
+        PumpFor(150);
+    }
+    g_ReleaseState = -1;
     g_Delay = 0;
     SysFreeString(Method);
 }
@@ -992,8 +1183,9 @@ static void TestRefusedRequestGivenUp(SOCKET Listener)
         State = Status = -1;
         Text = NULL;
         IXMLHTTPRequest_get_readyState(Request, &State);
-        ok(g_Completed == (Tests[i].Name ? 1 : 0), "%u: came to state 4 %ld times\n", i, g_Completed);
-        ok(!g_Empty, "%u: came to state 4 without a status\n", i);
+        /* Once without a status in the call that gives it up */
+        ok(g_Completed == (Tests[i].Name ? 2 : 1), "%u: came to state 4 %ld times\n", i, g_Completed);
+        ok(g_Empty == 1, "%u: came to state 4 without a status %ld times\n", i, g_Empty);
         if (Tests[i].Name)
         {
             ok(State == 4, "%u: state %ld\n", i, State);
@@ -1386,6 +1578,8 @@ START_TEST(UntrustedLoad)
     TestReleasedRequest();
     TestReleasedByHandler();
     TestRefusedRequestGivenUp(Listener);
+    TestRequestGivenUp(&TEST_XMLHTTP30, FALSE);
+    TestRequestGivenUp(&TEST_XMLHTTP60, TRUE);
     TestTransform(&TEST_DOMDocument30, FALSE);
     TestTransform(&TEST_DOMDocument60, TRUE);
     TestSchemas30();
