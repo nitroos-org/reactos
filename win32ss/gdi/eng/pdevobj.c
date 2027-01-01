@@ -560,8 +560,11 @@ PDEVOBJ_pSurface(
         }
 
         /* Get a reference to the surface */
-        ppdev->pSurface = SURFACE_ShareLockSurface(hsurf);
+        ppdev->pSurface = SURFACE_ShareLockEngSurface(hsurf);
         NT_ASSERT(ppdev->pSurface != NULL);
+
+        /* GetCurrentObject gives its handle to programs (SURFACE_ShareLockSurfaceForCaller says who can use it) */
+        GDIOBJ_vSetObjectOwner(&ppdev->pSurface->BaseObject, GDI_OBJ_HMGR_PUBLIC);
     }
 
     /* Increment reference count */

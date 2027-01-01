@@ -522,10 +522,12 @@ ENTRY_ReferenceEntryByHandle(HGDIOBJ hobj, FLONG fl)
             return NULL;
         }
 
-        /* Check if the object owner is this process or public */
+        /* Check if the object owner is this process or public (or, where the caller asks for it, the System process) */
         if (!(fl & GDIOBJFLAG_IGNOREPID) &&
             pentry->ObjectOwner.ulObj != GDI_OBJ_HMGR_PUBLIC &&
-            pentry->ObjectOwner.ulObj != PtrToUlong(PsGetCurrentProcessId()))
+            pentry->ObjectOwner.ulObj != PtrToUlong(PsGetCurrentProcessId()) &&
+            !((fl & GDIOBJFLAG_ALLOWSYSTEM) &&
+              pentry->ObjectOwner.ulObj == HandleToUlong(PsGetProcessId(PsInitialSystemProcess))))
         {
             DPRINT("GDIOBJ: Cannot reference foreign handle %p, pentry=%p:%lx.\n",
                     hobj, pentry, pentry->ObjectOwner.ulObj);
@@ -728,6 +730,17 @@ GDIOBJ_ReferenceObjectByHandle(
     HGDIOBJ hobj,
     UCHAR objt)
 {
+    return GDIOBJ_ReferenceObjectByHandleEx(hobj, objt, GDIOBJFLAG_DEFAULT);
+}
+
+/* fl: GDIOBJFLAG_ALLOWSYSTEM, only for a handle that win32k or a driver keeps, never for one that a program passed */
+POBJ
+NTAPI
+GDIOBJ_ReferenceObjectByHandleEx(
+    HGDIOBJ hobj,
+    UCHAR objt,
+    FLONG fl)
+{
     PENTRY pentry;
     POBJ pobj;
 
@@ -740,7 +753,7 @@ GDIOBJ_ReferenceObjectByHandle(
     }
 
     /* Reference the handle entry */
-    pentry = ENTRY_ReferenceEntryByHandle(hobj, 0);
+    pentry = ENTRY_ReferenceEntryByHandle(hobj, fl & GDIOBJFLAG_ALLOWSYSTEM);
     if (!pentry)
     {
         DPRINT("GDIOBJ: Requested handle 0x%p is not valid.\n", hobj);

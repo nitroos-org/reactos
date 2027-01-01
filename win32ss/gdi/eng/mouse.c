@@ -705,7 +705,7 @@ EngSetPointerShape(
                                   pso->iBitmapFormat,
                                   BMF_TOPDOWN | BMF_NOZEROINIT,
                                   NULL);
-        psurfSave = SURFACE_ShareLockSurface(hbmSave);
+        psurfSave = SURFACE_ShareLockEngSurface(hbmSave);
         if (!psurfSave) goto failure;
 
         /* A second one to compose the pointer in. Without it the pointer is drawn straight onto the screen. */
@@ -716,7 +716,7 @@ EngSetPointerShape(
                                  NULL);
         if (hbmTmp)
         {
-            psurfTmp = SURFACE_ShareLockSurface(hbmTmp);
+            psurfTmp = SURFACE_ShareLockEngSurface(hbmTmp);
             if (!psurfTmp)
             {
                 EngDeleteSurface((HSURF)hbmTmp);
@@ -740,7 +740,7 @@ EngSetPointerShape(
                 BMF_32BPP,
                 BMF_TOPDOWN | BMF_NOZEROINIT,
                 NULL);
-            psurfColor = SURFACE_ShareLockSurface(hbmColor);
+            psurfColor = SURFACE_ShareLockEngSurface(hbmColor);
             if (!psurfColor) goto failure;
 
             /* Now copy the given bitmap. */
@@ -770,7 +770,7 @@ EngSetPointerShape(
                                pso->iBitmapFormat,
                                BMF_TOPDOWN | BMF_NOZEROINIT,
                                NULL);
-            psurfColor = SURFACE_ShareLockSurface(hbmColor);
+            psurfColor = SURFACE_ShareLockEngSurface(hbmColor);
             if (!psurfColor) goto failure;
 
             /* Now copy the given bitmap. */
@@ -799,7 +799,7 @@ EngSetPointerShape(
                                   pso->iBitmapFormat,
                                   BMF_TOPDOWN | BMF_NOZEROINIT,
                                   NULL);
-        psurfMask = SURFACE_ShareLockSurface(hbmMask);
+        psurfMask = SURFACE_ShareLockEngSurface(hbmMask);
         if (!psurfMask) goto failure;
 
         /* Initialize an EXLATEOBJ */
@@ -996,7 +996,7 @@ IntMoveMousePointer(
                                       NULL);
         if (!hbm)
             return FALSE;
-        pgp->psurfMove = SURFACE_ShareLockSurface(hbm);
+        pgp->psurfMove = SURFACE_ShareLockEngSurface(hbm);
         if (!pgp->psurfMove)
         {
             EngDeleteSurface((HSURF)hbm);
