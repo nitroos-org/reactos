@@ -2714,6 +2714,7 @@ co_WinPosSetWindowPosEx(
    BOOL bOwnSurface = FALSE;
    BOOL bVisAfterCalc;
    PREGION SurfaceAfter = NULL; /* with bOwnSurface: all of the window, also what is covered or off the screen */
+   PREGION SurfaceBefore = NULL; /* the same with the old window region, when a new one is set */
    BOOL bNewRgn = FALSE;
    BOOL bInSurface = FALSE;
    LONG ClientDx, ClientDy;
@@ -2723,7 +2724,7 @@ co_WinPosSetWindowPosEx(
    /* The temporary regions are kept across calls into user mode (WM_NCCALCSIZE, WM_NCPAINT, the parent's
       WM_PAINT, WinEvent procedures and shell hooks): held in the thread, the cleanup of a thread that ends
       inside one of those calls frees them */
-   USER_HELD_POOL_ENTRY HeldVisBefore, HeldVisBeforeJustClient, HeldVisAfter, HeldCopyRgn, HeldSurfaceAfter;
+   USER_HELD_POOL_ENTRY HeldVisBefore, HeldVisBeforeJustClient, HeldVisAfter, HeldCopyRgn, HeldSurfaceAfter, HeldSurfaceBefore;
    ULONG WvrFlags = 0;
    RECTL OldWindowRect, OldClientRect;
    POINT ParentOffset;
@@ -2859,6 +2860,17 @@ co_WinPosSetWindowPosEx(
                                         &VisBeforeJustClient, &HeldVisBeforeJustClient);
    }
 
+   /* Only what was in the old window region is in the surface */
+   if (Window->hrgnNewFrame && bOwnSurface)
+   {
+      SurfaceBefore = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, FALSE, FALSE, FALSE, Window),
+                                       &HeldSurfaceBefore);
+      if (SurfaceBefore != NULL)
+         REGION_bOffsetRgn(SurfaceBefore, -Window->rcWindow.left, -Window->rcWindow.top);
+      else
+         bOwnSurface = FALSE;
+   }
+
    //// HACK 3
    if (Window->hrgnNewFrame)
    {
@@ -2890,6 +2902,7 @@ co_WinPosSetWindowPosEx(
    {
       UserFreeRegionCo(&VisBefore, &HeldVisBefore);
       UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
+      UserFreeRegionCo(&SurfaceBefore, &HeldSurfaceBefore);
       EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
       return FALSE;
    }
@@ -3008,6 +3021,7 @@ co_WinPosSetWindowPosEx(
       {
          UserFreeRegionCo(&VisBefore, &HeldVisBefore);
          UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
+         UserFreeRegionCo(&SurfaceBefore, &HeldSurfaceBefore);
          EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
          return FALSE;
       }
@@ -3057,6 +3071,7 @@ co_WinPosSetWindowPosEx(
       {
          UserFreeRegionCo(&VisBefore, &HeldVisBefore);
          UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
+         UserFreeRegionCo(&SurfaceBefore, &HeldSurfaceBefore);
          EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
          return FALSE;
       }
@@ -3092,6 +3107,7 @@ co_WinPosSetWindowPosEx(
    {
       UserFreeRegionCo(&VisBefore, &HeldVisBefore);
       UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
+      UserFreeRegionCo(&SurfaceBefore, &HeldSurfaceBefore);
       EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
       return FALSE;
    }
@@ -3131,7 +3147,7 @@ co_WinPosSetWindowPosEx(
    {
       /* The surface is brought to the new size here, its content stays where it is in the window. A minimized window lies
          off the screen and has nothing to paint there */
-      if (bOwnSurface && !bNewRgn && !(Window->style & WS_MINIMIZE) &&
+      if (bOwnSurface && !(Window->style & WS_MINIMIZE) &&
           UserRedirSizeForMove(Window) && WinPosPaintsOwnSurface(Window))
       {
          SurfaceAfter = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, FALSE, FALSE, FALSE, Window),
@@ -3219,6 +3235,12 @@ co_WinPosSetWindowPosEx(
                RECTL_vOffsetRect(&KeptRect, ClientDx - OldWindowRect.left, ClientDy - OldWindowRect.top);
                REGION_SetRectRgn(CopyRgn, KeptRect.left, KeptRect.top, KeptRect.right, KeptRect.bottom);
                RgnType = IntGdiCombineRgn(CopyRgn, CopyRgn, SurfaceAfter, RGN_AND);
+               if (SurfaceBefore != NULL)
+               {
+                  /* In the same place as KeptRect: a changed client area was moved inside the window */
+                  REGION_bOffsetRgn(SurfaceBefore, ClientDx, ClientDy);
+                  RgnType = IntGdiCombineRgn(CopyRgn, CopyRgn, SurfaceBefore, RGN_AND);
+               }
             }
          }
          else if ((WinPos.flags & SWP_NOSIZE) && (WinPos.flags & SWP_NOCLIENTSIZE) && ClientDx == 0 && ClientDy == 0)
@@ -3640,6 +3662,7 @@ co_WinPosSetWindowPosEx(
    bHadVisAfter = (VisAfter != NULL);
    UserFreeRegionCo(&VisBefore, &HeldVisBefore);
    UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
+   UserFreeRegionCo(&SurfaceBefore, &HeldSurfaceBefore);
    UserFreeRegionCo(&VisAfter, &HeldVisAfter);
    UserFreeRegionCo(&SurfaceAfter, &HeldSurfaceAfter);
    UserFreeRegionCo(&CopyRgn, &HeldCopyRgn);
@@ -3826,6 +3849,7 @@ WindowGone:
    /* Destroyed in a message of the repaint: the new position was applied, nothing more is done to it */
    UserFreeRegionCo(&VisBefore, &HeldVisBefore);
    UserFreeRegionCo(&VisBeforeJustClient, &HeldVisBeforeJustClient);
+   UserFreeRegionCo(&SurfaceBefore, &HeldSurfaceBefore);
    UserFreeRegionCo(&VisAfter, &HeldVisAfter);
    UserFreeRegionCo(&SurfaceAfter, &HeldSurfaceAfter);
    UserFreeRegionCo(&CopyRgn, &HeldCopyRgn);
