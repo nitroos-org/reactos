@@ -156,6 +156,7 @@ extern void func_NtQueryInformationThread(void);
 extern void func_NtQueryInformationToken(void);
 extern void func_NtQueryKey(void);
 extern void func_NtSetInformationKey(void);
+extern void func_NtQueryDirectoryObject(void);
 extern void func_NtQueryObject(void);
 extern void func_NtQueryOpenSubKeys(void);
 extern void func_NtOpenSubKeysRace(void);
@@ -540,6 +541,7 @@ const struct test winetest_testlist[] =
     { "NtQueryInformationToken",        func_NtQueryInformationToken },
     { "NtQueryKey",                     func_NtQueryKey },
     { "NtSetInformationKey",            func_NtSetInformationKey },
+    { "NtQueryDirectoryObject",         func_NtQueryDirectoryObject },
     { "NtQueryObject",                  func_NtQueryObject },
     { "NtQueryOpenSubKeys",             func_NtQueryOpenSubKeys },
     { "NtOpenSubKeysRace",              func_NtOpenSubKeysRace },
