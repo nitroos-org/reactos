@@ -228,6 +228,7 @@ list(APPEND SOURCE
     NtSaveKey.c
     NtSaveMergedKeys.c
     NtSetDefaultLocale.c
+    NtWmiDataDevice.c
     NtSetInformationDebugObject.c
     NtSetInformationFile.c
     NtSetInformationProcess.c

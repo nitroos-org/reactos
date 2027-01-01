@@ -208,6 +208,7 @@ extern void func_NtRestoreKey(void);
 extern void func_NtSaveKey(void);
 extern void func_NtSaveMergedKeys(void);
 extern void func_NtSetDefaultLocale(void);
+extern void func_NtWmiDataDevice(void);
 extern void func_NtSetInformationDebugObject(void);
 extern void func_NtSetInformationFile(void);
 extern void func_NtSetInformationProcess(void);
@@ -593,6 +594,7 @@ const struct test winetest_testlist[] =
     { "NtSaveKey",                      func_NtSaveKey},
     { "NtSaveMergedKeys",               func_NtSaveMergedKeys },
     { "NtSetDefaultLocale",             func_NtSetDefaultLocale },
+    { "NtWmiDataDevice",                func_NtWmiDataDevice },
     { "NtSetInformationDebugObject",   func_NtSetInformationDebugObject },
     { "NtSetInformationFile",           func_NtSetInformationFile },
     { "NtSetInformationProcess",        func_NtSetInformationProcess },
