@@ -1197,8 +1197,9 @@ SummaryDlgProc(
 
                     ASSERT(InstallPartition);
 
-                    /* Skip the Summary page in unattended setup */
-                    if (pSetupData->bUnattend)
+                    /* Skip the Summary page in unattended setup, unless
+                     * somebody had to choose the partition by hand */
+                    if (pSetupData->bUnattend && !pSetupData->bPartitionByHand)
                     {
                         SetWindowLongPtrW(hwndDlg, DWLP_MSGRESULT, -1);
                         return TRUE;
