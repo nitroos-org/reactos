@@ -804,9 +804,8 @@ PDEVOBJ_Create(
     ppdev->pldev = pldev;
     ppdev->dwAccelerationLevel = dwAccelerationLevel;
 
-    /* Copy the function table */
-    if (ldevtype == LDEV_DEVICE_DISPLAY && (dwAccelerationLevel >= 5 ||
-        pdm->dmFields & (DM_PANNINGWIDTH | DM_PANNINGHEIGHT)))
+    /* Copy the function table. The panning display is only for a display without any acceleration */
+    if (ldevtype == LDEV_DEVICE_DISPLAY && dwAccelerationLevel >= 5)
     {
         ULONG i;
 

@@ -845,7 +845,6 @@ LDEVOBJ_bProbeAndCaptureDevmode(
     DEVMODEW dmSearch;
     PDEVMODEW pdmCurrent, pdm, pdmSelected = NULL;
     ULONG i;
-    ULONG ulVirtualWidth = 0, ulVirtualHeight = 0;
     BOOL bResult = TRUE;
     NTSTATUS Status;
 
@@ -890,27 +889,8 @@ LDEVOBJ_bProbeAndCaptureDevmode(
         if (RequestedMode->dmFields & DM_DISPLAYFREQUENCY && RequestedMode->dmDisplayFrequency > 1)
             dmSearch.dmDisplayFrequency = RequestedMode->dmDisplayFrequency;
 
-        if ((RequestedMode->dmFields & (DM_PANNINGWIDTH | DM_PANNINGHEIGHT)) == (DM_PANNINGWIDTH | DM_PANNINGHEIGHT) &&
-            RequestedMode->dmPanningWidth != 0 && RequestedMode->dmPanningHeight != 0 &&
-            RequestedMode->dmPanningWidth < dmSearch.dmPelsWidth &&
-            RequestedMode->dmPanningHeight < dmSearch.dmPelsHeight)
-        {
-            /* Get new panning values */
-            ulVirtualWidth = RequestedMode->dmPelsWidth;
-            ulVirtualHeight = RequestedMode->dmPelsHeight;
-            dmSearch.dmPelsWidth = RequestedMode->dmPanningWidth;
-            dmSearch.dmPelsHeight = RequestedMode->dmPanningHeight;
-        }
-        else if (dmSearch.dmPanningWidth != 0 && dmSearch.dmPanningHeight != 0 &&
-                 dmSearch.dmPanningWidth < dmSearch.dmPelsWidth &&
-                 dmSearch.dmPanningHeight < dmSearch.dmPelsHeight)
-        {
-            /* Keep existing panning values */
-            ulVirtualWidth = dmSearch.dmPelsWidth;
-            ulVirtualHeight = dmSearch.dmPelsHeight;
-            dmSearch.dmPelsWidth = dmSearch.dmPanningWidth;
-            dmSearch.dmPelsHeight = dmSearch.dmPanningHeight;
-        }
+        /* The panning size, requested or in the registry, is not used: a mode shows the whole desktop, so the
+         * size of the desktop has to be a listed one */
     }
     _SEH2_EXCEPT(EXCEPTION_EXECUTE_HANDLER)
     {
@@ -1002,18 +982,6 @@ LDEVOBJ_bProbeAndCaptureDevmode(
     RtlCopyMemory((PVOID)((ULONG_PTR)pdm + pdm->dmSize),
                   (PVOID)((ULONG_PTR)pdmSelected + pdmSelected->dmSize),
                   pdmSelected->dmDriverExtra);
-
-    /* Add back panning */
-    if (ulVirtualWidth != 0 && ulVirtualHeight != 0 &&
-        pdm->dmPelsWidth < ulVirtualWidth &&
-        pdm->dmPelsHeight < ulVirtualHeight)
-    {
-        pdm->dmFields |= DM_PANNINGWIDTH | DM_PANNINGHEIGHT;
-        pdm->dmPanningWidth = pdm->dmPelsWidth;
-        pdm->dmPanningHeight = pdm->dmPelsHeight;
-        pdm->dmPelsWidth = ulVirtualWidth;
-        pdm->dmPelsHeight = ulVirtualHeight;
-    }
 
     *pSelectedMode = pdm;
     return TRUE;
