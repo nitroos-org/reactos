@@ -129,6 +129,11 @@ NTAPI
 BRUSH_vDeleteObject(
     PVOID pvObject);
 
+VOID
+NTAPI
+BRUSH_vFreeUserAttr(
+    PBRUSH pbr);
+
 extern HSURF gahsurfHatch[HS_DDI_MAX];
 
 struct _SURFACE;

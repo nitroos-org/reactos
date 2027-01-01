@@ -1287,6 +1287,10 @@ GDIOBJ_bHolderInProcess(
  *   process (window management, under the USER lock that a deleter of a window DC holds).
  * Its handle no longer valid, the object cannot be locked again; once the lock is taken here, no thread
  * uses the attribute any more.
+ *
+ * A brush is shared, not locked: a DC that has it selected keeps the last reference, and a cached window DC
+ * can be the next process's by the time it lets go of it. Drawing uses the kernel copy of the attribute, so
+ * the user one goes back right away.
  */
 static
 VOID
@@ -1295,6 +1299,13 @@ GDIOBJ_vFreeOwnerAttr(
 {
     UCHAR objt = ((ULONG_PTR)pobj->hHmgr >> 16) & 0x1f;
     ULONG dwHolder, Try;
+
+    /* Brushes and pens */
+    if (objt == GDIObjType_BRUSH_TYPE)
+    {
+        BRUSH_vFreeUserAttr((PBRUSH)pobj);
+        return;
+    }
 
     if ((objt != GDIObjType_DC_TYPE) && (objt != GDIObjType_RGN_TYPE))
         return;

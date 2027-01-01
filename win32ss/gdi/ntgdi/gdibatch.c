@@ -564,6 +564,15 @@ NtGdiFlushUserBatch(VOID)
   if (GDI_HANDLE_GET_TYPE(hDC) == GDILoObjType_LO_DC_TYPE && GreIsHandleValid(hDC))
   {
     pDC = DC_LockDc(hDC);
+
+    /* gdi32 batches only for a DC that has a user attribute. One without went back to the DC cache in the
+       meantime (its window was destroyed by another thread) and belongs to nobody: what was recorded for it
+       is not drawn, and selects nothing into the DC that its next user gets. */
+    if (pDC && pDC->pdcattr == &pDC->dcattr)
+    {
+      DC_UnlockDc(pDC);
+      pDC = NULL;
+    }
   }
 
   /* Walk the copy. Each record must hold at least its header and end inside the batch; the first one
