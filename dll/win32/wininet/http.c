@@ -624,8 +624,19 @@ static void HTTP_FixURL(http_request_t *request)
     }
 }
 
-/* 'tunnel' is TRUE for the CONNECT request to a proxy. It is sent in plain text and is not for the
- * server, so the headers with the cookies and the credentials for the server are left out of it. */
+/* The headers of the application are for the server, those that the tunnel request to the proxy carries are few */
+static BOOL is_tunnel_header(const WCHAR *field)
+{
+    static const WCHAR * const names[] = { L"Host", L"User-Agent", L"Connection", L"Content-Length", L"Pragma" };
+    unsigned int i;
+
+    if (!wcsnicmp(field, L"Proxy-", 6)) return TRUE;
+    for (i = 0; i < ARRAY_SIZE(names); i++)
+        if (!wcsicmp(field, names[i])) return TRUE;
+    return FALSE;
+}
+
+/* 'tunnel' is TRUE for the CONNECT request to a proxy, which is sent in plain text */
 static WCHAR* build_request_header(http_request_t *request, const WCHAR *verb,
         const WCHAR *path, const WCHAR *version, BOOL use_cr, BOOL tunnel)
 {
@@ -660,13 +671,19 @@ static WCHAR* build_request_header(http_request_t *request, const WCHAR *verb,
     {
         if (request->custHeaders[i].wFlags & HDR_ISREQUEST)
         {
-            if (tunnel && (!wcsicmp(request->custHeaders[i].lpszField, L"Cookie") ||
-                           !wcsicmp(request->custHeaders[i].lpszField, L"Authorization")))
+            if (tunnel && !is_tunnel_header(request->custHeaders[i].lpszField))
                 continue;
 
-            req[n++] = request->custHeaders[i].lpszField;
+            if (tunnel && !wcsicmp(request->custHeaders[i].lpszField, L"Connection"))
+                req[n++] = L"Proxy-Connection";
+            else
+                req[n++] = request->custHeaders[i].lpszField;
             req[n++] = L": ";
-            req[n++] = request->custHeaders[i].lpszValue;
+            /* the tunnel request has no body, the length is that of the request in the tunnel */
+            if (tunnel && !wcsicmp(request->custHeaders[i].lpszField, L"Content-Length"))
+                req[n++] = L"0";
+            else
+                req[n++] = request->custHeaders[i].lpszValue;
             if (use_cr)
                 req[n++] = L"\r";
             req[n++] = L"\n";
@@ -3515,9 +3532,15 @@ static DWORD HTTPREQ_WriteFile(object_header_t *hdr, const void *buffer, DWORD s
     DWORD res;
     http_request_t *request = (http_request_t*)hdr;
 
+    *written = 0;
+
+    /* The connection of an https request has no TLS while the tunnel is being set up and after the proxy refused it */
+    if (!is_valid_netconn(request->netconn)
+        || ((request->hdr.dwFlags & INTERNET_FLAG_SECURE) && !request->netconn->secure))
+        return ERROR_INTERNET_INCORRECT_HANDLE_STATE;
+
     INTERNET_SendCallback(&request->hdr, request->hdr.dwContext, INTERNET_STATUS_SENDING_REQUEST, NULL, 0);
 
-    *written = 0;
     res = NETCON_send(request->netconn, buffer, size, 0, (LPINT)written);
     if (res == ERROR_SUCCESS)
         request->bytesWritten += *written;
@@ -5365,6 +5388,7 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
 
         /* Nothing of an https request goes out before the handshake, on a kept connection neither: that to a proxy
          * which refused the tunnel is still clear */
+        secure_proxy_connect = FALSE; /* this round can have got a kept tunnel */
         if ((request->hdr.dwFlags & INTERNET_FLAG_SECURE) && !request->netconn->secure)
         {
             if (request->proxy) secure_proxy_connect = TRUE;
@@ -5383,9 +5407,6 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
         {
             const WCHAR *target = request->server->host_port;
 
-            if (HTTP_GetCustomHeaderIndex(request, L"Content-Length", 0, TRUE) >= 0)
-                set_content_length_header(request, 0, HTTP_ADDREQ_FLAG_REPLACE);
-
             /* The tunnel request is HTTP/1.0, as Windows sends it (the proxy's answer may be either) */
             request_header = build_request_header(request, L"CONNECT", target, L"HTTP/1.0", TRUE, TRUE);
         }
@@ -5397,7 +5418,12 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
         }
         else
         {
-            if (request->proxy && HTTP_GetCustomHeaderIndex(request, L"Content-Length", 0, TRUE) >= 0)
+            /* In a kept tunnel: the credentials for the proxy are not for the server */
+            if (request->proxy) remove_header(request, L"Proxy-Authorization", TRUE);
+
+            /* HttpSendRequestEx without a total length: the application's own header stays */
+            if (request->proxy && (bEndRequest || dwContentLength)
+                && HTTP_GetCustomHeaderIndex(request, L"Content-Length", 0, TRUE) >= 0)
                 set_content_length_header(request, dwContentLength, HTTP_ADDREQ_FLAG_REPLACE);
 
             request_header = build_request_header(request, request->verb, request->path, request->version, TRUE, FALSE);
@@ -5434,7 +5460,8 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
                               INTERNET_STATUS_REQUEST_SENT,
                               &len, sizeof(DWORD));
 
-        if (bEndRequest)
+        /* The answer to the tunnel request is read here for HttpSendRequestEx too: the request goes out after it */
+        if (bEndRequest || secure_proxy_connect)
         {
             DWORD dwBufferSize;
 
@@ -5455,13 +5482,21 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
                 loop_next = TRUE;
                 continue;
             }
+            if (!responseLen && !bEndRequest)
+            {
+                WARN("no answer to the tunnel request\n");
+                http_release_netconn(request, FALSE);
+                res = ERROR_HTTP_INVALID_SERVER_RESPONSE;
+                goto lend;
+            }
 
             INTERNET_SendCallback(&request->hdr, request->hdr.dwContext,
                                 INTERNET_STATUS_RESPONSE_RECEIVED, &responseLen,
                                 sizeof(DWORD));
 
             http_process_keep_alive(request);
-            HTTP_ProcessCookies(request);
+            if (bEndRequest) /* the proxy sets no cookies for the server */
+                HTTP_ProcessCookies(request);
             HTTP_ProcessExpires(request);
             HTTP_ProcessLastModified(request);
 
@@ -5480,6 +5515,13 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
                 case HTTP_STATUS_MOVED:
                 case HTTP_STATUS_REDIRECT_KEEP_VERB:
                 case HTTP_STATUS_REDIRECT_METHOD:
+                    if (secure_proxy_connect)
+                    {
+                        /* A proxy does not redirect the request with its answer to the tunnel request */
+                        res = ERROR_HTTP_INVALID_SERVER_RESPONSE;
+                        break;
+                    }
+
                     new_url = get_redirect_url(request);
                     if(!new_url)
                         break;
@@ -5668,6 +5710,17 @@ static DWORD HTTP_HttpEndRequestW(http_request_t *request, DWORD dwFlags, DWORD_
         WARN("Not connected\n");
         send_request_complete(request, 0, ERROR_INTERNET_OPERATION_CANCELLED);
         return ERROR_INTERNET_OPERATION_CANCELLED;
+    }
+
+    if ((request->hdr.dwFlags & INTERNET_FLAG_SECURE) && !request->netconn->secure)
+    {
+        /* The proxy refused the tunnel. HttpSendRequestEx read the status and the headers of its answer, they are the
+         * result. The page is not given to the application and ends with the connection. */
+        http_release_netconn(request, FALSE);
+        reset_data_stream(request);
+        request->contentLength = request->netconn_stream.content_length = 0;
+        send_request_complete(request, 1, 0);
+        return ERROR_SUCCESS;
     }
 
     INTERNET_SendCallback(&request->hdr, request->hdr.dwContext,
