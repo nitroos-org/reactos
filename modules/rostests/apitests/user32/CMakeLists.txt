@@ -251,6 +251,7 @@ list(APPEND SOURCE
     NextDlgItem.c
     OwnDcDestroy.c
     PaintDesktopSwitch.c
+    PaintHiddenShown.c
     ExtractIconAni.c
     IconFileExtract.c
     IconFileSizes.c

@@ -218,6 +218,7 @@ IntSetStyle( PWND pwnd, ULONG set_bits, ULONG clear_bits )
        if (styleOld & WS_VISIBLE) pwnd->head.pti->cVisWindows--;
        if (styleNew & WS_VISIBLE) pwnd->head.pti->cVisWindows++;
        if (styleNew & WS_VISIBLE) pwnd->MaxMovedHidden = 0;
+       IntRecountDirtyWindow( pwnd );
        DceResetActiveDCEs( pwnd );
     }
     return styleOld;
@@ -738,6 +739,7 @@ LRESULT co_UserFreeWindow(PWND Window,
    {
       Window->style &= ~WS_VISIBLE;
       Window->head.pti->cVisWindows--;
+      IntRecountDirtyWindow(Window);
    }
 
    /* remove the window already at this point from the thread window list so we
@@ -950,7 +952,7 @@ ResumeFree:
    //// Now kill those remaining "PAINTING BUG: Thread marked as containing dirty windows" spam!!!
    if ( Window->hrgnUpdate != NULL || Window->state & WNDS_INTERNALPAINT )
    {
-      MsqDecPaintCountQueue(Window->head.pti);
+      IntUncountDirtyWindow(Window);
       if (Window->hrgnUpdate > HRGN_WINDOW && GreIsHandleValid(Window->hrgnUpdate))
       {
          IntGdiSetRegionOwner(Window->hrgnUpdate, GDI_OBJ_HMGR_POWNED);
@@ -5193,9 +5195,12 @@ co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue
                if (Style.styleNew & WS_VISIBLE) Window->MaxMovedHidden = 0;
             }
             Window->style = (DWORD)Style.styleNew;
-            /* The visible regions of the DCs follow the style the window has now */
+            /* The visible regions of the DCs and the count of dirty windows follow the style the window has now */
             if ((CurStyle ^ Style.styleNew) & WS_VISIBLE)
+            {
+               IntRecountDirtyWindow( Window );
                DceResetActiveDCEs( Window );
+            }
 
             if (!bAlter)
                 co_IntSendMessage(hWnd, WM_STYLECHANGED, GWL_STYLE, (LPARAM) &Style);

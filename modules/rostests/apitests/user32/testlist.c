@@ -283,6 +283,7 @@ extern void func_NcPaintRgn(void);
 extern void func_NextDlgItem(void);
 extern void func_OwnDcDestroy(void);
 extern void func_PaintDesktopSwitch(void);
+extern void func_PaintHiddenShown(void);
 extern void func_PrintWindow(void);
 extern void func_ExtractIconAni(void);
 extern void func_IconFileExtract(void);
@@ -711,6 +712,7 @@ const struct test winetest_testlist[] =
     { "NextDlgItem", func_NextDlgItem },
     { "OwnDcDestroy", func_OwnDcDestroy },
     { "PaintDesktopSwitch", func_PaintDesktopSwitch },
+    { "PaintHiddenShown", func_PaintHiddenShown },
     { "PrintWindow", func_PrintWindow },
     { "ExtractIconAni", func_ExtractIconAni },
     { "IconFileExtract", func_IconFileExtract },
