@@ -384,6 +384,7 @@ list(APPEND SOURCE
     ThreadTimesTimerResolution.c
     TunnelCache.c
     VolumeMountPoint.c
+    VolumeMountPointDatabase.c
     VolumeOpen.c
     GetVolumePathNameJunction.c
     TzPrivilegedWriter.c
