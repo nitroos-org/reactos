@@ -1051,9 +1051,10 @@ PrnDcPageCaps(HDC hdc)
 }
 
 /*
- * The NEXTBAND escape on a started page of a printer DC. The page is one band:
- * the first call returns the whole page, the next one an empty rectangle, and
- * the program then ends the page.
+ * The NEXTBAND escape of a printer DC or IC. The page is one band: the first
+ * call returns the whole page, the next one an empty rectangle. On a started
+ * page the program then ends the page; outside one there is no band to end and
+ * the second call fails. Other DCs have no bands.
  */
 INT
 FASTCALL
@@ -1062,7 +1063,10 @@ PrnDcNextBand(HDC hdc, RECT *prcBand)
     PLDC pldc = PrnDcFromHdc(hdc);
     PPRNDC_PAGE page;
 
-    if (!pldc || !(pldc->Flags & LDC_INIT_PAGE) || !prcBand)
+    if (!pldc && GDI_HANDLE_GET_TYPE(hdc) == GDILoObjType_LO_DC_TYPE)
+        return 0;
+
+    if (!pldc || !prcBand)
     {
         SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
         return SP_ERROR;
@@ -1074,6 +1078,12 @@ PrnDcNextBand(HDC hdc, RECT *prcBand)
     prcBand->top = 0;
     prcBand->right = page->bBandGiven ? page->cx : 0;
     prcBand->bottom = page->bBandGiven ? page->cy : 0;
+
+    if (!page->bBandGiven && !(pldc->Flags & LDC_INIT_PAGE))
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return SP_ERROR;
+    }
     return 1;
 }
 
@@ -1089,9 +1099,16 @@ PrnDcPageEscape(HDC hdc, INT nEscape, INT cbInput, LPCSTR pvInput, PPOINT ppt)
     const DEVCAPS *pCaps = PrnDcPageCaps(hdc);
     INT nQuery;
 
-    if (pCaps && nEscape == QUERYESCSUPPORT && pvInput && cbInput >= (INT)sizeof(nQuery))
+    if (nEscape == QUERYESCSUPPORT && pvInput && cbInput >= (INT)sizeof(nQuery))
     {
         RtlCopyMemory(&nQuery, pvInput, sizeof(nQuery));
+        /* Printer DCs have bands, other DCs do not */
+        if (nQuery == NEXTBAND && GDI_HANDLE_GET_TYPE(hdc) == GDILoObjType_LO_DC_TYPE)
+            return PrnDcFromHdc(hdc) != NULL;
+    }
+
+    if (pCaps && nEscape == QUERYESCSUPPORT && pvInput && cbInput >= (INT)sizeof(nQuery))
+    {
         if (nQuery == GETPHYSPAGESIZE || nQuery == GETPRINTINGOFFSET)
             return TRUE;
     }
@@ -1731,6 +1748,7 @@ PrnDcAbortDoc(HDC hdc, PLDC pldc)
         return 1;
 
     pldc->Flags &= ~(LDC_INIT_PAGE | LDC_INIT_DOCUMENT | LDC_SAPCALLBACK | LDC_KILL_DOCUMENT);
+    PRNDC_PAGE_OF(pldc)->bBandGiven = FALSE;
     return fpAbortPrinter(pldc->hPrinter) ? 1 : SP_ERROR;
 }
 
@@ -1829,6 +1847,7 @@ PrnDcEndPage(HDC hdc, PLDC pldc)
     }
 
     pldc->Flags &= ~LDC_INIT_PAGE;
+    PRNDC_PAGE_OF(pldc)->bBandGiven = FALSE;
 
     /* An abort procedure that returns FALSE cancels the document */
     if (pldc->pAbortProc && !pldc->pAbortProc(hdc, 0))
