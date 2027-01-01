@@ -173,6 +173,7 @@ extern void func_NtQueryObjectHandleFlags(void);
 extern void func_NtQueryObjectLongName(void);
 extern void func_NtQueryOutputPointers(void);
 extern void func_NtOpenKeyTransacted(void);
+extern void func_DefaultFileDescriptor(void);
 extern void func_NtQuerySecurityObject(void);
 extern void func_NtQuerySection(void);
 extern void func_NtQuerySystemEnvironmentValue(void);
@@ -562,6 +563,7 @@ const struct test winetest_testlist[] =
     { "NtQueryObjectLongName",          func_NtQueryObjectLongName },
     { "NtQueryOutputPointers",          func_NtQueryOutputPointers },
     { "NtOpenKeyTransacted",           func_NtOpenKeyTransacted },
+    { "DefaultFileDescriptor", func_DefaultFileDescriptor },
     { "NtQuerySecurityObject", func_NtQuerySecurityObject },
     { "NtQuerySection",                 func_NtQuerySection },
     { "NtQuerySystemEnvironmentValue",  func_NtQuerySystemEnvironmentValue },

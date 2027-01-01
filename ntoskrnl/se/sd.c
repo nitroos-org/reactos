@@ -161,7 +161,11 @@ SeSetWorldSecurityDescriptor(
     ULONG SidSize;
     ULONG SdSize;
     NTSTATUS Status;
-    PISECURITY_DESCRIPTOR_RELATIVE SdRel = (PISECURITY_DESCRIPTOR_RELATIVE)SecurityDescriptor;
+    ULONG AclSize;
+    /* The descriptor is built here: the caller's buffer can be user memory, it is only written, once and at the end */
+    ULONG Buffer[(sizeof(SECURITY_DESCRIPTOR_RELATIVE) + 4 * sizeof(SID) +
+                  2 * (sizeof(ACL) + sizeof(ACE))) / sizeof(ULONG)];
+    PISECURITY_DESCRIPTOR_RELATIVE SdRel = (PISECURITY_DESCRIPTOR_RELATIVE)Buffer;
 
     DPRINT("SeSetWorldSecurityDescriptor() called\n");
 
@@ -172,6 +176,8 @@ SeSetWorldSecurityDescriptor(
 
     /* calculate the minimum size of the buffer */
     SidSize = RtlLengthSid(SeWorldSid);
+    ASSERT(SidSize == sizeof(SID));
+    AclSize = sizeof(ACL) + sizeof(ACE) + SidSize;
     SdSize = sizeof(SECURITY_DESCRIPTOR_RELATIVE);
     if (SecurityInformation & OWNER_SECURITY_INFORMATION)
         SdSize += SidSize;
@@ -179,11 +185,11 @@ SeSetWorldSecurityDescriptor(
         SdSize += SidSize;
     if (SecurityInformation & DACL_SECURITY_INFORMATION)
     {
-        SdSize += sizeof(ACL) + sizeof(ACE) + SidSize;
+        SdSize += AclSize;
     }
     if (SecurityInformation & SACL_SECURITY_INFORMATION)
     {
-        SdSize += sizeof(ACL) + sizeof(ACE) + SidSize;
+        SdSize += AclSize;
     }
 
     if (*BufferLength < SdSize)
@@ -193,6 +199,9 @@ SeSetWorldSecurityDescriptor(
     }
 
     *BufferLength = SdSize;
+
+    ASSERT(SdSize <= sizeof(Buffer));
+    RtlZeroMemory(Buffer, sizeof(Buffer));
 
     Status = RtlCreateSecurityDescriptorRelative(SdRel,
                                                  SECURITY_DESCRIPTOR_REVISION);
@@ -222,7 +231,7 @@ SeSetWorldSecurityDescriptor(
         PACL Dacl = (PACL)((PUCHAR)SdRel + Current);
 
         Status = RtlCreateAcl(Dacl,
-                              sizeof(ACL) + sizeof(ACE) + SidSize,
+                              AclSize,
                               ACL_REVISION);
         if (!NT_SUCCESS(Status))
             return Status;
@@ -236,7 +245,7 @@ SeSetWorldSecurityDescriptor(
 
         SdRel->Control |= SE_DACL_PRESENT;
         SdRel->Dacl = Current;
-        Current += SidSize;
+        Current += AclSize;
     }
 
     if (SecurityInformation & SACL_SECURITY_INFORMATION)
@@ -244,7 +253,7 @@ SeSetWorldSecurityDescriptor(
         PACL Sacl = (PACL)((PUCHAR)SdRel + Current);
 
         Status = RtlCreateAcl(Sacl,
-                              sizeof(ACL) + sizeof(ACE) + SidSize,
+                              AclSize,
                               ACL_REVISION);
         if (!NT_SUCCESS(Status))
             return Status;
@@ -260,8 +269,11 @@ SeSetWorldSecurityDescriptor(
 
         SdRel->Control |= SE_SACL_PRESENT;
         SdRel->Sacl = Current;
-        Current += SidSize;
+        Current += AclSize;
     }
+
+    ASSERT(Current == SdSize);
+    RtlCopyMemory(SecurityDescriptor, Buffer, SdSize);
 
     return STATUS_SUCCESS;
 }
