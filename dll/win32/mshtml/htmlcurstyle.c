@@ -532,7 +532,21 @@ static HRESULT WINAPI HTMLCurrentStyle_getAttribute(IHTMLCurrentStyle *iface, BS
         LONG lFlags, VARIANT *AttributeValue)
 {
     HTMLCurrentStyle *This = impl_from_IHTMLCurrentStyle(iface);
-    FIXME("(%p)->(%s %lx %p)\n", This, debugstr_w(strAttributeName), lFlags, AttributeValue);
+
+    TRACE("(%p)->(%s %lx %p)\n", This, debugstr_w(strAttributeName), lFlags, AttributeValue);
+
+    if(!strAttributeName || !AttributeValue)
+        return E_INVALIDARG;
+
+    if(This->elem) {
+        if(This->elem->runtime_style && get_own_style_attribute(This->elem->runtime_style, strAttributeName, lFlags, AttributeValue) == S_OK)
+            return S_OK;
+        if(This->elem->style && get_own_style_attribute(This->elem->style, strAttributeName, lFlags, AttributeValue) == S_OK)
+            return S_OK;
+    }
+
+    /* The engine does not keep the names of a style sheet that it does not know */
+    FIXME("%s not found\n", debugstr_w(strAttributeName));
     return E_NOTIMPL;
 }
 

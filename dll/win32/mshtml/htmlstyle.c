@@ -2877,6 +2877,40 @@ static HRESULT WINAPI HTMLStyle_get_filter(IHTMLStyle *iface, BSTR *p)
     return S_OK;
 }
 
+/* The id of a style, or of a name of the page's own. Only for such a name the flags say whether capitals matter */
+static HRESULT get_attribute_dispid(HTMLStyle *style, BSTR name, LONG flags, BOOL alloc, DISPID *dispid)
+{
+    IWineJSDispatchHost *dispex = &style->css_style.dispex.IWineJSDispatchHost_iface;
+    DWORD fdex = (flags & 1) ? fdexNameCaseSensitive : fdexNameCaseInsensitive;
+    HRESULT hres;
+
+    hres = IWineJSDispatchHost_GetDispID(dispex, name, fdexNameCaseInsensitive, dispid);
+    if(hres == S_OK && get_dispid_type(*dispid) != DISPEXPROP_DYNAMIC)
+        return S_OK;
+
+    if(dispex_compat_mode(&style->css_style.dispex) >= COMPAT_MODE_IE9)
+        return hres;
+
+    return IWineJSDispatchHost_GetDispID(dispex, name, alloc ? fdex | fdexNameEnsure : fdex, dispid);
+}
+
+/* An attribute with a name of the page's own */
+HRESULT get_own_style_attribute(HTMLStyle *style, BSTR name, LONG flags, VARIANT *value)
+{
+    DISPPARAMS params = {NULL, NULL, 0, 0};
+    DISPID dispid;
+    HRESULT hres;
+
+    hres = get_attribute_dispid(style, name, flags, FALSE, &dispid);
+    if(hres != S_OK)
+        return hres;
+    if(get_dispid_type(dispid) != DISPEXPROP_DYNAMIC)
+        return DISP_E_UNKNOWNNAME;
+
+    return IWineJSDispatchHost_Invoke(&style->css_style.dispex.IWineJSDispatchHost_iface, dispid, &IID_NULL, LOCALE_SYSTEM_DEFAULT,
+                                      DISPATCH_PROPERTYGET, &params, value, NULL, NULL);
+}
+
 static HRESULT WINAPI HTMLStyle_setAttribute(IHTMLStyle *iface, BSTR strAttributeName,
         VARIANT AttributeValue, LONG lFlags)
 {
@@ -2893,8 +2927,7 @@ static HRESULT WINAPI HTMLStyle_setAttribute(IHTMLStyle *iface, BSTR strAttribut
     if(lFlags == 1)
         FIXME("Parameter lFlags ignored\n");
 
-    hres = HTMLStyle_GetIDsOfNames(iface, &IID_NULL, &strAttributeName, 1,
-                        LOCALE_USER_DEFAULT, &dispid);
+    hres = get_attribute_dispid(This, strAttributeName, lFlags, TRUE, &dispid);
     if(hres == S_OK)
     {
         VARIANT ret;
@@ -2935,14 +2968,18 @@ static HRESULT WINAPI HTMLStyle_getAttribute(IHTMLStyle *iface, BSTR strAttribut
     if(lFlags == 1)
         FIXME("Parameter lFlags ignored\n");
 
-    hres = HTMLStyle_GetIDsOfNames(iface, &IID_NULL, &strAttributeName, 1,
-                        LOCALE_USER_DEFAULT, &dispid);
+    hres = get_attribute_dispid(This, strAttributeName, lFlags, FALSE, &dispid);
     if(hres == S_OK)
     {
         DISPPARAMS params = {NULL, NULL, 0, 0 };
 
         hres = HTMLStyle_Invoke(iface, dispid, &IID_NULL, LOCALE_SYSTEM_DEFAULT,
             DISPATCH_PROPERTYGET, &params, AttributeValue, NULL, NULL);
+    }
+    else if(hres == DISP_E_UNKNOWNNAME && dispex_compat_mode(&This->css_style.dispex) < COMPAT_MODE_IE9)
+    {
+        V_VT(AttributeValue) = VT_NULL;
+        hres = S_OK;
     }
     else
     {

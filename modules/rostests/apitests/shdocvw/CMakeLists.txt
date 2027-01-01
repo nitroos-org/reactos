@@ -6,6 +6,7 @@ list(APPEND SOURCE
     AttachmentExecute.cpp
     DownloadNames.c
     FileDownload.c
+    StyleNames.c
     GeckoControl.c
     HtmlMoniker.c
     HtmlStream.c
