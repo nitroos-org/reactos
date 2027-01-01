@@ -130,12 +130,24 @@ MiniportHandleInterrupt(
                   Buffer = Adapter->ReceiveBufferPtrVirt + Adapter->CurrentReceiveDescriptorIndex * BUFFER_SIZE;
                   ByteCount = Descriptor->MCNT & 0xfff;
 
-                  DPRINT("Indicating a %d-byte packet (index %d)\n", ByteCount, Adapter->CurrentReceiveDescriptorIndex);
+                  if (ByteCount < ETHERNET_HEADER_SIZE || ByteCount > BUFFER_SIZE)
+                    {
+                      DPRINT("receive descriptor with a bad length: %lu\n", ByteCount);
+                      Adapter->Statistics.RcvLengthErrors++;
+                    }
+                  else
+                    {
+                      DPRINT("Indicating a %d-byte packet (index %d)\n", ByteCount, Adapter->CurrentReceiveDescriptorIndex);
 
-                  NdisMEthIndicateReceive(Adapter->MiniportAdapterHandle, 0, Buffer, 14, Buffer+14, ByteCount-14, ByteCount-14);
+                      NdisMEthIndicateReceive(Adapter->MiniportAdapterHandle, 0,
+                                              Buffer, ETHERNET_HEADER_SIZE,
+                                              Buffer + ETHERNET_HEADER_SIZE,
+                                              ByteCount - ETHERNET_HEADER_SIZE,
+                                              ByteCount - ETHERNET_HEADER_SIZE);
 
-                  IndicatedData = TRUE;
-                  Adapter->Statistics.RcvGoodFrames++;
+                      IndicatedData = TRUE;
+                      Adapter->Statistics.RcvGoodFrames++;
+                    }
                 }
 
               /* the chip gets every descriptor back, or it stops at this one */

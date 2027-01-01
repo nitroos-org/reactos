@@ -312,7 +312,8 @@ MiniportQueryInformation(
         GenericULONG = Adapter->Statistics.RcvBufferErrors +
                        Adapter->Statistics.RcvCrcErrors +
                        Adapter->Statistics.RcvOverflowErrors +
-                       Adapter->Statistics.RcvFramingErrors;
+                       Adapter->Statistics.RcvFramingErrors +
+                       Adapter->Statistics.RcvLengthErrors;
         break;
 
     case OID_GEN_RCV_NO_BUFFER:

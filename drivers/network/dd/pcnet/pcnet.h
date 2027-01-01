@@ -51,9 +51,13 @@ typedef struct _ADAPTER_STATS
   ULONG RcvCrcErrors;
   ULONG RcvOverflowErrors;
   ULONG RcvFramingErrors;
+  ULONG RcvLengthErrors;
 } ADAPTER_STATS, *PADAPTER_STATS;
 
 #define MAX_MULTICAST_ADDRESSES 32
+
+/* destination, source and type of an Ethernet frame */
+#define ETHERNET_HEADER_SIZE 14
 
 /* adapter struct */
 typedef struct _ADAPTER
