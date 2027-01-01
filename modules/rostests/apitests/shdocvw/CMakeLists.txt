@@ -15,6 +15,7 @@ list(APPEND SOURCE
     InternetShortcut.c
     TagNumbers.c
     MRUList.cpp
+    StyleSheetText.c
     WinList.cpp
     testlist.c
     ${REACTOS_SOURCE_DIR}/dll/win32/ieframe/download_name.c)

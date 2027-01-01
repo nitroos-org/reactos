@@ -804,31 +804,173 @@ static HRESULT WINAPI HTMLStyleSheet_get_media(IHTMLStyleSheet *iface, BSTR *p)
     return E_NOTIMPL;
 }
 
-static HRESULT WINAPI HTMLStyleSheet_put_cssText(IHTMLStyleSheet *iface, BSTR v)
+/* Whether the parenthesis at ptr begins an address without quotes, as in url(x). name is the start of the text */
+static BOOL is_css_plain_url(const WCHAR *name, const WCHAR *ptr)
 {
-    HTMLStyleSheet *This = impl_from_IHTMLStyleSheet(iface);
-    nsresult nsres;
+    if(ptr - name < 3 || wcsnicmp(ptr - 3, L"url", 3))
+        return FALSE;
+    /* The end of a longer name is something else */
+    if(ptr - name > 3 && (iswalnum(ptr[-4]) || ptr[-4] >= 0x80 || wcschr(L"-_\\", ptr[-4])))
+        return FALSE;
 
-    TRACE("(%p)->(%s)\n", This, debugstr_w(v));
+    ptr++;
+    while(*ptr && wcschr(L" \t\r\n\f", *ptr))
+        ptr++;
+    return *ptr != '"' && *ptr != '\'';
+}
+
+/* Returns what follows the first rule of a style sheet: the text behind its block, or behind the semicolon of a rule without a block.
+ * A closing character only counts for the innermost open brace, bracket or parenthesis; any other one belongs to the text in between.
+ * open has room for one character for each character of the text. */
+static const WCHAR *skip_css_rule(const WCHAR *ptr, WCHAR *open)
+{
+    const WCHAR *start = ptr, *end;
+    size_t depth = 0;
+    WCHAR quote;
+
+    for(; *ptr; ptr++) {
+        switch(*ptr) {
+        case '\\':
+            if(ptr[1])
+                ptr++;
+            break;
+        case '/':
+            if(ptr[1] != '*')
+                break;
+            if(!(end = wcsstr(ptr + 2, L"*/")))
+                return ptr + wcslen(ptr);
+            ptr = end + 1;
+            break;
+        case '"':
+        case '\'':
+            /* A string ends with its line at the latest, unless the end of the line is escaped */
+            for(quote = *ptr++; *ptr && *ptr != quote && !wcschr(L"\r\n\f", *ptr); ptr++) {
+                if(*ptr == '\\' && ptr[1]) {
+                    ptr++;
+                    if(ptr[0] == '\r' && ptr[1] == '\n')
+                        ptr++;
+                }
+            }
+            if(!*ptr)
+                return ptr;
+            break;
+        case '(':
+            if(!is_css_plain_url(start, ptr)) {
+                open[depth++] = ')';
+                break;
+            }
+            /* Only a closing parenthesis ends the address, whatever else is in it */
+            for(ptr++; *ptr && *ptr != ')'; ptr++) {
+                if(*ptr == '\\' && ptr[1])
+                    ptr++;
+            }
+            if(!*ptr)
+                return ptr;
+            break;
+        case '[':
+            open[depth++] = ']';
+            break;
+        case '{':
+            open[depth++] = '}';
+            break;
+        case ')':
+        case ']':
+            if(depth && open[depth - 1] == *ptr)
+                depth--;
+            break;
+        case '}':
+            if(depth && open[depth - 1] == '}')
+                depth--;
+            if(!depth)
+                return ptr + 1;
+            break;
+        case ';':
+            if(!depth)
+                return ptr + 1;
+            break;
+        }
+    }
+
+    return ptr;
+}
+
+/* Skips what does not begin a rule: white space, comments, the marks <!-- and -->, and a brace or semicolon that ends nothing */
+static const WCHAR *skip_css_space(const WCHAR *ptr)
+{
+    const WCHAR *end;
+
+    while(*ptr) {
+        if(wcschr(L" \t\r\n\f};", *ptr)) {
+            ptr++;
+        }else if(ptr[0] == '/' && ptr[1] == '*') {
+            if(!(end = wcsstr(ptr + 2, L"*/")))
+                return ptr + wcslen(ptr);
+            ptr = end + 2;
+        }else if(!wcsncmp(ptr, L"<!--", 4)) {
+            ptr += 4;
+        }else if(!wcsncmp(ptr, L"-->", 3)) {
+            ptr += 3;
+        }else {
+            break;
+        }
+    }
+
+    return ptr;
+}
+
+static void delete_css_rules(HTMLStyleSheet *This)
+{
+    nsresult nsres;
 
     do {
         nsres = nsIDOMCSSStyleSheet_DeleteRule(This->nsstylesheet, 0);
     }while(NS_SUCCEEDED(nsres));
+}
 
-    if(v && *v) {
-        nsAString nsstr;
-        UINT32 idx;
+static HRESULT WINAPI HTMLStyleSheet_put_cssText(IHTMLStyleSheet *iface, BSTR v)
+{
+    HTMLStyleSheet *This = impl_from_IHTMLStyleSheet(iface);
+    const WCHAR *ptr, *end;
+    UINT32 count = 0, idx;
+    WCHAR *rule, *open;
+    nsAString nsstr;
+    nsresult nsres;
+    size_t len;
 
-        /* FIXME: This won't work for multiple rules in the string. */
-        nsAString_InitDepend(&nsstr, v);
-        nsres = nsIDOMCSSStyleSheet_InsertRule(This->nsstylesheet, &nsstr, 0, &idx);
-        nsAString_Finish(&nsstr);
-        if(NS_FAILED(nsres)) {
-            FIXME("InsertRule failed for string %s. Probably multiple rules passed.\n", debugstr_w(v));
-            return E_FAIL;
-        }
+    TRACE("(%p)->(%s)\n", This, debugstr_w(v));
+
+    delete_css_rules(This);
+
+    if(!v || !*v)
+        return S_OK;
+
+    /* Both can be as long as the text */
+    len = wcslen(v) + 1;
+    rule = malloc(len * sizeof(WCHAR));
+    open = malloc(len * sizeof(WCHAR));
+    if(!rule || !open) {
+        free(rule);
+        free(open);
+        return E_OUTOFMEMORY;
     }
 
+    /* The engine takes one rule at a time. A rule that it cannot read is left out */
+    for(ptr = skip_css_space(v); *ptr; ptr = skip_css_space(end)) {
+        end = skip_css_rule(ptr, open);
+        memcpy(rule, ptr, (end - ptr) * sizeof(WCHAR));
+        rule[end - ptr] = 0;
+
+        nsAString_InitDepend(&nsstr, rule);
+        nsres = nsIDOMCSSStyleSheet_InsertRule(This->nsstylesheet, &nsstr, count, &idx);
+        nsAString_Finish(&nsstr);
+        if(NS_SUCCEEDED(nsres))
+            count++;
+        else
+            WARN("InsertRule failed for rule %s: %08lx\n", debugstr_w(rule), nsres);
+    }
+
+    free(rule);
+    free(open);
     return S_OK;
 }
 

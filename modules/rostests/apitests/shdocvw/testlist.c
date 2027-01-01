@@ -14,6 +14,7 @@ extern void func_IexploreGecko(void);
 extern void func_InternetShortcut(void);
 extern void func_TagNumbers(void);
 extern void func_MRUList(void);
+extern void func_StyleSheetText(void);
 extern void func_WinList(void);
 
 const struct test winetest_testlist[] =
@@ -31,6 +32,7 @@ const struct test winetest_testlist[] =
     { "InternetShortcut", func_InternetShortcut },
     { "TagNumbers", func_TagNumbers },
     { "MRUList", func_MRUList },
+    { "StyleSheetText", func_StyleSheetText },
     { "WinList", func_WinList },
     { 0, 0 }
 };
