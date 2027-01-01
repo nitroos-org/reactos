@@ -147,7 +147,7 @@ WinLdrInitSystemHive(
     CHAR SearchPath[1024];
     PVOID ChunkBase;
     PCSTR HiveName, PrimaryHiveName;
-    BOOLEAN Success;
+    BOOLEAN Success, NoMemory;
     BAD_HIVE_REASON Reason;
 
     /* Load the corresponding text-mode setup system hive or the standard hive */
@@ -175,15 +175,17 @@ WinLdrInitSystemHive(
             goto LoadAlternateHive;
         }
 
-        /* We are failing for other reason, bail out */
-        UiMessageBox("Could not load %s hive!", HiveName);
-        return FALSE;
+        /* No memory for the hive: the alternate hive has the same size */
+        goto NotEnoughMemory;
     }
 
     /* Import what was loaded */
-    Success = RegImportBinaryHive(VaToPa(LoaderBlock->RegistryBase), LoaderBlock->RegistryLength, SearchPath, FALSE);
+    Success = RegImportBinaryHive(VaToPa(LoaderBlock->RegistryBase), LoaderBlock->RegistryLength, SearchPath, FALSE, &NoMemory);
     if (!Success)
     {
+        if (NoMemory)
+            goto NotEnoughMemory;
+
         /*
          * Importing of the SYSTEM hive failed. The scenarios that would
          * have made this possible are the following:
@@ -218,6 +220,9 @@ LoadAlternateHive:
         Success = WinLdrLoadSystemHive(LoaderBlock, SearchPath, HiveName, &Reason);
         if (!Success)
         {
+            if (Reason == NoHiveAlloc)
+                goto NotEnoughMemory;
+
             UiMessageBox("Could not load %s hive!\n"
                          "The %s hive could not be used, and %s is\n"
                          "missing, incomplete or unreadable.", HiveName, PrimaryHiveName, HiveName);
@@ -225,9 +230,12 @@ LoadAlternateHive:
         }
 
         /* Retry importing it again */
-        Success = RegImportBinaryHive(VaToPa(LoaderBlock->RegistryBase), LoaderBlock->RegistryLength, SearchPath, TRUE);
+        Success = RegImportBinaryHive(VaToPa(LoaderBlock->RegistryBase), LoaderBlock->RegistryLength, SearchPath, TRUE, &NoMemory);
         if (!Success)
         {
+            if (NoMemory)
+                goto NotEnoughMemory;
+
             UiMessageBox("Importing binary hive failed!\n"
                          "The %s hive could not be used, and %s is corrupt.", PrimaryHiveName, HiveName);
             return FALSE;
@@ -252,6 +260,11 @@ LoadAlternateHive:
     }
 
     return TRUE;
+
+NotEnoughMemory:
+    UiMessageBox("Not enough memory to load the %s hive!\n"
+                 "This does not mean that the hive is damaged.", HiveName);
+    return FALSE;
 }
 
 BOOLEAN WinLdrScanSystemHive(IN OUT PLOADER_PARAMETER_BLOCK LoaderBlock,

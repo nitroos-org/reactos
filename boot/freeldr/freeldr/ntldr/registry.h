@@ -32,7 +32,8 @@ RegImportBinaryHive(
     _In_ PVOID ChunkBase,
     _In_ ULONG ChunkSize,
     _In_ PCSTR SearchPath,
-    _In_ BOOLEAN LoadAlternate);
+    _In_ BOOLEAN LoadAlternate,
+    _Out_ PBOOLEAN NoMemory);
 
 BOOLEAN
 RegInitCurrentControlSet(
