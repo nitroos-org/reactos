@@ -189,6 +189,14 @@ struct xslprocessor_params
 {
     struct list  list;
     unsigned int count;
+    struct list objects;
+};
+
+struct xslprocessor_object
+{
+    struct list entry;
+    IDispatch *disp;
+    xmlChar *uri;
 };
 
 extern void schemasInit(void);

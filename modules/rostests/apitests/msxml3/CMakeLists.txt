@@ -17,6 +17,7 @@ list(APPEND SOURCE
     XPathFunc.c
     XmlCatalog.c
     XsltPolicy.c
+    XsltProcessor.c
     testlist.c)
 
 add_executable(msxml3_apitest ${SOURCE})
