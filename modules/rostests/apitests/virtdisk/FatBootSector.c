@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS api tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     FAT volumes whose boot sector describes more than the driver can address are not mounted
+ * PURPOSE:     FAT volumes whose boot sector has sizes that do not fit each other or the driver are not mounted
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The images are small FAT volumes with 2048-byte sectors and one file, built here and attached as a virtual disc.
@@ -29,6 +29,7 @@ static const struct
     DWORD SectorsPerFat;
     DWORD Total;            /* sectors */
     RESULT Result;
+    BYTE ClusterSectors;    /* 0: 1 */
 } Tests[] =
 {
     { "FAT32",                                    32, 2,  4, 1,          IMAGE_SECTORS, Mounts },
@@ -42,9 +43,17 @@ static const struct
     { "FAT32, two FATs of 2 GB",                  32, 2,  4, 0x00100000, 0xFFFFFFFF,    Refused },
     { "FAT32, largest FAT size",                  32, 2,  4, 0xFFFFFFFF, 0xFFFFFFFF,    Refused },
     { "FAT32, 4 GB less one sector",              32, 1,  4, 0x001FFFFB, 0xFFFFFFFF,    Refused },
-    /* The system must stay up with these, mounted or not */
-    { "FAT32, fewer sectors than the FATs need",  32, 2,  4, 1,          5,             Either },
-    { "FAT12, fewer sectors than the FATs need",  12, 2,  1, 1,          2,             Either },
+    { "FAT32, only as many sectors as used",      32, 2,  4, 1,          10,            Mounts },
+    { "FAT12, only as many sectors as used",      12, 2,  1, 1,          7,             Mounts },
+    { "FAT32, fewer sectors than the FATs need",  32, 2,  4, 1,          5,             Refused },
+    { "FAT32, no sector after the FATs",          32, 2,  4, 1,          6,             Refused },
+    { "FAT12, fewer sectors than the FATs need",  12, 2,  1, 1,          2,             Refused },
+    { "FAT12, no room for the root directory",    12, 2,  1, 1,          3,             Refused },
+    { "FAT32, one sector",                        32, 2,  4, 1,          1,             Refused },
+    { "FAT32, more than 28 bit cluster numbers",  32, 1,  4, 0x00080000, 0xFFFFFFFF,    Refused },
+    /* No cluster: the system must stay up with these, mounted or not */
+    { "FAT12, no sector after the root directory", 12, 2, 1, 1,          4,             Either },
+    { "FAT12, less than one cluster",             12, 2,  1, 1,          7,             Either, 4 },
     { "FAT32",                                    32, 2,  4, 1,          IMAGE_SECTORS, Mounts },
 };
 
@@ -97,7 +106,7 @@ static BOOL WriteImage(DWORD Test, WCHAR *Path)
     Img[0] = 0xEB; Img[1] = 0x58; Img[2] = 0x90;
     memcpy(Img + 3, "MSDOS5.0", 8);
     Put16(Img + 11, SECTOR);
-    Img[13] = 1;
+    Img[13] = Tests[Test].ClusterSectors ? Tests[Test].ClusterSectors : 1;
     Put16(Img + 14, Tests[Test].Reserved);
     Img[16] = Tests[Test].Fats;
     Img[21] = 0xF8;
@@ -235,7 +244,7 @@ START_TEST(FatBootSector)
     WCHAR Path[MAX_PATH], Letter, Root[4] = { 0, L':', L'\\', 0 }, FsName[16], Label[MAX_PATH + 1], Pattern[8];
     WIN32_FIND_DATAW Found;
     HANDLE Control, Search;
-    DWORD Error, i;
+    DWORD Error, i, SectorsPerCluster, BytesPerSector, FreeClusters, Clusters;
     BOOL Ok;
 
     Control = CreateFileW(L"\\\\.\\VirtualCdRom", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
@@ -264,6 +273,13 @@ START_TEST(FatBootSector)
             if (Tests[i].Result == Either)
             {
                 trace("%s: %s, error %lu\n", Tests[i].Name, Ok ? "mounted" : "not mounted", Error);
+                if (Ok)
+                {
+                    Ok = GetDiskFreeSpaceW(Root, &SectorsPerCluster, &BytesPerSector, &FreeClusters, &Clusters);
+                    ok(!Ok || (Clusters == 0 && FreeClusters == 0), "%s: %lu clusters, %lu free\n",
+                       Tests[i].Name, Clusters, FreeClusters);
+                    ok(!ReadHello(Letter), "%s: HELLO.TXT has no cluster and reads back\n", Tests[i].Name);
+                }
             }
             else if (Tests[i].Result == Refused)
             {
