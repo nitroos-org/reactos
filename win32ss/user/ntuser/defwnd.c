@@ -1393,7 +1393,8 @@ IntDefWindowProc(
           {
              if (Wnd->style & WS_VISIBLE)
              {
-                co_UserRedrawWindow( Wnd, NULL, NULL, RDW_ALLCHILDREN | RDW_VALIDATE );
+                /* Nothing is left to paint, for the children too, whichever thread asked for it (Windows 10, measured) */
+                co_UserRedrawWindow( Wnd, NULL, NULL, RDW_ALLCHILDREN | RDW_VALIDATE | RDW_NOINTERNALPAINT | RDW_NOUPDATEDIRTY );
                 IntSetStyle( Wnd, 0, WS_VISIBLE );
              }
           }

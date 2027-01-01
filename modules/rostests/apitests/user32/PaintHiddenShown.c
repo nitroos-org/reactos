@@ -178,6 +178,46 @@ static VOID TestOne(BOOL Child, HOWHIDDEN Hide, HOWDIRTY Dirty, WHILEHIDDEN Do)
     Pump(0);
 }
 
+/* WM_SETREDRAW, ShowWindow and SetWindowPos take away what the window, or a child of it, has left to paint */
+static VOID TestTaken(BOOL HideParent, HOWHIDDEN Hide, HOWDIRTY Dirty, BOOL Validate)
+{
+    HWND hTop, hChild;
+    RECT rc;
+
+    hTop = CreateWindowExW(WS_EX_TOPMOST, L"PaintHiddenShown", L"", WS_POPUP | WS_VISIBLE, 10, 10, 300, 200,
+                           NULL, NULL, NULL, NULL);
+    hChild = g_hWnd = CreateWindowExW(0, L"PaintHiddenShown", L"", WS_CHILD | WS_VISIBLE, 10, 10, 100, 100,
+                                      hTop, NULL, NULL, NULL);
+    ok(hTop && hChild, "no windows\n");
+    UpdateWindow(hTop);
+    UpdateWindow(hChild);
+    Pump(0);
+
+    MakeDirty(Dirty);
+    g_hWnd = HideParent ? hTop : hChild;
+    SetVisible(Hide, FALSE);
+    if (!Validate)
+        ok(!GetUpdateRect(hChild, &rc, FALSE), "%d %d %d: something to paint while hidden\n", HideParent, Hide, Dirty);
+    SetVisible(Hide, TRUE);
+    g_hWnd = hChild;
+    if (Validate)
+    {
+        InvalidateRect(hChild, NULL, TRUE);
+        ValidateRect(hChild, NULL);
+    }
+
+    g_cPaint = 0;
+    Pump(WM_PAINT);
+    /* ShowWindow invalidates the window it shows */
+    if (Hide != HIDE_SHOWWINDOW || Validate)
+        ok(g_cPaint == 0, "%d %d %d %d: %u WM_PAINT\n", HideParent, Hide, Dirty, Validate, g_cPaint);
+    else
+        ok(g_cPaint == 1, "%d %d %d %d: %u WM_PAINT\n", HideParent, Hide, Dirty, Validate, g_cPaint);
+
+    DestroyWindow(hTop);
+    Pump(0);
+}
+
 static VOID InFrameMessage(HWND hWnd)
 {
     PAINTSTRUCT ps;
@@ -267,6 +307,15 @@ START_TEST(PaintHiddenShown)
             for (Dirty = 0; Dirty < DIRTY_MAX; Dirty++)
                 for (Do = 0; Do < DO_MAX; Do++)
                     TestOne(Child, Hide, Dirty, Do);
+
+    for (Child = 0; Child < 2; Child++)
+        for (Dirty = 0; Dirty < DIRTY_MAX; Dirty++)
+            for (Do = 0; Do < 2; Do++)
+            {
+                TestTaken(Child, HIDE_REDRAW, Dirty, Do);
+                TestTaken(Child, HIDE_SHOWWINDOW, Dirty, Do);
+                TestTaken(Child, HIDE_WINDOWPOS, Dirty, Do);
+            }
 
     for (Do = 0; Do < FRAME_MAX; Do++)
     {

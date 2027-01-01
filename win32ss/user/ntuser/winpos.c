@@ -2794,11 +2794,11 @@ co_WinPosSetWindowPosEx(
 
    if (WinPos.flags & SWP_HIDEWINDOW)
    {
-      /* Clear the update region */
+      /* Clear the update region, also what another thread has invalidated (Windows 10, measured) */
       co_UserRedrawWindow( Window,
                            NULL,
                            0,
-                           RDW_VALIDATE | RDW_NOFRAME | RDW_NOERASE | RDW_NOINTERNALPAINT | RDW_ALLCHILDREN);
+                           RDW_VALIDATE | RDW_NOFRAME | RDW_NOERASE | RDW_NOINTERNALPAINT | RDW_ALLCHILDREN | RDW_NOUPDATEDIRTY);
 
       /* Also a child window the shell was told was created (WS_POPUP with WS_EX_APPWINDOW) */
       if (UserIsDesktopWindow(Window->spwndParent) || Window->ShellCreated)
