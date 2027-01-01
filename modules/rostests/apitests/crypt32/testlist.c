@@ -17,6 +17,7 @@ extern void func_CryptExportPublicKeyInfoFromBCryptKeyHandle(void);
 extern void func_CryptProtectMemory(void);
 extern void func_CryptTimeStamp(void);
 extern void func_CryptStringToBinaryStrict(void);
+extern void func_DecodeLengths(void);
 
 const struct test winetest_testlist[] =
 {
@@ -35,6 +36,7 @@ const struct test winetest_testlist[] =
     { "CryptProtectMemory", func_CryptProtectMemory },
     { "CryptTimeStamp", func_CryptTimeStamp },
     { "CryptStringToBinaryStrict", func_CryptStringToBinaryStrict },
+    { "DecodeLengths", func_DecodeLengths },
 
     { 0, 0 }
 };
