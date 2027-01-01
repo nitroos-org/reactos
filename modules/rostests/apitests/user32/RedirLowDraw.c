@@ -489,11 +489,12 @@ static void Test_SeeThrough(HANDLE Low, BOOL bLater)
 
 /*
  * The Low process draws into window S while a popup that lets the mouse through (WS_EX_TRANSPARENT) is over it: the popup's
- * transparent margin shows the drawing, its opaque middle stays. A fill also stays in S when the popup goes.
+ * transparent margin shows the drawing. A fill leaves its opaque middle as it is, and stays in S when the popup goes. With
+ * bLater the popup gets the style after its content.
  */
-static void Test_UnderClickThrough(HANDLE Low, BOOL bEllipse)
+static void Test_UnderClickThrough(HANDLE Low, BOOL bEllipse, BOOL bLater)
 {
-    const char *What = bEllipse ? "ellipse under a popup" : "fill under a popup";
+    const char *What = bEllipse ? "ellipse under a popup" : bLater ? "fill under a popup, style set later" : "fill under a popup";
     COLORREF Drawn = bEllipse ? ECOLOUR : ACOLOUR;
     int x = MARGIN_X, y = bEllipse ? AY + EY + EH / 2 : MARGIN_Y;
     PROCESS_INFORMATION Pi;
@@ -509,7 +510,12 @@ static void Test_UnderClickThrough(HANDLE Low, BOOL bEllipse)
     SetWindowLongW(hwndS, GWL_USERDATA, DCOLOUR);
     ShowWindow(hwndS, SW_SHOWNA);
     Pump(100);
-    hwndP = ShowPopupEx(NULL, WS_EX_TRANSPARENT);
+    hwndP = ShowPopupEx(NULL, bLater ? 0 : WS_EX_TRANSPARENT);
+    if (bLater)
+    {
+        SetWindowLongW(hwndP, GWL_EXSTYLE, GetWindowLongW(hwndP, GWL_EXSTYLE) | WS_EX_TRANSPARENT);
+        Pump(100);
+    }
     c = ScreenPixel(x, y);
     ok(c == DCOLOUR, "%s: margin %08lx, expected S, %08lx\n", What, c, DCOLOUR);
     if (!StartChild(Low, bEllipse ? L"ellipse" : L"child", hwndS, &Pi))
@@ -876,8 +882,9 @@ START_TEST(RedirLowDraw)
         Test_SeeThrough(Low, FALSE);
         Test_SeeThrough(Low, TRUE);
         Test_LayeredContent(Low);
-        Test_UnderClickThrough(Low, FALSE);
-        Test_UnderClickThrough(Low, TRUE);
+        Test_UnderClickThrough(Low, FALSE, FALSE);
+        Test_UnderClickThrough(Low, FALSE, TRUE);
+        Test_UnderClickThrough(Low, TRUE, FALSE);
     }
 
 cleanup:

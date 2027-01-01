@@ -1131,7 +1131,12 @@ RedirLayerFor(PWND Wnd, PREDIR r, PREDIR_LAYER pl)
     pl->y = Wnd->rcWindow.top;
     pl->Mode = REDIRMODE_COPY;
     pl->Alpha = 255;
-    if (r->bUlw)
+    if (r->bUlw && r->bUlwEmpty)
+    {
+        /* No update has copied anything yet: the surface is zero, which is transparent, in whatever way it is blended */
+        pl->Mode = REDIRMODE_PREMUL;
+    }
+    else if (r->bUlw)
     {
         if (!(r->UlwFlags & ULW_OPAQUE) && (r->UlwFlags & ULW_ALPHA))
         {

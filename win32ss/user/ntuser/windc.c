@@ -220,9 +220,9 @@ DceMirrorForeign(PWND Window, ULONG Flags, RECTL *prcl)
       if (ClipSiblings && !UserRedirIsSeeThrough(Sibling) && !UserRedirScreenDrawsBelow(Sibling))
          continue;
       rcLeft = Sibling->rcWindow;
-      if (ClipSiblings && (Cover = UserRedirCoverRgn(Sibling)) != NULL)
+      if (ClipSiblings && !UserRedirScreenDrawsBelow(Sibling) && (Cover = UserRedirCoverRgn(Sibling)) != NULL)
       {
-         Rest = IntSysCreateRectpRgnIndirect(&Sibling->rcWindow);
+         Rest =IntSysCreateRectpRgnIndirect(&Sibling->rcWindow);
          if (Rest)
          {
             INT Kind = IntGdiCombineRgn(Rest, Rest, Cover, RGN_DIFF);

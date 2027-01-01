@@ -494,12 +494,13 @@ static void Test_MovedFromUnder(BOOL bGrow, DWORD ExStyle)
 }
 
 /* The first update copies nothing (a source range outside the bitmap, or an empty dirty rectangle): what is below shows */
-static void Test_FirstUpdateEmpty(BOOL bDirty)
+static void Test_FirstUpdateEmpty(BOOL bDirty, BOOL bPixelAlpha)
 {
-    const char *What = bDirty ? "empty dirty rectangle" : "source outside the bitmap";
+    const char *What = !bPixelAlpha ? "empty dirty rectangle, no alpha in the pixels" :
+                       bDirty ? "empty dirty rectangle" : "source outside the bitmap";
     HWND hBelow = CreateBelow(BELOW_PLAIN), hOver = CreateOver(0);
     BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), 100, -100, 1, 32, BI_RGB } };
-    BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, bPixelAlpha ? AC_SRC_ALPHA : 0 };
     POINT Src = { bDirty ? 0 : 500, 0 };
     SIZE Size = { 100, 100 };
     RECT rcEmpty = { 0, 0, 0, 0 };
@@ -581,8 +582,9 @@ START_TEST(LayeredBelow)
         Test_MovedFromUnder(FALSE, WS_EX_TRANSPARENT);
         Test_MovedFromUnder(TRUE, 0);
         Test_MovedFromUnder(TRUE, WS_EX_TRANSPARENT);
-        Test_FirstUpdateEmpty(FALSE);
-        Test_FirstUpdateEmpty(TRUE);
+        Test_FirstUpdateEmpty(FALSE, TRUE);
+        Test_FirstUpdateEmpty(TRUE, TRUE);
+        Test_FirstUpdateEmpty(TRUE, FALSE);
     }
     else
     {
