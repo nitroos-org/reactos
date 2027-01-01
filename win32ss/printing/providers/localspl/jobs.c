@@ -1573,10 +1573,10 @@ WriteJobShadowFile(PWSTR pwszFilePath, const PLOCAL_JOB pJob)
     TRACE("WriteJobShadowFile(%S, %p)\n", pwszFilePath, pJob);
 
     // Try to open the SHD file.
-    hSHDFile = CreateFileW(pwszFilePath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+    hSHDFile = OpenJobFileForWriting(pwszFilePath);
     if (hSHDFile == INVALID_HANDLE_VALUE)
     {
-        ERR("CreateFileW failed with error %lu for file \"%S\"!\n", GetLastError(), pwszFilePath);
+        ERR("OpenJobFileForWriting failed with error %lu for file \"%S\"!\n", GetLastError(), pwszFilePath);
         goto Cleanup;
     }
 
@@ -1617,7 +1617,7 @@ WriteJobShadowFile(PWSTR pwszFilePath, const PLOCAL_JOB pJob)
 
     // Determine the file size of the .SPL file
     wcscpy(wcsrchr(pwszFilePath, L'.'), L".SPL");
-    hSPLFile = CreateFileW(pwszFilePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    hSPLFile = OpenJobFile(pwszFilePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE);
     if (hSPLFile != INVALID_HANDLE_VALUE)
         pShadowFile->dwSPLSize = GetFileSize(hSPLFile, NULL);
 

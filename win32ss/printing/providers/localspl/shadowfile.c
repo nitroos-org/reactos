@@ -131,22 +131,13 @@ ParseShadowFileName(PCWSTR pwszFileName, PDWORD pdwJobID)
     return TRUE;
 }
 
-/**
- * @name OpenJobFile
- *
- * Opens an existing file of the job directory if it is a plain file with a single name.
- *
- * @return
- * A file handle, or INVALID_HANDLE_VALUE with the last error set.
- */
-HANDLE
-OpenJobFile(PCWSTR pwszFilePath, DWORD dwDesiredAccess, DWORD dwShareMode)
+// Keeps the handle if it is one of a plain file with a single name, closes it otherwise.
+static HANDLE
+_KeepPlainFile(HANDLE hFile)
 {
     BY_HANDLE_FILE_INFORMATION Information;
     DWORD dwErrorCode;
-    HANDLE hFile;
 
-    hFile = CreateFileW(pwszFilePath, dwDesiredAccess, dwShareMode, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (hFile == INVALID_HANDLE_VALUE)
         return INVALID_HANDLE_VALUE;
 
@@ -160,6 +151,45 @@ OpenJobFile(PCWSTR pwszFilePath, DWORD dwDesiredAccess, DWORD dwShareMode)
     else
         return hFile;
 
+    CloseHandle(hFile);
+    SetLastError(dwErrorCode);
+    return INVALID_HANDLE_VALUE;
+}
+
+/**
+ * @name OpenJobFile
+ *
+ * Opens an existing file of the job directory if it is a plain file with a single name.
+ *
+ * @return
+ * A file handle, or INVALID_HANDLE_VALUE with the last error set.
+ */
+HANDLE
+OpenJobFile(PCWSTR pwszFilePath, DWORD dwDesiredAccess, DWORD dwShareMode)
+{
+    return _KeepPlainFile(CreateFileW(pwszFilePath, dwDesiredAccess, dwShareMode, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL));
+}
+
+/**
+ * @name OpenJobFileForWriting
+ *
+ * Opens a file of the job directory to write it anew, or creates it. An existing file is emptied
+ * only after it is known to be a plain file with a single name.
+ *
+ * @return
+ * A file handle, or INVALID_HANDLE_VALUE with the last error set.
+ */
+HANDLE
+OpenJobFileForWriting(PCWSTR pwszFilePath)
+{
+    DWORD dwErrorCode;
+    HANDLE hFile;
+
+    hFile = _KeepPlainFile(CreateFileW(pwszFilePath, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, NULL));
+    if (hFile == INVALID_HANDLE_VALUE || SetEndOfFile(hFile))
+        return hFile;
+
+    dwErrorCode = GetLastError();
     CloseHandle(hFile);
     SetLastError(dwErrorCode);
     return INVALID_HANDLE_VALUE;

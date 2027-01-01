@@ -238,6 +238,51 @@ CanOpen(PCWSTR pwszPath)
     return TRUE;
 }
 
+/* Writes a file anew and returns its size afterwards, or INVALID_FILE_SIZE when it was not opened */
+static DWORD
+WriteAnew(PCWSTR pwszPath, DWORD cbData)
+{
+    HANDLE hFile;
+    DWORD cbWritten, cbSize;
+
+    hFile = OpenJobFileForWriting(pwszPath);
+    if (hFile == INVALID_HANDLE_VALUE)
+        return INVALID_FILE_SIZE;
+
+    if (!WriteFile(hFile, "0123456789", cbData, &cbWritten, NULL) || cbWritten != cbData)
+        cbSize = INVALID_FILE_SIZE;
+    else
+        cbSize = GetFileSize(hFile, NULL);
+
+    CloseHandle(hFile);
+    return cbSize;
+}
+
+/* pwszFile is an existing empty file, pwszSecond is not there */
+static void
+TestWriting(PCWSTR pwszFile, PCWSTR pwszSecond)
+{
+    ok(WriteAnew(pwszFile, 10) == 10, "File not written, error %lu\n", GetLastError());
+    ok(WriteAnew(pwszFile, 4) == 4, "File not written anew, error %lu\n", GetLastError());
+    ok(WriteAnew(pwszSecond, 3) == 3, "New file not written, error %lu\n", GetLastError());
+    DeleteFileW(pwszSecond);
+
+    if (CreateHardLinkW(pwszSecond, pwszFile, NULL))
+    {
+        HANDLE hFile;
+
+        ok(WriteAnew(pwszFile, 2) == INVALID_FILE_SIZE, "File with two links opened for writing\n");
+        hFile = CreateFileW(pwszSecond, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        ok(GetFileSize(hFile, NULL) == 4, "File with two links was changed\n");
+        CloseHandle(hFile);
+        DeleteFileW(pwszSecond);
+    }
+    else
+    {
+        skip("CreateHardLinkW failed with error %lu\n", GetLastError());
+    }
+}
+
 static void
 TestFiles(void)
 {
@@ -274,9 +319,12 @@ TestFiles(void)
         skip("CreateHardLinkW failed with error %lu\n", GetLastError());
     }
 
+    TestWriting(wszFile, wszSecond);
+
     ok(CreateDirectoryW(wszSubDirectory, NULL), "CreateDirectoryW failed with error %lu\n", GetLastError());
     ok(!IsSpoolFileUsable(wszSubDirectory), "Directory accepted\n");
     ok(!CanOpen(wszSubDirectory), "Directory opened\n");
+    ok(OpenJobFileForWriting(wszSubDirectory) == INVALID_HANDLE_VALUE, "Directory opened for writing\n");
 
     RemoveDirectoryW(wszSubDirectory);
     DeleteFileW(wszFile);

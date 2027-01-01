@@ -54,4 +54,5 @@ SHD_HEADER, *PSHD_HEADER;
 BOOL IsShadowFileComplete(const SHD_HEADER* pShadowFile, DWORD cbFileSize);
 HANDLE OpenJobFile(PCWSTR pwszFilePath, DWORD dwDesiredAccess, DWORD dwShareMode);
 BOOL IsSpoolFileUsable(PCWSTR pwszFilePath);
+HANDLE OpenJobFileForWriting(PCWSTR pwszFilePath);
 BOOL ParseShadowFileName(PCWSTR pwszFileName, PDWORD pdwJobID);
