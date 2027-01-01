@@ -11,6 +11,7 @@ list(APPEND SOURCE
     HtmlStream.c
     IexploreGecko.c
     InternetShortcut.c
+    TagNumbers.c
     MRUList.cpp
     WinList.cpp
     testlist.c
