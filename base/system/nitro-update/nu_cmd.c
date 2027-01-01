@@ -556,6 +556,13 @@ static void say_engine_offer(sess *s, int rc)
         say(s->cfg, "this release has a newer update program: nitro-update apply installs that one file; then restart the computer and run the command again");
 }
 
+/* The record of the installed release is written by the first apply. A system without one is what its image put there: it is the release the mirror
+ * offers when that is the image's own number and no file differs from it or is to go. */
+static int image_is_release(const sess *s)
+{
+    return !s->record_seq && !s->plan.nchange && !s->ol.nremove && s->ver.release->seq == s->cfg->image_seq;
+}
+
 int nu_cmd_check(const nu_cmd_cfg *cfg, const char *channel)
 {
     sess s;
@@ -573,7 +580,7 @@ int nu_cmd_check(const nu_cmd_cfg *cfg, const char *channel)
     if (!rc)
     {
         say_hold(&s);
-        if (s.ol.noop)
+        if (s.ol.noop || image_is_release(&s))
             say(cfg, "this system is up to date: %lld", (long long)s.ver.release->seq);
         else if (!s.plan.nchange && !s.ol.nremove && !s.record_seq)
             say(cfg, "an update is available: %lld (no file changes: applying it only records that this system is that release)", (long long)s.ver.release->seq);
