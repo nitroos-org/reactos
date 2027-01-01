@@ -2,6 +2,7 @@
 list(APPEND SOURCE
     AppendChild.c
     AttributeEntities.c
+    AttributeTypedValue.c
     BoundsCheck.c
     DOMDocument.c
     DOMSelection.c

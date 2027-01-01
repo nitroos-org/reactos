@@ -10,6 +10,7 @@
 
 extern void func_AppendChild(void);
 extern void func_AttributeEntities(void);
+extern void func_AttributeTypedValue(void);
 extern void func_BoundsCheck(void);
 extern void func_DOMDocument(void);
 extern void func_DOMSelection(void);
@@ -32,6 +33,7 @@ const struct test winetest_testlist[] =
 {
     { "AppendChild", func_AppendChild },
     { "AttributeEntities", func_AttributeEntities },
+    { "AttributeTypedValue", func_AttributeTypedValue },
     { "BoundsCheck", func_BoundsCheck },
     { "DOMDocument", func_DOMDocument },
     { "DOMSelection", func_DOMSelection },
