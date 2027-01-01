@@ -389,6 +389,7 @@ struct node_unknown
     IUnknown IUnknown_iface;
     IUnknown *outer;
 };
+extern HRESULT node_create_provider(const struct domnode *node, void *iface, void **obj);
 extern void node_init_unknown(struct node_unknown *unknown, void *outer);
 extern bool node_is_msxml6_interface(const struct domnode *node, REFIID riid);
 extern struct domnode *get_node_obj(void *iface);

@@ -15,6 +15,7 @@ extern void func_DOMSelection(void);
 extern void func_ExternalEntity(void);
 extern void func_NamespaceManager(void);
 extern void func_NodeInterface(void);
+extern void func_NodeOfCaller(void);
 extern void func_PersistMoniker(void);
 extern void func_ProcessorParameter(void);
 extern void func_SaxAttributes(void);
@@ -33,6 +34,7 @@ const struct test winetest_testlist[] =
     { "ExternalEntity", func_ExternalEntity },
     { "NamespaceManager", func_NamespaceManager },
     { "NodeInterface", func_NodeInterface },
+    { "NodeOfCaller", func_NodeOfCaller },
     { "PersistMoniker", func_PersistMoniker },
     { "ProcessorParameter", func_ProcessorParameter },
     { "SaxAttributes", func_SaxAttributes },

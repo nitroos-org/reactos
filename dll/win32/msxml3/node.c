@@ -39,6 +39,7 @@
 #include <libxslt/security.h>
 #include <libxslt/xsltInternals.h>
 
+#include "servprov.h"
 #include "windef.h"
 #include "winbase.h"
 #include "winuser.h"
@@ -145,13 +146,15 @@ bool node_query_interface(struct domnode *node, REFIID riid, void **obj)
     return false;
 }
 
+/* The nodes of version 6 have it, and it is the service that they are asked for */
+static const IID IID_msxml6_node = { 0x88d96a02, 0xf192, 0x11d4, { 0xa6, 0x5f, 0x00, 0x40, 0x96, 0x32, 0x51, 0xe5 } };
+
 /* An interface applications ask MSXML 6.0 nodes for. Only the methods of IUnknown are known. */
 bool node_is_msxml6_interface(const struct domnode *node, REFIID riid)
 {
-    static const IID iid = { 0x88d96a02, 0xf192, 0x11d4, { 0xa6, 0x5f, 0x00, 0x40, 0x96, 0x32, 0x51, 0xe5 } };
     const struct domnode *doc;
 
-    if (!IsEqualGUID(riid, &iid))
+    if (!IsEqualGUID(riid, &IID_msxml6_node))
         return false;
 
     doc = node->owner ? node->owner : node;
@@ -279,6 +282,272 @@ struct domnode *get_node_obj(void *node)
     hr = IUnknown_QueryInterface((IUnknown *)node, &IID_domnode, (void **)&obj);
     if (!obj) WARN("Node is not our IXMLDOMNode implementation.\n");
     return SUCCEEDED(hr) ? obj : NULL;
+}
+
+/*
+ * An application can pass an object of its own around a node. Such an object hands QueryService() on to the
+ * node inside, but does not give the node away. So the node is found by the question: while the object is
+ * asked, the first node of this module that the question reaches in this thread is noted. That is not
+ * exact when the object waits for another apartment, and a call that arrives meanwhile asks a node too.
+ */
+struct node_question
+{
+    struct list entry;
+    DWORD thread;
+    IUnknown *node;
+};
+
+struct node_provider
+{
+    IServiceProvider IServiceProvider_iface;
+    ISequentialStream ISequentialStream_iface;
+    LONG refcount;
+    IUnknown *node;
+};
+
+static struct list node_questions = LIST_INIT(node_questions);
+static CRITICAL_SECTION node_questions_lock;
+static CRITICAL_SECTION_DEBUG node_questions_lock_debug =
+{
+    0, 0, &node_questions_lock,
+    { &node_questions_lock_debug.ProcessLocksList, &node_questions_lock_debug.ProcessLocksList },
+    0, 0, { (DWORD_PTR)(__FILE__ ": node_questions_lock") }
+};
+static CRITICAL_SECTION node_questions_lock = { &node_questions_lock_debug, -1, 0, 0, 0, 0 };
+
+static HRESULT node_provider_query(struct node_provider *provider, REFIID riid, void **obj)
+{
+    if (IsEqualGUID(riid, &IID_IServiceProvider))
+        *obj = &provider->IServiceProvider_iface;
+    else
+        return IUnknown_QueryInterface(provider->node, riid, obj);
+    InterlockedIncrement(&provider->refcount);
+    return S_OK;
+}
+
+static struct node_provider *impl_from_provider(IServiceProvider *iface)
+{
+    return CONTAINING_RECORD(iface, struct node_provider, IServiceProvider_iface);
+}
+
+static struct node_provider *impl_from_stream(ISequentialStream *iface)
+{
+    return CONTAINING_RECORD(iface, struct node_provider, ISequentialStream_iface);
+}
+
+static ULONG node_provider_release(struct node_provider *provider)
+{
+    ULONG refcount = InterlockedDecrement(&provider->refcount);
+
+    if (!refcount)
+    {
+        IUnknown_Release(provider->node);
+        free(provider);
+    }
+    return refcount;
+}
+
+static HRESULT WINAPI node_provider_QueryInterface(IServiceProvider *iface, REFIID riid, void **obj)
+{
+    return node_provider_query(impl_from_provider(iface), riid, obj);
+}
+
+static ULONG WINAPI node_provider_AddRef(IServiceProvider *iface)
+{
+    return InterlockedIncrement(&impl_from_provider(iface)->refcount);
+}
+
+static ULONG WINAPI node_provider_Release(IServiceProvider *iface)
+{
+    return node_provider_release(impl_from_provider(iface));
+}
+
+/* Every service has a stream, and nothing else. It cannot be read */
+static HRESULT WINAPI node_provider_QueryService(IServiceProvider *iface, REFGUID service, REFIID riid, void **obj)
+{
+    struct node_provider *provider = impl_from_provider(iface);
+    struct node_question *question;
+
+    *obj = NULL;
+    if (!IsEqualGUID(riid, &IID_ISequentialStream))
+        return E_NOINTERFACE;
+
+    EnterCriticalSection(&node_questions_lock);
+    LIST_FOR_EACH_ENTRY(question, &node_questions, struct node_question, entry)
+    {
+        if (question->thread == GetCurrentThreadId())
+        {
+            if (!question->node)
+            {
+                question->node = provider->node;
+                IUnknown_AddRef(question->node);
+            }
+            break;
+        }
+    }
+    LeaveCriticalSection(&node_questions_lock);
+
+    *obj = &provider->ISequentialStream_iface;
+    InterlockedIncrement(&provider->refcount);
+    return S_OK;
+}
+
+static const IServiceProviderVtbl node_provider_vtbl =
+{
+    node_provider_QueryInterface, node_provider_AddRef, node_provider_Release, node_provider_QueryService
+};
+
+static HRESULT WINAPI node_stream_QueryInterface(ISequentialStream *iface, REFIID riid, void **obj)
+{
+    if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_ISequentialStream))
+    {
+        *obj = iface;
+        ISequentialStream_AddRef(iface);
+        return S_OK;
+    }
+    *obj = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG WINAPI node_stream_AddRef(ISequentialStream *iface)
+{
+    return InterlockedIncrement(&impl_from_stream(iface)->refcount);
+}
+
+static ULONG WINAPI node_stream_Release(ISequentialStream *iface)
+{
+    return node_provider_release(impl_from_stream(iface));
+}
+
+static HRESULT WINAPI node_stream_Read(ISequentialStream *iface, void *buffer, ULONG size, ULONG *read)
+{
+    if (read)
+        *read = 0;
+    return E_FAIL;
+}
+
+static HRESULT WINAPI node_stream_Write(ISequentialStream *iface, const void *buffer, ULONG size, ULONG *written)
+{
+    return E_FAIL;
+}
+
+static const ISequentialStreamVtbl node_stream_vtbl =
+{
+    node_stream_QueryInterface, node_stream_AddRef, node_stream_Release, node_stream_Read, node_stream_Write
+};
+
+/* Only the nodes of version 6 have one */
+HRESULT node_create_provider(const struct domnode *node, void *iface, void **obj)
+{
+    struct node_provider *provider;
+
+    *obj = NULL;
+    if (!node_is_msxml6_interface(node, &IID_msxml6_node))
+        return E_NOINTERFACE;
+    if (!(provider = malloc(sizeof(*provider))))
+        return E_OUTOFMEMORY;
+    provider->IServiceProvider_iface.lpVtbl = &node_provider_vtbl;
+    provider->ISequentialStream_iface.lpVtbl = &node_stream_vtbl;
+    provider->refcount = 1;
+    provider->node = iface;
+    IUnknown_AddRef(provider->node);
+    *obj = &provider->IServiceProvider_iface;
+    return S_OK;
+}
+
+/*
+ * The node of an object that an application passed to a method of "node". The code of the application can run
+ * here, so this is done once in a method, and the caller gets a reference to the node.
+ */
+static struct domnode *get_node_of_caller(const struct domnode *node, void *iface)
+{
+    struct node_question question = { .thread = GetCurrentThreadId() };
+    IServiceProvider *provider = NULL;
+    ISequentialStream *stream = NULL;
+    struct domnode *obj;
+    HRESULT hr;
+
+    if ((obj = get_node_obj(iface)))
+        return domnode_addref(obj);
+
+    /* Only the nodes of version 6 ask */
+    if (!node_is_msxml6_interface(node, &IID_msxml6_node))
+        return NULL;
+
+    if (FAILED(IUnknown_QueryInterface((IUnknown *)iface, &IID_IServiceProvider, (void **)&provider)) || !provider)
+        return NULL;
+
+    EnterCriticalSection(&node_questions_lock);
+    list_add_head(&node_questions, &question.entry);
+    LeaveCriticalSection(&node_questions_lock);
+
+    hr = IServiceProvider_QueryService(provider, &IID_msxml6_node, &IID_ISequentialStream, (void **)&stream);
+
+    EnterCriticalSection(&node_questions_lock);
+    list_remove(&question.entry);
+    LeaveCriticalSection(&node_questions_lock);
+
+    /* An object that returns the stream of the node as it is gets refused, it has to have one of its own */
+    if (question.node && SUCCEEDED(hr) && stream && stream->lpVtbl != &node_stream_vtbl
+            && (obj = get_node_obj(question.node)))
+        domnode_addref(obj);
+
+    if (SUCCEEDED(hr) && stream)
+        ISequentialStream_Release(stream);
+    IServiceProvider_Release(provider);
+
+    /* An object that did not keep its node is refused too */
+    if (question.node && !IUnknown_Release(question.node) && obj)
+    {
+        domnode_release(obj);
+        obj = NULL;
+    }
+
+    return obj;
+}
+
+/*
+ * Stands for an object of the caller while a method runs. It has the node that was found for the object, so that
+ * every part of the method works on the same node, and the node stays. It lives on the stack.
+ */
+struct caller_node
+{
+    IUnknown IUnknown_iface;
+    struct domnode *node;
+};
+
+static HRESULT WINAPI caller_node_QueryInterface(IUnknown *iface, REFIID riid, void **obj)
+{
+    struct caller_node *caller = CONTAINING_RECORD(iface, struct caller_node, IUnknown_iface);
+
+    *obj = NULL;
+    return caller->node && node_query_interface(caller->node, riid, obj) ? S_OK : E_NOINTERFACE;
+}
+
+static ULONG WINAPI caller_node_AddRef(IUnknown *iface)
+{
+    return 2;
+}
+
+static ULONG WINAPI caller_node_Release(IUnknown *iface)
+{
+    return 1;
+}
+
+static const IUnknownVtbl caller_node_vtbl = { caller_node_QueryInterface, caller_node_AddRef, caller_node_Release };
+
+/* Returns what to pass on in place of the object */
+static void *caller_node_init(struct caller_node *caller, const struct domnode *node, void *iface)
+{
+    caller->IUnknown_iface.lpVtbl = &caller_node_vtbl;
+    caller->node = iface ? get_node_of_caller(node, iface) : NULL;
+    return iface ? &caller->IUnknown_iface : NULL;
+}
+
+static void caller_node_cleanup(struct caller_node *caller)
+{
+    if (caller->node)
+        domnode_release(caller->node);
 }
 
 static struct domnode *node_get_doc(struct domnode *node)
@@ -581,6 +850,8 @@ static void domnode_set_owner(struct domnode *node, struct domnode *owner)
         domnode_destroy_tree(old_owner);
 }
 
+static HRESULT remove_child(struct domnode *node, IXMLDOMNode *child, IXMLDOMNode **oldChild);
+
 static void domnode_unlink_child(struct domnode *child)
 {
     struct domnode *node, *top;
@@ -643,7 +914,7 @@ static void domnode_insert_domnode(struct domnode *node, struct domnode *child, 
     domnode_set_owner(child, node);
 }
 
-HRESULT node_insert_before(struct domnode *node, IXMLDOMNode *new_child, const VARIANT *ref_child,
+static HRESULT insert_before(struct domnode *node, IXMLDOMNode *new_child, const VARIANT *ref_child,
         IXMLDOMNode **ret)
 {
     struct domnode *child_node, *ref_node = NULL;
@@ -699,7 +970,31 @@ HRESULT node_insert_before(struct domnode *node, IXMLDOMNode *new_child, const V
     return S_OK;
 }
 
-HRESULT node_replace_child(struct domnode *node, IXMLDOMNode *newChild, IXMLDOMNode *oldChild,
+HRESULT node_insert_before(struct domnode *node, IXMLDOMNode *new_child, const VARIANT *ref_child,
+        IXMLDOMNode **ret)
+{
+    struct caller_node child, ref = { { NULL } };
+    VARIANT ref_node = *ref_child;
+    IXMLDOMNode *child_node;
+    HRESULT hr;
+
+    child_node = caller_node_init(&child, node, new_child);
+    if (child.node && (V_VT(ref_child) == VT_UNKNOWN || V_VT(ref_child) == VT_DISPATCH))
+        V_UNKNOWN(&ref_node) = caller_node_init(&ref, node, V_UNKNOWN(ref_child));
+
+    hr = insert_before(node, child_node, &ref_node, ret);
+    if (hr == S_OK && ret)
+    {
+        *ret = new_child;
+        IXMLDOMNode_AddRef(*ret);
+    }
+
+    caller_node_cleanup(&ref);
+    caller_node_cleanup(&child);
+    return hr;
+}
+
+static HRESULT replace_child(struct domnode *node, IXMLDOMNode *newChild, IXMLDOMNode *oldChild,
         IXMLDOMNode **ret)
 {
     struct domnode *old_child, *new_child, *curr;
@@ -737,10 +1032,33 @@ HRESULT node_replace_child(struct domnode *node, IXMLDOMNode *newChild, IXMLDOMN
 
     V_VT(&ref) = VT_DISPATCH;
     V_DISPATCH(&ref) = (IDispatch *)oldChild;
-    if (FAILED(hr = node_insert_before(node, newChild, &ref, NULL)))
+    if (FAILED(hr = insert_before(node, newChild, &ref, NULL)))
         return hr;
 
-    return node_remove_child(node, oldChild, ret);
+    return remove_child(node, oldChild, ret);
+}
+
+HRESULT node_replace_child(struct domnode *node, IXMLDOMNode *newChild, IXMLDOMNode *oldChild,
+        IXMLDOMNode **ret)
+{
+    struct caller_node new_child, old_child = { { NULL } };
+    IXMLDOMNode *new_node, *old_node = oldChild;
+    HRESULT hr;
+
+    new_node = caller_node_init(&new_child, node, newChild);
+    if (new_child.node)
+        old_node = caller_node_init(&old_child, node, oldChild);
+
+    hr = replace_child(node, new_node, old_node, ret);
+    if (hr == S_OK && ret)
+    {
+        *ret = oldChild;
+        IXMLDOMNode_AddRef(*ret);
+    }
+
+    caller_node_cleanup(&old_child);
+    caller_node_cleanup(&new_child);
+    return hr;
 }
 
 void node_unlink_children(struct domnode *node)
@@ -963,7 +1281,7 @@ HRESULT node_get_data(struct domnode *node, BSTR *p)
     }
 }
 
-HRESULT node_remove_child(struct domnode *node, IXMLDOMNode *child, IXMLDOMNode **oldChild)
+static HRESULT remove_child(struct domnode *node, IXMLDOMNode *child, IXMLDOMNode **oldChild)
 {
     struct domnode *child_node;
 
@@ -1000,6 +1318,22 @@ HRESULT node_remove_child(struct domnode *node, IXMLDOMNode *child, IXMLDOMNode 
     /* Child node is never freed here, we'll always have outstanding references at this point. */
 
     return S_OK;
+}
+
+HRESULT node_remove_child(struct domnode *node, IXMLDOMNode *child, IXMLDOMNode **oldChild)
+{
+    struct caller_node caller;
+    HRESULT hr;
+
+    hr = remove_child(node, caller_node_init(&caller, node, child), oldChild);
+    if (hr == S_OK && oldChild)
+    {
+        *oldChild = child;
+        IXMLDOMNode_AddRef(child);
+    }
+
+    caller_node_cleanup(&caller);
+    return hr;
 }
 
 static void domnode_unlink_attribute(struct domnode *attr)
@@ -5683,7 +6017,7 @@ static bool node_dtd_validate_node(struct validation_context *ctxt, struct dtd *
     return ret;
 }
 
-HRESULT node_validate(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOMParseError **err)
+static HRESULT validate_node(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOMParseError **err)
 {
     struct validation_context ctxt = { 0 };
     struct domnode *node, *root, *dtd;
@@ -5807,6 +6141,16 @@ HRESULT node_validate(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOMParseEr
 
     return_validation_error(err_code, err);
 
+    return hr;
+}
+
+HRESULT node_validate(struct domnode *doc, IXMLDOMNode *node_obj, IXMLDOMParseError **err)
+{
+    struct caller_node caller;
+    HRESULT hr;
+
+    hr = validate_node(doc, caller_node_init(&caller, doc, node_obj), err);
+    caller_node_cleanup(&caller);
     return hr;
 }
 

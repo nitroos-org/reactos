@@ -438,6 +438,10 @@ static HRESULT WINAPI domdoc_QueryInterface(IXMLDOMDocument3 *iface, REFIID riid
     {
         *obj = &doc->IConnectionPointContainer_iface;
     }
+    else if (IsEqualGUID(riid, &IID_IServiceProvider) && SUCCEEDED(node_create_provider(doc->node, iface, obj)))
+    {
+        return S_OK;
+    }
     else if (node_is_msxml6_interface(doc->node, riid))
     {
         *obj = &doc->IUnknown_msxml6_iface;

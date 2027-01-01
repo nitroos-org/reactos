@@ -166,9 +166,7 @@ static void TestVersion(PCSTR Version, const CLSID *Class, BOOL Has)
     IXMLDOMDocument_createEntityReference(Document, Text, &Reference);
     SysFreeString(Text);
     CheckIdentity(Version, "entity reference", (IXMLDOMNode *)Reference);
-    ok(Reference != NULL, "%s: no entity reference\n", Version);
-    if (Reference)
-        IXMLDOMEntityReference_Release(Reference);
+    Ask(Version, "entity reference", (IUnknown *)Reference, Has, TRUE);
 
     IXMLDOMDocument_Release(Document);
 }

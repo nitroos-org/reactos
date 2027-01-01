@@ -7,6 +7,7 @@ list(APPEND SOURCE
     ExternalEntity.c
     NamespaceManager.c
     NodeInterface.c
+    NodeOfCaller.c
     PersistMoniker.c
     ProcessorParameter.c
     SaxAttributes.c
