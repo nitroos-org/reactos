@@ -646,7 +646,9 @@ static HRESULT WINAPI xslprocessor_transform(
 {
     xslprocessor *This = impl_from_IXSLProcessor( iface );
     ISequentialStream *stream = NULL;
+    struct caller_node caller;
     union typed_output output;
+    struct domnode *sheet;
     enum output_type type;
     IXMLDOMNode *input;
     BSTR str = NULL;
@@ -691,8 +693,14 @@ static HRESULT WINAPI xslprocessor_transform(
     SysFreeString(This->outstr);
     This->outstr = NULL;
 
-    hr = node_transform_node_params(get_node_obj(input), This->template->node,
-            &str, stream, &This->params, &This->template->permissions);
+    sheet = This->template->node ? get_node_obj(This->template->node) : NULL;
+    caller_node_init(&caller, sheet, input);
+    if (This->template->node && !caller.node)
+        hr = E_FAIL;
+    else
+        hr = node_transform_node_params(caller.node, This->template->node,
+                &str, stream, &This->params, &This->template->permissions);
+    caller_node_cleanup(&caller);
     SysFreeString(This->outstr);
     This->outstr = str;
     This->ready_state = READYSTATE_COMPLETE;
