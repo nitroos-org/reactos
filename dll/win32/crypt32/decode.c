@@ -133,7 +133,7 @@ static BOOL CRYPT_GetLengthIndefinite(const BYTE *pbEncoded, DWORD cbEncoded,
     }
     else if (pbEncoded[1] <= 0x7f)
     {
-        if (pbEncoded[1] + 1 > cbEncoded)
+        if (pbEncoded[1] > cbEncoded - 2)
         {
             SetLastError(CRYPT_E_ASN1_EOD);
             ret = FALSE;
@@ -167,13 +167,15 @@ static BOOL CRYPT_GetLengthIndefinite(const BYTE *pbEncoded, DWORD cbEncoded,
         {
             DWORD out = 0;
 
+            /* What follows the tag and the length */
+            cbEncoded -= 1 + lenLen;
             pbEncoded += 2;
             while (--lenLen)
             {
                 out <<= 8;
                 out |= *pbEncoded++;
             }
-            if (out + lenLen + 1 > cbEncoded)
+            if (out > cbEncoded)
             {
                 SetLastError(CRYPT_E_ASN1_EOD);
                 ret = FALSE;
@@ -3276,7 +3278,14 @@ static BOOL CRYPT_AsnDecodePKCSContent(const BYTE *pbEncoded, DWORD cbEncoded,
         pbEncoded += 1 + lenBytes;
         cbEncoded -= 1 + lenBytes;
         if (dataLen == CMSG_INDEFINITE_LENGTH)
+        {
+            if (cbEncoded < 2)
+            {
+                SetLastError(CRYPT_E_ASN1_EOD);
+                return FALSE;
+            }
             cbEncoded -= 2; /* space for 0 TLV */
+        }
         /* Check the inner length is valid: */
         if ((ret = CRYPT_GetLengthIndefinite(pbEncoded, cbEncoded, &innerLen)))
         {
@@ -4806,6 +4815,11 @@ static BOOL WINAPI CRYPT_AsnDecodeEnumerated(DWORD dwCertEncodingType,
                     SetLastError(CRYPT_E_ASN1_LARGE);
                     return FALSE;
                 }
+                if (pbEncoded[1] > cbEncoded - 2)
+                {
+                    SetLastError(CRYPT_E_ASN1_EOD);
+                    return FALSE;
+                }
                 for (i = 0; i < pbEncoded[1]; i++)
                 {
                     val <<= 8;
@@ -4930,6 +4944,8 @@ static BOOL CRYPT_AsnDecodeUtcTimeInternal(const BYTE *pbEncoded,
             /* long-form date strings really can't be valid */
             SetLastError(CRYPT_E_ASN1_CORRUPT);
         }
+        else if (pbEncoded[1] > cbEncoded - 2)
+            SetLastError(CRYPT_E_ASN1_EOD);
         else
         {
             SYSTEMTIME sysTime = { 0 };
@@ -5033,6 +5049,8 @@ static BOOL CRYPT_AsnDecodeGeneralizedTime(const BYTE *pbEncoded,
             /* long-form date strings really can't be valid */
             SetLastError(CRYPT_E_ASN1_CORRUPT);
         }
+        else if (pbEncoded[1] > cbEncoded - 2)
+            SetLastError(CRYPT_E_ASN1_EOD);
         else
         {
             BYTE len = pbEncoded[1];

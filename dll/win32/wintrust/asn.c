@@ -1115,7 +1115,7 @@ static BOOL CRYPT_GetLen(const BYTE *pbEncoded, DWORD cbEncoded, DWORD *len)
     }
     else if (pbEncoded[1] <= 0x7f)
     {
-        if (pbEncoded[1] + 1 > cbEncoded)
+        if (pbEncoded[1] > cbEncoded - 2)
         {
             SetLastError(CRYPT_E_ASN1_EOD);
             ret = FALSE;
@@ -1150,13 +1150,15 @@ static BOOL CRYPT_GetLen(const BYTE *pbEncoded, DWORD cbEncoded, DWORD *len)
         {
             DWORD out = 0;
 
+            /* What follows the tag and the length */
+            cbEncoded -= 1 + lenLen;
             pbEncoded += 2;
             while (--lenLen)
             {
                 out <<= 8;
                 out |= *pbEncoded++;
             }
-            if (out + lenLen + 1 > cbEncoded)
+            if (out > cbEncoded)
             {
                 SetLastError(CRYPT_E_ASN1_EOD);
                 ret = FALSE;
