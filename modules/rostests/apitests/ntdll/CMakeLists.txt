@@ -230,6 +230,7 @@ list(APPEND SOURCE
     NtSetDefaultLocale.c
     NtWmiDataDevice.c
     NtSetInformationDebugObject.c
+    NtQueryInformationProcess_DebugObject.c
     NtSetInformationFile.c
     NtSetInformationProcess.c
     NtSetInformationThread.c
