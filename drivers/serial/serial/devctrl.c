@@ -4,7 +4,7 @@
  * FILE:            drivers/dd/serial/devctrl.c
  * PURPOSE:         Serial IRP_MJ_DEVICE_CONTROL operations
  *
- * PROGRAMMERS:     Hervé Poussineau (hpoussin@reactos.org)
+ * PROGRAMMERS:     HervÃ© Poussineau (hpoussin@reactos.org)
  */
 
 #include "serial.h"
@@ -52,15 +52,22 @@ SerialSetBaudRate(
 	IN ULONG NewBaudRate)
 {
 	ULONG BaudRate;
-	USHORT divisor;
+	ULONG divisor;
 	PUCHAR ComPortBase = ULongToPtr(DeviceExtension->BaseAddress);
 	NTSTATUS Status = STATUS_SUCCESS;
 
-	if (NewBaudRate == 0)
+	/* The fastest rate is the one of divisor 1, and the divisor latch is 16 bits wide.
+	 * A rate above the first, or one so low that its divisor does not fit the latch,
+	 * cannot be programmed and is refused */
+	if (NewBaudRate == 0 || NewBaudRate > BAUD_CLOCK / CLOCKS_PER_BIT)
 		return STATUS_INVALID_PARAMETER;
 
-	divisor = (USHORT)(BAUD_CLOCK / (CLOCKS_PER_BIT * NewBaudRate));
-	BaudRate = BAUD_CLOCK / (CLOCKS_PER_BIT * divisor);
+	divisor = (BAUD_CLOCK / CLOCKS_PER_BIT) / NewBaudRate;
+	if (divisor > 0xFFFF)
+		return STATUS_INVALID_PARAMETER;
+
+	/* The rate the port really gets: the nearest one above that the divisor can give */
+	BaudRate = (BAUD_CLOCK / CLOCKS_PER_BIT) / divisor;
 
 	Status = IoAcquireRemoveLock(&DeviceExtension->RemoveLock, ULongToPtr(DeviceExtension->ComPort));
 	if (NT_SUCCESS(Status))
@@ -71,8 +78,8 @@ SerialSetBaudRate(
 		Lcr = READ_PORT_UCHAR(SER_LCR(ComPortBase));
 		WRITE_PORT_UCHAR(SER_LCR(ComPortBase), Lcr | SR_LCR_DLAB);
 		/* Write the baud rate */
-		WRITE_PORT_UCHAR(SER_DLL(ComPortBase), divisor & 0xff);
-		WRITE_PORT_UCHAR(SER_DLM(ComPortBase), divisor >> 8);
+		WRITE_PORT_UCHAR(SER_DLL(ComPortBase), (UCHAR)(divisor & 0xff));
+		WRITE_PORT_UCHAR(SER_DLM(ComPortBase), (UCHAR)(divisor >> 8));
 		/* Switch back to normal registers */
 		WRITE_PORT_UCHAR(SER_LCR(ComPortBase), Lcr);
 
@@ -225,7 +232,8 @@ SerialGetCommProp(
 	}
 	if (DeviceExtension->UartType >= Uart16550)
 	{
-		pCommProp->SettableBaud |= SERIAL_BAUD_56K | SERIAL_BAUD_57600 | SERIAL_BAUD_115200 | SERIAL_BAUD_128K;
+		/* Not SERIAL_BAUD_128K: the clock of the port gives no rate above 115200 */
+		pCommProp->SettableBaud |= SERIAL_BAUD_56K | SERIAL_BAUD_57600 | SERIAL_BAUD_115200;
 	}
 
 	pCommProp->SettableData = SERIAL_DATABITS_5 | SERIAL_DATABITS_6 | SERIAL_DATABITS_7 | SERIAL_DATABITS_8;
@@ -734,9 +742,9 @@ SerialDeviceControl(
 		case IOCTL_SERIAL_SET_QUEUE_SIZE:
 		{
 			if (LengthIn < sizeof(SERIAL_QUEUE_SIZE ))
-				return STATUS_BUFFER_TOO_SMALL;
+				Status = STATUS_BUFFER_TOO_SMALL;
 			else if (BufferIn == NULL)
-				return STATUS_INVALID_PARAMETER;
+				Status = STATUS_INVALID_PARAMETER;
 			else
 			{
 				KIRQL Irql;
