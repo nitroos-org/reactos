@@ -132,6 +132,7 @@ list(APPEND SOURCE
     GetPixel.c
     GetStockObject.c
     GetTextExtentExPoint.c
+    TahomaWidths.c
     TextClipped.c
     TextGlyphGap.c
     TextOutPosition.c
