@@ -1566,6 +1566,32 @@ MsafdDoSendTo(
                        lpErrno);
     }
 
+    if (!SocketAddress)
+    {
+        /* A connected datagram socket sends to its peer when no address is given, whatever the length says.
+         * NOT MEASURED on Windows */
+        if (Socket->SharedData->State == SocketConnected)
+        {
+            return MsafdDoSend(Socket,
+                               Handle,
+                               lpBuffers,
+                               dwBufferCount,
+                               lpNumberOfBytesSent,
+                               iFlags,
+                               lpOverlapped,
+                               lpCompletionRoutine,
+                               lpThreadId,
+                               lpErrno);
+        }
+
+        /* There is no address for a length to describe. NOT MEASURED on Windows */
+        if (SocketAddressLength)
+        {
+            if (lpErrno) *lpErrno = WSAEFAULT;
+            return SOCKET_ERROR;
+        }
+    }
+
     /* An IPv6 socket sends to a whole SOCKADDR_IN6 */
     if (Socket->SharedData->AddressFamily == AF_INET6)
     {

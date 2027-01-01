@@ -109,6 +109,7 @@ extern void func_readafterpeergone(void);
 extern void func_recv(void);
 extern void func_resetafterend(void);
 extern void func_send(void);
+extern void func_sendtoconnected(void);
 extern void func_selecttimeval(void);
 extern void func_selectclose(void);
 extern void func_eventhandle(void);
@@ -265,6 +266,7 @@ const struct test winetest_testlist[] =
     { "recv", func_recv },
     { "resetafterend", func_resetafterend },
     { "send", func_send },
+    { "sendtoconnected", func_sendtoconnected },
     { "selecttimeval", func_selecttimeval },
     { "selectclose", func_selectclose },
     { "eventhandle", func_eventhandle },
