@@ -2627,13 +2627,9 @@ static void commit_cache_entry(http_request_t *req)
     free(header);
 }
 
-static void create_cache_entry(http_request_t *req)
+/* What is read from now on does not go to the cache file of the request before */
+static void release_cache_file(http_request_t *req)
 {
-    WCHAR file_name[MAX_PATH+1];
-    WCHAR *url;
-    BOOL b = TRUE;
-
-    /* FIXME: We should free previous cache file earlier */
     if(req->req_file) {
         req_file_release(req->req_file);
         req->req_file = NULL;
@@ -2642,6 +2638,17 @@ static void create_cache_entry(http_request_t *req)
         CloseHandle(req->hCacheFile);
         req->hCacheFile = NULL;
     }
+    req->cache_size = 0;
+}
+
+static void create_cache_entry(http_request_t *req)
+{
+    WCHAR file_name[MAX_PATH+1];
+    WCHAR *url;
+    BOOL b = TRUE;
+
+    /* FIXME: We should free previous cache file earlier */
+    release_cache_file(req);
 
     if(req->hdr.dwFlags & INTERNET_FLAG_NO_CACHE_WRITE)
         b = FALSE;
@@ -5495,10 +5502,12 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
                                 sizeof(DWORD));
 
             http_process_keep_alive(request);
-            if (bEndRequest) /* the proxy sets no cookies for the server */
+            if (!secure_proxy_connect) /* the answer of a proxy to the tunnel request says nothing about the server */
+            {
                 HTTP_ProcessCookies(request);
-            HTTP_ProcessExpires(request);
-            HTTP_ProcessLastModified(request);
+                HTTP_ProcessExpires(request);
+                HTTP_ProcessLastModified(request);
+            }
 
             res = set_content_length(request);
             if(res != ERROR_SUCCESS)
@@ -5652,7 +5661,9 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
 lend:
     /* TODO: send notification for P3P header */
 
-    if(res == ERROR_SUCCESS)
+    if(secure_proxy_connect) /* there is no tunnel: what the proxy sent is not the content of the address */
+        release_cache_file(request);
+    else if(res == ERROR_SUCCESS)
         create_cache_entry(request);
 
     if (request->session->appInfo->hdr.dwFlags & INTERNET_FLAG_ASYNC)

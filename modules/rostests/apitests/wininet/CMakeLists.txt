@@ -1,5 +1,5 @@
 
-add_executable(wininet_apitest CertificateExceptions.c CookieEx2.c CookieExpires.c CookieSecure.c CrackFileUrl.c FtpListing.c HttpGzip.c InternetOpen.c ProxyBypass.c RedirectCredentials.c RedirectScheme.c RequestBodyTunnel.c UrlZoneNames.c testlist.c)
+add_executable(wininet_apitest CertificateExceptions.c CookieEx2.c CookieExpires.c CookieSecure.c CrackFileUrl.c FtpListing.c HttpGzip.c InternetOpen.c ProxyAnswer.c ProxyBypass.c RedirectCredentials.c RedirectScheme.c RequestBodyTunnel.c UrlZoneNames.c testlist.c)
 target_link_libraries(wininet_apitest tlsserver wine)
 set_module_type(wininet_apitest win32cui)
 add_delay_importlibs(wininet_apitest wininet ws2_32)

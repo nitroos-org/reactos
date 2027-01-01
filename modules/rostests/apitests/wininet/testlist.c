@@ -10,6 +10,7 @@ extern void func_CrackFileUrl(void);
 extern void func_FtpListing(void);
 extern void func_HttpGzip(void);
 extern void func_InternetOpen(void);
+extern void func_ProxyAnswer(void);
 extern void func_ProxyBypass(void);
 extern void func_RedirectCredentials(void);
 extern void func_RedirectScheme(void);
@@ -26,6 +27,7 @@ const struct test winetest_testlist[] =
     { "FtpListing", func_FtpListing },
     { "HttpGzip", func_HttpGzip },
     { "InternetOpen", func_InternetOpen },
+    { "ProxyAnswer", func_ProxyAnswer },
     { "ProxyBypass", func_ProxyBypass },
     { "RedirectCredentials", func_RedirectCredentials },
     { "RedirectScheme", func_RedirectScheme },
