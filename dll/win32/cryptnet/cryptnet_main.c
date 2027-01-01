@@ -1689,8 +1689,18 @@ static void cache_revocation_status(const CERT_CONTEXT *cert, const CERT_REVOCAT
     fclose(file);
 }
 
-static DWORD verify_cert_revocation_with_crl_online(const CERT_CONTEXT *cert,
-        const CRL_CONTEXT *crl, FILETIME *pTime, CERT_REVOCATION_STATUS *pRevStatus)
+/* Whether newer information was due before now. The field is optional. It is compared with the current time also
+ * when the caller verifies the certificate for a time in the past. */
+static BOOL is_next_update_past(const FILETIME *next_update)
+{
+    FILETIME now;
+
+    if (!next_update->dwLowDateTime && !next_update->dwHighDateTime) return FALSE;
+    GetSystemTimeAsFileTime(&now);
+    return CompareFileTime(&now, next_update) > 0;
+}
+
+static DWORD verify_cert_revocation_with_crl_online(const CERT_CONTEXT *cert, const CRL_CONTEXT *crl)
 {
     PCRL_ENTRY entry = NULL;
 
@@ -1698,21 +1708,90 @@ static DWORD verify_cert_revocation_with_crl_online(const CERT_CONTEXT *cert,
     if (entry)
         return CRYPT_E_REVOKED;
 
-    /* Since the CRL was retrieved for the cert being checked, then it's
-     * guaranteed to be fresh, and the cert is not revoked. */
+    /* An old CRL can tell that the cert was revoked, but not that it is good. */
+    if (is_next_update_past(&crl->pCrlInfo->NextUpdate))
+    {
+        WARN("CRL is out of date\n");
+        return CRYPT_E_REVOCATION_OFFLINE;
+    }
+
     return ERROR_SUCCESS;
 }
 
-/* Try to retrieve a CRL from any one of the specified distribution points. */
-static const CRL_CONTEXT *retrieve_crl_from_dist_points(const CRYPT_URL_ARRAY *array,
-        DWORD verify_flags, DWORD timeout)
+/* Whether the CRL is from the issuer of the certificate, and that issuer may sign CRLs. */
+static BOOL is_crl_signed_by(const CRL_CONTEXT *crl, const CERT_CONTEXT *issuer)
 {
-    DWORD retrieve_flags = 0;
-    const CRL_CONTEXT *crl;
-    DWORD i;
+    BYTE usage[2];
 
-    if (verify_flags & CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION)
-        retrieve_flags |= CRYPT_CACHE_ONLY_RETRIEVAL;
+    if (!CertCompareCertificateName(X509_ASN_ENCODING, &crl->pCrlInfo->Issuer, &issuer->pCertInfo->Subject))
+    {
+        WARN("CRL has another issuer\n");
+        return FALSE;
+    }
+
+    /* Without the extension the last error is 0, and the key is not restricted. */
+    if (CertGetIntendedKeyUsage(X509_ASN_ENCODING, issuer->pCertInfo, usage, sizeof(usage)))
+    {
+        if (!(usage[0] & CERT_CRL_SIGN_KEY_USAGE))
+        {
+            WARN("issuer may not sign CRLs\n");
+            return FALSE;
+        }
+    }
+    else if (GetLastError()) return FALSE;
+
+    if (!CryptVerifyCertificateSignatureEx(0, X509_ASN_ENCODING, CRYPT_VERIFY_CERT_SIGN_SUBJECT_CRL, (void *)crl,
+                                           CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT, (void *)issuer, 0, NULL))
+    {
+        WARN("signature of the CRL not verified, error %#lx\n", GetLastError());
+        return FALSE;
+    }
+    return TRUE;
+}
+
+/* Retrieve a CRL that the issuer has signed. Only such a CRL goes into the URL cache. */
+static const CRL_CONTEXT *retrieve_signed_crl(const WCHAR *url, const CERT_CONTEXT *issuer, BOOL cache_only,
+        DWORD timeout)
+{
+    const CRL_CONTEXT *crl;
+    CRYPT_DATA_BLOB blob;
+    CRYPT_BLOB_ARRAY object = { 1, &blob };
+
+    if (CryptRetrieveObjectByUrlW(url, CONTEXT_OID_CRL, CRYPT_CACHE_ONLY_RETRIEVAL | CRYPT_DONT_CACHE_RESULT,
+            timeout, (void **)&crl, NULL, NULL, NULL, NULL))
+    {
+        if (is_crl_signed_by(crl, issuer) && (cache_only || !is_next_update_past(&crl->pCrlInfo->NextUpdate)))
+            return crl;
+        CertFreeCRLContext(crl);
+        DeleteUrlCacheEntryW(url);
+    }
+    if (cache_only)
+    {
+        SetLastError(CRYPT_E_REVOCATION_OFFLINE);
+        return NULL;
+    }
+
+    if (!CryptRetrieveObjectByUrlW(url, CONTEXT_OID_CRL, CRYPT_WIRE_ONLY_RETRIEVAL | CRYPT_DONT_CACHE_RESULT,
+            timeout, (void **)&crl, NULL, NULL, NULL, NULL))
+        return NULL;
+    if (!is_crl_signed_by(crl, issuer))
+    {
+        CertFreeCRLContext(crl);
+        SetLastError(CRYPT_E_REVOCATION_OFFLINE);
+        return NULL;
+    }
+    blob.cbData = crl->cbCrlEncoded;
+    blob.pbData = crl->pbCrlEncoded;
+    CRYPT_CacheURL(url, &object, 0, crl->pCrlInfo->NextUpdate);
+    return crl;
+}
+
+/* Verify with the CRL from any one of the specified distribution points. */
+static DWORD verify_cert_revocation_from_urls(const CRYPT_URL_ARRAY *array, const CERT_CONTEXT *cert,
+        const CERT_CONTEXT *issuer, DWORD verify_flags, DWORD timeout, FILETIME *next_update)
+{
+    const CRL_CONTEXT *crl;
+    DWORD i, error;
 
     /* Yes, this is a weird algorithm, but the documentation for
      * CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT specifies this, and
@@ -1722,9 +1801,19 @@ static const CRL_CONTEXT *retrieve_crl_from_dist_points(const CRYPT_URL_ARRAY *a
 
     for (i = 0; i < array->cUrl; ++i)
     {
-        if (CryptRetrieveObjectByUrlW(array->rgwszUrl[i], CONTEXT_OID_CRL, retrieve_flags,
-                timeout, (void **)&crl, NULL, NULL, NULL, NULL))
-            return crl;
+        if ((crl = retrieve_signed_crl(array->rgwszUrl[i], issuer,
+                !!(verify_flags & CERT_VERIFY_CACHE_ONLY_BASED_REVOCATION), timeout)))
+        {
+            error = verify_cert_revocation_with_crl_online(cert, crl);
+            if (error != CRYPT_E_REVOCATION_OFFLINE)
+            {
+                *next_update = crl->pCrlInfo->NextUpdate;
+                CertFreeCRLContext(crl);
+                return error;
+            }
+            CertFreeCRLContext(crl);
+            continue;
+        }
 
         /* We don't check the current time here. This may result in less
          * accurate timeouts, but this too seems to be true of Windows. */
@@ -1732,7 +1821,7 @@ static const CRL_CONTEXT *retrieve_crl_from_dist_points(const CRYPT_URL_ARRAY *a
             timeout /= 2;
     }
 
-    return NULL;
+    return CRYPT_E_REVOCATION_OFFLINE;
 }
 
 static DWORD verify_cert_revocation_from_dist_points_ext(const CRYPT_DATA_BLOB *value, const CERT_CONTEXT *cert,
@@ -1741,7 +1830,6 @@ static DWORD verify_cert_revocation_from_dist_points_ext(const CRYPT_DATA_BLOB *
 {
     DWORD url_array_size, error;
     CRYPT_URL_ARRAY *url_array;
-    const CRL_CONTEXT *crl;
     DWORD timeout = 0;
 
     if (!params || !params->pIssuerCert)
@@ -1765,17 +1853,7 @@ static DWORD verify_cert_revocation_from_dist_points_ext(const CRYPT_DATA_BLOB *
     if (params && params->cbSize >= RTL_SIZEOF_THROUGH_FIELD(CERT_REVOCATION_PARA, dwUrlRetrievalTimeout))
         timeout = params->dwUrlRetrievalTimeout;
 
-    if (!(crl = retrieve_crl_from_dist_points(url_array, flags, timeout)))
-    {
-        CryptMemFree(url_array);
-        return CRYPT_E_REVOCATION_OFFLINE;
-    }
-
-    error = verify_cert_revocation_with_crl_online(cert, crl, time, status);
-
-    *next_update = crl->pCrlInfo->NextUpdate;
-
-    CertFreeCRLContext(crl);
+    error = verify_cert_revocation_from_urls(url_array, cert, params->pIssuerCert, flags, timeout, next_update);
     CryptMemFree(url_array);
     return error;
 }
@@ -1947,17 +2025,6 @@ static BOOL match_cert_id(const OCSP_CERT_ID *id, const CERT_INFO *cert, const C
 
     if (cert->SerialNumber.cbData != id->SerialNumber.cbData) return FALSE;
     return !memcmp(cert->SerialNumber.pbData, id->SerialNumber.pbData, id->SerialNumber.cbData);
-}
-
-/* Whether newer information was due before now. The field is optional. It is compared with the current time also
- * when the caller verifies the certificate for a time in the past. */
-static BOOL is_next_update_past(const FILETIME *next_update)
-{
-    FILETIME now;
-
-    if (!next_update->dwLowDateTime && !next_update->dwHighDateTime) return FALSE;
-    GetSystemTimeAsFileTime(&now);
-    return CompareFileTime(&now, next_update) > 0;
 }
 
 static DWORD check_ocsp_response_info(const CERT_INFO *cert, const CERT_INFO *issuer,
@@ -2353,6 +2420,11 @@ static DWORD verify_cert_revocation(const CERT_CONTEXT *cert, FILETIME *pTime,
                  ext->Value.pbData, ext->Value.cbData,
                  CRYPT_DECODE_NOCOPY_FLAG, NULL, &usage, &size))
                     canSignCRLs = FALSE;
+                else if (!usage.cbData)
+                {
+                    /* The extension is there and allows nothing */
+                    canSignCRLs = FALSE;
+                }
                 else if (usage.cbData > 2)
                 {
                     /* The key usage extension only defines 9 bits => no more

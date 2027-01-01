@@ -39,7 +39,7 @@ typedef struct _TEST_EXTENSIONS
     const char *CrlPath;
     const char *CrlPath2;
     const char *Usage;          /* OID of an extended key usage */
-    int KeyUsage;               /* first byte of the key usage */
+    int KeyUsage;               /* first byte of the key usage, or NO_BITS */
     BOOL Ca;
     const char *Algorithm;      /* OID of the signature algorithm, NULL: with SHA-256 */
 } TEST_EXTENSIONS;
@@ -50,6 +50,9 @@ typedef struct _TEST_EXTENSIONS
 #define OID_SHA512RSA   "1.2.840.113549.1.1.13"
 #define OID_MD5RSA      "1.2.840.113549.1.1.4"
 #define OID_SHA256ECDSA "1.2.840.10045.4.3.2"
+
+/* A key usage that is there and has no bits */
+#define NO_BITS 0x100
 
 /* Seconds relative to the start of the test */
 #define HOUR    3600
