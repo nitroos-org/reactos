@@ -61,6 +61,7 @@ HRESULT CStdStubBuffer_Delegating_Construct(REFIID riid, LPUNKNOWN pUnkServer, P
                                             LPPSFACTORYBUFFER pPSFactory, LPRPCSTUBBUFFER *ppStub);
 
 const MIDL_SERVER_INFO *CStdStubBuffer_GetServerInfo(IRpcStubBuffer *iface);
+BOOL CStdStubBuffer_HasMethod(IRpcStubBuffer *iface, ULONG method);
 
 extern const IRpcStubBufferVtbl CStdStubBuffer_Vtbl;
 extern const IRpcStubBufferVtbl CStdStubBuffer_Delegating_Vtbl;
