@@ -15,6 +15,7 @@ list(APPEND SOURCE
     statusbarsize.c
     TabInsertSelection.c
     TreeViewCheckState.c
+    TreeViewCustomDraw.c
     testlist.c
     toolbar.c
     tooltip.c

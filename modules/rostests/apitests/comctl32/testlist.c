@@ -14,6 +14,7 @@ extern void func_propsheetv6(void);
 extern void func_propsheet_title(void);
 extern void func_statusbarsize(void);
 extern void func_tabv6(void);
+extern void func_treeviewcustomdraw(void);
 extern void func_treeviewv6(void);
 extern void func_toolbarv6(void);
 extern void func_tooltipv6(void);
@@ -35,6 +36,7 @@ const struct test winetest_testlist[] =
     { "propsheet_title", func_propsheet_title },
     { "statusbarsize", func_statusbarsize },
     { "tabv6", func_tabv6 },
+    { "treeviewcustomdraw", func_treeviewcustomdraw },
     { "treeviewv6", func_treeviewv6 },
     { "toolbarv6", func_toolbarv6 },
     { "tooltipv6", func_tooltipv6 },

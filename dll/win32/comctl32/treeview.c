@@ -966,7 +966,7 @@ TREEVIEW_ComputeItemRect(const TREEVIEW_INFO *infoPtr, TREEVIEW_ITEM *item)
 	(item->visibleOrder - infoPtr->firstVisible->visibleOrder);
 
     item->rect.bottom = item->rect.top
-	+ infoPtr->uItemHeight * item->iIntegral - 1;
+	+ infoPtr->uItemHeight * item->iIntegral;
 
     item->rect.left = 0;
     item->rect.right = infoPtr->clientWidth;
@@ -2456,6 +2456,7 @@ static void TREEVIEW_DrawItemLineSigns(const TREEVIEW_INFO *infoPtr, HDC hdc,
         int state = (item->state & TVIS_EXPANDED) ? GLPS_OPENED : GLPS_CLOSED;
         RECT glyphRect = item->rect;
 
+        glyphRect.bottom--;
         glyphRect.left = item->linesOffset;
         glyphRect.right = item->stateOffset;
         DrawThemeBackground(theme, hdc, TVP_GLYPH, state, &glyphRect, NULL);
@@ -2463,7 +2464,7 @@ static void TREEVIEW_DrawItemLineSigns(const TREEVIEW_INFO *infoPtr, HDC hdc,
     }
 #endif
 
-    height = item->rect.bottom - item->rect.top;
+    height = item->rect.bottom - item->rect.top - 1;
     width = item->stateOffset - item->linesOffset;
     rectsize = min(height, width) / 4;
     /* plussize = ceil(rectsize * 3/4) */
@@ -2530,7 +2531,7 @@ TREEVIEW_DrawItemLines(const TREEVIEW_INFO *infoPtr, HDC hdc, const TREEVIEW_ITE
     hbrOld = SelectObject(hdc, hbr);
 
     centerx = (item->linesOffset + item->stateOffset) / 2;
-    centery = (item->rect.top + item->rect.bottom) / 2;
+    centery = (item->rect.top + item->rect.bottom - 1) / 2;
 
     if (infoPtr->dwStyle & TVS_HASLINES)
     {
@@ -2560,7 +2561,7 @@ TREEVIEW_DrawItemLines(const TREEVIEW_INFO *infoPtr, HDC hdc, const TREEVIEW_ITE
 	if (item->nextSibling)
 	{
 	    MoveToEx(hdc, centerx, centery, NULL);
-	    LineTo(hdc, centerx, item->rect.bottom + 1);
+	    LineTo(hdc, centerx, item->rect.bottom);
 	}
 
 	/* Draw the line from our parent to its next sibling. */
@@ -2574,7 +2575,7 @@ TREEVIEW_DrawItemLines(const TREEVIEW_INFO *infoPtr, HDC hdc, const TREEVIEW_ITE
 		&& parent->stateOffset > parent->linesOffset)
 	    {
 		MoveToEx(hdc, pcenterx, item->rect.top, NULL);
-		LineTo(hdc, pcenterx, item->rect.bottom + 1);
+		LineTo(hdc, pcenterx, item->rect.bottom);
 	    }
 
 	    parent = parent->parent;
@@ -2664,6 +2665,11 @@ TREEVIEW_DrawItem(const TREEVIEW_INFO *infoPtr, HDC hdc, TREEVIEW_ITEM *item)
 
     if (cditem & CDRF_NEWFONT)
 	TREEVIEW_ComputeTextWidth(infoPtr, item, hdc);
+#if __WINE_COMCTL32_VERSION == 6
+    /* Version 6 sees a font the handler selected without CDRF_NEWFONT, too; 5.82 cuts the text at the old width */
+    else if (GetCurrentObject(hdc, OBJ_FONT) != TREEVIEW_FontForItem(infoPtr, item))
+	TREEVIEW_ComputeTextWidth(infoPtr, item, hdc);
+#endif
 
     if (TREEVIEW_IsFullRowSelect(infoPtr))
     {
@@ -2678,7 +2684,7 @@ TREEVIEW_DrawItem(const TREEVIEW_INFO *infoPtr, HDC hdc, TREEVIEW_ITEM *item)
     SetTextColor(hdc, nmcdhdr.clrText);
     SetBkColor(hdc, nmcdhdr.clrTextBk);
 
-    centery = (item->rect.top + item->rect.bottom) / 2;
+    centery = (item->rect.top + item->rect.bottom - 1) / 2;
 
     /*
      * Display the images associated with this item
@@ -2760,7 +2766,7 @@ TREEVIEW_DrawItem(const TREEVIEW_INFO *infoPtr, HDC hdc, TREEVIEW_ITEM *item)
 	    GetTextExtentPoint32W(hdc, item->pszText, lstrlenW(item->pszText), &sz);
 
 	    align = SetTextAlign(hdc, TA_LEFT | TA_TOP);
-	    ExtTextOutW(hdc, rcText.left + 2, (rcText.top + rcText.bottom - sz.cy) / 2,
+	    ExtTextOutW(hdc, rcText.left + 2, (rcText.top + rcText.bottom - 1 - sz.cy) / 2,
 		        ETO_CLIPPED | ETO_OPAQUE,
 			&rcText,
 		        item->pszText,
@@ -2793,7 +2799,7 @@ TREEVIEW_DrawItem(const TREEVIEW_INFO *infoPtr, HDC hdc, TREEVIEW_ITEM *item)
 	hOldPen = SelectObject(hdc, hNewPen);
 
 	if (infoPtr->insertBeforeorAfter)
-	    offset = item->rect.bottom - 1;
+	    offset = item->rect.bottom - 2;
 	else
 	    offset = item->rect.top + 1;
 
@@ -2816,14 +2822,17 @@ TREEVIEW_DrawItem(const TREEVIEW_INFO *infoPtr, HDC hdc, TREEVIEW_ITEM *item)
     /* Restore the hdc state */
     SetTextColor(hdc, oldTextColor);
     SetBkColor(hdc, oldTextBkColor);
-    SelectObject(hdc, hOldFont);
 
     if (cditem & CDRF_NOTIFYPOSTPAINT)
     {
+	/* A handler that draws the text itself finds the font of the control here, for a bold item too */
+	SelectObject(hdc, infoPtr->hFont);
 	cditem = TREEVIEW_SendCustomDrawItemNotify
 	    (infoPtr, hdc, item, CDDS_ITEMPOSTPAINT, &nmcdhdr);
 	TRACE("postpaint:cditem-app returns 0x%x\n", cditem);
     }
+
+    SelectObject(hdc, hOldFont);
 }
 
 /* Computes treeHeight and treeWidth and updates the scroll bars.
@@ -2854,7 +2863,7 @@ TREEVIEW_UpdateScrollBars(TREEVIEW_INFO *infoPtr)
 		infoPtr->treeWidth = item->textOffset+item->textWidth+2;
 
 	    /* This is scroll-adjusted, but we fix this below. */
-	    infoPtr->treeHeight = item->rect.bottom;
+	    infoPtr->treeHeight = item->rect.bottom - 1;
 	}
 
 	item = TREEVIEW_GetNextListItem(infoPtr, item);
@@ -3028,9 +3037,10 @@ TREEVIEW_Refresh(TREEVIEW_INFO *infoPtr, HDC hdc, const RECT *rc)
 	if (ISVISIBLE(item))
 	{
             /* Avoid unneeded calculations */
+            /* An image as high as the item begins one row above it, so the item right below counts, too */
             if (item->rect.top > rect.bottom)
                 break;
-            if (item->rect.bottom < rect.top)
+            if (item->rect.bottom <= rect.top)
                 continue;
 
 	    TREEVIEW_DrawItem(infoPtr, hdc, item);
@@ -4017,7 +4027,7 @@ TREEVIEW_Command(TREEVIEW_INFO *infoPtr, WPARAM wParam, LPARAM lParam)
 			     0,
 			     0,
 			     sz.cx,
-			     editItem->rect.bottom - editItem->rect.top + 3,
+			     editItem->rect.bottom - editItem->rect.top + 2,
 			     SWP_NOMOVE | SWP_DRAWFRAME);
 	    }
 
@@ -4109,7 +4119,7 @@ TREEVIEW_EditLabel(TREEVIEW_INFO *infoPtr, HTREEITEM hItem)
 			       ES_LEFT, hItem->textOffset - 2,
 			       hItem->rect.top - 1, sz.cx + 3,
 			       hItem->rect.bottom -
-			       hItem->rect.top + 3, hwnd, 0, hinst, 0);
+			       hItem->rect.top + 2, hwnd, 0, hinst, 0);
 /* FIXME: (HMENU)IDTVEDIT,pcs->hInstance,0); */
 
     infoPtr->hwndEdit = hwndEdit;

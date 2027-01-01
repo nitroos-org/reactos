@@ -62,7 +62,6 @@ WINE_DEFAULT_DEBUG_CHANNEL(schannel);
                                   CERT_TRUST_IS_EXPLICIT_DISTRUST)
 
 /* wininet.h values of the chain policy checks */
-#define SECURITY_FLAG_IGNORE_REVOCATION      0x00000080
 #define SECURITY_FLAG_IGNORE_CERT_CN_INVALID 0x00001000
 
 #define ROS_SCHAN_IS_BLOCKING(read_len)          ((read_len & 0xFFF00000) == 0xCCC00000)
@@ -825,7 +824,8 @@ static SECURITY_STATUS schan_status_from_chain_error(DWORD error)
     }
 }
 
-/* Windows schannel checks the chain of a server itself unless the caller asked to do it */
+/* Whether a CRL distribution point gave no answer. The offline bit alone does not tell it: a certificate that names
+ * only an OCSP responder that gave no answer has it too, and is judged as one without revocation information. */
 static BOOL schan_chain_has_offline_source(PCCERT_CHAIN_CONTEXT chain)
 {
     DWORD i, j;
@@ -833,14 +833,17 @@ static BOOL schan_chain_has_offline_source(PCCERT_CHAIN_CONTEXT chain)
     for (i = 0; i < chain->cChain; i++)
         for (j = 0; j < chain->rgpChain[i]->cElement; j++)
         {
-            DWORD err = chain->rgpChain[i]->rgpElement[j]->TrustStatus.dwErrorStatus;
+            const CERT_CHAIN_ELEMENT *element = chain->rgpChain[i]->rgpElement[j];
+            const CERT_INFO *info = element->pCertContext->pCertInfo;
 
-            if ((err & CERT_TRUST_IS_OFFLINE_REVOCATION) && !(err & CERT_TRUST_REVOCATION_STATUS_UNKNOWN))
+            if ((element->TrustStatus.dwErrorStatus & CERT_TRUST_IS_OFFLINE_REVOCATION) &&
+                CertFindExtension(szOID_CRL_DIST_POINTS, info->cExtension, info->rgExtension))
                 return TRUE;
         }
     return FALSE;
 }
 
+/* Windows schannel checks the chain of a server itself unless the caller asked to do it */
 static SECURITY_STATUS schan_validate_server_chain(MBEDTLS_SESSION *s)
 {
     static char server_auth_oid[] = szOID_PKIX_KP_SERVER_AUTH;
@@ -849,6 +852,7 @@ static SECURITY_STATUS schan_validate_server_chain(MBEDTLS_SESSION *s)
     CERT_CHAIN_POLICY_PARA policy_para;
     CERT_CHAIN_POLICY_STATUS policy_status;
     CERT_CHAIN_PARA chain_para;
+    CERT_CHAIN_CONTEXT policy_chain;
     PCCERT_CHAIN_CONTEXT chain = NULL;
     PCCERT_CONTEXT leaf = NULL;
     HCERTSTORE store;
@@ -892,10 +896,8 @@ static SECURITY_STATUS schan_validate_server_chain(MBEDTLS_SESSION *s)
     memset(&ssl_para, 0, sizeof(ssl_para));
     ssl_para.cbSize = sizeof(ssl_para);
     ssl_para.dwAuthType = AUTHTYPE_SERVER;
-    /* The policy would also drop a known revocation, so revocation is judged below from the chain status */
-    ssl_para.fdwChecks = SECURITY_FLAG_IGNORE_REVOCATION;
     if (s->cred_flags & SCH_CRED_NO_SERVERNAME_CHECK)
-        ssl_para.fdwChecks |= SECURITY_FLAG_IGNORE_CERT_CN_INVALID;
+        ssl_para.fdwChecks = SECURITY_FLAG_IGNORE_CERT_CN_INVALID;
     ssl_para.pwszServerName = s->target;
 
     memset(&policy_para, 0, sizeof(policy_para));
@@ -905,11 +907,21 @@ static SECURITY_STATUS schan_validate_server_chain(MBEDTLS_SESSION *s)
     memset(&policy_status, 0, sizeof(policy_status));
     policy_status.cbSize = sizeof(policy_status);
 
-    if (!CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, chain, &policy_para, &policy_status))
+    /* These errors are judged below from the chain status, after the ones of the policy */
+    policy_chain = *chain;
+    policy_chain.TrustStatus.dwErrorStatus &= ~(CERT_TRUST_IS_REVOKED | CERT_TRUST_REVOCATION_STATUS_UNKNOWN |
+                                                CERT_TRUST_IS_OFFLINE_REVOCATION | CERT_TRUST_INVALID_BASIC_CONSTRAINTS |
+                                                CERT_TRUST_HAS_NOT_PERMITTED_NAME_CONSTRAINT |
+                                                CERT_TRUST_HAS_EXCLUDED_NAME_CONSTRAINT);
+    if (!CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_SSL, &policy_chain, &policy_para, &policy_status))
     {
         status = SEC_E_CERT_UNKNOWN;
         goto done;
     }
+
+    /* A certificate that is expired and not valid for the usage is reported as expired */
+    if (policy_status.dwError == CERT_E_WRONG_USAGE && (chain->TrustStatus.dwErrorStatus & CERT_TRUST_IS_NOT_TIME_VALID))
+        policy_status.dwError = CERT_E_EXPIRED;
 
     status = SEC_E_OK;
     if (policy_status.dwError && policy_status.dwError != CERT_E_CN_NO_MATCH)
@@ -927,7 +939,7 @@ static SECURITY_STATUS schan_validate_server_chain(MBEDTLS_SESSION *s)
             status = schan_status_from_chain_error(policy_status.dwError);
         }
     }
-    /* crypt32's SSL policy ignores these, so a missing issuer, a signer that is not a CA or a name constraint pass it */
+    /* Not in what the policy was given: a signer that is not a CA, a violated name constraint */
     else if (chain->TrustStatus.dwErrorStatus & CERT_TRUST_INVALID_BASIC_CONSTRAINTS)
         status = SEC_E_CERT_WRONG_USAGE;
     else if (chain->TrustStatus.dwErrorStatus & SCHAN_FATAL_CHAIN_ERRORS)
@@ -937,8 +949,7 @@ static SECURITY_STATUS schan_validate_server_chain(MBEDTLS_SESSION *s)
         status = SEC_E_WRONG_PRINCIPAL;
     else if (chain_flags && (chain->TrustStatus.dwErrorStatus & CERT_TRUST_IS_REVOKED))
         status = CRYPT_E_REVOKED;
-    /* A source that was unreachable makes the whole revocation state offline, and only the offline flag may excuse it;
-     * crypt32 also sets the offline bit on an element without any revocation information, so look for it per element */
+    /* A source that was unreachable makes the whole revocation state offline, and only the offline flag may excuse it */
     else if (chain_flags && schan_chain_has_offline_source(chain))
     {
         if (!(s->cred_flags & SCH_CRED_IGNORE_REVOCATION_OFFLINE))

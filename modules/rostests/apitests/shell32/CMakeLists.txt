@@ -120,6 +120,7 @@ list(APPEND SOURCE
     TaskbarThemeSwitch.cpp
     TrayIconRemove.cpp
     menu.cpp
+    menubarkeys.cpp
     menukeys.cpp
     shelltest.cpp)
 

@@ -204,6 +204,7 @@ list(APPEND SOURCE
     keybd_event.c
     MouseHookTransport.c
     MoveSizeButtonUp.c
+    MouseButtonElsewhere.c
     MouseWheel.c
     WmCharAnsi.c
     KeyboardLLHook.c
@@ -212,6 +213,7 @@ list(APPEND SOURCE
     WallpaperBitmaps.c
     WallpaperModeChange.c
     LayeredBelow.c
+    LayeredColorKey.c
     LayeredCompose.c
     LayeredCovered.c
     KeyMessageLParam.c

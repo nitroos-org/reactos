@@ -228,6 +228,54 @@ static void test_LoadIcon_SystemIds(void)
     FreeLibrary(hSHLWAPI);
 }
 
+/* An icon of the system asked for by its number written as text */
+static void test_LoadIcon_NumberAsText(void)
+{
+    static const struct { PCWSTR pszText; PCSTR pszTextA; WORD wNumber; } aNames[] =
+    {
+        { L"#32512", "#32512", 32512 },
+        { L"#32513", "#32513", 32513 },
+        { L"#32514", "#32514", 32514 },
+        { L"#32515", "#32515", 32515 },
+        { L"#32516", "#32516", 32516 },
+        { L"#32517", "#32517", 32517 },
+        { L"#032515", "#032515", 32515 },
+        { L"#100", "#100", 100 },
+        { L"#103", "#103", 103 },
+    };
+    static const PCWSTR apszNone[] = { L"32515", L"#32999", L"NoSuchIconName" };
+    RECT rc;
+    HWND hwnd;
+    UINT i;
+
+    for (i = 0; i < _countof(aNames); i++)
+    {
+        HICON hIcon = LoadIconW(NULL, MAKEINTRESOURCEW(aNames[i].wNumber));
+        ok(hIcon != NULL, "%S: no icon by number\n", aNames[i].pszText);
+
+        ok_ptr(LoadIconW(NULL, aNames[i].pszText), hIcon);
+        ok_ptr(LoadIconA(NULL, aNames[i].pszTextA), hIcon);
+        ok_ptr(LoadImageW(NULL, aNames[i].pszText, IMAGE_ICON, 0, 0, LR_SHARED | LR_DEFAULTSIZE), hIcon);
+
+        /* Only the icons of the system have these numbers */
+        ok_ptr(LoadIconW(GetModuleHandleW(NULL), aNames[i].pszText), NULL);
+
+        /* A static control with that text shows the icon and takes its size */
+        hwnd = CreateWindowExW(0, L"STATIC", aNames[i].pszText, WS_POPUP | SS_ICON, 0, 0, 50, 40, NULL, NULL,
+                               GetModuleHandleW(NULL), NULL);
+        ok(hwnd != NULL, "%S: no control\n", aNames[i].pszText);
+        ok_ptr((HICON)SendMessageW(hwnd, STM_GETICON, 0, 0), hIcon);
+        SetRectEmpty(&rc);
+        GetWindowRect(hwnd, &rc);
+        ok_int(rc.right - rc.left, GetSystemMetrics(SM_CXICON));
+        ok_int(rc.bottom - rc.top, GetSystemMetrics(SM_CYICON));
+        DestroyWindow(hwnd);
+    }
+
+    for (i = 0; i < _countof(apszNone); i++)
+        ok(LoadIconW(NULL, apszNone[i]) == NULL, "%S: an icon\n", apszNone[i]);
+}
+
 START_TEST(LoadImage)
 {
     char path[MAX_PATH];
@@ -318,5 +366,6 @@ START_TEST(LoadImage)
     WaitForSingleObject (pi.hProcess, INFINITE);
 
     test_LoadIcon_SystemIds();
+    test_LoadIcon_NumberAsText();
     test_LoadImage_1bpp();
 }

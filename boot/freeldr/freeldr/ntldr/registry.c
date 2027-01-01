@@ -84,6 +84,13 @@ NTAPI
 CmpFreeTemporary(
     IN PVOID Ptr)
 {
+    /*
+     * MmFreeMemory does nothing: the pages stay taken until the kernel runs.
+     * That is accepted here, because a start checks two hives at most (the
+     * primary and the alternate one), and each check takes two blocks: the
+     * cell map (3/64 of the size of the hive) and the levels of the tree walk.
+     * Do not use this memory for anything that allocates in a loop.
+     */
     MmFreeMemory(Ptr);
 }
 

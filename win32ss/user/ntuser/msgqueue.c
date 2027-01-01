@@ -21,6 +21,8 @@ INT SendMsgCount = 0;
 PUSER_MESSAGE_QUEUE gpqCursor;
 ULONG_PTR gdwMouseMoveExtraInfo = 0;
 DWORD gdwMouseMoveTimeStamp = 0;
+/* The mouse buttons that are down after the last button event that was not dropped by a low-level hook: bit 1 << VK_xBUTTON */
+static BYTE gfMouseButtonsDown = 0;
 LIST_ENTRY usmList;
 
 /* FUNCTIONS *****************************************************************/
@@ -387,6 +389,10 @@ UpdateKeyState(PUSER_MESSAGE_QUEUE MessageQueue, WORD wVk, BOOL bIsDown)
     }
     else
         SET_KEY_DOWN(MessageQueue->afKeyState, wVk, FALSE);
+
+    /* From now on the state of this button is that of the input again */
+    if (wVk <= VK_XBUTTON2)
+        MessageQueue->fButtonsSetByProgram &= ~(1 << wVk);
 }
 
 /* update the input key state for a keyboard message */
@@ -454,6 +460,79 @@ UpdateKeyStateFromMsg(PUSER_MESSAGE_QUEUE MessageQueue, MSG* msg)
             break;
         }
         break;
+    }
+}
+
+/* The virtual key of the button a mouse button message is about, 0 for every other message */
+static WORD
+MsqMouseButtonOfMsg(UINT message, WPARAM wParam, PBOOL pbDown)
+{
+    *pbDown = FALSE;
+    switch (message)
+    {
+        case WM_LBUTTONDOWN:
+            *pbDown = TRUE;
+            /* fall through */
+        case WM_LBUTTONUP:
+            return VK_LBUTTON;
+        case WM_RBUTTONDOWN:
+            *pbDown = TRUE;
+            /* fall through */
+        case WM_RBUTTONUP:
+            return VK_RBUTTON;
+        case WM_MBUTTONDOWN:
+            *pbDown = TRUE;
+            /* fall through */
+        case WM_MBUTTONUP:
+            return VK_MBUTTON;
+        case WM_XBUTTONDOWN:
+            *pbDown = TRUE;
+            /* fall through */
+        case WM_XBUTTONUP:
+            return (GET_XBUTTON_WPARAM(wParam) == XBUTTON1) ? VK_XBUTTON1 : VK_XBUTTON2;
+    }
+    return 0;
+}
+
+/*
+ * A button that was pressed over a window of this queue and released over a window of another one is up, but this queue
+ * got no message that says so. Its key state follows with the next mouse move, so that the move does not come with the
+ * flag of a button that is up ("MK_LBUTTON: The left mouse button is down", WM_MOUSEMOVE, Microsoft Learn).
+ * While a button message waits in this queue, the state stays that of the messages taken. A button that the
+ * program itself marked down with SetKeyboardState stays as it is.
+ */
+static VOID
+MsqDropButtonsReleasedElsewhere(PUSER_MESSAGE_QUEUE MessageQueue)
+{
+    static const BYTE Buttons[] = { VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2 };
+    PLIST_ENTRY Entry;
+    BYTE fReleased = 0;
+    BOOL bDown;
+    UINT i;
+
+    for (i = 0; i < _countof(Buttons); i++)
+    {
+        if (IS_KEY_DOWN(MessageQueue->afKeyState, Buttons[i]))
+            fReleased |= 1 << Buttons[i];
+    }
+    fReleased &= ~(gfMouseButtonsDown | MessageQueue->fButtonsSetByProgram);
+    if (!fReleased)
+        return;
+
+    for (Entry = MessageQueue->HardwareMessagesListHead.Flink;
+         Entry != &MessageQueue->HardwareMessagesListHead;
+         Entry = Entry->Flink)
+    {
+        PUSER_MESSAGE Message = CONTAINING_RECORD(Entry, USER_MESSAGE, ListEntry);
+
+        if (MsqMouseButtonOfMsg(Message->Msg.message, Message->Msg.wParam, &bDown))
+            return;
+    }
+
+    for (i = 0; i < _countof(Buttons); i++)
+    {
+        if (fReleased & (1 << Buttons[i]))
+            SET_KEY_DOWN(MessageQueue->afKeyState, Buttons[i], FALSE);
     }
 }
 
@@ -964,6 +1043,8 @@ co_MsqInsertMouseMessageEx(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
    MSLLHOOKSTRUCT MouseHookData;
 //   PDESKTOP pDesk;
    PWND pwnd, pwndDesktop;
+   WORD Button;
+   BOOL bDown;
    HDC hdcScreen;
    PTHREADINFO pti;
    PTHREADINFO ptiWindow;
@@ -1020,6 +1101,12 @@ co_MsqInsertMouseMessageEx(MSG* Msg, DWORD flags, ULONG_PTR dwExtraInfo, BOOL Ho
       if (co_HOOK_CallLowLevelHooks(WH_MOUSE_LL, HC_ACTION, Msg->message, (LPARAM) &MouseHookData, TargetLevel))
          return FALSE;
    }
+
+   Button = MsqMouseButtonOfMsg(Msg->message, Msg->wParam, &bDown);
+   if (Button && bDown)
+      gfMouseButtonsDown |= 1 << Button;
+   else if (Button)
+      gfMouseButtonsDown &= ~(1 << Button);
 
    /* The window message carries the time SendInput or mouse_event supplied too (GetMessageTime) */
    if (dwHookTime)
@@ -2506,6 +2593,9 @@ BOOL co_IntProcessMouseMessage(MSG* msg, BOOL* RemoveMessages, BOOL* NotForUs, L
         }
 
         if (*RemoveMessages) UpdateKeyStateFromMsg(MessageQueue, &msgInput);
+
+        if (msg->message == WM_MOUSEMOVE)
+            MsqDropButtonsReleasedElsewhere(MessageQueue);
 
         // Update mouse move down keys.
         if (message == WM_MOUSEMOVE)
@@ -4129,6 +4219,14 @@ NtUserSetKeyboardState(LPBYTE pKeyState)
        ProbeForRead(pKeyState, 256 * sizeof(BYTE), 1);
        for (i = 0; i < 256; ++i)
        {
+            /* A mouse button that was up and is marked down here (3 is VK_CANCEL, which no mouse button has) */
+            if (i >= VK_LBUTTON && i <= VK_XBUTTON2)
+            {
+                if (!(pKeyState[i] & KS_DOWN_BIT))
+                    MessageQueue->fButtonsSetByProgram &= ~(1 << i);
+                else if (!IS_KEY_DOWN(MessageQueue->afKeyState, i))
+                    MessageQueue->fButtonsSetByProgram |= 1 << i;
+            }
             SET_KEY_DOWN(MessageQueue->afKeyState, i, pKeyState[i] & KS_DOWN_BIT);
             SET_KEY_LOCKED(MessageQueue->afKeyState, i, pKeyState[i] & KS_LOCK_BIT);
        }

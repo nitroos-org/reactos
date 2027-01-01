@@ -1916,6 +1916,29 @@ end:
     return hCurIcon;
 }
 
+/* The icons of the system can also be asked for by their number written as text: "#32515" is MAKEINTRESOURCE(32515), as
+ * FindResource reads such a name. Every other name is given back as it is. */
+static LPCWSTR
+CURSORICON_NumberFromName(LPCWSTR lpszName)
+{
+    LPCWSTR pch;
+    UINT uNumber = 0;
+
+    if (IS_INTRESOURCE(lpszName) || lpszName[0] != L'#' || !lpszName[1])
+        return lpszName;
+
+    for (pch = lpszName + 1; *pch; pch++)
+    {
+        if (*pch < L'0' || *pch > L'9')
+            return lpszName;
+        uNumber = uNumber * 10 + (*pch - L'0');
+        if (uNumber > MAXWORD)
+            return lpszName;
+    }
+
+    return uNumber ? MAKEINTRESOURCEW(uNumber) : lpszName;
+}
+
 static
 HANDLE
 CURSORICON_LoadImageW(
@@ -1958,6 +1981,9 @@ CURSORICON_LoadImageW(
         #ifndef IDI_SHIELD
         #define IDI_SHIELD MAKEINTRESOURCE(32518)
         #endif
+
+        if (bIcon)
+            lpszName = CURSORICON_NumberFromName(lpszName);
 
         hinst = User32Instance;
         bSystemImage = TRUE;

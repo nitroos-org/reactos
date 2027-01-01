@@ -30,10 +30,14 @@
  * (RedirBackdropBelow). Where a window below was never drawn into its surface (it is new, or it grew, and has not
  * painted yet), the blend shows what is below that window (Blank).
  *
- * A window that has had SetLayeredWindowAttributes has a surface like any other and is shown opaque: its alpha and
- * its colour key are not applied. The sheet of glass is not composed. The blending of both is in RedirLayerFor
- * and redirgdi.c and is not reached. A layered window that has had neither call is not shown (layered.c). With
- * gRedirCompose FALSE no layered window has a surface, and UpdateLayeredWindow blends once on the screen.
+ * A window with a colour key of SetLayeredWindowAttributes paints itself into its surface like any other and is
+ * composed too (bTrans and bKeyed): what is below it shows where its pixels have the key's colour, and where it has
+ * not painted yet. The alpha it can have as well is applied with it.
+ *
+ * A window that has only an alpha of SetLayeredWindowAttributes is shown opaque. The sheet of glass is not composed.
+ * The blending of both is in RedirLayerFor and redirgdi.c and is not reached. A layered window that has had neither
+ * call is not shown (layered.c). With gRedirCompose FALSE no layered window has a surface, no colour key is applied,
+ * and UpdateLayeredWindow blends once on the screen.
  *
  * Lifetime: a record lives while its window has it, a DCE is bound to it, or a DC object is bound to
  * it (cRefs). A DC holds a reference of its own from its binding until it is bound elsewhere or freed,
@@ -96,7 +100,8 @@ typedef struct _REDIR
     volatile LONG Filled;   /* one drawing covered all of the surface */
     /* Level 2 */
     PREGION Blank;          /* where nothing was drawn since the surface was made or grew (surface coordinates); NULL: nowhere (USER lock) */
-    BOOLEAN bTrans;         /* the window of UpdateLayeredWindow: composed (blended), never copied as it is */
+    BOOLEAN bTrans;         /* the window of UpdateLayeredWindow, or one with a colour key: composed (blended), never copied as it is */
+    BOOLEAN bKeyed;         /* with bTrans: it has a colour key and paints itself */
     BOOLEAN bUlw;           /* the content is UpdateLayeredWindow's; GDI drawing into the window shows nothing */
     BOOLEAN bUlwAlpha;      /* that content has per-pixel alpha (a 32 bpp source) */
     BOOLEAN bUlwEmpty;      /* no update has copied any of a source yet */
@@ -237,11 +242,23 @@ RedirIsGlassSheet(PWND Wnd)
     return UserGetProp(Wnd, gpsi->atomFrostedWindowProp, TRUE) == (HANDLE)1;
 }
 
-/* Level 2: a window of UpdateLayeredWindow, composed by blending */
+/* Level 2: a window of UpdateLayeredWindow or with a colour key, composed by blending */
 static BOOL
 RedirIsTransWnd(PWND Wnd)
 {
-    return gRedirCompose && UserIsUlwWindow(Wnd);
+    return gRedirCompose && (UserIsUlwWindow(Wnd) || UserIsKeyedWindow(Wnd));
+}
+
+/* Level 2: a top-level window that has a colour key and a surface */
+static BOOL
+RedirIsKeyedWnd(PWND Wnd)
+{
+    PREDIR r;
+
+    if (!gRedirCompose || !(Wnd->ExStyle & WS_EX_LAYERED))
+        return FALSE;
+    r = UserGetProp(Wnd, AtomRedir, TRUE);
+    return r && r->bKeyed;
 }
 
 /* Level 2: a top-level window whose content UpdateLayeredWindow gave (kept while it is hidden) */
@@ -363,7 +380,15 @@ BOOL
 FASTCALL
 UserRedirIsComposed(PWND Wnd)
 {
-    return gRedirCompose && UserIsUlwWindow(Wnd) && RedirIsUlwWnd(Wnd);
+    return gRedirCompose && ((UserIsUlwWindow(Wnd) && RedirIsUlwWnd(Wnd)) || RedirIsKeyedWnd(Wnd));
+}
+
+/* winpos.c, level 2: a window that is composed once it has a surface: it needs the snapshot of the screen below it */
+BOOL
+FASTCALL
+UserRedirNeedsSnapshot(PWND Wnd)
+{
+    return RedirIsTransWnd(Wnd);
 }
 
 /*
@@ -560,22 +585,30 @@ RedirDirtyAdd(PREDIR_DIRTY pd, const RECTL *prc)
         pd->arc[jBest] = *prc;
 }
 
+/* The window lets what is below it show through where it was not drawn, unless it is composed: what it draws is noted (USER lock) */
+static BOOL
+RedirNotesDrawn(PREDIR r)
+{
+    return r->pwnd && !r->bUlw && ((r->pwnd->ExStyle & WS_EX_TRANSPARENT) || r->bSeeThrough);
+}
+
 /* The window lets what is below it show through where it was not drawn (USER lock) */
 static BOOL
 RedirIsSeeThrough(PREDIR r)
 {
-    /* Level 2: what UpdateLayeredWindow gave is all of the window, the compositor draws what is below it */
-    return r->pwnd && !r->bUlw && ((r->pwnd->ExStyle & WS_EX_TRANSPARENT) || r->bSeeThrough);
+    /* Level 2: of a composed window the compositor draws what is below it */
+    return !r->bKeyed && RedirNotesDrawn(r);
 }
 
-/* pd was drawn into the surface of a see-through window: it covers what is below it there (USER lock) */
+/* pd was drawn into the surface of a see-through window: it covers what is below it there, with a colour key once the key is
+   taken away (USER lock) */
 static VOID
 RedirDrawnAdd(PREDIR r, const REDIR_DIRTY *pd)
 {
     RECTL rcBox;
     ULONG i;
 
-    if (!RedirIsSeeThrough(r) || pd->c == 0)
+    if (!RedirNotesDrawn(r) || pd->c == 0)
         return;
     ASSERT(UserIsEnteredExclusive());
     if (!r->Drawn)
@@ -619,7 +652,7 @@ RedirBlankSized(PREDIR r, LONG cxOld, LONG cyOld)
 {
     PREGION All, Old;
 
-    if (!gRedirCompose || r->bTrans)
+    if (!gRedirCompose || (r->bTrans && !r->bKeyed))
         return;
     All = IntSysCreateRectpRgn(0, 0, r->cx, r->cy);
     Old = IntSysCreateRectpRgn(0, 0, cxOld, cyOld);
@@ -821,11 +854,11 @@ UserRedirIsSeeThrough(PWND Wnd)
     PREDIR r;
 
     if (Wnd->ExStyle & WS_EX_TRANSPARENT)
-        return !RedirIsUlwWnd(Wnd);
+        return !RedirIsUlwWnd(Wnd) && !RedirIsKeyedWnd(Wnd);
     if (!gRedirOn)
         return FALSE;
     r = UserGetProp(Wnd, AtomRedir, TRUE);
-    return r && r->bSeeThrough && UserRedirHasSurface(Wnd);
+    return r && r->bSeeThrough && !r->bKeyed && UserRedirHasSurface(Wnd);
 }
 
 /*
@@ -917,10 +950,11 @@ RedirSeed(PREDIR r, PWND Root)
         return;
 
     /* Level 2: the content comes from UpdateLayeredWindow, the screen shows it blended and the window does not paint */
-    if (r->bTrans)
+    if (r->bTrans && !r->bKeyed)
         return;
 
-    if (Root->head.rpdesk == gpdeskInputDesktop)
+    /* The screen does not show a window with a colour key as it is drawn: it paints all of itself */
+    if (Root->head.rpdesk == gpdeskInputDesktop && !r->bKeyed)
     {
         Vis = VIS_ComputeVisibleRegion(Root, FALSE, FALSE, TRUE);
         if (Vis)
@@ -1038,6 +1072,7 @@ UserRedirGet(PWND Root)
     r->cy = cy;
     r->cjBits = cjNew;
     r->bTrans = RedirIsTransWnd(Root);
+    r->bKeyed = gRedirCompose && UserIsKeyedWindow(Root);
     r->bSeeThrough = AtomRedirSeen && UserGetProp(Root, AtomRedirSeen, TRUE) != NULL;
     KeInitializeSpinLock(&r->DirtyLock);
     r->DirtyRects.c = 0;
@@ -1064,7 +1099,7 @@ UserRedirGet(PWND Root)
 
 
 /*
- * Level 2 composition. Where a translucent window is (UpdateLayeredWindow's, with a surface), what the screen
+ * Level 2 composition. Where a translucent window is (UpdateLayeredWindow's or one with a colour key, with a surface), what the screen
  * shows is built in a frame buffer: the windows there are walked
  * from the top down to find which of them shows where (an opaque one hides what is below it), then drawn from
  * the bottom up (the desktop, opaque windows copied, translucent ones blended) and the result copied to the
@@ -1086,7 +1121,7 @@ RedirTransKind(PWND Wnd, PREDIR *pr)
     if (UserIsLayeredUnset(Wnd))
         return TK_HIDDEN;
     r = UserGetProp(Wnd, AtomRedir, TRUE);
-    if (r && r->bTrans && r->bUlw && r->psurf)
+    if (r && r->bTrans && (r->bUlw || r->bKeyed) && r->psurf)
     {
         *pr = r;
         return TK_BLEND;
@@ -1397,6 +1432,12 @@ RedirCompose(PWND Desk, PREGION Damage)
             REGION_Delete(W);
             continue;
         }
+        /* A window with a colour key shows what is below it where it was never drawn */
+        if (Kind == TK_BLEND && r->bKeyed && r->Blank && !RedirCutBlank(r, W))
+        {
+            REGION_Delete(W);
+            continue;
+        }
         Entries[cEntries].Wnd = Child;
         Entries[cEntries].Rgn = W;
         Entries[cEntries].Backdrop = NULL;
@@ -1648,6 +1689,48 @@ UserRedirLayeredSet(PWND Wnd)
         return;
     UserRedirDetachWindow(Wnd);
     DceResetActiveDCEs(Wnd);
+}
+
+static VOID RedirPresentRect(PREDIR r, const REDIR_DIRTY *pd);
+
+/*
+ * layered.c, level 2: SetLayeredWindowAttributes gave the window Wnd a colour key, a new one or none, or changed what goes
+ * with it (bWasKeyed: it had one). What it has drawn stays in its surface: only how that is shown changes. A window
+ * past the limits of the translucent ones goes on being shown opaque, until this is called again, or it is hidden and
+ * shown again, while there is room.
+ */
+VOID
+FASTCALL
+UserRedirKeyChanged(PWND Wnd, BOOL bWasKeyed)
+{
+    BOOL bKeyed = UserIsKeyedWindow(Wnd), bShown;
+    PREDIR r;
+
+    if (!gRedirCompose || (!bKeyed && !bWasKeyed) || !Wnd->spwndParent || !UserIsDesktopWindow(Wnd->spwndParent))
+        return;
+    r = UserGetProp(Wnd, AtomRedir, TRUE);
+    /* Past the limits: no snapshot either, there are few places for them */
+    if (bKeyed && r && !r->bUlw && !r->bKeyed && !RedirTransAllowed(r, r->cx, r->cy))
+        return;
+    bShown = (Wnd->style & WS_VISIBLE) && Wnd->head.rpdesk == gpdeskInputDesktop;
+    if (bKeyed && bShown && (!bWasKeyed || (r && !r->bKeyed)))
+    {
+        /* Nothing holds what a window without a surface shows below it: the screen as it is now is the base there */
+        GlassBackdropPrepare(UserHMGetHandle(Wnd), &Wnd->rcWindow);
+    }
+    else if (!bKeyed)
+    {
+        UserRedirDropSnapshot(Wnd);
+    }
+    if (!r || r->bUlw)
+        return;
+    if (bKeyed != r->bKeyed)
+    {
+        r->bKeyed = r->bTrans = (BOOLEAN)bKeyed;
+        DceResetActiveDCEs(Wnd);
+    }
+    if (bShown)
+        RedirPresentRect(r, NULL);
 }
 
 /*

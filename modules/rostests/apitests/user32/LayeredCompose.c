@@ -6,10 +6,11 @@
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  *
  * The expectations are those of Windows 10 with the Desktop Window Manager (measured on the oracle 2026-11-09,
- * W3 and W4, where noted). NitroOS redirects top-level windows on amd64 and composes those of UpdateLayeredWindow with
- * what is below them (level 2); it does neither on i386 (level 0), where the screen is blended once. The alpha and the
- * colour key of SetLayeredWindowAttributes are not applied and the sheet of glass is blended once, so those checks are
- * todo. Checks marked "level 2 only" are NitroOS behaviour not measured on Windows yet; they run only at level 2.
+ * W3 and W4, where noted). NitroOS redirects top-level windows on amd64 and composes those of UpdateLayeredWindow and
+ * those with a colour key with what is below them (level 2); it does neither on i386 (level 0), where the screen is
+ * blended once. The alpha of SetLayeredWindowAttributes is not applied to a window without a colour key and the sheet of
+ * glass is blended once, so those checks are todo. Checks marked "level 2 only" are NitroOS behaviour not measured on
+ * Windows yet; they run only at level 2.
  */
 
 #include "precomp.h"
@@ -329,7 +330,7 @@ static void Test_AlphaAndKey(void)
     ShowWindow(hWnd, SW_SHOWNOACTIVATE);
     Pump();
     c = ScreenPixel(150, 175);
-    todo_ros
+    todo_ros_if(g_Level == 0)
     ok(Near(c, RGB(200, 0, 0)), "LWA_COLORKEY: key pixel 0x%06lx, expected what is below (red)\n", c);
     c = ScreenPixel(250, 175);
     ok(Near(c, RGB(0, 0, 200)), "LWA_COLORKEY: other pixel 0x%06lx, expected blue\n", c);
