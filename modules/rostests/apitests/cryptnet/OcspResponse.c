@@ -313,6 +313,66 @@ static void TestDelegated(void)
     CertFreeCertificateContext(Responder);
 }
 
+/* The response is about the issuer that the caller gives and is signed by it. It tells good only of a certificate that this
+ * issuer has issued; revoked stays revoked. */
+static void TestOtherIssuers(void)
+{
+    static const struct
+    {
+        const char *Name, *Issuer;
+        const TEST_KEY *IssuerKey;
+        int Status;
+        DWORD Expected;
+    } Cases[] =
+    {
+        { "right issuer",                 "Issuer",       &g_Issuer, GOOD,    0 },
+        { "right issuer, revoked",        "Issuer",       &g_Issuer, REVOKED, CRYPT_E_REVOKED },
+        { "other issuer",                 "Intermediate", &g_Other,  GOOD,    CRYPT_E_NO_REVOCATION_CHECK },
+        { "other issuer, revoked",        "Intermediate", &g_Other,  REVOKED, CRYPT_E_REVOKED },
+        { "same name, other key",         "Issuer",       &g_Other,  GOOD,    CRYPT_E_NO_REVOCATION_CHECK },
+        { "same name, other key, revoked", "Issuer",      &g_Other,  REVOKED, CRYPT_E_REVOKED },
+        { "other name, same key",         "Intermediate", &g_Issuer, GOOD,    CRYPT_E_NO_REVOCATION_CHECK },
+    };
+    TEST_EXTENSIONS Extensions = { "/ocsp" }, CaExtensions = { NULL };
+    const CERT_CONTEXT *Certificate, *Intermediate;
+    CERT_REVOCATION_STATUS Status = { sizeof(Status) };
+    CERT_REVOCATION_PARA Para = { sizeof(Para) };
+    void *Contexts[2];
+    DER Data;
+    BOOL Ret;
+    int i;
+
+    for (i = 0; i < ARRAYSIZE(Cases); i++)
+    {
+        trace("issuer: %s\n", Cases[i].Name);
+        Certificate = MakeCertificate(++g_Serial, "Checked", &g_Responder, Cases[i].Issuer, Cases[i].IssuerKey, -DAY,
+                                      30 * DAY, &Extensions);
+        Data = ResponseData(g_Serial, "Issuer", &g_Issuer, Cases[i].Status, DAY);
+        TestResponse(Certificate, g_IssuerCert, Sign(&g_Issuer, OID_SHA256RSA, Data, None), Cases[i].Expected,
+                     Cases[i].Expected != CRYPT_E_NO_REVOCATION_CHECK);
+    }
+
+    /* A chain in one call: the issuer is the one of the last certificate */
+    CaExtensions.Ca = TRUE;
+    CaExtensions.KeyUsage = CERT_KEY_CERT_SIGN_KEY_USAGE | CERT_CRL_SIGN_KEY_USAGE;
+    Intermediate = MakeCertificate(++g_Serial, "Intermediate", &g_Other, "Issuer", &g_Issuer, -DAY, 30 * DAY, &CaExtensions);
+    Certificate = MakeCertificate(++g_Serial, "Checked", &g_Responder, "Intermediate", &g_Other, -DAY, 30 * DAY, &Extensions);
+    if (Certificate && Intermediate)
+    {
+        Serve("/ocsp", Response(Sign(&g_Issuer, OID_SHA256RSA, ResponseData(g_Serial, "Issuer", &g_Issuer, GOOD, DAY), None)));
+        Contexts[0] = (void *)Certificate;
+        Contexts[1] = (void *)Intermediate;
+        Para.pIssuerCert = g_IssuerCert;
+        Ret = pCertDllVerifyRevocation(X509_ASN_ENCODING, CERT_CONTEXT_REVOCATION_TYPE, 2, Contexts,
+                                       CERT_VERIFY_REV_CHAIN_FLAG, &Para, &Status);
+        ok(!Ret && Status.dwError == CRYPT_E_NO_REVOCATION_CHECK && Status.dwIndex == 0,
+           "Returned %d, error %#lx, index %lu\n", Ret, Status.dwError, Status.dwIndex);
+        Serve("/ocsp", None);
+    }
+    CertFreeCertificateContext(Certificate);
+    CertFreeCertificateContext(Intermediate);
+}
+
 /* What the chain of the certificate says */
 static void TestChain(void)
 {
@@ -381,6 +441,7 @@ START_TEST(OcspResponse)
         TestAlgorithms();
         TestEntries();
         TestDelegated();
+        TestOtherIssuers();
         TestChain();
     }
     CertFreeCertificateContext(g_IssuerCert);

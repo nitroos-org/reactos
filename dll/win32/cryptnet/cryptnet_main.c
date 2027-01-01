@@ -2350,6 +2350,13 @@ static DWORD verify_cert_revocation_from_aia_ext(const CRYPT_DATA_BLOB *value, c
                     /* A reply that tells nothing, such as "try later", is no answer of the responder. */
                     if (error == CRYPT_E_NO_REVOCATION_CHECK)
                         error = CRYPT_E_REVOCATION_OFFLINE;
+                    /* The responder was asked about a certificate of this issuer. When the cert is from another one, that
+                     * does not tell that it is good. */
+                    if (error == ERROR_SUCCESS && !is_cert_issued_by(cert, pRevPara->pIssuerCert))
+                    {
+                        memset(next_update, 0, sizeof(*next_update));
+                        error = CRYPT_E_REVOCATION_OFFLINE;
+                    }
                 }
             }
             else
