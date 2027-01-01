@@ -13,6 +13,7 @@ list(APPEND SOURCE
     CompanyNameText.c
     ComponentsList.c
     FreeLdrIniUpdate.c
+    FreeSpaceOnDisk.c
     GptLayout.c
     IsValidInstallDirectory.c
     KeylessEntries.c
