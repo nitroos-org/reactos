@@ -1506,6 +1506,25 @@ static HRESULT WINAPI domdoc_load(IXMLDOMDocument3 *iface, VARIANT source, VARIA
         }
         break;
 
+    case VT_DISPATCH:
+        /* Another document, or any object that can be read as a stream */
+        if (V_DISPATCH(&source)
+            && (IDispatch_QueryInterface(V_DISPATCH(&source), &IID_IStream, (void **)&stream) == S_OK
+            || IDispatch_QueryInterface(V_DISPATCH(&source), &IID_ISequentialStream, (void **)&stream) == S_OK))
+        {
+            hr = doc->error = domdoc_load_from_stream(doc, stream);
+            ISequentialStream_Release(stream);
+            if (SUCCEEDED(hr))
+            {
+                *result = VARIANT_TRUE;
+                return hr;
+            }
+        }
+        else
+        {
+            FIXME("Unsupported object.\n");
+        }
+        break;
     default:
         FIXME("VT type not supported (%d)\n", V_VT(&source));
     }

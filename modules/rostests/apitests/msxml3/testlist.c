@@ -15,6 +15,7 @@ extern void func_BoundsCheck(void);
 extern void func_DOMDocument(void);
 extern void func_DOMSelection(void);
 extern void func_ExternalEntity(void);
+extern void func_LoadDocumentObject(void);
 extern void func_NamespaceManager(void);
 extern void func_NodeInterface(void);
 extern void func_NodeOfCaller(void);
@@ -38,6 +39,7 @@ const struct test winetest_testlist[] =
     { "DOMDocument", func_DOMDocument },
     { "DOMSelection", func_DOMSelection },
     { "ExternalEntity", func_ExternalEntity },
+    { "LoadDocumentObject", func_LoadDocumentObject },
     { "NamespaceManager", func_NamespaceManager },
     { "NodeInterface", func_NodeInterface },
     { "NodeOfCaller", func_NodeOfCaller },

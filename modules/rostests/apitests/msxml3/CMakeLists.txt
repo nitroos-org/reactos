@@ -7,6 +7,7 @@ list(APPEND SOURCE
     DOMDocument.c
     DOMSelection.c
     ExternalEntity.c
+    LoadDocumentObject.c
     NamespaceManager.c
     NodeInterface.c
     NodeOfCaller.c
