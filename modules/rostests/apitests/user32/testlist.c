@@ -278,6 +278,7 @@ extern void func_NcPaintActive(void);
 extern void func_NcPaintClient(void);
 extern void func_NcPaintRgn(void);
 extern void func_NextDlgItem(void);
+extern void func_NextForeground(void);
 extern void func_OwnDcDestroy(void);
 extern void func_PaintDesktopSwitch(void);
 extern void func_PrintWindow(void);
@@ -698,6 +699,7 @@ const struct test winetest_testlist[] =
     { "NcPaintClient", func_NcPaintClient },
     { "NcPaintRgn", func_NcPaintRgn },
     { "NextDlgItem", func_NextDlgItem },
+    { "NextForeground", func_NextForeground },
     { "OwnDcDestroy", func_OwnDcDestroy },
     { "PaintDesktopSwitch", func_PaintDesktopSwitch },
     { "PrintWindow", func_PrintWindow },

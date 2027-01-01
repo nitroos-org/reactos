@@ -365,6 +365,20 @@ BOOL FASTCALL ActivateOtherWindowMin(PWND Wnd)
     return FALSE;
 }
 
+/* The taskbar, which is a topmost tool window of the process of the shell window, or the window of the desktop icons: activated in place
+   of a window that goes away only when there is no other window */
+BOOL FASTCALL IntIsShellBarOrDesktop(_In_ PWND Wnd)
+{
+    PWND WndShell;
+
+    if (Wnd->state2 & WNDS2_BOTTOMMOST)
+        return TRUE;
+    if ((Wnd->ExStyle & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW)) != (WS_EX_TOPMOST | WS_EX_TOOLWINDOW))
+        return FALSE;
+    WndShell = Wnd->head.rpdesk ? ValidateHwndNoJob(Wnd->head.rpdesk->rpwinstaParent->ShellWindow) : NULL;
+    return WndShell && WndShell->head.pti->ppi == Wnd->head.pti->ppi;
+}
+
 /*******************************************************************
  *         can_activate_window
  *
@@ -397,7 +411,7 @@ BOOL FASTCALL can_activate_window( PWND Wnd OPTIONAL)
 VOID FASTCALL
 co_WinPosActivateOtherWindow(PWND Wnd)
 {
-   PWND WndTo = NULL;
+   PWND WndTo = NULL, WndShell = NULL;
    USER_REFERENCE_ENTRY Ref;
 
    ASSERT_REFS_CO(Wnd);
@@ -419,14 +433,21 @@ co_WinPosActivateOtherWindow(PWND Wnd)
       if (can_activate_window(WndTo)) goto done;
    }
 
+   /* A window without an owner gives the foreground back to the window that had it before */
+   if (!Wnd->spwndOwner && (WndTo = IntGetForegroundBefore(Wnd))) goto done;
+
    /* Pick a next top-level window. */
-   /* FIXME: Search for non-tooltip windows first. */
    WndTo = Wnd;
    for (;;)
    {
       if (!(WndTo = WndTo->spwndNext))  break;
-      if (can_activate_window( WndTo )) goto done;
+      if (can_activate_window( WndTo ))
+      {
+         if (!IntIsShellBarOrDesktop(WndTo)) goto done;
+         if (!WndShell) WndShell = WndTo;
+      }
    }
+   if ((WndTo = WndShell)) goto done;
 
    /*
       Fixes wine win.c:test_SetParent last ShowWindow test after popup dies.
@@ -472,6 +493,14 @@ done:
       if (co_IntSetForegroundWindow(WndTo))
       {
          if (WndTo) UserDerefObjectCo(WndTo);
+         return;
+      }
+      /* The messages of the activation run code of programs, and the window can be gone now. What that code activated stays active */
+      if (WndTo && !VerifyWnd(WndTo))
+      {
+         UserDerefObjectCo(WndTo);
+         if (!gpqForeground || !gpqForeground->spwndActive || gpqForeground->spwndActive == Wnd)
+            UserSetActiveWindow(NULL);
          return;
       }
    }
@@ -4169,7 +4198,24 @@ co_WinPosShowWindow(PWND Wnd, INT Cmd)
       {
           if (UserIsDesktopWindow(Wnd->spwndParent))
           {
-              if (!ActivateOtherWindowMin(Wnd))
+              PWND WndBefore = (Cmd == SW_HIDE && !Wnd->spwndOwner) ? IntGetForegroundBefore(Wnd) : NULL;
+              BOOL Activated = FALSE;
+
+              if (WndBefore)
+              {
+                 USER_REFERENCE_ENTRY RefBefore;
+
+                 UserRefObjectCo(WndBefore, &RefBefore);
+                 Activated = co_IntSetForegroundWindow(WndBefore);
+                 UserDerefObjectCo(WndBefore);
+
+                 /* The messages of the activation run code of programs: the window can be gone, or another one can be active now */
+                 if (!VerifyWnd(Wnd))
+                    return WasVisible;
+                 if (Wnd != pti->MessageQueue->spwndActive || pti->MessageQueue != IntGetFocusMessageQueue())
+                    Activated = TRUE;
+              }
+              if (!Activated && !ActivateOtherWindowMin(Wnd))
               {
                 co_WinPosActivateOtherWindow(Wnd);
               }

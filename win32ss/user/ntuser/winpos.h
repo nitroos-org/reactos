@@ -56,6 +56,7 @@ IntEqualRect(RECTL *lprc1, RECTL *lprc2)
 }
 
 BOOL FASTCALL ActivateOtherWindowMin(PWND);
+BOOL FASTCALL IntIsShellBarOrDesktop(_In_ PWND Wnd);
 UINT FASTCALL co_WinPosArrangeIconicWindows(PWND parent);
 BOOL FASTCALL IntGetClientOrigin(PWND Window, LPPOINT Point);
 VOID FASTCALL WinPosInternalMoveWindow(PWND Window, INT MoveX, INT MoveY);

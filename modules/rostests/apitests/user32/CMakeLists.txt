@@ -247,6 +247,7 @@ list(APPEND SOURCE
     NcPaintClient.c
     NcPaintRgn.c
     NextDlgItem.c
+    NextForeground.c
     OwnDcDestroy.c
     PaintDesktopSwitch.c
     ExtractIconAni.c
