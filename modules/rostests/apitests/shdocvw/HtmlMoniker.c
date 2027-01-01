@@ -63,6 +63,10 @@ static struct
     PCSTR pszText;
     UINT cBind;         /* Calls of BindToStorage */
     UINT Calls;
+    PCWSTR pszName;     /* The display name */
+    UINT cNames;        /* Calls of GetDisplayName */
+    UINT NoName;        /* The call of GetDisplayName that fails, 0 for none */
+    HRESULT hrBind;     /* What BindToStorage fails with */
 } s_Own;
 
 static HRESULT STDMETHODCALLTYPE Own_QueryInterface(IMoniker *This, REFIID riid, void **ppv)
@@ -159,6 +163,8 @@ static HRESULT STDMETHODCALLTYPE Own_BindToStorage(IMoniker *This, IBindCtx *Bin
 
     s_Own.cBind++;
     *ppv = NULL;
+    if (FAILED(s_Own.hrBind))
+        return s_Own.hrBind;
     if (s_Own.Calls != NOTHING)
         CallBack(Bind);
     Stream = SHCreateMemStream((const BYTE *)s_Own.pszText, lstrlenA(s_Own.pszText));
@@ -230,7 +236,10 @@ static HRESULT STDMETHODCALLTYPE Own_RelativePathTo(IMoniker *This, IMoniker *Se
 
 static HRESULT STDMETHODCALLTYPE Own_GetDisplayName(IMoniker *This, IBindCtx *Bind, IMoniker *Left, LPOLESTR *ppszName)
 {
-    return SHStrDupW(L"x-test://1/page.htm", ppszName);
+    *ppszName = NULL;
+    if (++s_Own.cNames == s_Own.NoName)
+        return E_FAIL;
+    return SHStrDupW(s_Own.pszName, ppszName);
 }
 
 static HRESULT STDMETHODCALLTYPE Own_ParseDisplayName(IMoniker *This, IBindCtx *Bind, IMoniker *Left, LPOLESTR pszName, ULONG *pcEaten, IMoniker **Out)
@@ -279,6 +288,7 @@ static void TestPage(PCSTR pszName, UINT Calls, PCSTR pszText, BOOL bAvailable, 
     s_Own.pszText = pszText;
     s_Own.cBind = 0;
     s_Own.Calls = Calls;
+    s_Own.pszName = L"x-test://1/page.htm";
     hr = IHTMLDocument2_QueryInterface(Doc, &IID_IPersistMoniker, (void **)&Persist);
     ok(hr == S_OK, "no IPersistMoniker, 0x%lx\n", hr);
     hr = CreateBindCtx(0, &Bind);
@@ -321,6 +331,95 @@ static void TestPage(PCSTR pszName, UINT Calls, PCSTR pszText, BOOL bAvailable, 
     IHTMLDocument2_Release(Doc);
 }
 
+static void CheckAddress(PCSTR pszName, IHTMLDocument2 *Doc, PCWSTR pszUrl, PCWSTR pszTitle)
+{
+    BSTR Text = NULL;
+    HRESULT hr;
+
+    hr = IHTMLDocument2_get_URL(Doc, &Text);
+    CheckText(pszName, "URL", hr, Text, pszUrl);
+    Text = NULL;
+    hr = IHTMLDocument2_get_title(Doc, &Text);
+    CheckText(pszName, "title", hr, Text, pszTitle);
+}
+
+/* Several pages in the same document. The page before, with its address, stays until the next one starts */
+static void TestSecondPage(void)
+{
+    static const struct
+    {
+        PCSTR Name;
+        PCWSTR Url, Title, UrlBefore, TitleBefore;
+        PCSTR Text;
+        BOOL Wait;
+        HRESULT hrBind;
+    } Pages[] =
+    {
+        { "first page", L"x-test://1/first.htm", L"first", L"about:blank", L"",
+          "<html><head><title>first</title></head><body>1</body></html>", TRUE },
+        { "second page", L"x-test://2/second.htm", L"second", L"x-test://1/first.htm", L"first",
+          "<html><head><title>second</title></head><body>2</body></html>", TRUE },
+        { "refused page", L"x-test://5/refused.htm", L"", L"x-test://2/second.htm", L"second", "", FALSE, E_ACCESSDENIED },
+        { "page that does not start", L"x-test://3/third.htm", L"third", L"x-test://2/second.htm", L"second",
+          "<html><head><title>third</title></head><body>3</body></html>", FALSE },
+        { "last page", L"x-test://4/last.htm", L"last", L"x-test://2/second.htm", L"second",
+          "<html><head><title>last</title></head><body>4</body></html>", TRUE },
+    };
+    IPersistStreamInit *Init = NULL;
+    IPersistMoniker *Persist = NULL;
+    IHTMLDocument2 *Doc = NULL;
+    IBindCtx *Bind;
+    HRESULT hr;
+    UINT i;
+
+    hr = CoCreateInstance(&CLSID_HTMLDocument, NULL, CLSCTX_INPROC_SERVER, &IID_IHTMLDocument2, (void **)&Doc);
+    ok(hr == S_OK, "CoCreateInstance returned 0x%lx\n", hr);
+    if (hr != S_OK)
+        return;
+    s_Own.IMoniker_iface.lpVtbl = &s_OwnVtbl;
+    s_Own.Refs = 1;
+    s_Own.Calls = NOTHING;
+    IHTMLDocument2_QueryInterface(Doc, &IID_IPersistStreamInit, (void **)&Init);
+    IHTMLDocument2_QueryInterface(Doc, &IID_IPersistMoniker, (void **)&Persist);
+    hr = IPersistStreamInit_InitNew(Init);
+    ok(hr == S_OK, "InitNew returned 0x%lx\n", hr);
+    ok(WaitForDocument(Doc), "the empty page is not complete\n");
+    CheckAddress("empty page", Doc, L"about:blank", L"");
+
+    for (i = 0; i < _countof(Pages); i++)
+    {
+        s_Own.pszName = Pages[i].Url;
+        s_Own.pszText = Pages[i].Text;
+        s_Own.hrBind = Pages[i].hrBind;
+        CreateBindCtx(0, &Bind);
+        hr = IPersistMoniker_Load(Persist, FALSE, &s_Own.IMoniker_iface, Bind, STGM_READ);
+        IBindCtx_Release(Bind);
+        if (SUCCEEDED(Pages[i].hrBind))
+            ok(hr == S_OK, "%s: Load returned 0x%lx\n", Pages[i].Name, hr);
+        trace("%s\n", Pages[i].Name);
+        CheckAddress("behind Load", Doc, Pages[i].UrlBefore, Pages[i].TitleBefore);
+        if (!Pages[i].Wait)
+            continue;
+        ok(WaitForDocument(Doc), "%s: the document is not complete\n", Pages[i].Name);
+        CheckAddress(Pages[i].Name, Doc, Pages[i].Url, Pages[i].Title);
+    }
+    /* The address of this page cannot be asked when it starts, it loads all the same */
+    s_Own.hrBind = S_OK;
+    s_Own.cNames = 0;
+    s_Own.NoName = 2;
+    CreateBindCtx(0, &Bind);
+    hr = IPersistMoniker_Load(Persist, FALSE, &s_Own.IMoniker_iface, Bind, STGM_READ);
+    IBindCtx_Release(Bind);
+    ok(hr == S_OK, "no second name: Load returned 0x%lx\n", hr);
+    ok(WaitForDocument(Doc), "no second name: the document is not complete\n");
+    ok(s_Own.cNames >= 2, "GetDisplayName was called %u times\n", s_Own.cNames);
+    s_Own.NoName = 0;
+
+    IPersistMoniker_Release(Persist);
+    IPersistStreamInit_Release(Init);
+    IHTMLDocument2_Release(Doc);
+}
+
 START_TEST(HtmlMoniker)
 {
     static const CHAR s_szPage[] = "<html><head><title>mine</title></head><body><p>hello</p></body></html>";
@@ -346,6 +445,8 @@ START_TEST(HtmlMoniker)
     memset(s_szLong + cch, 'x', 20000);
     s_szLong[cch + 19999] = 'y';
     TestPage("long", NOTHING, s_szLong, FALSE, L"long", 20000, L"xy");
+
+    TestSecondPage();
 
     OleUninitialize();
 }

@@ -661,6 +661,7 @@ static HRESULT WINAPI DocObjPersistMoniker_Load(IPersistMoniker *iface, BOOL fFu
         IMoniker *pimkName, LPBC pibc, DWORD grfMode)
 {
     HTMLDocumentObj *This = HTMLDocumentObj_from_IPersistMoniker(iface);
+    BOOL first_page;
     IMoniker *mon;
     HRESULT hres;
 
@@ -707,6 +708,7 @@ static HRESULT WINAPI DocObjPersistMoniker_Load(IPersistMoniker *iface, BOOL fFu
         IMoniker_AddRef(mon = pimkName);
     }
 
+    first_page = !This->window->mon;
     prepare_for_binding(This, mon, FALSE);
     call_docview_84(This);
     hres = set_moniker(This->window, mon, NULL, pibc, NULL, TRUE);
@@ -714,6 +716,7 @@ static HRESULT WINAPI DocObjPersistMoniker_Load(IPersistMoniker *iface, BOOL fFu
     if(FAILED(hres))
         return hres;
 
+    This->window->pending_window->replaces_page = !first_page;
     return start_binding(This->window->pending_window, (BSCallback*)This->window->pending_window->bscallback, pibc);
 }
 
