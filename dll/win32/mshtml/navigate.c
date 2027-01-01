@@ -291,6 +291,7 @@ static HRESULT WINAPI BindStatusCallback_OnStartBinding(IBindStatusCallback *ifa
 
     IBinding_AddRef(pbind);
     This->binding = pbind;
+    This->called_back = TRUE;
 
     if(This->window)
         list_add_head(&This->window->bindings, &This->entry);
@@ -333,6 +334,7 @@ static HRESULT WINAPI BindStatusCallback_OnStopBinding(IBindStatusCallback *ifac
 
     /* NOTE: IE7 calls GetBindResult here */
 
+    This->called_back = TRUE;
     hres = This->vtbl->stop_binding(This, hresult);
 
     unlink_ref(&This->binding);
@@ -392,6 +394,7 @@ static HRESULT WINAPI BindStatusCallback_OnDataAvailable(IBindStatusCallback *if
 
     TRACE("(%p)->(%08lx %ld %p %p)\n", This, grfBSCF, dwSize, pformatetc, pstgmed);
 
+    This->called_back = TRUE;
     return This->vtbl->read_data(This, pstgmed->pstm);
 }
 
@@ -861,6 +864,8 @@ static void query_http_info(nsChannelBSC *This, IWinInetHttpInfo *wininet_info)
     free(wbuf);
 }
 
+static HRESULT read_bound_stream(BSCallback *bsc, IStream *stream);
+
 HRESULT start_binding(HTMLInnerWindow *inner_window, BSCallback *bscallback, IBindCtx *bctx)
 {
     IStream *str = NULL;
@@ -893,8 +898,15 @@ HRESULT start_binding(HTMLInnerWindow *inner_window, BSCallback *bscallback, IBi
         return hres;
     }
 
-    if(str)
+    if(str) {
+        /* A moniker that has its data at hand returns it here and calls nothing back */
+        if(hres == S_OK && !bscallback->called_back)
+            hres = read_bound_stream(bscallback, str);
+        else
+            hres = S_OK;
         IStream_Release(str);
+        return hres;
+    }
 
     return S_OK;
 }
@@ -2252,6 +2264,31 @@ HRESULT channelbsc_load_stream(HTMLInnerWindow *pending_window, IMoniker *mon, I
         hres = async_stop_request(bscallback);
     if(FAILED(hres))
         IBindStatusCallback_OnStopBinding(&bscallback->bsc.IBindStatusCallback_iface, hres, NULL);
+
+    return hres;
+}
+
+/* The page of a moniker that returned its stream without a binding */
+static HRESULT read_bound_stream(BSCallback *bsc, IStream *stream)
+{
+    nsChannelBSC *This;
+    HRESULT hres;
+
+    if(bsc->vtbl != &nsChannelBSCVtbl)
+        return S_OK;
+
+    This = nsChannelBSC_from_BSCallback(bsc);
+    if(!This->is_doc_channel || !This->bsc.window || !This->nschannel || !This->nslistener)
+        return S_OK;
+
+    if(!This->nschannel->content_type && !(This->nschannel->content_type = strdup("text/html")))
+        return E_OUTOFMEMORY;
+
+    hres = read_stream_data(This, stream);
+    if(SUCCEEDED(hres))
+        hres = async_stop_request(This);
+    if(FAILED(hres))
+        IBindStatusCallback_OnStopBinding(&This->bsc.IBindStatusCallback_iface, hres, NULL);
 
     return hres;
 }
