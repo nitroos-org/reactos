@@ -269,6 +269,15 @@ WarmSocketForConnection(PAFD_FCB FCB) {
                                            &FCB->Connection.Handle,
                                            &FCB->Connection.Object );
 
+    /* As for the address file (WarmSocketForBind): a file of the socket's own transport device, or closed unused */
+    if( NT_SUCCESS(Status) && FCB->Connection.Object->DeviceObject != FCB->TdiDeviceObject ) {
+        ObDereferenceObject(FCB->Connection.Object);
+        ZwClose(FCB->Connection.Handle);
+        FCB->Connection.Object = NULL;
+        FCB->Connection.Handle = INVALID_HANDLE_VALUE;
+        Status = STATUS_OBJECT_TYPE_MISMATCH;
+    }
+
     if( NT_SUCCESS(Status) ) {
         Status = TdiAssociateAddressFile( FCB->AddressFile.Handle,
                                           FCB->Connection.Object );

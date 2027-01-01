@@ -543,6 +543,142 @@ AfdRawAllowed(PIRP Irp, PIO_STACK_LOCATION IrpSp, ULONG Protocol)
     return Allowed;
 }
 
+/*
+ * Settles the transport of a socket that is being created. Runs in the thread of the creator.
+ *
+ * The name in the create packet is the caller's: it is opened once here, for the attributes only, with every
+ * sharing, with no extended attribute and never creating anything, and closed again before this function returns.
+ * The object that this open ends on is then looked at, not the name: it must be a file of a transport device
+ * (TdiIsTransportFileObject). The socket keeps that device object, referenced, and the device's own name in the
+ * object namespace followed by the file part of the open. The address and connection files of the socket are
+ * opened later by that name and are used only if they are files of that same device (WarmSocketForBind,
+ * WarmSocketForConnection): the caller's name is never opened for more than its attributes, and no TDI request
+ * goes to an object that was not verified.
+ *
+ * The open is not checked against the creator's token. A socket never needed access to the transport device (its
+ * files were always opened by this driver), and the descriptors of the transport devices grant nothing to an
+ * AppContainer or to a restricted token without Everyone, whose sockets work: who may have which socket is decided
+ * where it was before (the raw socket check below, the transport's own checks, the firewall).
+ *
+ * Returns the status of the open if the name cannot be opened, STATUS_OBJECT_TYPE_MISMATCH if it opens something
+ * that is not a transport.
+ */
+static NTSTATUS
+AfdResolveTransport(PIRP Irp, const WCHAR *Name, ULONG Size, PUNICODE_STRING Canonical, PDEVICE_OBJECT *Device)
+{
+    UNICODE_STRING Given;
+    OBJECT_ATTRIBUTES Attr;
+    IO_STATUS_BLOCK Iosb;
+    HANDLE Handle;
+    PFILE_OBJECT File;
+    POBJECT_NAME_INFORMATION Info;
+    ULONG InfoSize = sizeof(OBJECT_NAME_INFORMATION) + 128 * sizeof(WCHAR), Needed, Total;
+    NTSTATUS Status;
+
+    RtlInitEmptyUnicodeString(Canonical, NULL, 0);
+    *Device = NULL;
+
+    if (Size == 0 || (Size % sizeof(WCHAR)) != 0 || Size > MAXUSHORT - sizeof(WCHAR))
+        return STATUS_OBJECT_NAME_INVALID;
+
+    Given.Buffer = (PWCH)Name;
+    Given.Length = Given.MaximumLength = (USHORT)Size;
+
+    InitializeObjectAttributes(&Attr,
+                               &Given,
+                               OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
+                               NULL,
+                               NULL);
+    Status = ZwCreateFile(&Handle,
+                          FILE_READ_ATTRIBUTES,
+                          &Attr,
+                          &Iosb,
+                          NULL,
+                          0,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                          FILE_OPEN,
+                          0,
+                          NULL,
+                          0);
+    if (!NT_SUCCESS(Status))
+        return Status;
+
+    Status = ObReferenceObjectByHandle(Handle, 0, *IoFileObjectType, KernelMode, (PVOID *)&File, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        ZwClose(Handle);
+        return Status;
+    }
+
+    if (!TdiIsTransportFileObject(File))
+    {
+        Status = STATUS_OBJECT_TYPE_MISMATCH;
+        goto Done;
+    }
+
+    /* The name of the device itself: one retry with the size the object manager asks for */
+    Info = ExAllocatePoolWithTag(PagedPool, InfoSize, TAG_AFD_TRANSPORT_ADDRESS);
+    if (!Info)
+    {
+        Status = STATUS_NO_MEMORY;
+        goto Done;
+    }
+    Needed = 0;
+    Status = ObQueryNameString(File->DeviceObject, Info, InfoSize, &Needed);
+    if (Status == STATUS_INFO_LENGTH_MISMATCH && Needed > InfoSize)
+    {
+        ExFreePoolWithTag(Info, TAG_AFD_TRANSPORT_ADDRESS);
+        InfoSize = Needed;
+        Info = ExAllocatePoolWithTag(PagedPool, InfoSize, TAG_AFD_TRANSPORT_ADDRESS);
+        if (!Info)
+        {
+            Status = STATUS_NO_MEMORY;
+            goto Done;
+        }
+        Status = ObQueryNameString(File->DeviceObject, Info, InfoSize, &Needed);
+    }
+    if (NT_SUCCESS(Status) && (!Info->Name.Buffer || !Info->Name.Length))
+    {
+        /* A device without a name cannot be opened again */
+        Status = STATUS_OBJECT_TYPE_MISMATCH;
+    }
+    if (NT_SUCCESS(Status))
+    {
+        Total = (ULONG)Info->Name.Length + File->FileName.Length;
+        if (Total > MAXUSHORT - sizeof(WCHAR))
+        {
+            Status = STATUS_OBJECT_NAME_INVALID;
+        }
+        else
+        {
+            Canonical->Buffer = ExAllocatePoolWithTag(NonPagedPool, Total, TAG_AFD_TRANSPORT_ADDRESS);
+            if (!Canonical->Buffer)
+            {
+                Status = STATUS_NO_MEMORY;
+            }
+            else
+            {
+                RtlCopyMemory(Canonical->Buffer, Info->Name.Buffer, Info->Name.Length);
+                if (File->FileName.Length)
+                {
+                    RtlCopyMemory((PUCHAR)Canonical->Buffer + Info->Name.Length,
+                                  File->FileName.Buffer,
+                                  File->FileName.Length);
+                }
+                Canonical->Length = Canonical->MaximumLength = (USHORT)Total;
+                *Device = File->DeviceObject;
+                ObReferenceObject(*Device);
+            }
+        }
+    }
+    ExFreePoolWithTag(Info, TAG_AFD_TRANSPORT_ADDRESS);
+
+Done:
+    ObDereferenceObject(File);
+    ZwClose(Handle);
+    return Status;
+}
+
 static NTSTATUS NTAPI
 AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
                 PIO_STACK_LOCATION IrpSp) {
@@ -555,6 +691,8 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     PWCHAR EaInfoValue = NULL;
     PWCHAR TransportName = NULL;
     ULONG SizeOfTransportName = 0;
+    UNICODE_STRING Transport = { 0, 0, NULL };
+    PDEVICE_OBJECT TransportDevice = NULL;
     //UINT Disposition;
     UINT i;
     NTSTATUS Status = STATUS_SUCCESS;
@@ -608,14 +746,32 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
             return STATUS_INVALID_PARAMETER;
         }
 
-        /* A raw socket of a protocol its creator may not use: WSAEACCES, as on Windows */
+        /* The transport the name stands for, opened as the creator and verified. A socket with no transport name
+           is made as before and cannot be bound or connected (STATUS_NO_SUCH_DEVICE). */
+        if( SizeOfTransportName != 0 )
+        {
+            Status = AfdResolveTransport(Irp, TransportName, SizeOfTransportName, &Transport, &TransportDevice);
+            if( !NT_SUCCESS(Status) )
+            {
+                AFD_DbgPrint(MIN_TRACE,("Transport name refused (0x%x)\n", Status));
+                Irp->IoStatus.Status = Status;
+                IoCompleteRequest( Irp, IO_NO_INCREMENT );
+                return Status;
+            }
+        }
+
+        /* A raw socket of a protocol its creator may not use: WSAEACCES, as on Windows. The name looked at is the
+           transport's own, so the answer does not depend on the spelling or on a link the caller used. */
         {
             ULONG RawProtocol;
 
-            if( AfdRawTransportProtocol(TransportName, SizeOfTransportName, &RawProtocol) &&
+            if( Transport.Buffer &&
+                AfdRawTransportProtocol(Transport.Buffer, Transport.Length, &RawProtocol) &&
                 !AfdRawAllowed(Irp, IrpSp, RawProtocol) )
             {
                 AFD_DbgPrint(MIN_TRACE,("Raw protocol %lu refused\n", RawProtocol));
+                ExFreePoolWithTag(Transport.Buffer, TAG_AFD_TRANSPORT_ADDRESS);
+                ObDereferenceObject(TransportDevice);
                 Irp->IoStatus.Status = STATUS_ACCESS_DENIED;
                 IoCompleteRequest( Irp, IO_NO_INCREMENT );
                 return STATUS_ACCESS_DENIED;
@@ -630,6 +786,10 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     FCB = ExAllocatePoolWithTag(NonPagedPool, sizeof(AFD_FCB), TAG_AFD_FCB);
     if( FCB == NULL ) {
+        if (Transport.Buffer)
+            ExFreePoolWithTag(Transport.Buffer, TAG_AFD_TRANSPORT_ADDRESS);
+        if (TransportDevice)
+            ObDereferenceObject(TransportDevice);
         Irp->IoStatus.Status = STATUS_NO_MEMORY;
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return STATUS_NO_MEMORY;
@@ -677,27 +837,9 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     AFD_DbgPrint(MID_TRACE,("%p: Checking command channel\n", FCB));
 
     if( ConnectInfo ) {
-        FCB->TdiDeviceName.Length = SizeOfTransportName;
-        FCB->TdiDeviceName.MaximumLength = FCB->TdiDeviceName.Length;
-        FCB->TdiDeviceName.Buffer = ExAllocatePoolWithTag(NonPagedPool,
-                                                          FCB->TdiDeviceName.Length,
-                                                          TAG_AFD_TRANSPORT_ADDRESS);
-
-        if( !FCB->TdiDeviceName.Buffer ) {
-            /* Give back the reference taken on the creating process above: left alone, the process
-             * could never be deleted after it exited (it stays a zombie for the life of the system) */
-            if (FCB->OwnerProcess)
-                ObDereferenceObject(FCB->OwnerProcess);
-            ExFreePoolWithTag(FCB, TAG_AFD_FCB);
-            AFD_DbgPrint(MID_TRACE,("Could not copy target string\n"));
-            Irp->IoStatus.Status = STATUS_NO_MEMORY;
-            IoCompleteRequest( Irp, IO_NETWORK_INCREMENT );
-            return STATUS_NO_MEMORY;
-        }
-
-        RtlCopyMemory( FCB->TdiDeviceName.Buffer,
-                       TransportName,
-                       FCB->TdiDeviceName.Length );
+        /* The verified transport: its name and its device object are the socket's from here on */
+        FCB->TdiDeviceName = Transport;
+        FCB->TdiDeviceObject = TransportDevice;
 
         AFD_DbgPrint(MID_TRACE,("Success: %s %wZ\n",
                                 EaInfo->EaName, &FCB->TdiDeviceName));
@@ -724,6 +866,8 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         {
             ExFreePoolWithTag(FCB->TdiDeviceName.Buffer, TAG_AFD_TRANSPORT_ADDRESS);
         }
+        if (FCB->TdiDeviceObject)
+            ObDereferenceObject(FCB->TdiDeviceObject);
         if (FCB->OwnerProcess)
             ObDereferenceObject(FCB->OwnerProcess);
         ExFreePoolWithTag(FCB, TAG_AFD_FCB);
@@ -1230,6 +1374,8 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     {
         ExFreePoolWithTag(FCB->TdiDeviceName.Buffer, TAG_AFD_TRANSPORT_ADDRESS);
     }
+    if (FCB->TdiDeviceObject)
+        ObDereferenceObject(FCB->TdiDeviceObject);
 
     ExFreePoolWithTag(FCB, TAG_AFD_FCB);
 
