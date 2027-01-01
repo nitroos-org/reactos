@@ -461,6 +461,8 @@ HRESULT node_create_provider(const struct domnode *node, void *iface, void **obj
  */
 static struct domnode *get_node_of_caller(const struct domnode *node, void *iface)
 {
+    /* Only the nodes of version 6 ask. This is read first: the code of the application can release "node" */
+    const bool asks = node && node_is_msxml6_interface(node, &IID_msxml6_node);
     struct node_question question = { .thread = GetCurrentThreadId() };
     IServiceProvider *provider = NULL;
     ISequentialStream *stream = NULL;
@@ -470,8 +472,7 @@ static struct domnode *get_node_of_caller(const struct domnode *node, void *ifac
     if ((obj = get_node_obj(iface)))
         return domnode_addref(obj);
 
-    /* Only the nodes of version 6 ask */
-    if (!node || !node_is_msxml6_interface(node, &IID_msxml6_node))
+    if (!asks)
         return NULL;
 
     if (FAILED(IUnknown_QueryInterface((IUnknown *)iface, &IID_IServiceProvider, (void **)&provider)) || !provider)

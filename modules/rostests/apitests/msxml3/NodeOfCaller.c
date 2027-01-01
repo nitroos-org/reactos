@@ -48,6 +48,9 @@ typedef struct WRAPPER
     IXMLDOMDocument *Document;
     IXMLDOMNode *Later;         /* the node inside after the first question, if there is one */
     struct WRAPPER *LetsGo;     /* an object whose node is released by the question, if there is one */
+    IXMLDOMSelection *Selection;/* gets another context when the object is asked for the first time, if there is one */
+    IXSLTemplate *Template;     /* gets another stylesheet then, if there is one */
+    IXMLDOMNode *Other;         /* the other context or stylesheet */
 } WRAPPER;
 
 static WRAPPER *FromProvider(IServiceProvider *This)
@@ -63,8 +66,23 @@ static WRAPPER *FromStream(ISequentialStream *This)
 static HRESULT WINAPI Wrapper_QueryInterface(IXMLDOMNode *This, REFIID Iid, void **Out)
 {
     WRAPPER *Wrapper = (WRAPPER *)This;
+    IXMLDOMSelection *Selection = Wrapper->Selection;
+    IXSLTemplate *Template = Wrapper->Template;
+    HRESULT hr;
 
     *Out = NULL;
+    Wrapper->Selection = NULL;
+    Wrapper->Template = NULL;
+    if (Selection)
+    {
+        hr = IXMLDOMSelection_putref_context(Selection, Wrapper->Other);
+        ok(hr == S_OK, "the other context gave 0x%lx\n", hr);
+    }
+    if (Template)
+    {
+        hr = IXSLTemplate_putref_stylesheet(Template, Wrapper->Other);
+        ok(hr == S_OK, "the other stylesheet gave 0x%lx\n", hr);
+    }
     if (IsEqualIID(Iid, &IID_IUnknown) || IsEqualIID(Iid, &IID_IDispatch) || IsEqualIID(Iid, &IID_IXMLDOMNode))
         *Out = This;
     else if (IsEqualIID(Iid, &IID_IServiceProvider) && Wrapper->Mode != NO_PROVIDER)
@@ -842,6 +860,113 @@ static void Test_NoInput(void)
     IXMLDOMDocument_Release(Style);
 }
 
+/* The object gives the selection another context while it is asked. Nobody else has the document of the old one */
+static void Test_ContextChanges(BOOL Matches)
+{
+    WRAPPER Wrapper = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, OWN_STREAM };
+    IXMLDOMDocument *Old = NewDocument(&CLSID_Document60, L"<r><a/><b/></r>");
+    IXMLDOMDocument *Document = NewDocument(&CLSID_Document60, L"<r><a/><b><c/><c/><c/></b></r>");
+    IXMLDOMNode *Root = NULL, *Result = NULL;
+    IXMLDOMSelection *Selection = NULL;
+    IXMLDOMNodeList *List = NULL;
+    LONG Length = -1;
+    HRESULT hr;
+    BSTR Text;
+
+    if (!Old || !Document)
+        return;
+    IXMLDOMDocument_get_documentElement(Old, (IXMLDOMElement **)&Root);
+    Text = SysAllocString(L"*");
+    hr = IXMLDOMNode_selectNodes(Root, Text, &List);
+    SysFreeString(Text);
+    ok(hr == S_OK, "selectNodes gave 0x%lx\n", hr);
+    hr = IXMLDOMNodeList_QueryInterface(List, &IID_IXMLDOMSelection, (void **)&Selection);
+    ok(hr == S_OK, "no IXMLDOMSelection, 0x%lx\n", hr);
+    IXMLDOMNodeList_Release(List);
+    IXMLDOMNode_Release(Root);
+    IXMLDOMDocument_Release(Old);
+
+    Wrapper.Document = Document;
+    IXMLDOMDocument_get_documentElement(Document, (IXMLDOMElement **)&Wrapper.Other);
+    IXMLDOMNode_get_lastChild(Wrapper.Other, &Wrapper.Inside);
+    Wrapper.Selection = Selection;
+    if (Matches)
+    {
+        hr = IXMLDOMSelection_matches(Selection, &Wrapper.IXMLDOMNode_iface, &Result);
+        ok(hr == S_OK && Result, "other context, matches: 0x%lx, %p\n", hr, Result);
+        if (Result)
+            IXMLDOMNode_Release(Result);
+    }
+    else
+    {
+        hr = IXMLDOMSelection_putref_context(Selection, &Wrapper.IXMLDOMNode_iface);
+        ok(hr == S_OK, "other context, context: 0x%lx\n", hr);
+    }
+    ok(!Wrapper.Selection && Wrapper.Asked == 1, "other context, %d: asked %ld times\n", Matches, Wrapper.Asked);
+    IXMLDOMSelection_get_length(Selection, &Length);
+    ok(Length == (Matches ? 2 : 3), "other context, %d: %ld nodes\n", Matches, Length);
+
+    IXMLDOMSelection_Release(Selection);
+    IXMLDOMNode_Release(Wrapper.Inside);
+    IXMLDOMNode_Release(Wrapper.Other);
+    ok(IXMLDOMDocument_Release(Document) == 0, "other context, %d: the document is still there\n", Matches);
+    ok(Wrapper.Refs == 1, "other context, %d: %ld references are left\n", Matches, Wrapper.Refs);
+}
+
+/* The input gives the template another stylesheet while it is asked. Nobody else has the old one */
+static void Test_StylesheetChanges(void)
+{
+#define SHEET(Name) L"<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>" \
+                    L"<xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><" Name L"/></xsl:template></xsl:stylesheet>"
+    WRAPPER Wrapper = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, OWN_STREAM };
+    IXMLDOMDocument *Old = NewDocument(&CLSID_FreeThreaded60, SHEET(L"old"));
+    IXMLDOMDocument *New = NewDocument(&CLSID_FreeThreaded60, SHEET(L"new"));
+    IXMLDOMDocument *Document = NewDocument(&CLSID_Document60, L"<r/>");
+#undef SHEET
+    IXSLTemplate *Template = NULL;
+    IXSLProcessor *Processor = NULL;
+    VARIANT_BOOL Done = VARIANT_FALSE;
+    VARIANT Value;
+    HRESULT hr;
+
+    hr = CoCreateInstance(&CLSID_Template60, NULL, CLSCTX_INPROC_SERVER, &IID_IXSLTemplate, (void **)&Template);
+    ok(hr == S_OK, "CoCreateInstance gave 0x%lx\n", hr);
+    if (!Old || !New || !Document || hr != S_OK)
+        return;
+    hr = IXSLTemplate_putref_stylesheet(Template, (IXMLDOMNode *)Old);
+    ok(hr == S_OK, "putref_stylesheet gave 0x%lx\n", hr);
+    IXMLDOMDocument_Release(Old);
+    hr = IXSLTemplate_createProcessor(Template, &Processor);
+    ok(hr == S_OK, "createProcessor gave 0x%lx\n", hr);
+
+    Wrapper.Document = Document;
+    Wrapper.Inside = (IXMLDOMNode *)Document;
+    Wrapper.Other = (IXMLDOMNode *)New;
+    V_VT(&Value) = VT_UNKNOWN;
+    V_UNKNOWN(&Value) = (IUnknown *)&Wrapper.IXMLDOMNode_iface;
+    hr = IXSLProcessor_put_input(Processor, Value);
+    ok(hr == S_OK, "other stylesheet: put_input gave 0x%lx\n", hr);
+    Wrapper.Template = Template;
+    hr = IXSLProcessor_transform(Processor, &Done);
+    ok(hr == S_OK, "other stylesheet: transform gave 0x%lx\n", hr);
+    ok(!Wrapper.Template && Wrapper.Asked == 1, "other stylesheet: asked %ld times\n", Wrapper.Asked);
+    if (hr == S_OK)
+    {
+        /* Which of the two it is does not matter here */
+        VariantInit(&Value);
+        IXSLProcessor_get_output(Processor, &Value);
+        ok(V_VT(&Value) == VT_BSTR && V_BSTR(&Value) && (!lstrcmpW(V_BSTR(&Value), L"<new/>") || !lstrcmpW(V_BSTR(&Value), L"<old/>")),
+           "other stylesheet: output %S\n", V_VT(&Value) == VT_BSTR ? V_BSTR(&Value) : L"none");
+        VariantClear(&Value);
+    }
+
+    IXSLProcessor_Release(Processor);
+    IXSLTemplate_Release(Template);
+    ok(IXMLDOMDocument_Release(New) == 0, "other stylesheet: it is still there\n");
+    ok(IXMLDOMDocument_Release(Document) == 0, "other stylesheet: the document is still there\n");
+    ok(Wrapper.Refs == 1, "other stylesheet: %ld references are left\n", Wrapper.Refs);
+}
+
 START_TEST(NodeOfCaller)
 {
     UINT Mode, Call;
@@ -865,6 +990,9 @@ START_TEST(NodeOfCaller)
         }
     }
     Test_NoInput();
+    Test_ContextChanges(FALSE);
+    Test_ContextChanges(TRUE);
+    Test_StylesheetChanges();
     Test_OtherNodeLater();
     Test_NodeReleasedMeanwhile(FALSE);
     Test_NodeReleasedMeanwhile(TRUE);
