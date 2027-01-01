@@ -176,6 +176,7 @@ list(APPEND SOURCE
     SetWindowPosLastError.c
     WmCancelModeLastError.c
     KeyStateQueued.c
+    KeyWindowGone.c
     LastInputInfo.c
     WmGetDlgCode.c
     WmDdeml.c
