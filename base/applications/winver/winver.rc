@@ -11,6 +11,18 @@
 
 #include <reactos/manifest_exe.rc>
 
+/*
+ * The release of this installation, read by Setup: it does not update an installation of a later release than its
+ * medium. It is here and not in the kernel because an update replaces this file with every release, and never the
+ * kernel (boot-critical files stay the same within a series).
+ */
+#include <reactos/buildno.h>
+LANGUAGE 0, 0 /* neutral */
+NITRO_RELEASE RCDATA
+BEGIN
+    NITRO_VERSION_STR "\0"
+END
+
 /* UTF-8 */
 #pragma code_page(65001)
 

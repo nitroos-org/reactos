@@ -1158,9 +1158,9 @@ CheckUpgradeTarget(
     return UpgradeTargetAllowed;
 }
 
-/* The NITRO_RELEASE resource of a kernel image, empty when it has none */
+/* The release of an installation: the NITRO_RELEASE resource of its winver.exe, empty when there is none */
 static VOID
-ReadKernelRelease(
+ReadInstalledRelease(
     _In_ HANDLE SystemRootDirectory,
     _Out_writes_(Size) PSTR Release,
     _In_ ULONG Size)
@@ -1174,7 +1174,7 @@ ReadKernelRelease(
 
     *Release = ANSI_NULL;
 
-    Status = OpenAndMapFile(SystemRootDirectory, L"System32\\ntoskrnl.exe",
+    Status = OpenAndMapFile(SystemRootDirectory, L"System32\\winver.exe",
                             &FileHandle, &FileSize,
                             &SectionHandle, &ViewBase, FALSE);
     if (!NT_SUCCESS(Status))
@@ -1246,7 +1246,7 @@ IsUpgradableInstallation(
         Vendors[i][ARRAYSIZE(Vendors[i]) - 1] = UNICODE_NULL;
         Facts[i].Vendor = Vendors[i];
     }
-    ReadKernelRelease(SystemRootDirectory, Release, sizeof(Release));
+    ReadInstalledRelease(SystemRootDirectory, Release, sizeof(Release));
     NtClose(SystemRootDirectory);
 
     Verdict = CheckUpgradeTarget(&Facts[0], &Facts[1], Release, SETUP_IMAGE_MACHINE, NITRO_VERSION_STR);
