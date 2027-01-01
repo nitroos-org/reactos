@@ -85,6 +85,7 @@ extern void func_ShellExec_RunDLL(void);
 extern void func_ShellExecCmdLine(void);
 extern void func_ShellExecuteEx(void);
 extern void func_ShellExecuteExLnk(void);
+extern void func_ShellExecuteCommandAddress(void);
 extern void func_ShellExecuteDdeClassKey(void);
 extern void func_ShellExecuteDdeFirstTry(void);
 extern void func_ShellExecuteIfExec(void);
@@ -211,6 +212,7 @@ const struct test winetest_testlist[] =
     { "ShellEjectDiscImage", func_ShellEjectDiscImage },
     { "ShellExecuteEx", func_ShellExecuteEx }, // Mostly broken on Windows, only simple tests enabled
     { "ShellExecuteExLnk", func_ShellExecuteExLnk },
+    { "ShellExecuteCommandAddress", func_ShellExecuteCommandAddress },
     { "ShellExecuteDdeClassKey", func_ShellExecuteDdeClassKey },
     { "ShellExecuteDdeFirstTry", func_ShellExecuteDdeFirstTry },
     { "ShellExecuteIfExec", func_ShellExecuteIfExec },
