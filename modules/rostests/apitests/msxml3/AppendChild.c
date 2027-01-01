@@ -19,7 +19,7 @@ static const CLSID s_Classes[] =
     { 0x88D96A05, 0xF192, 0x11D4, { 0xA6, 0x5F, 0x00, 0x40, 0x96, 0x32, 0x51, 0xE5 } }, /* 6.0 */
 };
 
-typedef enum { APPEND, INSERT, REPLACE } METHOD;
+typedef enum { APPEND, INSERT, REPLACE, ROOT } METHOD;
 
 /* The nodes are given by their XPath, "" is a fragment that has the elements x and y */
 static const struct
@@ -42,6 +42,7 @@ static const struct
     /* A node next to itself stays where it is */
     { "insert, before itself", INSERT, L"//a", L"//b", L"//b", TRUE, L"<r><a><b><c/></b><d/></a><e/></r>" },
     { "replace, by itself", REPLACE, L"//a", L"//d", L"//d", TRUE, L"<r><a><b><c/></b><d/></a><e/></r>" },
+    { "documentElement, the root again", ROOT, L"/r", L"/r", NULL, TRUE, L"<r><a><b><c/></b><d/></a><e/></r>" },
     /* Other nodes move */
     { "append, a child again", APPEND, L"//a", L"//b", NULL, TRUE, L"<r><a><d/><b><c/></b></a><e/></r>" },
     { "append, a node from below", APPEND, L"/r", L"//d", NULL, TRUE, L"<r><a><b><c/></b></a><e/><d/></r>" },
@@ -119,6 +120,12 @@ static void Test_Call(UINT Version, UINT Call)
             break;
         case REPLACE:
             hr = IXMLDOMNode_replaceChild(Parent, New, Child, &Result);
+            break;
+        case ROOT:
+            /* That one has no result */
+            hr = IXMLDOMDocument_putref_documentElement(Document, (IXMLDOMElement *)New);
+            Result = New;
+            IXMLDOMNode_AddRef(Result);
             break;
     }
     ok(hr == (s_Calls[Call].Works ? S_OK : E_FAIL), "%u, %s: 0x%lx\n", Version, s_Calls[Call].Name, hr);

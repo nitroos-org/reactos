@@ -1046,7 +1046,7 @@ static HRESULT replace_child(struct domnode *node, IXMLDOMNode *newChild, IXMLDO
     }
 
     /* A node that replaces itself stays */
-    if (new_child == old_child && domnode_is_valid_child_type(node, new_child))
+    if (new_child == old_child)
     {
         if (ret)
         {
