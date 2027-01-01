@@ -1056,6 +1056,13 @@ static HRESULT replace_child(struct domnode *node, IXMLDOMNode *newChild, IXMLDO
         return S_OK;
     }
 
+    /* The root element makes room for the new one. As two steps the first one would be refused */
+    if (node->type == NODE_DOCUMENT && old_child->type == NODE_ELEMENT && new_child->type == NODE_ELEMENT)
+    {
+        domnode_insert_domnode(node, new_child, old_child);
+        return node_remove_child(node, oldChild, ret);
+    }
+
     V_VT(&ref) = VT_DISPATCH;
     V_DISPATCH(&ref) = (IDispatch *)oldChild;
     if (FAILED(hr = insert_before(node, newChild, &ref, NULL)))
