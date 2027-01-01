@@ -28,12 +28,13 @@ enum
     NO_PROVIDER,        /* no IServiceProvider */
     REFUSES,            /* QueryService() fails */
     HANDS_ON,           /* QueryService() returns the stream of the node inside */
-    OWN_STREAM,         /* QueryService() asks the node inside, and returns a stream of its own */
+    HANDS_READ_ON,      /* QueryService() asks the node inside, and returns a stream of its own that hands Read() on */
+    OWN_STREAM,         /* the same, but Read() fails and hands nothing on */
     DOES_NOT_ASK,       /* QueryService() returns a stream of its own, and asks nobody */
     LETS_GO,            /* QueryService() asks a node that is gone when it returns */
     MODES
 };
-static const PCSTR s_Modes[] = { "no provider", "refuses", "hands on", "own stream", "does not ask", "lets go" };
+static const PCSTR s_Modes[] = { "no provider", "refuses", "hands on", "hands Read on", "own stream", "does not ask", "lets go" };
 
 /* An object around a node. Only the methods of IUnknown are there, nobody may call another one */
 typedef struct WRAPPER
@@ -45,10 +46,11 @@ typedef struct WRAPPER
     LONG Asked;
     UINT Mode;
     IXMLDOMNode *Inside;
+    ISequentialStream *Inner;   /* the stream of the node inside */
     IXMLDOMDocument *Document;
     IXMLDOMNode *Later;         /* the node inside after the first question, if there is one */
     struct WRAPPER *LetsGo;     /* an object whose node is released by the question, if there is one */
-    IXMLDOMSelection *Selection;/* gets another context when the object is asked for the first time, if there is one */
+    IXMLDOMSelection *Selection;/* gets another context when the object refuses an interface for the first time, if there is one */
     IXSLTemplate *Template;     /* gets another stylesheet then, if there is one */
     IXMLDOMNode *Other;         /* the other context or stylesheet */
 } WRAPPER;
@@ -68,9 +70,21 @@ static HRESULT WINAPI Wrapper_QueryInterface(IXMLDOMNode *This, REFIID Iid, void
     WRAPPER *Wrapper = (WRAPPER *)This;
     IXMLDOMSelection *Selection = Wrapper->Selection;
     IXSLTemplate *Template = Wrapper->Template;
-    HRESULT hr;
+    HRESULT hr = S_OK;
 
     *Out = NULL;
+    if (IsEqualIID(Iid, &IID_IUnknown) || IsEqualIID(Iid, &IID_IDispatch) || IsEqualIID(Iid, &IID_IXMLDOMNode))
+        *Out = This;
+    else if (IsEqualIID(Iid, &IID_IServiceProvider) && Wrapper->Mode != NO_PROVIDER)
+        *Out = &Wrapper->IServiceProvider_iface;
+    else
+        hr = E_NOINTERFACE;
+    if (hr == S_OK)
+    {
+        Wrapper->Refs++;
+        return S_OK;
+    }
+
     Wrapper->Selection = NULL;
     Wrapper->Template = NULL;
     if (Selection)
@@ -83,14 +97,7 @@ static HRESULT WINAPI Wrapper_QueryInterface(IXMLDOMNode *This, REFIID Iid, void
         hr = IXSLTemplate_putref_stylesheet(Template, Wrapper->Other);
         ok(hr == S_OK, "the other stylesheet gave 0x%lx\n", hr);
     }
-    if (IsEqualIID(Iid, &IID_IUnknown) || IsEqualIID(Iid, &IID_IDispatch) || IsEqualIID(Iid, &IID_IXMLDOMNode))
-        *Out = This;
-    else if (IsEqualIID(Iid, &IID_IServiceProvider) && Wrapper->Mode != NO_PROVIDER)
-        *Out = &Wrapper->IServiceProvider_iface;
-    else
-        return E_NOINTERFACE;
-    Wrapper->Refs++;
-    return S_OK;
+    return E_NOINTERFACE;
 }
 
 static ULONG WINAPI Wrapper_AddRef(IXMLDOMNode *This)
@@ -149,11 +156,15 @@ static HRESULT WINAPI Provider_QueryService(IServiceProvider *This, REFGUID Serv
         case HANDS_ON:
             return AskNode(Wrapper->Inside, Service, Iid, Out);
 
+        case HANDS_READ_ON:
         case OWN_STREAM:
             hr = AskNode(Wrapper->Inside, Service, Iid, (void **)&Stream);
             if (FAILED(hr))
                 return hr;
-            IUnknown_Release(Stream);
+            if (Wrapper->Mode == HANDS_READ_ON && !Wrapper->Inner && IsEqualIID(Iid, &IID_ISequentialStream))
+                Wrapper->Inner = (ISequentialStream *)Stream;
+            else
+                IUnknown_Release(Stream);
             if (Wrapper->Later)
                 Wrapper->Inside = Wrapper->Later;
             if (Wrapper->LetsGo && Wrapper->LetsGo->Inside)
@@ -211,11 +222,19 @@ static ULONG WINAPI Stream_AddRef(ISequentialStream *This)
 
 static ULONG WINAPI Stream_Release(ISequentialStream *This)
 {
-    return --FromStream(This)->Refs;
+    WRAPPER *Wrapper = FromStream(This);
+
+    /* Nobody here keeps the stream, so this is the last reference to it */
+    if (Wrapper->Inner)
+        ISequentialStream_Release(Wrapper->Inner);
+    Wrapper->Inner = NULL;
+    return --Wrapper->Refs;
 }
 
 static HRESULT WINAPI Stream_Read(ISequentialStream *This, void *Data, ULONG Size, ULONG *Done)
 {
+    if (FromStream(This)->Inner)
+        return ISequentialStream_Read(FromStream(This)->Inner, Data, Size, Done);
     if (Done)
         *Done = 0;
     return E_FAIL;
@@ -409,14 +428,14 @@ static void Test_Call(UINT Mode, UINT Call)
             hr = IXMLDOMElement_replaceChild(Root, (IXMLDOMNode *)New, Wrapped, &Result);
             break;
     }
-    ok(Mode == OWN_STREAM ? hr == S_OK : FAILED(hr), "%s, %s: 0x%lx\n", s_Modes[Mode], s_Calls[Call].Name, hr);
+    ok(Mode == HANDS_READ_ON ? hr == S_OK : FAILED(hr), "%s, %s: 0x%lx\n", s_Modes[Mode], s_Calls[Call].Name, hr);
     ok(Wrapper.Asked == (Mode != NO_PROVIDER), "%s, %s: asked %ld times\n", s_Modes[Mode], s_Calls[Call].Name, Wrapper.Asked);
     if (Result)
         IXMLDOMNode_Release(Result);
 
     Text = NULL;
     IXMLDOMElement_get_xml(Root, &Text);
-    ok(Text && !lstrcmpW(Text, Mode == OWN_STREAM ? s_Calls[Call].Text : L"<r><a/><b/></r>"),
+    ok(Text && !lstrcmpW(Text, Mode == HANDS_READ_ON ? s_Calls[Call].Text : L"<r><a/><b/></r>"),
        "%s, %s: %S\n", s_Modes[Mode], s_Calls[Call].Name, Text);
     SysFreeString(Text);
 
@@ -451,7 +470,7 @@ static void Test_Validate(UINT Mode)
             IXMLDOMParseError_Release(Error);
         Error = NULL;
         hr = IXMLDOMDocument3_validateNode(Document3, &Wrapper.IXMLDOMNode_iface, &Error);
-        ok(Mode == OWN_STREAM ? hr == S_FALSE : FAILED(hr), "%s, validateNode: 0x%lx\n", s_Modes[Mode], hr);
+        ok(Mode == HANDS_READ_ON ? hr == S_FALSE : FAILED(hr), "%s, validateNode: 0x%lx\n", s_Modes[Mode], hr);
         ok(Wrapper.Asked == (Mode != NO_PROVIDER), "%s, validateNode: asked %ld times\n", s_Modes[Mode], Wrapper.Asked);
         if (Error)
             IXMLDOMParseError_Release(Error);
@@ -484,7 +503,7 @@ static void CheckText(PCSTR Name, IXMLDOMElement *Root, PCWSTR Expected)
 /* The object would have the root of the tree inside for a second question */
 static void Test_OtherNodeLater(void)
 {
-    WRAPPER Wrapper = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, OWN_STREAM };
+    WRAPPER Wrapper = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, HANDS_READ_ON };
     IXMLDOMDocument *Document = NewDocument(&CLSID_Document60, L"<r><a/><b/></r>");
     IXMLDOMNode *First = NULL, *New;
     IXMLDOMElement *Root = NULL;
@@ -513,8 +532,8 @@ static void Test_OtherNodeLater(void)
 /* The question to the second object releases the node of the first one */
 static void Test_NodeReleasedMeanwhile(BOOL Replace)
 {
-    WRAPPER NewNode = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, OWN_STREAM };
-    WRAPPER OldNode = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, OWN_STREAM };
+    WRAPPER NewNode = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, HANDS_READ_ON };
+    WRAPPER OldNode = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, HANDS_READ_ON };
     IXMLDOMDocument *Document = NewDocument(&CLSID_Document60, L"<r><a/><b/></r>");
     IXMLDOMElement *Root = NULL;
     IXMLDOMNode *First = NULL;
@@ -553,7 +572,7 @@ static void Test_NodeReleasedMeanwhile(BOOL Replace)
 /* A document of version 3.0 does not ask for the service of version 6.0 */
 static void Test_Document30(void)
 {
-    WRAPPER Wrapper = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, OWN_STREAM };
+    WRAPPER Wrapper = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, HANDS_READ_ON };
     IXMLDOMDocument *Document = NewDocument(&CLSID_Document30, L"<r><a/><b/></r>");
     IXMLDOMDocument *Other = NewDocument(&CLSID_Document60, L"<r/>");
     IXMLDOMElement *Root = NULL;
@@ -583,11 +602,13 @@ static void Test_Selection(UINT Mode, BOOL Version3)
     WRAPPER Context = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, Mode };
     WRAPPER Matched = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, Mode };
     IXMLDOMDocument *Document = NewDocument(Version3 ? &CLSID_Document30 : &CLSID_Document60, L"<r><a/><b><c/><c/><c/></b></r>");
-    BOOL Taken = Mode == OWN_STREAM && !Version3, Asks = Mode != NO_PROVIDER && !Version3;
+    BOOL Taken = Mode == HANDS_READ_ON && !Version3, Asks = Mode != NO_PROVIDER && !Version3;
     IXMLDOMNode *Root = NULL, *Result = NULL, *Node = NULL;
     IXMLDOMSelection *Selection = NULL;
+    IXMLDOMDocument2 *Document2 = NULL;
     IXMLDOMNodeList *List = NULL;
     LONG Length = -1;
+    VARIANT Value;
     BSTR Text;
     HRESULT hr;
 
@@ -597,6 +618,20 @@ static void Test_Selection(UINT Mode, BOOL Version3)
     Context.Document = Matched.Document = Document;
     IXMLDOMNode_get_lastChild(Root, &Context.Inside);
     IXMLDOMNode_get_firstChild(Context.Inside, &Matched.Inside);
+    hr = IXMLDOMDocument_QueryInterface(Document, &IID_IXMLDOMDocument2, (void **)&Document2);
+    ok(hr == S_OK, "no IXMLDOMDocument2, 0x%lx\n", hr);
+    if (hr == S_OK)
+    {
+        /* Version 3.0 has another language if nothing is said */
+        Text = SysAllocString(L"SelectionLanguage");
+        V_VT(&Value) = VT_BSTR;
+        V_BSTR(&Value) = SysAllocString(L"XPath");
+        hr = IXMLDOMDocument2_setProperty(Document2, Text, Value);
+        ok(hr == S_OK, "setProperty gave 0x%lx\n", hr);
+        VariantClear(&Value);
+        SysFreeString(Text);
+        IXMLDOMDocument2_Release(Document2);
+    }
     Text = SysAllocString(L"*");
     hr = IXMLDOMNode_selectNodes(Root, Text, &List);
     SysFreeString(Text);
@@ -608,16 +643,16 @@ static void Test_Selection(UINT Mode, BOOL Version3)
     {
         hr = IXMLDOMSelection_matches(Selection, &Matched.IXMLDOMNode_iface, &Result);
         ok(Taken ? hr == S_OK && Result : FAILED(hr) && !Result, "%s, %d, matches: 0x%lx, %p\n", s_Modes[Mode], Version3, hr, Result);
-        if (Mode == HANDS_ON && !Version3)
-            ok(hr == E_INVALIDARG, "matches: 0x%lx\n", hr);
+        if (!Taken)
+            ok(hr == E_INVALIDARG, "%s, %d, matches: 0x%lx\n", s_Modes[Mode], Version3, hr);
         ok(Matched.Asked == Asks, "%s, %d, matches: asked %ld times\n", s_Modes[Mode], Version3, Matched.Asked);
         if (Result)
             IXMLDOMNode_Release(Result);
 
         hr = IXMLDOMSelection_putref_context(Selection, &Context.IXMLDOMNode_iface);
         ok(Taken ? hr == S_OK : FAILED(hr), "%s, %d, context: 0x%lx\n", s_Modes[Mode], Version3, hr);
-        if (Mode == HANDS_ON && !Version3)
-            ok(hr == E_INVALIDARG, "context: 0x%lx\n", hr);
+        if (!Taken)
+            ok(hr == E_INVALIDARG, "%s, %d, context: 0x%lx\n", s_Modes[Mode], Version3, hr);
         ok(Context.Asked == Asks, "%s, %d, context: asked %ld times\n", s_Modes[Mode], Version3, Context.Asked);
 
         /* An object that is refused changes nothing */
@@ -760,7 +795,7 @@ static void Test_Processor(UINT Mode, BOOL Returned, BOOL Version3)
     IXMLDOMDocument *Style = NewDocument(Version3 ? &CLSID_FreeThreaded30 : &CLSID_FreeThreaded60, Sheet);
     const CLSID *Class = Version3 ? &CLSID_Document30 : &CLSID_Document60;
     IXMLDOMDocument *Document = NewDocument(Class, L"<r><a/><a/></r>"), *Other;
-    BOOL Taken = Mode == OWN_STREAM && !Version3, Asks = Mode != NO_PROVIDER && !Version3;
+    BOOL Taken = Mode == HANDS_READ_ON && !Version3, Asks = Mode != NO_PROVIDER && !Version3;
     IXSLTemplate *Template = NULL;
     IXSLProcessor *Processor = NULL;
     VARIANT_BOOL Done = VARIANT_FALSE;
@@ -794,7 +829,7 @@ static void Test_Processor(UINT Mode, BOOL Returned, BOOL Version3)
     V_VT(&Value) = VT_UNKNOWN;
     V_UNKNOWN(&Value) = Returned ? (IUnknown *)Document : (IUnknown *)&Wrapper.IXMLDOMNode_iface;
     hr = IXSLProcessor_put_input(Processor, Value);
-    ok(hr == S_OK, "%s, %d, %s: put_input gave 0x%lx\n", s_Modes[Mode], Version3, Name, hr);
+    ok(hr == (Taken || Returned ? S_OK : E_INVALIDARG), "%s, %d, %s: put_input gave 0x%lx\n", s_Modes[Mode], Version3, Name, hr);
     Uri = SysAllocString(L"urn:o");
     hr = IXSLProcessor_addObject(Processor, &Functions.IDispatch_iface, Uri);
     ok(hr == S_OK, "addObject gave 0x%lx\n", hr);
@@ -811,7 +846,9 @@ static void Test_Processor(UINT Mode, BOOL Returned, BOOL Version3)
     }
 
     hr = IXSLProcessor_transform(Processor, &Done);
-    ok(Taken ? hr == S_OK : FAILED(hr), "%s, %d, %s: transform gave 0x%lx\n", s_Modes[Mode], Version3, Name, hr);
+    /* A returned object that is refused ends the transform in version 3.0 of Windows with E_INVALIDARG */
+    ok(Returned && Version3 ? FAILED(hr) : hr == (Taken ? S_OK : E_FAIL),
+       "%s, %d, %s: transform gave 0x%lx\n", s_Modes[Mode], Version3, Name, hr);
     ok(Wrapper.Asked == Asks, "%s, %d, %s: asked %ld times\n", s_Modes[Mode], Version3, Name, Wrapper.Asked);
     if (hr == S_OK)
     {
@@ -834,16 +871,17 @@ static void Test_Processor(UINT Mode, BOOL Returned, BOOL Version3)
 }
 
 /* A processor without an input */
-static void Test_NoInput(void)
+static void Test_NoInput(BOOL Version3)
 {
-    IXMLDOMDocument *Style = NewDocument(&CLSID_FreeThreaded60,
+    IXMLDOMDocument *Style = NewDocument(Version3 ? &CLSID_FreeThreaded30 : &CLSID_FreeThreaded60,
         L"<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><t/></xsl:template></xsl:stylesheet>");
     IXSLTemplate *Template = NULL;
     IXSLProcessor *Processor = NULL;
-    VARIANT_BOOL Done;
+    VARIANT_BOOL Done = VARIANT_TRUE;
+    LONG State = -1;
     HRESULT hr;
 
-    hr = CoCreateInstance(&CLSID_Template60, NULL, CLSCTX_INPROC_SERVER, &IID_IXSLTemplate, (void **)&Template);
+    hr = CoCreateInstance(Version3 ? &CLSID_Template30 : &CLSID_Template60, NULL, CLSCTX_INPROC_SERVER, &IID_IXSLTemplate, (void **)&Template);
     ok(hr == S_OK, "CoCreateInstance gave 0x%lx\n", hr);
     if (!Style || hr != S_OK)
         return;
@@ -852,8 +890,13 @@ static void Test_NoInput(void)
     ok(hr == S_OK, "createProcessor gave 0x%lx\n", hr);
     if (hr == S_OK)
     {
+        hr = IXSLProcessor_get_readyState(Processor, &State);
+        ok(hr == S_OK && State == 0, "no input, %d: readyState 0x%lx, %ld\n", Version3, hr, State);
         hr = IXSLProcessor_transform(Processor, &Done);
-        ok(FAILED(hr), "no input: transform gave 0x%lx\n", hr);
+        ok(hr == E_FAIL && Done == VARIANT_FALSE, "no input, %d: transform gave 0x%lx, %d\n", Version3, hr, Done);
+        State = -1;
+        hr = IXSLProcessor_get_readyState(Processor, &State);
+        ok(hr == S_OK && State == 0, "no input, %d: readyState behind it 0x%lx, %ld\n", Version3, hr, State);
         IXSLProcessor_Release(Processor);
     }
     IXSLTemplate_Release(Template);
@@ -863,7 +906,7 @@ static void Test_NoInput(void)
 /* The object gives the selection another context while it is asked. Nobody else has the document of the old one */
 static void Test_ContextChanges(BOOL Matches)
 {
-    WRAPPER Wrapper = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, OWN_STREAM };
+    WRAPPER Wrapper = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, HANDS_READ_ON };
     IXMLDOMDocument *Old = NewDocument(&CLSID_Document60, L"<r><a/><b/></r>");
     IXMLDOMDocument *Document = NewDocument(&CLSID_Document60, L"<r><a/><b><c/><c/><c/></b></r>");
     IXMLDOMNode *Root = NULL, *Result = NULL;
@@ -918,7 +961,7 @@ static void Test_StylesheetChanges(void)
 {
 #define SHEET(Name) L"<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform'>" \
                     L"<xsl:output omit-xml-declaration='yes'/><xsl:template match='/'><" Name L"/></xsl:template></xsl:stylesheet>"
-    WRAPPER Wrapper = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, OWN_STREAM };
+    WRAPPER Wrapper = { { &s_WrapperVtbl }, { &s_ProviderVtbl }, { &s_StreamVtbl }, 1, 0, HANDS_READ_ON };
     IXMLDOMDocument *Old = NewDocument(&CLSID_FreeThreaded60, SHEET(L"old"));
     IXMLDOMDocument *New = NewDocument(&CLSID_FreeThreaded60, SHEET(L"new"));
     IXMLDOMDocument *Document = NewDocument(&CLSID_Document60, L"<r/>");
@@ -942,11 +985,11 @@ static void Test_StylesheetChanges(void)
     Wrapper.Document = Document;
     Wrapper.Inside = (IXMLDOMNode *)Document;
     Wrapper.Other = (IXMLDOMNode *)New;
+    Wrapper.Template = Template;
     V_VT(&Value) = VT_UNKNOWN;
     V_UNKNOWN(&Value) = (IUnknown *)&Wrapper.IXMLDOMNode_iface;
     hr = IXSLProcessor_put_input(Processor, Value);
     ok(hr == S_OK, "other stylesheet: put_input gave 0x%lx\n", hr);
-    Wrapper.Template = Template;
     hr = IXSLProcessor_transform(Processor, &Done);
     ok(hr == S_OK, "other stylesheet: transform gave 0x%lx\n", hr);
     ok(!Wrapper.Template && Wrapper.Asked == 1, "other stylesheet: asked %ld times\n", Wrapper.Asked);
@@ -984,12 +1027,16 @@ START_TEST(NodeOfCaller)
     {
         for (Version3 = FALSE; Version3 <= TRUE; Version3++)
         {
+            /* Version 3.0 of Windows takes this one, but not by the service of version 6.0 */
+            if (Mode == HANDS_ON && Version3)
+                continue;
             Test_Selection(Mode, Version3);
             Test_Processor(Mode, TRUE, Version3);
             Test_Processor(Mode, FALSE, Version3);
         }
     }
-    Test_NoInput();
+    Test_NoInput(FALSE);
+    Test_NoInput(TRUE);
     Test_ContextChanges(FALSE);
     Test_ContextChanges(TRUE);
     Test_StylesheetChanges();
