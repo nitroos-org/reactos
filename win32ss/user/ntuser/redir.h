@@ -2,7 +2,7 @@
 
 /* Redirected window surfaces (redir.c, windc.c, gdi/ntgdi/redirgdi.c) */
 extern BOOLEAN gRedirOn;        /* top-level windows draw into surfaces of their own (amd64) */
-extern BOOLEAN gRedirCompose;   /* the windows of UpdateLayeredWindow are composed with what is below them (level 2) */
+extern BOOLEAN gRedirCompose;   /* the windows of UpdateLayeredWindow and those with a colour key are composed with what is below them (level 2) */
 extern PKTIMER gRedirTimer;
 extern PKTIMER gRedirTailTimer;
 
@@ -54,6 +54,8 @@ BOOL FASTCALL UserRedirKeepOnHide(PWND Wnd);
 VOID FASTCALL UserRedirLayoutChanged(PWND Wnd, const RECTL *prcOld);
 VOID FASTCALL UserRedirDropSnapshot(PWND Wnd);
 VOID FASTCALL UserRedirLayeredSet(PWND Wnd);
+VOID FASTCALL UserRedirKeyChanged(PWND Wnd, BOOL bWasKeyed);
+BOOL FASTCALL UserRedirNeedsSnapshot(PWND Wnd);
 BOOL FASTCALL UserRedirLayeredFits(PWND Wnd, LONG cx, LONG cy);
 VOID FASTCALL UserRedirLayeredNoSurface(PWND Wnd);
 VOID FASTCALL UserRedirFreeFrameBuffer(VOID);

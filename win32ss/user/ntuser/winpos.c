@@ -2962,12 +2962,12 @@ co_WinPosSetWindowPosEx(
       UserSpbNoteRect(Window, &NewWindowRect);
    }
 
-   /* A visible glass window (or one composed from UpdateLayeredWindow content) that moves or grows: its snapshot is made
+   /* A visible glass window (or one that is composed with what is below it) that moves or grows: its snapshot is made
       for the new rectangle before the bits are copied */
    if (!(WinPos.flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW)) && (Window->style & WS_VISIBLE) &&
        !(Window->style & WS_CHILD) && !RtlEqualMemory(&OldWindowRect, &NewWindowRect, sizeof(RECTL)) &&
        Window->head.rpdesk == gpdeskInputDesktop &&
-       (UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE) == (HANDLE)1 || (gRedirCompose && UserIsUlwWindow(Window))))
+       (UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE) == (HANDLE)1 || UserRedirNeedsSnapshot(Window)))
    {
       GlassBackdropMove(UserHMGetHandle(Window), (PRECTL)&NewWindowRect);
    }
@@ -2982,11 +2982,11 @@ co_WinPosSetWindowPosEx(
        * cleared there), and that would become the backdrop of every blend.
        * Only on the desktop that has the input: the screen shows another desktop otherwise (the logon or the
        * elevation prompt), which a program of this one must not read (dclife.c, blind DCs).
-       * The same for a window that has its UpdateLayeredWindow content already: it is composed from it when it is shown.
+       * The same for a window that has its UpdateLayeredWindow content or a colour key already: it is composed when it is shown.
        */
       if ((WinPos.flags & SWP_SHOWWINDOW) && !(WinPos.flags & SWP_HIDEWINDOW) && !(Window->style & WS_CHILD) &&
           Window->head.rpdesk == gpdeskInputDesktop &&
-          (UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE) == (HANDLE)1 || (gRedirCompose && UserIsUlwWindow(Window))))
+          (UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE) == (HANDLE)1 || UserRedirNeedsSnapshot(Window)))
       {
          GlassBackdropPrepare(UserHMGetHandle(Window), (PRECTL)&Window->rcWindow);
       }
