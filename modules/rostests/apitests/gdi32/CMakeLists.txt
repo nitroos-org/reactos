@@ -153,6 +153,7 @@ list(APPEND SOURCE
     MappedTextCompatible.c
     MaskBlt.c
     MetafileFontName.c
+    NextBand.c
     NaturalWidths.c
     NtGdiAddFontResource.c
     OneBppEdges.c

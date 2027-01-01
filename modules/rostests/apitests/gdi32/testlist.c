@@ -155,6 +155,7 @@ extern void func_MaskBlt(void);
 extern void func_MetafileFontName(void);
 extern void func_NaturalWidths(void);
 extern void func_NtGdiAddFontResource(void);
+extern void func_NextBand(void);
 extern void func_OffsetClipRgn(void);
 extern void func_OffsetRgn(void);
 extern void func_PaletteIndexBrush(void);
@@ -381,6 +382,7 @@ const struct test winetest_testlist[] =
     { "MetafileFontName", func_MetafileFontName },
     { "NaturalWidths", func_NaturalWidths },
     { "NtGdiAddFontResource", func_NtGdiAddFontResource},
+    { "NextBand", func_NextBand },
     { "OffsetClipRgn", func_OffsetClipRgn },
     { "OffsetRgn", func_OffsetRgn },
     { "PaletteIndexBrush", func_PaletteIndexBrush },
