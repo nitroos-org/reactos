@@ -8,6 +8,7 @@ extern void func_enum_files(void);
 extern void func_enum_jobs(void);
 extern void func_file(void);
 extern void func_job(void);
+extern void func_lifetime(void);
 extern void func_qmgr(void);
 extern void func_ranges(void);
 
@@ -18,6 +19,7 @@ const struct test winetest_testlist[] =
     { "enum_jobs", func_enum_jobs },
     { "file", func_file },
     { "job", func_job },
+    { "lifetime", func_lifetime },
     { "qmgr", func_qmgr },
     { "ranges", func_ranges },
     { 0, 0 }

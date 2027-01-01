@@ -192,17 +192,27 @@ DWORD WINAPI fileTransfer(void *param)
     for (;;)
     {
         BackgroundCopyJobImpl *job, *jobCur;
+        struct list finished = LIST_INIT(finished);
         BOOL haveJob = FALSE;
 
         /* Check if it's the stop_event */
         if (WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0)
         {
-            LIST_FOR_EACH_ENTRY_SAFE(job, jobCur, &qmgr->jobs, BackgroundCopyJobImpl, entryFromQmgr)
+            /* The jobs end with the service. A release may call the client, so it is made without the lock. */
+            for (;;)
             {
-                list_remove(&job->entryFromQmgr);
+                EnterCriticalSection(&qmgr->cs);
+                job = NULL;
+                if (!list_empty(&qmgr->jobs))
+                {
+                    job = LIST_ENTRY(list_head(&qmgr->jobs), BackgroundCopyJobImpl, entryFromQmgr);
+                    list_remove(&job->entryFromQmgr);
+                }
+                LeaveCriticalSection(&qmgr->cs);
+                if (!job) return 0;
+                job_discard(job);
                 IBackgroundCopyJob4_Release(&job->IBackgroundCopyJob4_iface);
             }
-            return 0;
         }
 
         /* Note that other threads may add files to the job list, but only
@@ -215,7 +225,7 @@ DWORD WINAPI fileTransfer(void *param)
             if (job->state == BG_JOB_STATE_ACKNOWLEDGED || job->state == BG_JOB_STATE_CANCELLED)
             {
                 list_remove(&job->entryFromQmgr);
-                IBackgroundCopyJob4_Release(&job->IBackgroundCopyJob4_iface);
+                list_add_tail(&finished, &job->entryFromQmgr);
             }
             else if (job->state == BG_JOB_STATE_QUEUED)
             {
@@ -236,5 +246,11 @@ DWORD WINAPI fileTransfer(void *param)
 
         if (haveJob)
             processJob(job);
+
+        LIST_FOR_EACH_ENTRY_SAFE(job, jobCur, &finished, BackgroundCopyJobImpl, entryFromQmgr)
+        {
+            list_remove(&job->entryFromQmgr);
+            IBackgroundCopyJob4_Release(&job->IBackgroundCopyJob4_iface);
+        }
     }
 }
