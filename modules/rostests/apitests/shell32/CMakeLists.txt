@@ -118,6 +118,7 @@ list(APPEND SOURCE
     TaskbarStaleButtons.cpp
     TaskbarThemeSwitch.cpp
     menu.cpp
+    menubarkeys.cpp
     menukeys.cpp
     shelltest.cpp)
 
