@@ -57,20 +57,11 @@ static DWORD FillDib(const CASE *Case, UINT Usage)
     return Size;
 }
 
-static void Draw(HDC hdc, BOOL Stretch, UINT Usage)
+static INT Draw(HDC hdc, BOOL Stretch, UINT Usage)
 {
-    INT Ret;
-
     if (Stretch)
-    {
-        Ret = StretchDIBits(hdc, 0, 0, CX, CY, 0, 0, CX, CY, Bits, (BITMAPINFO *)&Dib, Usage, SRCCOPY);
-    }
-    else
-    {
-        Ret = SetDIBitsToDevice(hdc, 0, 0, CX, CY, 0, 0, 0, CY, Bits, (BITMAPINFO *)&Dib, Usage);
-    }
-    ok(Ret == CY, "%u bits, %lu used, %s: %d lines\n", Dib.bmih.biBitCount, Dib.bmih.biClrUsed,
-       Stretch ? "StretchDIBits" : "SetDIBitsToDevice", Ret);
+        return StretchDIBits(hdc, 0, 0, CX, CY, 0, 0, CX, CY, Bits, (BITMAPINFO *)&Dib, Usage, SRCCOPY);
+    return SetDIBitsToDevice(hdc, 0, 0, CX, CY, 0, 0, 0, CY, Bits, (BITMAPINFO *)&Dib, Usage);
 }
 
 static void TestEnhanced(const CASE *Case, BOOL Stretch, UINT Usage)
@@ -85,6 +76,7 @@ static void TestEnhanced(const CASE *Case, BOOL Stretch, UINT Usage)
 
     Draw(hdc, Stretch, Usage);
     hemf = CloseEnhMetaFile(hdc);
+    ok(hemf != NULL, "%s, %u bits, %u used, usage %u: no metafile\n", Name, Case->BitCount, Case->Used, Usage);
     Total = GetEnhMetaFileBits(hemf, sizeof(Metafile), Metafile);
     DeleteEnhMetaFile(hemf);
     for (Offset = 0; Offset < Total; Offset += Record->nSize)
@@ -110,6 +102,8 @@ static void TestEnhanced(const CASE *Case, BOOL Stretch, UINT Usage)
     ok(cbBmi == sizeof(BITMAPINFOHEADER) + TableSize, "%s, %u bits, %u used, usage %u: header and table %lu bytes, expected %lu\n",
        Name, Case->BitCount, Case->Used, Usage, cbBmi, sizeof(BITMAPINFOHEADER) + TableSize);
     ok(cbBits == Size, "%s, %u bits, %u used: %lu bytes of bits, expected %lu\n", Name, Case->BitCount, Case->Used, cbBits, Size);
+    ok(Record->nSize % sizeof(DWORD) == 0 && offBits % sizeof(DWORD) == 0, "%s, %u bits, %u used, usage %u: bits at %lu in %lu bytes\n",
+       Name, Case->BitCount, Case->Used, Usage, offBits, Record->nSize);
     ok(offBmi + cbBmi <= offBits && offBits + cbBits <= Record->nSize, "%s, %u bits, %u used: %lu + %lu, %lu + %lu in %lu bytes\n",
        Name, Case->BitCount, Case->Used, offBmi, cbBmi, offBits, cbBits, Record->nSize);
     if (cbBmi >= sizeof(BITMAPINFOHEADER) + TableSize && offBits + Size <= Record->nSize)
@@ -159,15 +153,55 @@ static void TestWindows(const CASE *Case, BOOL Stretch, UINT Usage)
     }
 }
 
+/* The size of run length data is not a number of whole DWORDs */
+static void TestRunLength(BOOL Stretch)
+{
+    static const BYTE Data[] = { 8, 1, 8, 2, 0, 0, 16, 3, 0, 1 };
+    static const CASE Case = { 8, 4, 4 };
+    DWORD Total, Offset, Type = Stretch ? EMR_STRETCHDIBITS : EMR_SETDIBITSTODEVICE;
+    HDC hdc = CreateEnhMetaFileW(NULL, NULL, NULL, NULL);
+    const EMR *Record = NULL;
+    HENHMETAFILE hemf;
+
+    FillDib(&Case, DIB_RGB_COLORS);
+    Dib.bmih.biCompression = BI_RLE8;
+    Dib.bmih.biSizeImage = sizeof(Data);
+    memcpy(Bits, Data, sizeof(Data));
+    Draw(hdc, Stretch, DIB_RGB_COLORS);
+    hemf = CloseEnhMetaFile(hdc);
+    ok(hemf != NULL, "Run length data, record type %lu: no metafile\n", Type);
+    Total = GetEnhMetaFileBits(hemf, sizeof(Metafile), Metafile);
+    DeleteEnhMetaFile(hemf);
+    for (Offset = 0; Offset < Total; Offset += Record->nSize)
+    {
+        Record = (const EMR *)(Metafile + Offset);
+        if (Record->iType == Type || Record->nSize < sizeof(EMR))
+            break;
+    }
+    ok(Offset < Total && Record->iType == Type, "Run length data: no record of type %lu\n", Type);
+    if (Offset >= Total || Record->iType != Type)
+        return;
+    ok(Record->nSize % sizeof(DWORD) == 0, "Record type %lu: %lu bytes\n", Type, Record->nSize);
+    if (Stretch)
+        ok(((const EMRSTRETCHDIBITS *)Record)->cbBitsSrc == sizeof(Data), "%lu bytes of run length data\n",
+           ((const EMRSTRETCHDIBITS *)Record)->cbBitsSrc);
+    else
+        ok(((const EMRSETDIBITSTODEVICE *)Record)->cbBitsSrc == sizeof(Data), "%lu bytes of run length data\n",
+           ((const EMRSETDIBITSTODEVICE *)Record)->cbBitsSrc);
+}
+
 /* The picture of the played metafile is the picture of the call itself */
 static void TestPlayed(const CASE *Case, BOOL Stretch, BOOL Enhanced, HDC hdcDib, const DWORD *Pixels)
 {
     static DWORD Direct[CX * CY];
     UINT i, Different = 0;
+    INT Lines;
 
     FillDib(Case, DIB_RGB_COLORS);
     PatBlt(hdcDib, 0, 0, CX, CY, WHITENESS);
-    Draw(hdcDib, Stretch, DIB_RGB_COLORS);
+    Lines = Draw(hdcDib, Stretch, DIB_RGB_COLORS);
+    ok(Lines == CY, "%s, %u bits, %u used: %d lines\n", Stretch ? "StretchDIBits" : "SetDIBitsToDevice", Case->BitCount, Case->Used,
+       Lines);
     GdiFlush();
     memcpy(Direct, Pixels, sizeof(Direct));
     PatBlt(hdcDib, 0, 0, CX, CY, WHITENESS);
@@ -245,6 +279,8 @@ START_TEST(MetafileColorTable)
             TestPlayed(&Cases[i], j, FALSE, hdcDib, Pixels);
         }
     }
+    TestRunLength(FALSE);
+    TestRunLength(TRUE);
     SelectObject(hdcDib, hbmOld);
     DeleteObject(hbm);
     DeleteDC(hdcDib);
