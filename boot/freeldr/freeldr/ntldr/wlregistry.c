@@ -262,8 +262,23 @@ LoadAlternateHive:
     return TRUE;
 
 NotEnoughMemory:
-    UiMessageBox("Not enough memory to load the %s hive!\n"
-                 "This does not mean that the hive is damaged.", HiveName);
+    if (HiveName == PrimaryHiveName)
+    {
+        /* The memory was short before the hive could be checked */
+        UiMessageBox("Not enough memory to load the %s hive!\n"
+                     "This does not mean that the hive is damaged.", HiveName);
+    }
+    else
+    {
+        /*
+         * The primary hive was refused for what it is, and the memory it took
+         * is not free again (see MmFreeMemory): there was no room for a second
+         * hive. More memory may help, but the primary hive stays unusable.
+         */
+        UiMessageBox("The %s hive is missing, damaged or incomplete,\n"
+                     "and there is not enough memory to load %s in its place.",
+                     PrimaryHiveName, HiveName);
+    }
     return FALSE;
 }
 
