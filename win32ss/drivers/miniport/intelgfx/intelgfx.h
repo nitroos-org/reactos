@@ -122,6 +122,7 @@ typedef enum _IGFX_STATUS
     IgfxNotProven,
     IgfxDviNotProven,
     IgfxOtherFrameBuffer,
+    IgfxModeSetsGivenUp,
 } IGFX_STATUS;
 
 typedef struct _IGFX_HW
