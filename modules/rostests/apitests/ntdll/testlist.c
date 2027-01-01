@@ -73,6 +73,7 @@ extern void func_NtAllocateVirtualMemory(void);
 extern void func_NtAllocateVirtualMemoryStatuses(void);
 extern void func_NtApphelpCacheControl(void);
 extern void func_NtCompareTokens(void);
+extern void func_NtCloseDebugObject(void);
 extern void func_NtConnectPortTerminate(void);
 extern void func_ContextExceptionRequest(void);
 extern void func_NtContinue(void);
@@ -460,6 +461,7 @@ const struct test winetest_testlist[] =
     { "NtAllocateVirtualMemoryStatuses", func_NtAllocateVirtualMemoryStatuses },
     { "NtApphelpCacheControl",          func_NtApphelpCacheControl },
     { "NtCompareTokens",                func_NtCompareTokens },
+    { "NtCloseDebugObject",             func_NtCloseDebugObject },
     { "NtConnectPortTerminate",         func_NtConnectPortTerminate },
     { "ContextExceptionRequest",       func_ContextExceptionRequest },
     { "NtContinue",                     func_NtContinue },

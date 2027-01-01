@@ -113,6 +113,7 @@ list(APPEND SOURCE
     NtAllocateVirtualMemoryStatuses.c
     NtApphelpCacheControl.c
     NtCompareTokens.c
+    NtCloseDebugObject.c
     NtConnectPortTerminate.c
     ContextExceptionRequest.c
     NtContinue.c
