@@ -3906,18 +3906,37 @@ static void t_engine_first(void)
         w.boot_unknown = 1;
         NUT_CHECK(!ef_offered(&w, &r3, 1) && ef_engine(&w, &r3, 1, NULL) == NU_E_BOOT_LIST, "a machine whose boot list cannot be read\n");
         w.boot_unknown = 0;
-        /* another rule refuses the release too, whether its file comes before or after the boot file */
-        for (int first = 0; first < 2; first++)
+        /* a directory this engine may not change: offered, with and without a boot file beside it, in either order; another kind of refusal in the
+         * same release still stops it */
+        for (int shape = 0; shape < 3; shape++)
         {
+            world d;
+
             trel_init(&rx, 3);
-            if (first)
+            if (shape == 0)
                 trel_add(&rx, "nosuchdir/x.dll", "X" PAD, 0);
-            trel_add(&rx, EF_K, "KERNEL3" PAD, 0);
+            if (shape < 2)
+                trel_add(&rx, EF_K, "KERNEL3" PAD, 0);
             trel_add(&rx, EF_P, "ENGINE3" PAD, 0);
-            if (!first)
+            if (shape > 0)
                 trel_add(&rx, "nosuchdir/x.dll", "X" PAD, 0);
+            trel_add(&rx, EF_A, "A3" PAD, 0);
+            w.boot_unknown = 1;
+            NUT_CHECK(!ef_offered(&w, &rx, 1) && ef_engine(&w, &rx, 1, NULL) == NU_E_BOOT_LIST, "refused directory and no boot list (%d)\n", shape);
+            w.boot_unknown = 0;
+            strcpy(w.boot, EF_A);
+            rx.files[rx.n - 1].is_config = 1;
             rc = ef_engine(&w, &rx, 1, NULL);
-            NUT_CHECK(rc == NU_E_DIR_REFUSED && !ef_offered(&w, &rx, 1), "a refused directory (%d): %s\n", first, nu_code_name(rc));
+            NUT_CHECK(rc == NU_E_CONFIG_CLASS, "refused directory and a config file the machine boots with (%d): %s\n", shape, nu_code_name(rc));
+            rx.files[rx.n - 1].is_config = 0;
+            w.boot[0] = 0;
+            w_clone(&d, &w);
+            rc = ef_apply(&d, &rx, NULL);
+            NUT_CHECK(rc == NU_E_DIR_REFUSED && d.fs.mutations == 0, "an apply refuses the directory (%d): %s\n", shape, nu_code_name(rc));
+            rc = ef_engine(&d, &rx, 1, &state);
+            NUT_CHECK(rc == NU_OK && state == NU_TX_COMMITTED && ef_is(&d, 1, 3, 1) && !nufs_find(&d.fs, "nosuchdir/x.dll") && ef_record_clean(&d),
+                      "and its update program is taken, nothing else (%d): %s\n", shape, nu_code_name(rc));
+            w_free(&d);
             trel_free(&rx);
         }
         r3.files[1].is_config = 1;

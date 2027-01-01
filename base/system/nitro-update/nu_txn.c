@@ -2301,8 +2301,14 @@ out:
 }
 
 /* ---------------------------------------------------------------- the update program alone */
-/* *file is the release's update program when a plan answered NU_E_BOOT_CRITICAL for this release (so no other rule refuses it), the program on the disk
- * is another one, and the release is newer than the one that program came from. NULL otherwise. The release must be a verified one. */
+/* 1 when the refusal says that this engine cannot do what the release asks, which a newer update program may be able to */
+int nu_txn_engine_cannot(int rc)
+{
+    return rc == NU_E_BOOT_CRITICAL || rc == NU_E_DIR_REFUSED;
+}
+
+/* *file is the release's update program when a plan answered such a refusal for this release (so no rule of another kind refuses it), the program on
+ * the disk is another one, and the release is newer than the one that program came from. NULL otherwise. The release must be a verified one. */
 static int engine_offer(const nu_txn_env *env, const inst *in, const nu_release *rel, int64_t image_seq, const nu_file **file)
 {
     nu_plan plan;
@@ -2320,7 +2326,7 @@ static int engine_offer(const nu_txn_env *env, const inst *in, const nu_release 
         return NU_OK;
     rc = plan_with(env, in, rel, &plan, &off);
     nu_plan_free(&plan);
-    boot = rc == NU_E_BOOT_CRITICAL;
+    boot = nu_txn_engine_cannot(rc);
     if (rc && !boot)
         return rc;
     rc = removals(env, in, rel, &rm, &nrm, offb, sizeof(offb), NULL);

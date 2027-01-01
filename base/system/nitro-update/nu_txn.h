@@ -155,11 +155,13 @@ int nu_txn_boot_pending(const nu_txn_env *env, int *needed);
  * (boot-critical, directory, config class), and when free space is short. Nothing is changed before the plan is durable in the journal. */
 int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blobs *blobs, nu_txn_result *res);
 
-/* A verified release that a plan refuses only because it changes boot-critical files (NU_E_BOOT_CRITICAL) may still bring a newer update program.
+/* A verified release that a plan refuses only because this engine cannot do what it asks (nu_txn_engine_cannot: it changes boot-critical files,
+ * or has a file in a directory no release of this engine may change) may still bring a newer update program.
  * nu_txn_engine_offer: *file is the release's program when that holds (another program than the one on the disk, from a newer release than it),
  * NULL otherwise; image_seq is the release number of the running image (0: not stated). Changes nothing.
  * nu_txn_apply_engine installs that one file as a journaled transaction: the installed release number stays, the record gets the new mark and
  * remembers the release the program came from. NU_E_NOTHING when there is no such offer. NU_TX_PENDING when the program is running. */
+int nu_txn_engine_cannot(int rc);
 int nu_txn_engine_offer(const nu_txn_env *env, const nu_release *rel, int64_t image_seq, const nu_file **file);
 int nu_txn_apply_engine(const nu_txn_env *env, const nu_release *rel, int64_t image_seq, const nu_txn_blobs *blobs, nu_txn_result *res);
 

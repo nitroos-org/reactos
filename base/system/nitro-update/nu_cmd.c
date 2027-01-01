@@ -540,7 +540,7 @@ static int need_root(const nu_cmd_cfg *cfg)
     return NU_CMD_FAILED;
 }
 
-/* after a plan that answered NU_E_BOOT_CRITICAL: the release's update program when it alone may be installed, else NULL */
+/* after a plan that answered nu_txn_engine_cannot: the release's update program when it alone may be installed, else NULL */
 static const nu_file *engine_offer(sess *s)
 {
     const nu_file *f = NULL;
@@ -552,7 +552,7 @@ static const nu_file *engine_offer(sess *s)
 
 static void say_engine_offer(sess *s, int rc)
 {
-    if (rc == NU_E_BOOT_CRITICAL && engine_offer(s))
+    if (nu_txn_engine_cannot(rc) && engine_offer(s))
         say(s->cfg, "this release has a newer update program: nitro-update apply installs that one file, then run the command again");
 }
 
@@ -638,7 +638,7 @@ static int settle(sess *s, int *exit_code)
     return rc;
 }
 
-/* A release that changes boot-critical files is not installed by this program. When it brings a newer update program, that one file is installed
+/* A release that asks what this program cannot do is not installed by it. When it brings a newer update program, that one file is installed
  * alone, so that the newer program can be run on the same release. NU_CMD_ENGINE_UPDATED, or the exit code of the failure. refused: the exit code
  * of the refusal, kept when there is nothing to offer. */
 static int engine_first(sess *s, int refused)
@@ -706,7 +706,7 @@ int nu_cmd_apply(const nu_cmd_cfg *cfg, const char *channel)
     if (!rc)
     {
         rc = make_plan(&s, &ec);
-        if (rc == NU_E_BOOT_CRITICAL)
+        if (nu_txn_engine_cannot(rc))
             ec = engine_first(&s, ec);
     }
     if (!rc && s.ol.noop)
