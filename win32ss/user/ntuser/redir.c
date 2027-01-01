@@ -85,6 +85,7 @@ typedef struct _REDIR
     PREGION Drawn;          /* where that is (surface coordinates); NULL: nowhere (USER lock) */
     REDIR_DIRTY LowDrawn;   /* what mirror DCs drew that is not in Drawn yet (surface coordinates; of any window), DirtyLock */
     BOOLEAN bSeeThrough;    /* the window had WS_EX_TRANSPARENT and lost it: it still covers only where it was drawn (USER lock) */
+    PREGION RgnBefore;      /* while the window region changes: the old one (window coordinates); NULL: none (USER lock) */
     LONGLONG LastScroll;    /* performance counter at the last ScrollWindowEx release (USER lock) */
     LONGLONG HoldUntil;     /* during a burst of scrolls, releases present the window once per frame, until this time (USER lock) */
     LONGLONG LastPresent;   /* performance counter at the last present of a burst by a release (USER lock) */
@@ -626,6 +627,8 @@ RedirFree(PREDIR r)
     RedirTakeDirty(r, &Dirty);
     if (r->Drawn)
         REGION_Delete(r->Drawn);
+    if (r->RgnBefore)
+        REGION_Delete(r->RgnBefore);
     RemoveEntryList(&r->Link);
     gRedirBytes -= r->cjBits;
     if (r->psurf)
@@ -1685,16 +1688,77 @@ UserRedirSeeThroughChanged(PWND Wnd)
     KeReleaseSpinLock(&r->DirtyLock, OldIrql);
 }
 
+/* The window region of Wnd is about to change: the record keeps the old one until UserRedirWindowRgnChanged */
+VOID
+FASTCALL
+UserRedirWindowRgnChanging(PWND Wnd)
+{
+    PREDIR r = gRedirOn ? UserGetProp(Wnd, AtomRedir, TRUE) : NULL;
+    PREGION WndRgn;
+
+    if (!r)
+        return;
+    if (r->RgnBefore)
+    {
+        REGION_Delete(r->RgnBefore);
+        r->RgnBefore = NULL;
+    }
+    /* Without a region all of the window was in it: no part of it is new */
+    if (!Wnd->hrgnClip)
+        return;
+    WndRgn = REGION_LockRgn(Wnd->hrgnClip);
+    if (!WndRgn)
+        return;
+    r->RgnBefore = IntSysCreateRectpRgn(0, 0, 0, 0);
+    if (r->RgnBefore && IntGdiCombineRgn(r->RgnBefore, WndRgn, NULL, RGN_COPY) == ERROR)
+    {
+        REGION_Delete(r->RgnBefore);
+        r->RgnBefore = NULL;
+    }
+    REGION_UnlockRgn(WndRgn);
+}
+
 /*
  * The window region of Wnd changed. What a see-through window drew before is shown where the new region lets it, also
  * where the window is to paint now: it may draw nothing there, and what is below it is not drawn there either.
+ *
+ * Any other window paints what the new region adds. SetWindowPos invalidates of it what shows on the screen; what is
+ * covered or off the screen is invalidated here, or the surface would show there, later, what was never drawn.
  */
 VOID
 FASTCALL
 UserRedirWindowRgnChanged(PWND Wnd)
 {
-    if (gRedirOn && UserRedirHasSurface(Wnd) && UserRedirIsSeeThrough(Wnd))
-        UserRedirWindowMoved(Wnd);
+    PREDIR r = gRedirOn ? UserGetProp(Wnd, AtomRedir, TRUE) : NULL;
+    PREGION Before, Added, Vis;
+
+    if (!r)
+        return;
+    Before = r->RgnBefore;
+    r->RgnBefore = NULL;
+    if (UserRedirHasSurface(Wnd))
+    {
+        if (UserRedirIsSeeThrough(Wnd))
+        {
+            UserRedirWindowMoved(Wnd);
+        }
+        else if (Before && !(Wnd->style & WS_MINIMIZE) && !UserRedirNoPaint(Wnd) && UserRedirMayReach(Wnd) &&
+                 (Added = RedirWindowRgn(Wnd)) != NULL)
+        {
+            Vis = VIS_ComputeVisibleRegion(Wnd, FALSE, FALSE, TRUE);
+            if (REGION_bOffsetRgn(Before, Wnd->rcWindow.left, Wnd->rcWindow.top) &&
+                IntGdiCombineRgn(Added, Added, Before, RGN_DIFF) > NULLREGION &&
+                (!Vis || IntGdiCombineRgn(Added, Added, Vis, RGN_DIFF) > NULLREGION))
+            {
+                IntInvalidateWindows(Wnd, Added, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+            }
+            if (Vis)
+                REGION_Delete(Vis);
+            REGION_Delete(Added);
+        }
+    }
+    if (Before)
+        REGION_Delete(Before);
 }
 
 /*

@@ -159,6 +159,7 @@ list(APPEND SOURCE
     WindowMoveSubtree.c
     WindowNestingLimit.c
     WindowPosChanged.c
+    WindowRgnCovered.c
     WindowRgnHandles.c
     WindowListOrder.c
     PowerSettingNotification.c

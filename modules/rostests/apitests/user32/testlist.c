@@ -191,6 +191,7 @@ extern void func_WindowDCFrame(void);
 extern void func_WindowMoveSubtree(void);
 extern void func_WindowNestingLimit(void);
 extern void func_WindowPosChanged(void);
+extern void func_WindowRgnCovered(void);
 extern void func_WindowRgnHandles(void);
 extern void func_WindowListOrder(void);
 extern void func_PowerSettingNotification(void);
@@ -625,6 +626,7 @@ const struct test winetest_testlist[] =
     { "WindowMoveSubtree", func_WindowMoveSubtree },
     { "WindowNestingLimit", func_WindowNestingLimit },
     { "WindowPosChanged", func_WindowPosChanged },
+    { "WindowRgnCovered", func_WindowRgnCovered },
     { "WindowRgnHandles", func_WindowRgnHandles },
     { "WindowListOrder", func_WindowListOrder },
     { "PowerSettingNotification", func_PowerSettingNotification },

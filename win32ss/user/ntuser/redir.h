@@ -33,6 +33,7 @@ BOOL FASTCALL UserRedirHasSurface(PWND Wnd);
 BOOL FASTCALL UserRedirIsSeeThrough(PWND Wnd);
 PREGION FASTCALL UserRedirCoverRgn(PWND Wnd);
 VOID FASTCALL UserRedirSeeThroughChanged(PWND Wnd);
+VOID FASTCALL UserRedirWindowRgnChanging(PWND Wnd);
 VOID FASTCALL UserRedirWindowRgnChanged(PWND Wnd);
 BOOL FASTCALL UserRedirSizeForMove(PWND Wnd);
 /* What a window DC draws into (UserRedirDcKind) */

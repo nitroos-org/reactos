@@ -2862,9 +2862,11 @@ co_WinPosSetWindowPosEx(
    //// HACK 3
    if (Window->hrgnNewFrame)
    {
+       bNewRgn = !(WinPos.flags & SWP_NOREDRAW);
+       if (bNewRgn)
+          UserRedirWindowRgnChanging(Window);
        SelectWindowRgn( Window, Window->hrgnNewFrame ); // Should be PSMWP->acvr->hrgnClip
        Window->hrgnNewFrame = NULL;
-       bNewRgn = !(WinPos.flags & SWP_NOREDRAW);
    }
 
    if (NoMessages)
