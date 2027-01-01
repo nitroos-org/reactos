@@ -32,6 +32,79 @@ TestPage(HDC hdc, int nPage)
     ok(EndPage(hdc) > 0, "page %d: EndPage failed: %lu\n", nPage, GetLastError());
 }
 
+/* Outside a page: the whole page once, then nothing and an error */
+static void
+TestNoPage(HDC hdc, const char *label)
+{
+    RECT rc;
+    INT query = NEXTBAND, ret;
+
+    ret = Escape(hdc, QUERYESCSUPPORT, sizeof(query), (LPCSTR)&query, NULL);
+    ok(ret == 1, "%s: QUERYESCSUPPORT(NEXTBAND) returned %d\n", label, ret);
+
+    SetRect(&rc, -7, -7, -7, -7);
+    ret = Escape(hdc, NEXTBAND, 0, NULL, &rc);
+    ok(ret == 1, "%s: NEXTBAND returned %d, error %lu\n", label, ret, GetLastError());
+    ok(rc.left == 0 && rc.top == 0 && rc.right == GetDeviceCaps(hdc, HORZRES) &&
+       rc.bottom == GetDeviceCaps(hdc, VERTRES), "%s: band %s\n", label, wine_dbgstr_rect(&rc));
+
+    SetRect(&rc, -7, -7, -7, -7);
+    SetLastError(0xdeadbeef);
+    ret = Escape(hdc, NEXTBAND, 0, NULL, &rc);
+    ok(ret == SP_ERROR && GetLastError() == ERROR_INVALID_PARAMETER,
+       "%s: second NEXTBAND returned %d, error %lu\n", label, ret, GetLastError());
+    ok(rc.left == 0 && rc.top == 0 && rc.right == 0 && rc.bottom == 0, "%s: second band %s\n",
+       label, wine_dbgstr_rect(&rc));
+}
+
+/* A DC that is not a printer's has no bands */
+static void
+TestNoPrinter(HDC hdc, const char *label)
+{
+    RECT rc;
+    INT query = NEXTBAND, ret;
+
+    SetLastError(0xdeadbeef);
+    ret = Escape(hdc, QUERYESCSUPPORT, sizeof(query), (LPCSTR)&query, NULL);
+    ok(ret == 0, "%s: QUERYESCSUPPORT(NEXTBAND) returned %d\n", label, ret);
+
+    SetRect(&rc, -7, -7, -7, -7);
+    ret = Escape(hdc, NEXTBAND, 0, NULL, &rc);
+    ok(ret == 0, "%s: NEXTBAND returned %d\n", label, ret);
+    ok(rc.left == -7 && rc.top == -7 && rc.right == -7 && rc.bottom == -7, "%s: rectangle %s\n",
+       label, wine_dbgstr_rect(&rc));
+    ok(GetLastError() == 0xdeadbeef, "%s: error %lu\n", label, GetLastError());
+}
+
+static void
+TestDeviceContexts(PCWSTR printer)
+{
+    HDC hdc, ic, compatible, screen;
+
+    screen = GetDC(NULL);
+    TestNoPrinter(screen, "screen DC");
+    ReleaseDC(NULL, screen);
+
+    hdc = CreateDCW(L"WINSPOOL", printer, NULL, NULL);
+    ic = CreateICW(L"WINSPOOL", printer, NULL, NULL);
+    if (!hdc || !ic)
+    {
+        skip("No printer DC: %lu\n", GetLastError());
+    }
+    else
+    {
+        TestNoPage(hdc, "printer DC");
+        TestNoPage(ic, "printer IC");
+        compatible = CreateCompatibleDC(hdc);
+        TestNoPrinter(compatible, "compatible DC");
+        DeleteDC(compatible);
+    }
+    if (hdc)
+        DeleteDC(hdc);
+    if (ic)
+        DeleteDC(ic);
+}
+
 START_TEST(NextBand)
 {
     WCHAR directory[MAX_PATH], output[MAX_PATH], printer[256];
@@ -42,6 +115,8 @@ START_TEST(NextBand)
     size = GetEnvironmentVariableW(L"GDI_TEST_PRINTER", printer, ARRAYSIZE(printer));
     if (size == 0 || size >= ARRAYSIZE(printer))
         lstrcpyW(printer, L"Dummy Printer On LPT1");
+
+    TestDeviceContexts(printer);
 
     /* The job goes to a temporary file of its own */
     if (!GetTempPathW(ARRAYSIZE(directory), directory) ||
@@ -60,6 +135,7 @@ START_TEST(NextBand)
     else
     {
         TestPage(hdc, 1);
+        TestNoPage(hdc, "between the pages");
         TestPage(hdc, 2);
         AbortDoc(hdc);
     }
