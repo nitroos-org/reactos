@@ -4980,11 +4980,11 @@ IntStyleChangeWindowGone(PWND Window)
    return TRUE;
 }
 
-/* Is this value the dialog procedure of a dialog of another process? The procedure follows the message
-   result at the start of the extra bytes, and both have the pointer size of the process that owns the
-   dialog: DWLP_DLGPROC is index 4 in a 32-bit program, also on a 64-bit system, and index 8 in a 64-bit one. */
+/* Do these extra bytes reach into the dialog procedure of a dialog of another process? The procedure follows
+   the message result at the start of the extra bytes, and both have the pointer size of the process that owns
+   the dialog: it is bytes 4 to 7 for a 32-bit program, also on a 64-bit system, and 8 to 15 for a 64-bit one. */
 static BOOL
-IntIsDialogProcOfOtherProcess(PWND Window, DWORD Index, ULONG Size)
+IntReachesDialogProcOfOtherProcess(PWND Window, DWORD Index, ULONG Size)
 {
    PPROCESSINFO ppiOwner = Window->head.pti->ppi;
    ULONG PointerSize = sizeof(LONG_PTR);
@@ -4997,7 +4997,7 @@ IntIsDialogProcOfOtherProcess(PWND Window, DWORD Index, ULONG Size)
       PointerSize = sizeof(LONG);
 #endif
 
-   return Index == PointerSize && Size == PointerSize;
+   return Index < 2 * PointerSize && Index + Size > PointerSize;
 }
 
 static LONG_PTR
@@ -5031,8 +5031,10 @@ co_IntSetWindowLongPtrRef(PWND Window, HWND hWnd, DWORD Index, LONG_PTR NewValue
 
       /* The dialog procedure of a dialog is set by the dialog's own process, like a window procedure.
          Windows 10 (19045): 0 and ERROR_ACCESS_DENIED for the dialog of another process; the other extra
-         bytes of a window of another process, DWLP_USER and DWLP_MSGRESULT included, are written. */
-      if (bUserMode && IntIsDialogProcOfOtherProcess(Window, Index, Size))
+         bytes of a window of another process, DWLP_USER and DWLP_MSGRESULT included, are written.
+         A write that covers the procedure together with other bytes, or a part of it, is refused too:
+         it would replace the procedure all the same. Windows was not measured there. */
+      if (bUserMode && IntReachesDialogProcOfOtherProcess(Window, Index, Size))
       {
          EngSetLastError(ERROR_ACCESS_DENIED);
          return 0;
@@ -5428,6 +5430,13 @@ NtUserSetWindowWord(HWND hWnd, INT Index, WORD NewValue)
    {
       WARN("NtUserSetWindowWord: refused user write to system-class extra bytes (fnid 0x%x, index %d)\n",
            Window->pcls->fnid, Index);
+      EngSetLastError(ERROR_ACCESS_DENIED);
+      goto Exit; // Return 0
+   }
+
+   /* Nor may the dialog procedure of another process's dialog be replaced two bytes at a time */
+   if (IntReachesDialogProcOfOtherProcess(Window, Index, sizeof(WORD)))
+   {
       EngSetLastError(ERROR_ACCESS_DENIED);
       goto Exit; // Return 0
    }
