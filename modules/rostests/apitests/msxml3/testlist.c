@@ -16,6 +16,7 @@ extern void func_ExternalEntity(void);
 extern void func_NamespaceManager(void);
 extern void func_NodeInterface(void);
 extern void func_PersistMoniker(void);
+extern void func_ProcessorParameter(void);
 extern void func_SaxAttributes(void);
 extern void func_SchemaCache(void);
 extern void func_UntrustedLoad(void);
@@ -33,6 +34,7 @@ const struct test winetest_testlist[] =
     { "NamespaceManager", func_NamespaceManager },
     { "NodeInterface", func_NodeInterface },
     { "PersistMoniker", func_PersistMoniker },
+    { "ProcessorParameter", func_ProcessorParameter },
     { "SaxAttributes", func_SaxAttributes },
     { "SchemaCache", func_SchemaCache },
     { "UntrustedLoad", func_UntrustedLoad },

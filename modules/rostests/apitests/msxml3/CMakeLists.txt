@@ -8,6 +8,7 @@ list(APPEND SOURCE
     NamespaceManager.c
     NodeInterface.c
     PersistMoniker.c
+    ProcessorParameter.c
     SaxAttributes.c
     SchemaCache.c
     UntrustedLoad.c
