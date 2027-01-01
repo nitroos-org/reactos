@@ -84,9 +84,20 @@ BRUSH::vReleaseAttribute(VOID)
     if (this->pBrushAttr != &this->BrushAttr)
     {
         this->BrushAttr = *this->pBrushAttr;
-        GdiPoolFree(GetBrushAttrPool(), this->pBrushAttr);
-        this->pBrushAttr = &this->BrushAttr;
+        vFreeUserAttribute();
     }
+}
+
+/* Give the user attribute back to the pool of the current process, which must be the one it came from. Two threads
+   that get here at the same time free it once. */
+VOID
+BRUSH::vFreeUserAttribute(VOID)
+{
+    PBRUSH_ATTR pBrushAttr;
+
+    pBrushAttr = static_cast<PBRUSH_ATTR>(InterlockedExchangePointer((PVOID*)&this->pBrushAttr, &this->BrushAttr));
+    if (pBrushAttr != NULL && pBrushAttr != &this->BrushAttr)
+        GdiPoolFree(GetBrushAttrPool(), pBrushAttr);
 }
 
 VOID
@@ -266,6 +277,14 @@ BRUSH_vDeleteObject(
     PVOID pvObject)
 {
     BRUSH::vDeleteObject(pvObject);
+}
+
+VOID
+NTAPI
+BRUSH_vFreeUserAttr(
+    PBRUSH pbr)
+{
+    pbr->vFreeUserAttribute();
 }
 
 INT
