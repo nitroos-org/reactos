@@ -2884,8 +2884,10 @@ co_WinPosSetWindowPosEx(
    if ((!(WinPos.flags & SWP_NOREDRAW) && ((WinPos.flags & SWP_AGG_STATUSFLAGS) != SWP_AGG_NOPOSCHANGE)) ||
        ((WinPos.flags & SWP_NOZORDER) && (WinPos.flags & SWP_NOOWNERZORDER)))
    {
-      /* The surface is brought to the new size here, its content stays where it is in the window */
-      if (bOwnSurface && !bNewRgn && UserRedirSizeForMove(Window) && WinPosPaintsOwnSurface(Window))
+      /* The surface is brought to the new size here, its content stays where it is in the window. A minimized window lies
+         off the screen and has nothing to paint there */
+      if (bOwnSurface && !bNewRgn && !(Window->style & WS_MINIMIZE) &&
+          UserRedirSizeForMove(Window) && WinPosPaintsOwnSurface(Window))
       {
          SurfaceAfter = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, FALSE, FALSE, FALSE, Window),
                                          &HeldSurfaceAfter);
