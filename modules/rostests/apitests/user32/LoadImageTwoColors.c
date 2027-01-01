@@ -17,6 +17,7 @@ typedef struct
     BOOL bOneBit;           /* of the result */
     COLORREF clrFirst;      /* the pixel at the left of the last row, and the one right of it */
     COLORREF clrSecond;
+    BOOL bTopDown;          /* the first row of the source is the top one */
 } TEST;
 
 static const TEST s_aTests[] =
@@ -29,6 +30,9 @@ static const TEST s_aTests[] =
     { 215, 8, FALSE, RGB(255, 255, 255), RGB(0, 0, 0) },
     { 216, 8, FALSE, RGB(255, 255, 255), RGB(0, 0, 0) },
     { 217, 8, FALSE, RGB(0, 0, 255),     RGB(255, 0, 0) },
+    { 218, 8, TRUE,  RGB(255, 255, 255), RGB(0, 0, 0), TRUE },
+    { 219, 24, FALSE, RGB(255, 255, 255), RGB(0, 0, 0), TRUE },
+    { 220, 1, TRUE,  RGB(255, 255, 255), RGB(0, 0, 0), TRUE },
 };
 
 static VOID Check(const TEST *pTest, PCSTR pszHow, HBITMAP hbm, WORD cBits, BOOL bSection, INT nScale)
@@ -52,6 +56,9 @@ static VOID Check(const TEST *pTest, PCSTR pszHow, HBITMAP hbm, WORD cBits, BOOL
 
     hdc = CreateCompatibleDC(NULL);
     hbmOld = SelectObject(hdc, hbm);
+    /* The pixel above the first one has the other color */
+    ok(GetPixel(hdc, 0, 0) == pTest->clrSecond, "%u, %s: top pixel 0x%lx, expected 0x%lx\n", pTest->wId, pszHow,
+       GetPixel(hdc, 0, 0), pTest->clrSecond);
     ok(GetPixel(hdc, 0, CY * nScale - 1) == pTest->clrFirst, "%u, %s: first pixel 0x%lx, expected 0x%lx\n", pTest->wId, pszHow,
        GetPixel(hdc, 0, CY * nScale - 1), pTest->clrFirst);
     ok(GetPixel(hdc, nScale, CY * nScale - 1) == pTest->clrSecond, "%u, %s: second pixel 0x%lx, expected 0x%lx\n", pTest->wId,
@@ -118,7 +125,8 @@ START_TEST(LoadImageTwoColors)
         Check(pTest, "no flag", (HBITMAP)LoadImageW(hInst, pszName, IMAGE_BITMAP, 0, 0, 0), cBits, FALSE, 1);
         Check(pTest, "LR_LOADMAP3DCOLORS", (HBITMAP)LoadImageW(hInst, pszName, IMAGE_BITMAP, 0, 0, LR_LOADMAP3DCOLORS),
               cBits, FALSE, 1);
-        Check(pTest, "twice the size", (HBITMAP)LoadImageW(hInst, pszName, IMAGE_BITMAP, 2 * CX, 2 * CY, 0), cBits, FALSE, 2);
+        if (!pTest->bTopDown)
+            Check(pTest, "twice the size", (HBITMAP)LoadImageW(hInst, pszName, IMAGE_BITMAP, 2 * CX, 2 * CY, 0), cBits, FALSE, 2);
         Check(pTest, "LR_CREATEDIBSECTION", (HBITMAP)LoadImageW(hInst, pszName, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION),
               pTest->cBits, TRUE, 1);
 
@@ -128,7 +136,8 @@ START_TEST(LoadImageTwoColors)
             Check(pTest, "LR_LOADTRANSPARENT", (HBITMAP)LoadImageW(hInst, pszName, IMAGE_BITMAP, 0, 0, LR_LOADTRANSPARENT),
                   1, FALSE, 1);
         }
-        TestFile(pTest, szFile, cBits);
+        if (!pTest->bTopDown)
+            TestFile(pTest, szFile, cBits);
     }
     DeleteFileW(szFile);
 }
