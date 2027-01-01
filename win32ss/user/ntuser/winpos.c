@@ -3806,6 +3806,14 @@ co_WinPosSetWindowPosEx(
       WinPos.y -= ParentOffset.y;
       TRACE("WM_WINDOWPOSCHANGED hwnd %p Flags %04x\n",WinPos.hwnd,WinPos.flags);
       co_IntSendMessageNoWait(WinPos.hwnd, WM_WINDOWPOSCHANGED, 0, (LPARAM) &WinPos);
+
+      if (!((flags | WinPos.flags) & (SWP_NOREDRAW | SWP_HIDEWINDOW)) &&
+          (OldWindowRect.right - OldWindowRect.left != NewWindowRect.right - NewWindowRect.left ||
+           OldWindowRect.bottom - OldWindowRect.top != NewWindowRect.bottom - NewWindowRect.top) &&
+          IntIsWindow(WinPos.hwnd))
+      {
+         co_UserPaintSizedFrame(Window);
+      }
    }
 
    /* The caller of the NoMessages mode sends the notifications below with
