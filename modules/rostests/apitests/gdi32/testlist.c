@@ -98,6 +98,7 @@ extern void func_GdiConvertRegion(void);
 extern void func_GdiDeleteLocalDC(void);
 extern void func_GdiDrawStream(void);
 extern void func_GdiInputContracts(void);
+extern void func_GdiBatchDcGone(void);
 extern void func_GdiBatchFlush(void);
 extern void func_OneBppEdges(void);
 extern void func_PatternBrushDirection(void);
@@ -329,6 +330,7 @@ const struct test winetest_testlist[] =
     { "GdiDeleteLocalDC", func_GdiDeleteLocalDC },
     { "GdiDrawStream", func_GdiDrawStream },
     { "GdiInputContracts", func_GdiInputContracts },
+    { "GdiBatchDcGone", func_GdiBatchDcGone },
     { "GdiBatchFlush", func_GdiBatchFlush },
     { "OneBppEdges", func_OneBppEdges },
     { "PatternBrushDirection", func_PatternBrushDirection },
