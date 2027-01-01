@@ -7,6 +7,8 @@
  * Two listeners on 127.0.0.1 that take TLS and clear connections. The certificate is made for the run and goes into no
  * store, so its issuer is not known.
  *
+ * "/login" before a path asks for a login first and closes, so one send makes two connections to the first server.
+ *
  * Measured on Windows 10 22H2 (build 19045, 2026-12-30 and 12-31), the same for 32 and 64 bit: after every redirection to
  * an https address, of the same server too, the request ends with ERROR_INTERNET_INVALID_CA and is not sent there.
  */
@@ -42,13 +44,15 @@ static void MakeAnswer(int Which, const char *Path, char *Answer)
         sprintf(Answer, "HTTP/1.0 %.3s Redirect\r\nLocation: /end\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", Path + 1);
         return;
     }
-    sprintf(Answer, "HTTP/1.0 %.3s Redirect\r\nLocation: %s://127.0.0.1:%u%s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            Path + 1, Path[5] == 't' ? "https" : "http", g_Port[Path[4] == 'o' ? !Which : Which], Path[6] ? Path + 6 : "/end");
+    /* With "/body" the redirection itself has one, so the connection is kept until that is read */
+    sprintf(Answer, "HTTP/1.0 %.3s Redirect\r\nLocation: %s://127.0.0.1:%u%s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+            Path + 1, Path[5] == 't' ? "https" : "http", g_Port[Path[4] == 'o' ? !Which : Which], Path[6] ? Path + 6 : "/end",
+            strstr(Path, "/body") ? 6 : 0, strstr(Path, "/body") ? "moved!" : "");
 }
 
 static void Serve(int Which, SOCKET Client, TLS_CONNECTION *Tls)
 {
-    char Request[2048], Answer[256], Method[8] = "", Path[24] = "", Line[64];
+    char Request[2048], Answer[300], Method[8] = "", Path[24] = "", Line[64];
     const char *Head = NULL, *Field;
     int Length = 0, Got, Size = 0;
 
@@ -75,7 +79,13 @@ static void Serve(int Which, SOCKET Client, TLS_CONNECTION *Tls)
         strcat(g_Requests, Line);
     LeaveCriticalSection(&g_Lock);
 
-    MakeAnswer(Which, Path, Answer);
+    if (strncmp(Path, "/login", 6))
+        MakeAnswer(Which, Path, Answer);
+    else if (strstr(Request, "\r\nAuthorization: Basic "))
+        MakeAnswer(Which, Path + 6, Answer);
+    else
+        strcpy(Answer, "HTTP/1.0 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"\r\nContent-Length: 0\r\n"
+               "Connection: close\r\n\r\n");
     if (Tls)
         TlsWrite(Tls, Answer, (int)strlen(Answer));
     else
@@ -248,6 +258,156 @@ static void TestExceptions(BOOL Async)
     }
 }
 
+/* A redirection that needs the client's yes. Measured in the same way: errors that are accepted together with the yes do
+   not count for the next server. */
+static void TestConfirmation(BOOL Async)
+{
+    HINTERNET Session, Connection, Request;
+    DWORD Error, Flags, Status, Size;
+    BOOL Tls;
+
+    for (Tls = FALSE; Tls <= TRUE; Tls++)
+    {
+        if (!StartServers())
+            return;
+        winetest_push_context("%s, https, POST 307, %s", Tls ? "https" : "http", Async ? "asynchronous" : "synchronous");
+        g_Requests[0] = 0;
+        Session = InternetOpenA("test", INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, Async ? INTERNET_FLAG_ASYNC : 0);
+        InternetSetStatusCallbackA(Session, StatusCallback);
+        Connection = InternetConnectA(Session, "127.0.0.1", g_Port[0], NULL, NULL, INTERNET_SERVICE_HTTP, 0, 1);
+        Request = HttpOpenRequestA(Connection, "POST", "/307ot", NULL, NULL, NULL,
+                                   (Tls ? INTERNET_FLAG_SECURE : 0) | INTERNET_FLAG_NO_UI | INTERNET_FLAG_NO_COOKIES
+                                   | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_RELOAD, 1);
+        ok(Request != NULL, "HttpOpenRequest: %lu\n", GetLastError());
+
+        Flags = ACCEPT_ALL;
+        InternetSetOptionA(Request, INTERNET_OPTION_SECURITY_FLAGS, &Flags, sizeof(Flags));
+        Error = SendRequest(Request, TRUE);
+        ok(Error == ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION, "The error is %lu\n", Error);
+        ok(!strcmp(g_Requests, Tls ? "0 tls POST /307ot|" : "0 clear POST /307ot|"), "The servers got '%s'\n", g_Requests);
+
+        g_Requests[0] = 0;
+        InternetSetOptionA(Request, INTERNET_OPTION_SECURITY_FLAGS, &Flags, sizeof(Flags));
+        Error = SendRequest(Request, TRUE);
+        ok(Error == ERROR_INTERNET_INVALID_CA, "Sent again, the error is %lu\n", Error);
+        ok(!g_Requests[0], "Sent again, the servers got '%s'\n", g_Requests);
+        Status = 0xdead;
+        Size = sizeof(Status);
+        HttpQueryInfoA(Request, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &Status, &Size, NULL);
+        ok(!Status, "Sent again, the status is %lu\n", Status);
+
+        InternetSetOptionA(Request, INTERNET_OPTION_SECURITY_FLAGS, &Flags, sizeof(Flags));
+        Error = SendRequest(Request, TRUE);
+        ok(Error == ERROR_SUCCESS || broken(Error == ERROR_INTERNET_INVALID_CA), "Accepted, the error is %lu\n", Error);
+        ok(!strcmp(g_Requests, "1 tls POST /end|") || broken(!g_Requests[0]), "Accepted, the servers got '%s'\n", g_Requests);
+
+        InternetCloseHandle(Request);
+        InternetCloseHandle(Connection);
+        InternetCloseHandle(Session);
+        closesocket(g_Listener[0]);
+        closesocket(g_Listener[1]);
+        winetest_pop_context();
+    }
+}
+
+static HINTERNET OpenRequest(HINTERNET *Session, const char *Server, const char *Method, const char *Path, BOOL Async)
+{
+    HINTERNET Connection, Request;
+    DWORD Flags = ACCEPT_ALL;
+
+    g_Requests[0] = 0;
+    *Session = InternetOpenA("test", INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, Async ? INTERNET_FLAG_ASYNC : 0);
+    InternetSetStatusCallbackA(*Session, StatusCallback);
+    Connection = InternetConnectA(*Session, Server, g_Port[0], "user", "word", INTERNET_SERVICE_HTTP, 0, 1);
+    Request = HttpOpenRequestA(Connection, Method, Path, NULL, NULL, NULL,
+                               INTERNET_FLAG_SECURE | INTERNET_FLAG_NO_UI | INTERNET_FLAG_NO_COOKIES
+                               | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_RELOAD, 1);
+    ok(Request != NULL, "HttpOpenRequest: %lu\n", GetLastError());
+    InternetSetOptionA(Request, INTERNET_OPTION_SECURITY_FLAGS, &Flags, sizeof(Flags));
+    return Request;
+}
+
+static void CloseServers(HINTERNET Request, HINTERNET Session)
+{
+    InternetCloseHandle(Request);
+    InternetCloseHandle(Session);
+    closesocket(g_Listener[0]);
+    closesocket(g_Listener[1]);
+}
+
+/* What was accepted counts for the login on a second connection of the send, but not after a redirection in it, where the
+   certificate is the same one */
+static void TestLogin(BOOL Async)
+{
+    static const struct
+    {
+        const char *Method, *Path, *Requests;
+        BOOL Confirm;
+    } Tests[] =
+    {
+        { "GET", "/login/302ot", "0 tls GET /login/302ot|0 tls GET /login/302ot|" },
+        { "GET", "/login/302st", "0 tls GET /login/302st|0 tls GET /login/302st|" },
+        { "POST", "/login/307ot", "0 tls POST /login/307ot|0 tls POST /login/307ot|", TRUE },
+        { "POST", "/login/307st", "0 tls POST /login/307st|0 tls POST /login/307st|", TRUE },
+    };
+    HINTERNET Session, Request;
+    DWORD Error, Flags = ACCEPT_ALL;
+    UINT i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
+    {
+        if (!StartServers())
+            return;
+        winetest_push_context("%s %s, %s", Tests[i].Method, Tests[i].Path, Async ? "asynchronous" : "synchronous");
+        Request = OpenRequest(&Session, "127.0.0.1", Tests[i].Method, Tests[i].Path, Async);
+        Error = SendRequest(Request, Tests[i].Confirm);
+        ok(!strcmp(g_Requests, Tests[i].Requests), "The servers got '%s'\n", g_Requests);
+        if (Tests[i].Confirm)
+        {
+            ok(Error == ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION, "The error is %lu\n", Error);
+            g_Requests[0] = 0;
+            InternetSetOptionA(Request, INTERNET_OPTION_SECURITY_FLAGS, &Flags, sizeof(Flags));
+            Error = SendRequest(Request, TRUE);
+            ok(!g_Requests[0], "Sent again, the servers got '%s'\n", g_Requests);
+        }
+        ok(Error == ERROR_INTERNET_INVALID_CA, "The error is %lu\n", Error);
+        CloseServers(Request, Session);
+        winetest_pop_context();
+    }
+}
+
+/* The name of the first server is wrong too, that of the second one is not */
+static void TestErrorsOfNextServer(BOOL Async)
+{
+    static const char *Methods[] = { "GET", "POST", "POST" };
+    static const char *Paths[] = { "/307ot/body", "/307ot/body", "/307ot" };
+    DWORD Error, Flags, Size, Mask = INTERNET_ERROR_MASK_COMBINED_SEC_CERT;
+    HINTERNET Session, Request;
+    UINT i;
+
+    for (i = 0; i < RTL_NUMBER_OF(Methods); i++)
+    {
+        if (!StartServers())
+            return;
+        winetest_push_context("localhost, %s %s, %s", Methods[i], Paths[i], Async ? "asynchronous" : "synchronous");
+        Request = OpenRequest(&Session, "localhost", Methods[i], Paths[i], Async);
+        ok(InternetSetOptionA(Request, INTERNET_OPTION_ERROR_MASK, &Mask, sizeof(Mask)), "InternetSetOption: %lu\n", GetLastError());
+        Error = SendRequest(Request, i > 0);
+        if (i > 0)
+        {
+            ok(Error == ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION, "The error is %lu\n", Error);
+            Error = SendRequest(Request, TRUE);
+        }
+        ok(Error == ERROR_INTERNET_SEC_CERT_ERRORS, "The error is %lu\n", Error);
+        Flags = 0xdeadbeef;
+        Size = sizeof(Flags);
+        InternetQueryOptionA(Request, INTERNET_OPTION_SECURITY_FLAGS, &Flags, &Size);
+        ok(Flags == 0x01000000, "The flags are %lx\n", Flags);     /* the unknown issuer only */
+        CloseServers(Request, Session);
+        winetest_pop_context();
+    }
+}
+
 START_TEST(CertificateExceptions)
 {
     WSADATA Data;
@@ -261,5 +421,16 @@ START_TEST(CertificateExceptions)
     }
     TestExceptions(FALSE);
     TestExceptions(TRUE);
+    TestConfirmation(FALSE);
+    TestConfirmation(TRUE);
+    if (is_reactos())
+    {
+        TestLogin(FALSE);
+        TestLogin(TRUE);
+        TestErrorsOfNextServer(FALSE);
+        TestErrorsOfNextServer(TRUE);
+    }
+    else
+        skip("A login before the redirection and the error bits after it are not measured on Windows\n");
     WSACleanup();
 }

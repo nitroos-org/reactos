@@ -8,7 +8,10 @@
  *
  * Measured on Windows 10 22H2 (build 19045, 2026-12-30), the same for 32 and 64 bit. With
  * BINDINFO_OPTIONS_DISABLEAUTOREDIRECTS a POST goes on as a GET without data after a 301, 302 and 303, and with its
- * data after a 307 and 308. PUT and other methods go on as they are.
+ * data after a 307 and 308. PUT and other methods go on as they are. Without the option a
+ * request that would go on with its method asks IHttpSecurity::OnSecurityProblem. Without an answer it ends with
+ * INET_E_SECURITY_PROBLEM and the other server is not asked. Only a POST with its data in a stream goes on.
+ * An Authorization header of the client is for the first server only, also when the client allows the redirection.
  */
 
 #define COBJMACROS
@@ -25,6 +28,7 @@ static const char g_Data[] = "12345";
 static SOCKET g_Listener[2];
 static USHORT g_Port[2];
 static LONG g_Asked[2];
+static BOOL g_Authorization[2]; /* the last request had the header */
 static char g_Request[2][64];   /* method, path and data of the last request */
 
 static DWORD WINAPI Server(void *Argument)
@@ -54,6 +58,7 @@ static DWORD WINAPI Server(void *Argument)
         Method[0] = Path[0] = 0;
         sscanf(Request, "%7s %15s", Method, Path);
         _snprintf(g_Request[Which], sizeof(g_Request[Which]) - 1, "%s %s %s", Method, Path, Head ? Head + 4 : "");
+        g_Authorization[Which] = strstr(Request, "\r\nAuthorization:") != NULL;
         InterlockedIncrement(&g_Asked[Which]);
 
         Target = !strcmp(Path, "/302-307") ? "/307" : "/end";
@@ -105,11 +110,14 @@ typedef struct
     const WCHAR *Verb; /* not a POST */
     LONG Asked;        /* requests to the other server */
     const char *Last;  /* the last one of them */
+    HRESULT Result;
+    HRESULT Answer;    /* of OnSecurityProblem */
 } POST_TEST;
 
 static const POST_TEST *g_Test;
 static BOOL g_Stopped;
 static HRESULT g_Result;
+static LONG g_Problems;
 
 static HRESULT WINAPI Bsc_QueryInterface(IBindStatusCallback *This, REFIID Iid, void **Object);
 
@@ -138,6 +146,89 @@ static const IBindCallbackRedirectVtbl g_RedirectVtbl =
     Redirect_QueryInterface, Redirect_AddRef, Redirect_AddRef, Redirect_Redirect
 };
 static IBindCallbackRedirect g_Redirect = { (IBindCallbackRedirectVtbl *)&g_RedirectVtbl };
+
+static HRESULT WINAPI Security_QueryInterface(IHttpSecurity *This, REFIID Iid, void **Object)
+{
+    return Bsc_QueryInterface(NULL, Iid, Object);
+}
+
+static ULONG WINAPI Security_AddRef(IHttpSecurity *This)
+{
+    return 2;
+}
+
+static HRESULT WINAPI Security_GetWindow(IHttpSecurity *This, REFGUID Reason, HWND *Window)
+{
+    *Window = NULL;
+    return S_FALSE;
+}
+
+static HRESULT WINAPI Security_OnSecurityProblem(IHttpSecurity *This, DWORD Problem)
+{
+    ok(Problem == 12168 /* ERROR_HTTP_REDIRECT_NEEDS_CONFIRMATION */, "%s: problem %lu\n", g_Test->Name, Problem);
+    return ++g_Problems == 1 ? g_Test->Answer : E_ABORT;
+}
+
+static const IHttpSecurityVtbl g_SecurityVtbl =
+{
+    Security_QueryInterface, Security_AddRef, Security_AddRef, Security_GetWindow, Security_OnSecurityProblem
+};
+static IHttpSecurity g_Security = { (IHttpSecurityVtbl *)&g_SecurityVtbl };
+
+static HRESULT WINAPI Negotiate_QueryInterface(IHttpNegotiate *This, REFIID Iid, void **Object)
+{
+    return Bsc_QueryInterface(NULL, Iid, Object);
+}
+
+static ULONG WINAPI Negotiate_AddRef(IHttpNegotiate *This)
+{
+    return 2;
+}
+
+static HRESULT WINAPI Negotiate_BeginningTransaction(IHttpNegotiate *This, LPCWSTR Url, LPCWSTR Headers, DWORD Reserved, LPWSTR *More)
+{
+    static const WCHAR Header[] = L"Authorization: Basic dGVzdDp0ZXN0\r\n";
+
+    *More = CoTaskMemAlloc(sizeof(Header));
+    memcpy(*More, Header, sizeof(Header));
+    return S_OK;
+}
+
+static HRESULT WINAPI Negotiate_OnResponse(IHttpNegotiate *This, DWORD Code, LPCWSTR Headers, LPCWSTR Request, LPWSTR *More)
+{
+    return S_OK;
+}
+
+static const IHttpNegotiateVtbl g_NegotiateVtbl =
+{
+    Negotiate_QueryInterface, Negotiate_AddRef, Negotiate_AddRef, Negotiate_BeginningTransaction, Negotiate_OnResponse
+};
+static IHttpNegotiate g_Negotiate = { (IHttpNegotiateVtbl *)&g_NegotiateVtbl };
+
+static HRESULT WINAPI Provider_QueryInterface(IServiceProvider *This, REFIID Iid, void **Object)
+{
+    return Bsc_QueryInterface(NULL, Iid, Object);
+}
+
+static ULONG WINAPI Provider_AddRef(IServiceProvider *This)
+{
+    return 2;
+}
+
+static HRESULT WINAPI Provider_QueryService(IServiceProvider *This, REFGUID Service, REFIID Iid, void **Object)
+{
+    *Object = NULL;
+    if (!IsEqualIID(Iid, &IID_IHttpSecurity))
+        return E_NOINTERFACE;
+    *Object = &g_Security;
+    return S_OK;
+}
+
+static const IServiceProviderVtbl g_ProviderVtbl =
+{
+    Provider_QueryInterface, Provider_AddRef, Provider_AddRef, Provider_QueryService
+};
+static IServiceProvider g_Provider = { (IServiceProviderVtbl *)&g_ProviderVtbl };
 
 static HRESULT WINAPI Bsc_OnStartBinding(IBindStatusCallback *This, DWORD Reserved, IBinding *Binding)
 {
@@ -222,6 +313,10 @@ static HRESULT WINAPI Bsc_QueryInterface(IBindStatusCallback *This, REFIID Iid, 
         *Object = &g_Bsc;
     else if (IsEqualIID(Iid, &IID_IBindCallbackRedirect) && g_Test->Option)
         *Object = &g_Redirect;
+    else if (IsEqualIID(Iid, &IID_IHttpNegotiate) && !g_Test->Option)
+        *Object = &g_Negotiate;
+    else if (IsEqualIID(Iid, &IID_IServiceProvider))
+        *Object = &g_Provider;
     return *Object ? S_OK : E_NOINTERFACE;
 }
 
@@ -232,6 +327,20 @@ static void TestPost(void)
         { "302", "/302", TRUE, FALSE, FALSE, NULL, 1, "GET /end " },
         { "301", "/301", TRUE, FALSE, FALSE, NULL, 1, "GET /end " },
         { "303", "/303", TRUE, FALSE, FALSE, NULL, 1, "GET /end " },
+        { "307", "/307", TRUE, FALSE, FALSE, NULL, 0, "", INET_E_SECURITY_PROBLEM, S_FALSE },
+        { "308", "/308", TRUE, FALSE, FALSE, NULL, 0, "", INET_E_SECURITY_PROBLEM, S_FALSE },
+        { "302, PUT", "/302", TRUE, FALSE, FALSE, L"PUT", 0, "", INET_E_SECURITY_PROBLEM, S_FALSE },
+        { "302, PATCH", "/302", TRUE, FALSE, FALSE, L"PATCH", 0, "", INET_E_SECURITY_PROBLEM, S_FALSE },
+        { "301, PUT", "/301", TRUE, FALSE, FALSE, L"PUT", 0, "", INET_E_SECURITY_PROBLEM, S_FALSE },
+        { "307, PUT", "/307", TRUE, FALSE, FALSE, L"PUT", 0, "", INET_E_SECURITY_PROBLEM, S_FALSE },
+        { "303, PUT", "/303", TRUE, FALSE, FALSE, L"PUT", 1, "GET /end ", S_OK, E_ABORT },
+        { "307, synchronous", "/307", FALSE, FALSE, FALSE, NULL, 0, "", INET_E_SECURITY_PROBLEM, S_FALSE },
+        { "302, PUT, stream", "/302", TRUE, FALSE, TRUE, L"PUT", 0, "", INET_E_SECURITY_PROBLEM, S_FALSE },
+        { "307, stream", "/307", TRUE, FALSE, TRUE, NULL, 1, "POST /end 12345", S_OK, E_ABORT },
+        { "308, stream", "/308", TRUE, FALSE, TRUE, NULL, 1, "POST /end 12345", S_OK, E_ABORT },
+        { "307, client allows", "/307", TRUE, FALSE, FALSE, NULL, 1, "POST /end 12345", S_OK, S_OK },
+        { "307, client tries again", "/307", TRUE, FALSE, FALSE, NULL, 1, "POST /end 12345", S_OK, RPC_E_RETRY },
+        { "307, client aborts", "/307", TRUE, FALSE, FALSE, NULL, 0, "", E_ABORT, E_ABORT },
         { "302, asked", "/302", TRUE, TRUE, FALSE, NULL, 1, "GET /end " },
         { "301, asked", "/301", TRUE, TRUE, FALSE, NULL, 1, "GET /end " },
         { "303, asked", "/303", TRUE, TRUE, FALSE, NULL, 1, "GET /end " },
@@ -262,6 +371,8 @@ static void TestPost(void)
         g_Asked[0] = g_Asked[1] = 0;
         memset(g_Request, 0, sizeof(g_Request));
         g_Stopped = FALSE;
+        g_Problems = 0;
+        g_Authorization[0] = g_Authorization[1] = FALSE;
         g_Result = E_PENDING;
         Stream = NULL;
         wsprintfW(Url, L"http://127.0.0.1:%u%S", g_Port[0], g_Test->Path);
@@ -270,7 +381,7 @@ static void TestPost(void)
         hr = CreateAsyncBindCtx(0, &g_Bsc, NULL, &Context);
         ok(hr == S_OK, "CreateAsyncBindCtx returned 0x%lx\n", hr);
         hr = IMoniker_BindToStorage(Moniker, Context, NULL, &IID_IStream, (void **)&Stream);
-        ok(SUCCEEDED(hr), "%s: BindToStorage returned 0x%lx\n", g_Test->Name, hr);
+        ok(g_Test->Async ? SUCCEEDED(hr) : hr == g_Test->Result, "%s: BindToStorage returned 0x%lx\n", g_Test->Name, hr);
         for (Start = GetTickCount(); !g_Stopped && GetTickCount() - Start < 5000; )
         {
             MsgWaitForMultipleObjects(0, NULL, FALSE, 20, QS_ALLINPUT);
@@ -278,11 +389,13 @@ static void TestPost(void)
                 DispatchMessageW(&Msg);
         }
         ok(g_Stopped, "%s: not stopped\n", g_Test->Name);
-        ok(g_Result == S_OK, "%s: stopped with 0x%lx\n", g_Test->Name, g_Result);
+        ok(g_Result == g_Test->Result, "%s: stopped with 0x%lx\n", g_Test->Name, g_Result);
 
         sprintf(First, "%S %s %s", g_Test->Verb ? g_Test->Verb : L"POST", g_Test->Path, g_Data);
         ok(g_Asked[0] == 1, "%s: the first server was asked %ld times\n", g_Test->Name, g_Asked[0]);
         ok(!strcmp(g_Request[0], First), "%s: the first server got '%s'\n", g_Test->Name, g_Request[0]);
+        ok(g_Authorization[0] == !g_Test->Option, "%s: Authorization header at the first server: %d\n", g_Test->Name, g_Authorization[0]);
+        ok(!g_Authorization[1], "%s: the second server got the Authorization header\n", g_Test->Name);
         ok(g_Asked[1] == g_Test->Asked, "%s: the second server was asked %ld times\n", g_Test->Name, g_Asked[1]);
         ok(!strcmp(g_Request[1], g_Test->Last), "%s: the second server got '%s'\n", g_Test->Name, g_Request[1]);
         if (Stream)
