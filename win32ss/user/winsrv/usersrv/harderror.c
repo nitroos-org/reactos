@@ -96,6 +96,48 @@ MessageBoxTimeoutW(
     DWORD dwTime);
 
 
+/*
+ * Copies a string of the client process into a heap buffer of its own and
+ * NULL-terminates it. ClientString is our copy of the client's structure, the
+ * values in it are the client's: the length must be even. The one length that
+ * leaves no room for the terminator in a UNICODE_STRING is cut by a character.
+ */
+static
+NTSTATUS
+UserpCaptureClientString(
+    _Out_ PUNICODE_STRING CapturedString,
+    _In_ const UNICODE_STRING *ClientString,
+    _In_ HANDLE hProcess)
+{
+    const SIZE_T Length = min(ClientString->Length, UNICODE_STRING_MAX_BYTES - sizeof(UNICODE_NULL));
+    PWSTR Buffer;
+    NTSTATUS Status;
+
+    RtlInitEmptyUnicodeString(CapturedString, NULL, 0);
+
+    if ((ClientString->Length % sizeof(WCHAR)) != 0)
+    {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    Buffer = RtlAllocateHeap(RtlGetProcessHeap(), HEAP_ZERO_MEMORY, Length + sizeof(UNICODE_NULL));
+    if (!Buffer)
+        return STATUS_NO_MEMORY;
+
+    Status = NtReadVirtualMemory(hProcess, ClientString->Buffer, Buffer, Length, NULL);
+    if (!NT_SUCCESS(Status))
+    {
+        RtlFreeHeap(RtlGetProcessHeap(), 0, Buffer);
+        return Status;
+    }
+    Buffer[Length / sizeof(WCHAR)] = UNICODE_NULL;
+
+    CapturedString->Buffer = Buffer;
+    CapturedString->Length = (USHORT)Length;
+    CapturedString->MaximumLength = (USHORT)(Length + sizeof(UNICODE_NULL));
+    return STATUS_SUCCESS;
+}
+
 static
 VOID
 UserpCaptureStringParameters(
@@ -105,7 +147,7 @@ UserpCaptureStringParameters(
     IN HANDLE hProcess OPTIONAL)
 {
     NTSTATUS Status;
-    ULONG nParam, Size = 0;
+    ULONG nParam, AnsiSize, Size = 0;
     UNICODE_STRING TempStringU, ParamStringU;
     ANSI_STRING TempStringA;
 
@@ -137,34 +179,14 @@ UserpCaptureStringParameters(
                 continue;
             }
 
-            /* Allocate a buffer for the string and reserve a NULL terminator */
-            TempStringU.MaximumLength = ParamStringU.Length + sizeof(UNICODE_NULL);
-            TempStringU.Length = ParamStringU.Length;
-            TempStringU.Buffer = RtlAllocateHeap(RtlGetProcessHeap(),
-                                                 HEAP_ZERO_MEMORY,
-                                                 TempStringU.MaximumLength);
-            if (!TempStringU.Buffer)
-            {
-                /* We failed, skip this string */
-                DPRINT1("Cannot allocate memory with size %u, skipping.\n", TempStringU.MaximumLength);
-                continue;
-            }
-
-            /* Read the string buffer from the process memory */
-            Status = NtReadVirtualMemory(hProcess,
-                                         ParamStringU.Buffer,
-                                         TempStringU.Buffer,
-                                         ParamStringU.Length,
-                                         NULL);
+            /* Copy the string, with a NULL terminator */
+            Status = UserpCaptureClientString(&TempStringU, &ParamStringU, hProcess);
             if (!NT_SUCCESS(Status))
             {
                 /* We failed, skip this string */
-                DPRINT1("NtReadVirtualMemory(ParamStringU) failed, Status 0x%lx, skipping.\n", Status);
-                RtlFreeHeap(RtlGetProcessHeap(), 0, TempStringU.Buffer);
+                DPRINT1("UserpCaptureClientString(ParamStringU) failed, Status 0x%lx, skipping.\n", Status);
                 continue;
             }
-            /* NULL-terminate the string */
-            TempStringU.Buffer[TempStringU.Length / sizeof(WCHAR)] = UNICODE_NULL;
 
             DPRINT("ParamString = \'%wZ\'\n", &TempStringU);
 
@@ -176,8 +198,17 @@ UserpCaptureStringParameters(
             }
             else
             {
+                /* The ANSI string can be longer than the UNICODE one; skip it if an ANSI_STRING cannot hold it */
+                AnsiSize = RtlUnicodeStringToAnsiSize(&TempStringU);
+                if (AnsiSize > MAXUSHORT)
+                {
+                    DPRINT1("The ANSI string needs %lu bytes, skipping.\n", AnsiSize);
+                    RtlFreeHeap(RtlGetProcessHeap(), 0, TempStringU.Buffer);
+                    continue;
+                }
+
                 /* Allocate a buffer for conversion to ANSI string */
-                TempStringA.MaximumLength = (USHORT)RtlUnicodeStringToAnsiSize(&TempStringU);
+                TempStringA.MaximumLength = (USHORT)AnsiSize;
                 TempStringA.Buffer = RtlAllocateHeap(RtlGetProcessHeap(),
                                                      HEAP_ZERO_MEMORY,
                                                      TempStringA.MaximumLength);
@@ -299,30 +330,14 @@ UserpGetClientFileName(
 
     if (ClientDllBase != ModuleData.DllBase) return STATUS_UNSUCCESSFUL;
 
-    ClientFileNameU->MaximumLength = ModuleData.BaseDllName.MaximumLength;
-    ClientFileNameU->Buffer = RtlAllocateHeap(RtlGetProcessHeap(),
-                                              HEAP_ZERO_MEMORY,
-                                              ClientFileNameU->MaximumLength);
-    if (!ClientFileNameU->Buffer)
-    {
-        RtlInitEmptyUnicodeString(ClientFileNameU, NULL, 0);
-        return STATUS_NO_MEMORY;
-    }
+    /* The name ends where its length says */
+    Status = UserpCaptureClientString(ClientFileNameU, &ModuleData.BaseDllName, hProcess);
+    if (!NT_SUCCESS(Status)) return Status;
 
-    Status = NtReadVirtualMemory(hProcess,
-                                 ModuleData.BaseDllName.Buffer,
-                                 ClientFileNameU->Buffer,
-                                 ClientFileNameU->MaximumLength,
-                                 NULL);
-    if (!NT_SUCCESS(Status))
-    {
-        RtlFreeHeap(RtlGetProcessHeap(), 0, ClientFileNameU->Buffer);
-        RtlInitEmptyUnicodeString(ClientFileNameU, NULL, 0);
-        return Status;
-    }
+    /* Or at a NULL before that */
+    RtlInitUnicodeString(ClientFileNameU, ClientFileNameU->Buffer);
 
-    ClientFileNameU->Length = (USHORT)(wcslen(ClientFileNameU->Buffer) * sizeof(WCHAR));
-    DPRINT("ClientFileNameU = \'%wZ\'\n", &ClientFileNameU);
+    DPRINT("ClientFileNameU = \'%wZ\'\n", ClientFileNameU);
 
     return STATUS_SUCCESS;
 }
@@ -597,6 +612,8 @@ UserpFormatMessages(
         {
             cszBuffer += 3; // 2 characters for ": " and a NULL terminator.
             cszBuffer *= sizeof(WCHAR);
+            /* A longer title is cut to what a UNICODE_STRING can hold */
+            cszBuffer = min(cszBuffer, UNICODE_STRING_MAX_BYTES);
             pszBuffer = RtlAllocateHeap(RtlGetProcessHeap(),
                                         HEAP_ZERO_MEMORY,
                                         cszBuffer);
@@ -615,6 +632,8 @@ UserpFormatMessages(
     /* Calculate buffer length for the caption */
     cszBuffer = WindowTitleU.Length + FileNameU.Length + TempStringU.Length +
                 3 * sizeof(WCHAR) + sizeof(UNICODE_NULL);
+    /* A longer caption is cut to what a UNICODE_STRING can hold */
+    cszBuffer = min(cszBuffer, UNICODE_STRING_MAX_BYTES);
     if (CaptionStringU->MaximumLength < cszBuffer)
     {
         /* Allocate a larger buffer for the caption */
@@ -788,6 +807,8 @@ BuildMessage:
     _SEH2_END;
 
     cszBuffer += SizeOfStrings + sizeof(UNICODE_NULL);
+    /* A longer text is cut to what a UNICODE_STRING can hold */
+    cszBuffer = min(cszBuffer, UNICODE_STRING_MAX_BYTES);
 
     if (TextStringU->MaximumLength < cszBuffer)
     {
@@ -871,6 +892,8 @@ BuildMessage:
     }
     _SEH2_END;
 
+    /* A text that fills the buffer, whole or cut, can be without a terminator */
+    TextStringU->Buffer[TextStringU->MaximumLength / sizeof(WCHAR) - 1] = UNICODE_NULL;
     TextStringU->Length = (USHORT)(wcslen(TextStringU->Buffer) * sizeof(WCHAR));
 
     /* Free the converted UNICODE strings */
