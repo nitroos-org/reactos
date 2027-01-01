@@ -559,6 +559,7 @@ void ME_RTFParAttrHook(RTF_Info *info)
   switch(info->rtfMinor)
   {
   case rtfParDef: /* restores default paragraph attributes */
+    info->refuseCell = FALSE;
     if (!info->editor->bEmulateVersion10) /* v4.1 */
       info->borderType = RTFBorderParaLeft;
     else /* v1.0 - 3.0 */
@@ -614,9 +615,14 @@ void ME_RTFParAttrHook(RTF_Info *info)
   case rtfNestLevel:
     if (!info->editor->bEmulateVersion10) /* v4.1 */
     {
-      while (info->rtfParam > info->nestingLevel)
+      BOOL too_deep = info->rtfParam > MAX_TABLE_NESTING || (info->rtfParam < 0 && info->rtfParam != rtfNoParam);
+      int level = min(info->rtfParam, MAX_TABLE_NESTING);
+
+      info->refuseCell = too_deep && info->editor->refuse_deep_tables;
+      while (level > info->nestingLevel)
       {
         RTFTable *tableDef = calloc(1, sizeof(*tableDef));
+        if (!tableDef) break;
         tableDef->parent = info->tableDef;
         info->tableDef = tableDef;
 
@@ -951,6 +957,14 @@ void ME_RTFSpecialCharHook(RTF_Info *info)
         break;
       /* else fall through since v4.1 treats rtfNestCell and rtfCell the same */
     case rtfCell:
+      if (info->refuseCell)
+      {
+        /* the reader stops here */
+        info->tooDeep = TRUE;
+        info->stream->editstream->dwError = -14;
+        info->rtfClass = rtfEOF;
+        break;
+      }
       if (!tableDef)
         break;
       RTFFlushOutputBuffer(info);
@@ -1769,6 +1783,14 @@ static LRESULT ME_StreamIn(ME_TextEditor *editor, DWORD format, EDITSTREAM *stre
           inStream.editstream->dwError = HRESULT_FROM_WIN32(ERROR_HANDLE_EOF);
       }
       free(parser.stack);
+
+      /* nothing stays of a text with a table that is nested too deep */
+      if (parser.tooDeep)
+      {
+        cursor_from_char_ofs(editor, from, &editor->pCursors[1]);
+        ME_InternalDeleteText(editor, &editor->pCursors[1],
+                              ME_GetCursorOfs(&editor->pCursors[0]) - from, TRUE);
+      }
 
       /* Remove last line break, as mandated by tests. This is not affected by
          CR/LF counters, since RTF streaming presents only \para tokens, which
@@ -3015,6 +3037,7 @@ ME_TextEditor *ME_MakeEditor(ITextHost *texthost, BOOL bEmulateVersion10)
 
   ed->bEmulateVersion10 = bEmulateVersion10;
   ed->in_place_active = FALSE;
+  ed->refuse_deep_tables = FALSE;
   ed->total_rows = 0;
   ITextHost_TxGetPropertyBits( ed->texthost, TXTBIT_RICHTEXT | TXTBIT_MULTILINE | TXTBIT_READONLY |
                                TXTBIT_USEPASSWORD | TXTBIT_HIDESELECTION | TXTBIT_SAVESELECTION |

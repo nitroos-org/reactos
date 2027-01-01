@@ -404,7 +404,8 @@ static inline BOOL editor_undo_ignored(ME_TextEditor *editor)
 }
 
 /* txtsrv.c */
-HRESULT create_text_services( IUnknown *outer, ITextHost *text_host, IUnknown **unk, BOOL emulate_10 );
+HRESULT create_text_services( IUnknown *outer, ITextHost *text_host, IUnknown **unk, BOOL emulate_10,
+                              BOOL refuse_deep_tables );
 #ifdef __ASM_USE_THISCALL_WRAPPER
 extern const struct ITextServicesVtbl text_services_stdcall_vtbl;
 #define TXTSERV_VTABLE(This) (&text_services_stdcall_vtbl)
