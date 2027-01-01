@@ -324,20 +324,17 @@ static WCHAR GetAddressBarAccessKey(WCHAR chAccess)
 
 HRESULT STDMETHODCALLTYPE CAddressBand::TranslateAcceleratorIO(LPMSG lpMsg)
 {
-    // Enable Address bar access key (Alt+D)
-    switch (lpMsg->message)
+    // Address bar access key (Alt+D). Taken at WM_SYSCHAR, which the menu band sees first: a menu that has the same
+    // letter in the language of the user keeps it. The key counts too, for a keyboard layout with other letters.
+    if (lpMsg->message == WM_SYSCHAR)
     {
-        case WM_SYSKEYDOWN:
-        case WM_SYSCHAR:
+        WCHAR ch = (WCHAR)lpMsg->wParam, chAccess = GetAddressBarAccessKey(L'D');
+        ::CharUpperBuffW(&ch, 1);
+        if (ch == chAccess || ::MapVirtualKeyW(LOBYTE(HIWORD(lpMsg->lParam)), MAPVK_VSC_TO_VK) == chAccess)
         {
-            WCHAR chAccess = GetAddressBarAccessKey(L'D');
-            if (lpMsg->wParam == chAccess)
-            {
-                ::PostMessageW(fEditControl, EM_SETSEL, 0, -1);
-                ::SetFocus(fEditControl);
-                return S_FALSE;
-            }
-            break;
+            ::PostMessageW(fEditControl, EM_SETSEL, 0, -1);
+            ::SetFocus(fEditControl);
+            return S_OK;
         }
     }
 
