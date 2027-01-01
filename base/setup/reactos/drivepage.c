@@ -1385,6 +1385,7 @@ DrawPartitionList(
     _In_ PPARTLIST List)
 {
     PLIST_ENTRY Entry;
+    PPARTENTRY FreeSpace = NULL;
 
     /* Clear the list first */
     TreeList_DeleteAllItems(hWndList);
@@ -1397,12 +1398,15 @@ DrawPartitionList(
         /* Print disk entry */
         PDISKENTRY DiskEntry = CONTAINING_RECORD(Entry, DISKENTRY, ListEntry);
         PrintDiskData(hWndList, NULL, DiskEntry);
+
+        if (!FreeSpace)
+            FreeSpace = FindFreeSpaceOnDisk(List, DiskEntry->DiskNumber, SetupData.USetupData.RequiredPartitionDiskSpace);
     }
 
-    /* Select the first usable partition/empty space */
+    /* Select the first empty space that is large enough; without one, the first usable partition/empty space */
     {
     HTLITEM hItem;
-    if (!FindPartitionItem(hWndList, NULL, &hItem))
+    if (!FindPartitionItem(hWndList, FreeSpace, &hItem))
         hItem = (HTLITEM)1; // If none, select the first item, whatever it is.
     TreeList_SelectItem(hWndList, hItem);
     }
