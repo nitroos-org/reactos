@@ -28,19 +28,24 @@ static SOCKET g_Listener;
 static USHORT g_Port;
 static BOOL g_Keep;             /* the server keeps its connections */
 static LONG g_Connections, g_Requests, g_Open;
+static HANDLE g_Ready;          /* the server has its certificate */
 
 static DWORD WINAPI ClientThread(void *Argument)
 {
     static const char Kept[] = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: keep-alive\r\n\r\nserved";
     static const char Closed[] = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nserved";
+    static const char Login[] = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"\r\n"
+                                "Content-Length: 0\r\nConnection: close\r\n\r\n";
     static const char Moved[] = "HTTP/1.1 302 Found\r\nLocation: /page\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n";
     const char *Answer;
     SOCKET Socket = (SOCKET)Argument;
     TLS_CONNECTION *Tls;
     DWORD Timeout = 5000;
     char Request[2048];
+    BOOL Change = FALSE;
     int Length;
 
+    WaitForSingleObject(g_Ready, 10000);
     setsockopt(Socket, SOL_SOCKET, SO_RCVTIMEO, (char *)&Timeout, sizeof(Timeout));
     if (TlsIsWanted(Socket) && (Tls = TlsAccept(Socket)) != NULL)
     {
@@ -53,9 +58,22 @@ static DWORD WINAPI ClientThread(void *Argument)
                 break;
             InterlockedIncrement(&g_Requests);
             Answer = strstr(Request, " /moved") ? Moved : g_Keep ? Kept : Closed;
+            if (strstr(Request, " /login") && !strstr(Request, "\r\nAuthorization: Basic "))
+            {
+                Answer = Login;
+                Change = strstr(Request, " /login-change") != NULL;
+                if (Change)
+                    ResetEvent(g_Ready);
+            }
             TlsWrite(Tls, Answer, (int)strlen(Answer));
         } while (g_Keep);
         TlsClose(Tls);
+        if (Change)
+        {
+            TlsServerStop();
+            ok(TlsServerStart(), "no new certificate\n");
+            SetEvent(g_Ready);
+        }
     }
     closesocket(Socket);
     InterlockedDecrement(&g_Open);
@@ -113,18 +131,23 @@ static void CloseSession(void)
     InternetCloseHandle(g_Session);
 }
 
-static HINTERNET OpenPath(const char *Path, BOOL Mask)
+static HINTERNET OpenFlags(const char *Path, BOOL Mask, DWORD Flags)
 {
     DWORD Value = INTERNET_ERROR_MASK_COMBINED_SEC_CERT;
     HINTERNET Request;
 
     Request = HttpOpenRequestA(g_Connect, "GET", Path, NULL, NULL, NULL,
                                INTERNET_FLAG_SECURE | INTERNET_FLAG_KEEP_CONNECTION | INTERNET_FLAG_NO_UI | INTERNET_FLAG_RELOAD
-                               | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_COOKIES, 0);
+                               | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_COOKIES | Flags, 0);
     ok(Request != NULL, "HttpOpenRequest: %lu\n", GetLastError());
     if (Mask)
         ok(InternetSetOptionA(Request, INTERNET_OPTION_ERROR_MASK, &Value, sizeof(Value)), "InternetSetOption: %lu\n", GetLastError());
     return Request;
+}
+
+static HINTERNET OpenPath(const char *Path, BOOL Mask)
+{
+    return OpenFlags(Path, Mask, 0);
 }
 
 static HINTERNET OpenRequest(BOOL Mask)
@@ -426,6 +449,101 @@ static void TestAnswer(void)
     }
 }
 
+/* The name is wrong too. A yes is remembered only for the errors that the client did not accept before it was asked. */
+static void TestQuestions(void)
+{
+    enum { NAME = SECURITY_FLAG_IGNORE_CERT_CN_INVALID, ISSUER = SECURITY_FLAG_IGNORE_UNKNOWN_CA };
+    static const struct
+    {
+        const char *Name;
+        DWORD Open, Before, Yes[2];     /* flag of HttpOpenRequest, accepted before the first send, after each error */
+        DWORD Error;                    /* of a new handle that accepts nothing */
+    } Tests[] =
+    {
+        { "name by HttpOpenRequest", INTERNET_FLAG_IGNORE_CERT_CN_INVALID, 0, { ISSUER }, ERROR_INTERNET_SEC_CERT_CN_INVALID },
+        { "name before the send", 0, NAME, { ISSUER }, ERROR_INTERNET_SEC_CERT_CN_INVALID },
+        { "issuer before the send", 0, ISSUER, { NAME }, ERROR_INTERNET_INVALID_CA },
+        { "issuer, then name", 0, 0, { ISSUER, NAME }, ERROR_SUCCESS },
+        { "both at once", 0, 0, { ISSUER | NAME }, ERROR_SUCCESS },
+    };
+    HINTERNET Request;
+    DWORD Error;
+    UINT i, j, Mask;
+
+    for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
+    for (Mask = 0; Mask < 2; Mask++)
+    {
+        if (!StartServer(FALSE))
+            return;
+        winetest_push_context("questions, %s, %s", Tests[i].Name, Mask ? "mask" : "no mask");
+        OpenSession("localhost");
+        Request = OpenFlags("/page", Mask, Tests[i].Open);
+        if (Tests[i].Before)
+            Accept(Request, Tests[i].Before);
+        for (j = 0; j < 2 && Tests[i].Yes[j]; j++)
+        {
+            Error = Send(Request);
+            ok(Error != ERROR_SUCCESS && !g_Requests, "Send %u: %lu, %ld requests\n", j, Error, g_Requests);
+            Accept(Request, Tests[i].Yes[j]);
+        }
+        Error = Send(Request);
+        ok(Error == ERROR_SUCCESS, "The last send: %lu\n", Error);
+        InternetCloseHandle(Request);
+
+        for (j = 0; j < 2; j++)
+        {
+            Request = OpenRequest(j);
+            Error = Send(Request);
+            ok(Error == Tests[i].Error || (j && Tests[i].Error == ERROR_INTERNET_INVALID_CA && Error == ERROR_INTERNET_SEC_CERT_ERRORS),
+               "New handle %u: %lu\n", j, Error);
+            if (!j)
+                InternetCloseHandle(Request);
+        }
+        ok(g_Requests == (Tests[i].Error ? 1 : 3), "%ld requests\n", g_Requests);
+        EndCase(Request);
+    }
+}
+
+/* The server asks for a login and closes: one send makes two connections. What was accepted before the send counts for
+   both, when the certificate is the same. */
+static void TestLogin(void)
+{
+    HINTERNET Request;
+    DWORD Error, Expected, Flags;
+    UINT Change, Mask;
+
+    for (Change = 0; Change < 2; Change++)
+    for (Mask = 0; Mask < 2; Mask++)
+    {
+        if (!StartServer(FALSE))
+            return;
+        winetest_push_context("login, %s, %s", Change ? "another certificate" : "same certificate", Mask ? "mask" : "no mask");
+        g_Session = InternetOpenA("test", INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0);
+        g_Connect = InternetConnectA(g_Session, "127.0.0.1", g_Port, "user", "word", INTERNET_SERVICE_HTTP, 0, 0);
+        Request = OpenPath(Change ? "/login-change" : "/login", Mask);
+        Accept(Request, ACCEPT_ALL);
+        Expected = Mask ? ERROR_INTERNET_SEC_CERT_ERRORS : ERROR_INTERNET_INVALID_CA;
+        Error = Send(Request);
+        ok(Error == (Change ? Expected : ERROR_SUCCESS), "The send: %lu\n", Error);
+        ok(Status(Request) == (Change ? 0 : HTTP_STATUS_OK), "The status is %lu\n", Status(Request));
+        ok(g_Connections == 2, "%ld connections\n", g_Connections);
+        ok(g_Requests == (Change ? 1 : 2), "%ld requests\n", g_Requests);
+        Flags = SecurityFlags(Request);
+        if (Change)
+            ok(Flags == (Mask ? CERT_INVALID_CA : 0), "The flags are %lx\n", Flags);
+        else
+            ok((Flags & ACCEPT_ALL) == ACCEPT_ALL, "The flags are %lx\n", Flags);
+        WaitForClose();
+
+        /* The next send is another one */
+        g_Requests = 0;
+        Error = Send(Request);
+        ok(Error == Expected, "The next send: %lu\n", Error);
+        ok(!g_Requests, "The next send: %ld requests\n", g_Requests);
+        EndCase(Request);
+    }
+}
+
 /* A kept connection with accepted errors, the unknown issuer and the wrong name, is not for another handle */
 static void TestSameErrors(void)
 {
@@ -467,23 +585,38 @@ static void TestSameErrors(void)
     }
 }
 
-START_TEST(AcceptedErrors)
+static BOOL Start(void)
 {
     WSADATA Data;
 
-    if (WSAStartup(MAKEWORD(2, 2), &Data) || !TlsServerStart())
-    {
-        ok(0, "no TLS, %d\n", WSAGetLastError());
+    g_Ready = CreateEventW(NULL, TRUE, TRUE, NULL);
+    if (!WSAStartup(MAKEWORD(2, 2), &Data) && TlsServerStart())
+        return TRUE;
+    ok(0, "no TLS, %d\n", WSAGetLastError());
+    return FALSE;
+}
+
+START_TEST(AcceptedErrors)
+{
+    if (!Start())
         return;
-    }
     TestHandles();
     TestSteps();
-    if (is_reactos())
+    WSACleanup();
+}
+
+START_TEST(CertificateQuestions)
+{
+    if (!is_reactos())
     {
-        TestAnswer();
-        TestSameErrors();
+        skip("Answers, logins and other flags are not measured on Windows\n");
+        return;
     }
-    else
-        skip("Answers and other flags are not measured on Windows\n");
+    if (!Start())
+        return;
+    TestAnswer();
+    TestQuestions();
+    TestLogin();
+    TestSameErrors();
     WSACleanup();
 }

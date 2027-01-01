@@ -92,6 +92,8 @@ typedef struct
     BOOL mask_errors;
     const CERT_CONTEXT *cert;   /* the certificate of the server */
     DWORD ignored_errors;       /* its errors that were accepted (SECURITY_FLAG_IGNORE_*) */
+    const CERT_CONTEXT *send_cert; /* during the handshake: errors that are accepted for this certificate only */
+    DWORD send_flags;
     LONG request_id;            /* the request that made the connection */
 
     BOOL keep_alive;
@@ -338,6 +340,9 @@ typedef struct
     DWORD security_flags;       /* what the client accepts for this request */
     DWORD last_flags;           /* security, strength and certificate errors of the last connection */
     const CERT_CONTEXT *cert_question; /* the last handshake failed with an error of this certificate */
+    DWORD unasked_flags;        /* what was accepted already when the client was first asked about that certificate */
+    const CERT_CONTEXT *send_cert; /* the certificate of the last TLS connection that this send has made */
+    DWORD send_flags;           /* what was accepted for it */
     BOOL flags_used;            /* the accepted errors were for a TLS connection that has been made */
     DWORD open_flags;           /* the certificate errors that INTERNET_FLAG_IGNORE_CERT_* accepts */
     LPWSTR version;
@@ -427,8 +432,10 @@ WCHAR *INTERNET_FindProxyForProtocol(LPCWSTR szProxy, LPCWSTR proto);
 DWORD create_netconn(server_t*,DWORD,BOOL,DWORD,netconn_t**);
 void free_netconn(netconn_t*);
 BOOL NETCON_is_for_all(netconn_t*);
-DWORD NETCON_answered_flags(server_t*);
-void NETCON_remember_answer(netconn_t*,const CERT_CONTEXT*);
+BOOL NETCON_is_same_cert(const CERT_CONTEXT*,const CERT_CONTEXT*);
+DWORD NETCON_accepted_flags(netconn_t*);
+DWORD NETCON_answered_flags(server_t*,const CERT_CONTEXT*);
+void NETCON_remember_answer(netconn_t*,const CERT_CONTEXT*,DWORD);
 void NETCON_forget_answer(server_t*);
 void NETCON_unload(void);
 #define NETCON_TLS_NO_FALLBACK 1

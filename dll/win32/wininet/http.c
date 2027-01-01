@@ -2023,6 +2023,16 @@ static void set_cert_question(http_request_t *request, const CERT_CONTEXT *cert)
     request->cert_question = cert ? CertDuplicateCertificateContext(cert) : NULL;
 }
 
+static void set_send_cert(http_request_t *request, const CERT_CONTEXT *cert, DWORD flags)
+{
+    if(cert)
+        CertDuplicateCertificateContext(cert);
+    if(request->send_cert)
+        CertFreeCertificateContext(request->send_cert);
+    request->send_cert = cert;
+    request->send_flags = flags;
+}
+
 /***********************************************************************
  *           HTTPREQ_Destroy (internal)
  *
@@ -2050,6 +2060,7 @@ static void HTTPREQ_Destroy(object_header_t *hdr)
     destroy_authinfo(request->authInfo);
     destroy_authinfo(request->proxyAuthInfo);
     set_cert_question(request, NULL);
+    set_send_cert(request, NULL, 0);
 
     if(request->server)
         server_release(request->server);
@@ -2295,7 +2306,7 @@ static DWORD HTTPREQ_QueryOption(object_header_t *hdr, DWORD option, void *buffe
 
         *size = sizeof(DWORD);
         flags = is_valid_netconn(req->netconn) ? req->netconn->security_flags
-              : req->security_flags | req->last_flags | NETCON_answered_flags(req->server);
+              : req->security_flags | req->last_flags | NETCON_answered_flags(req->server, req->cert_question);
         *(DWORD *)buffer = flags;
 
         TRACE("INTERNET_OPTION_SECURITY_FLAGS %lx\n", flags);
@@ -4514,6 +4525,7 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
                                  | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID
                                  | _SECURITY_ERROR_FLAGS_MASK | SECURITY_FLAG_SECURE);
     set_cert_question(request, NULL);
+    set_send_cert(request, NULL, 0);
     request->open_flags = 0;
 
     if(urlComponents.dwHostNameLength) {
@@ -5277,7 +5289,7 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL f
 
     request->last_flags &= _SECURITY_ERROR_FLAGS_MASK;
     flags = request->security_flags | request->last_flags;
-    /* What the client accepted was for the connection before. It can accept the errors again when they are reported. */
+    /* What the client accepted was for the send before. It can accept the errors again when they are reported. */
     if (request->flags_used)
         flags = (flags & ~CERT_IGNORE_FLAGS) | request->open_flags;
     res = create_netconn(request->proxy ? request->proxy : request->server, flags,
@@ -5306,13 +5318,22 @@ static DWORD open_http_connection(http_request_t *request, BOOL *reusing, BOOL f
 
 static DWORD secure_http_connection(http_request_t *request, DWORD flags)
 {
-    DWORD res = NETCON_secure_connect(request->netconn, request->server, flags);
+    netconn_t *netconn = request->netconn;
+    DWORD res;
+
+    /* A send can need more than one connection, for a login. What the client accepted before the send counts for all of
+       them, but only while the server has the same certificate. */
+    netconn->send_cert = request->send_cert;
+    netconn->send_flags = request->send_flags;
+    res = NETCON_secure_connect(netconn, request->server, flags);
+    netconn->send_cert = NULL;
 
     switch(res) {
     case ERROR_SUCCESS:
         if(request->cert_question)
-            NETCON_remember_answer(request->netconn, request->cert_question);
+            NETCON_remember_answer(request->netconn, request->cert_question, request->unasked_flags);
         set_cert_question(request, NULL);
+        set_send_cert(request, netconn->cert, netconn->security_flags & CERT_IGNORE_FLAGS);
         request->flags_used = TRUE;
         break;
     case ERROR_INTERNET_SEC_CERT_DATE_INVALID:
@@ -5321,6 +5342,8 @@ static DWORD secure_http_connection(http_request_t *request, DWORD flags)
     case ERROR_INTERNET_SEC_CERT_ERRORS:
     case ERROR_INTERNET_SEC_CERT_REV_FAILED:
     case ERROR_INTERNET_SEC_INVALID_CERT:
+        if(!NETCON_is_same_cert(request->cert_question, request->netconn->cert))
+            request->unasked_flags = NETCON_accepted_flags(request->netconn);
         set_cert_question(request, request->netconn->cert);
         request->status_code = 0;     /* the status of an earlier answer is not the status of this send */
         if(request->flags_used)
@@ -5377,6 +5400,8 @@ static DWORD HTTP_HttpSendRequestW(http_request_t *request, LPCWSTR lpszHeaders,
     TRACE("--> %p\n", request);
 
     assert(request->hdr.htype == WH_HHTTPREQ);
+
+    set_send_cert(request, NULL, 0);
 
     /* if the verb is NULL default to GET */
     if (!request->verb)
