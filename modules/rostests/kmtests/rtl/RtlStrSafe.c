@@ -178,8 +178,77 @@ Cleanup:
     KmtEndSeh(STATUS_SUCCESS);
 }
 
+/* The text has 5 characters. Exact is 6 characters of buffer, the others have one less, one more and so on. */
+static const struct
+{
+    size_t Count;
+    NTSTATUS Status;
+    size_t Length;
+} PrintTests[] =
+{
+    { 0, STATUS_BUFFER_OVERFLOW, 0 },
+    { 1, STATUS_BUFFER_OVERFLOW, 0 },
+    { 2, STATUS_BUFFER_OVERFLOW, 1 },
+    { 4, STATUS_BUFFER_OVERFLOW, 3 },
+    { 5, STATUS_BUFFER_OVERFLOW, 4 },
+    { 6, STATUS_SUCCESS, 5 },
+    { 7, STATUS_SUCCESS, 5 },
+    { 10, STATUS_SUCCESS, 5 },
+};
+
+#define TEST_PRINT_EX(Type, Prefix, Suffix)                                                                                     \
+TESTAPI                                                                                                                         \
+Test_RtlStringPrintfEx##Suffix(VOID)                                                                                            \
+{                                                                                                                               \
+    Type Buffer[12], *End;                                                                                                      \
+    size_t Remaining, Count, Length, Extra;                                                                                     \
+    NTSTATUS Status;                                                                                                            \
+    ULONG i, j;                                                                                                                 \
+                                                                                                                                \
+    for (i = 0; i < RTL_NUMBER_OF(PrintTests); i++)                                                                             \
+    {                                                                                                                           \
+        Count = PrintTests[i].Count;                                                                                            \
+        Length = PrintTests[i].Length;                                                                                          \
+        /* By characters, by bytes, by bytes with the rest of a character, and with the rest of the buffer filled */            \
+        for (j = 0; j < 4; j++)                                                                                                 \
+        {                                                                                                                       \
+            trace("%s, %lu characters, way %lu\n", #Suffix, (ULONG)Count, j);                                                   \
+            RtlFillMemory(Buffer, sizeof(Buffer), 0xAA);                                                                        \
+            End = NULL;                                                                                                         \
+            Remaining = 99;                                                                                                     \
+            Extra = (j == 2) ? sizeof(Type) - 1 : 0;                                                                            \
+            if (j == 0)                                                                                                         \
+                Status = RtlStringCchPrintfEx##Suffix(Buffer, Count, &End, &Remaining, 0, Prefix##"%d %d %d", 1, 2, 3);         \
+            else if (j == 3)                                                                                                    \
+                Status = RtlStringCchPrintfEx##Suffix(Buffer, Count, &End, &Remaining, STRSAFE_FILL_BEHIND_NULL | 0x55,         \
+                                                      Prefix##"%d %d %d", 1, 2, 3);                                             \
+            else                                                                                                                \
+                Status = RtlStringCbPrintfEx##Suffix(Buffer, Count * sizeof(Type) + Extra, &End, &Remaining, 0,                 \
+                                                     Prefix##"%d %d %d", 1, 2, 3);                                              \
+            ok_eq_hex(Status, PrintTests[i].Status);                                                                            \
+            ok_eq_pointer(End, Buffer + Length);                                                                                \
+            if (j == 0 || j == 3)                                                                                               \
+                ok_eq_size(Remaining, Count - Length);                                                                          \
+            else                                                                                                                \
+                ok_eq_size(Remaining, (Count - Length) * sizeof(Type) + Extra);                                                 \
+            ok_eq_size(RtlCompareMemory(Buffer, Prefix##"1 2 3", Length * sizeof(Type)), Length * sizeof(Type));                \
+            if (Count)                                                                                                          \
+                ok_eq_uint(Buffer[Length], 0);                                                                                  \
+            if (j == 3 && Status == STATUS_SUCCESS && Length + 1 < Count)                                                       \
+                ok_eq_uint(*(PUCHAR)&Buffer[Length + 1], 0x55);                                                                 \
+            /* Nothing is written behind the buffer */                                                                          \
+            ok_eq_uint(*(PUCHAR)&Buffer[Count], 0xAA);                                                                          \
+        }                                                                                                                       \
+    }                                                                                                                           \
+}
+
+TEST_PRINT_EX(CHAR, , A)
+TEST_PRINT_EX(WCHAR, L, W)
+
 START_TEST(RtlStrSafe)
 {
     Test_RtlUnicodeStringPrintf();
     Test_RtlUnicodeStringPrintfEx();
+    Test_RtlStringPrintfExA();
+    Test_RtlStringPrintfExW();
 }
