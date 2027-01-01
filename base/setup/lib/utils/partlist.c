@@ -2957,6 +2957,34 @@ SelectPartitionByTableNumber(
     }
 }
 
+/*
+ * The first free region of a fixed disk that Setup can put a partition of at least MinSizeInMB into, or NULL.
+ * Never a partition that exists, whatever it holds, and never a region of another disk.
+ */
+PPARTENTRY
+FindFreeSpaceOnDisk(
+    _In_ PPARTLIST List,
+    _In_ ULONG DiskNumber,
+    _In_ ULONG MinSizeInMB)
+{
+    PPARTENTRY PartEntry;
+
+    for (PartEntry = GetNextPartition(List, NULL); PartEntry; PartEntry = GetNextPartition(List, PartEntry))
+    {
+        if (PartEntry->IsPartitioned || PartEntry->LogicalPartition ||
+            PartEntry->DiskEntry->DiskNumber != DiskNumber ||
+            PartEntry->DiskEntry->MediaType != FixedMedia)
+        {
+            continue;
+        }
+        if (PartitionCreateChecks(PartEntry, 0ULL, 0) != NOT_AN_ERROR)
+            continue;
+        if (GetPartEntrySizeInBytes(PartEntry) >= GetEfiPartitionsOverhead(PartEntry) + (ULONGLONG)MinSizeInMB * 1024 * 1024)
+            return PartEntry;
+    }
+    return NULL;
+}
+
 PPARTENTRY
 FindPartitionByGptId(
     _In_ PPARTLIST List,

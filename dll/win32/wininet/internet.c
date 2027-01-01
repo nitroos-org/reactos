@@ -2732,9 +2732,15 @@ BOOL WINAPI InternetReadFile(HINTERNET hFile, LPVOID lpBuffer,
     }
 
     if(hdr->vtbl->ReadFile) {
+#ifdef __REACTOS__
+        /* When the read goes on in a worker, the count is the worker's, and it can be there before this call returns */
+        *pdwNumOfBytesRead = 0;
+#endif
         res = hdr->vtbl->ReadFile(hdr, lpBuffer, dwNumOfBytesToRead, pdwNumOfBytesRead, 0, 0);
+#ifndef __REACTOS__
         if(res == ERROR_IO_PENDING)
             *pdwNumOfBytesRead = 0;
+#endif
     }
 
     WININET_Release(hdr);

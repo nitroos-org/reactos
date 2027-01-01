@@ -3,6 +3,7 @@
 #include <apitest.h>
 
 extern void func_AcceptedErrors(void);
+extern void func_AsyncReadCount(void);
 extern void func_CertificateExceptions(void);
 extern void func_CertificateQuestions(void);
 extern void func_ClosedConnection(void);
@@ -24,6 +25,7 @@ extern void func_UrlZoneNames(void);
 const struct test winetest_testlist[] =
 {
     { "AcceptedErrors", func_AcceptedErrors },
+    { "AsyncReadCount", func_AsyncReadCount },
     { "CertificateExceptions", func_CertificateExceptions },
     { "CertificateQuestions", func_CertificateQuestions },
     { "ClosedConnection", func_ClosedConnection },

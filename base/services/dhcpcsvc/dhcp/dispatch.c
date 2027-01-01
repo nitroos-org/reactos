@@ -233,7 +233,7 @@ got_one(struct protocol *l)
             adapter = AdapterFindInfo(ip);
             if (adapter) {
                 RemoveEntryList(&adapter->ListEntry);
-                free(adapter);
+                FreeAdapter(adapter);
             }
         }
         return;

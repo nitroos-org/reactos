@@ -1385,6 +1385,7 @@ DrawPartitionList(
     _In_ PPARTLIST List)
 {
     PLIST_ENTRY Entry;
+    PPARTENTRY FreeSpace = NULL;
 
     /* Clear the list first */
     TreeList_DeleteAllItems(hWndList);
@@ -1397,12 +1398,15 @@ DrawPartitionList(
         /* Print disk entry */
         PDISKENTRY DiskEntry = CONTAINING_RECORD(Entry, DISKENTRY, ListEntry);
         PrintDiskData(hWndList, NULL, DiskEntry);
+
+        if (!FreeSpace)
+            FreeSpace = FindFreeSpaceOnDisk(List, DiskEntry->DiskNumber, SetupData.USetupData.RequiredPartitionDiskSpace);
     }
 
-    /* Select the first usable partition/empty space */
+    /* Select the first empty space that is large enough; without one, the first usable partition/empty space */
     {
     HTLITEM hItem;
-    if (!FindPartitionItem(hWndList, NULL, &hItem))
+    if (!FindPartitionItem(hWndList, FreeSpace, &hItem))
         hItem = (HTLITEM)1; // If none, select the first item, whatever it is.
     TreeList_SelectItem(hWndList, hItem);
     }
@@ -1683,9 +1687,24 @@ SelectInstallPartition(
     /* If this is an empty region, auto-create the partition if conditions are OK */
     if (!PartEntry->IsPartitioned)
     {
+        ULONGLONG NewSize = 0ULL;
         ULONG Error;
 
-        Error = PartitionCreateChecks(PartEntry, 0ULL, 0);
+        /* Unattended: PartitionSizeMB limits the new partition (0 = the whole empty space) */
+        if (pSetupData->bUnattend && pSetupData->USetupData.PartitionSizeMB)
+        {
+            NewSize = (ULONGLONG)pSetupData->USetupData.PartitionSizeMB * MB;
+            if (NewSize >= GetPartEntrySizeInBytes(PartEntry))
+                NewSize = 0ULL;
+            else if (pSetupData->USetupData.PartitionSizeMB < pSetupData->USetupData.RequiredPartitionDiskSpace)
+            {
+                DisplayMessage(hwndDlg, MB_ICONERROR | MB_OK, NULL,
+                               L"PartitionSizeMB of the answer file is too small for the installation.");
+                return FALSE; // Fail
+            }
+        }
+
+        Error = PartitionCreateChecks(PartEntry, NewSize, 0);
         if (Error != NOT_AN_ERROR)
         {
             // MUIDisplayError(Error, Ir, POPUP_WAIT_ANY_KEY);
@@ -1694,11 +1713,11 @@ SelectInstallPartition(
             return FALSE; // Fail
         }
 
-        /* Automatically create the partition on the whole empty space;
-         * it will be formatted later with default parameters */
+        /* Automatically create the partition on the whole empty space (or the
+         * size the answer file asks for); it will be formatted later with default parameters */
         if (!DoCreatePartition(hList, pSetupData->PartitionList,
                                &hItem, &PartItem,
-                               0ULL, 0))
+                               NewSize, 0))
         {
             DisplayError(GetParent(hwndDlg),
                          IDS_ERROR_CREATE_PARTITION_TITLE,
@@ -1764,6 +1783,9 @@ SelectInstallPartition(
     return TRUE;
 }
 
+/* Private window message: the answer file leads to no partition */
+#define PM_NO_UNATTEND_PARTITION    (WM_APP + 1)
+
 INT_PTR
 CALLBACK
 DriveDlgProc(
@@ -1812,6 +1834,14 @@ DriveDlgProc(
             CleanupPartitionList(hList);
             return TRUE;
         }
+
+        case PM_NO_UNATTEND_PARTITION:
+            DisplayMessage(hwndDlg, MB_ICONERROR | MB_OK, NULL,
+                           L"Unattended setup cannot continue: the disk or partition named in the answer file\n"
+                           L"does not exist, is not a fixed disk, or has no room.\n"
+                           L"\nCheck DestinationDiskNumber and DestinationPartitionNumber, or\n"
+                           L"use a disk with free space and AutoPartition = 1.");
+            return TRUE;
 
         case WM_COMMAND:
         {
@@ -2187,6 +2217,7 @@ DisableWizNext:
                     if (pSetupData->bUnattend) do
                     {
                         PPARTENTRY CurrentPartition;
+                        LONG AutoDisk;
 
                         /* If DestinationDiskNumber or DestinationPartitionNumber are invalid
                          * (see below), don't select the partition and show the list instead */
@@ -2195,6 +2226,9 @@ DisableWizNext:
                         {
                             break;
                         }
+
+                        /* The disk AutoPartition looks at when the partition named in the file does not exist */
+                        AutoDisk = pSetupData->USetupData.DestinationDiskNumber;
 
                         /* Determine the selected installation disk & partition */
                         CurrentPartition = SelectPartitionByTableNumber(pSetupData->PartitionList,
@@ -2221,18 +2255,22 @@ DisableWizNext:
 
                         if (pSetupData->USetupData.AutoPartition)
                         {
-                            /* Use whatever selected partition (or the first one) in the list */
-                            PPARTITEM PartItem;
-                            hList = GetDlgItem(hwndDlg, IDC_PARTITION);
-                            PartItem = GetSelectedPartition(hList, NULL);
-                            if (!PartItem)
-                                PartItem = FindPartitionItem(hList, NULL, NULL);
-                            if (PartItem)
-                                CurrentPartition = PartItem->PartEntry;
-
-                            // TODO: Do more checks, and loop until we find a valid partition.
-                            goto CreateInstallPartition;
+                            /* Only free space of the disk the file names: a partition that
+                             * exists holds somebody's data, and so does another disk */
+                            CurrentPartition = FindFreeSpaceOnDisk(pSetupData->PartitionList, AutoDisk,
+                                                                   pSetupData->USetupData.RequiredPartitionDiskSpace);
+                            if (CurrentPartition)
+                            {
+                                SetupLogFormat("AutoPartition: using the free space of disk %lu (%lu MB)",
+                                               CurrentPartition->DiskEntry->DiskNumber,
+                                               (ULONG)(GetPartEntrySizeInBytes(CurrentPartition) / MB));
+                                goto CreateInstallPartition;
+                            }
+                            SetupLogFormat("AutoPartition: no free space on disk %ld that can hold a partition", AutoDisk);
                         }
+                        /* Tell it once the page is shown: a message box that opens
+                         * before the wizard is active does not get the keyboard */
+                        PostMessageW(hwndDlg, PM_NO_UNATTEND_PARTITION, 0, 0);
                         break;
 
 CreateInstallPartition:
@@ -2245,6 +2283,16 @@ CreateInstallPartition:
                         }
                         /* Halt the installation and display the page */
                     } while (0);
+
+                    if (pSetupData->bUnattend)
+                    {
+                        /* Somebody has to choose now. Nothing is selected, so that a key pressed by accident
+                         * does not take the first partition, and nothing is formatted without a question. */
+                        pSetupData->USetupData.FormatPartition = 0;
+                        pSetupData->USetupData.PartitionSizeMB = 0;
+                        hList = GetDlgItem(hwndDlg, IDC_PARTITION);
+                        TreeList_SelectItem(hList, NULL);
+                    }
                     break;
                 }
 

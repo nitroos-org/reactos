@@ -567,9 +567,9 @@ static BOOL CRYPT_DecodeBasicConstraints(PCCERT_CONTEXT cert,
          NULL, &info, &size);
         if (ret)
         {
-            if (info->SubjectType.cbData == 1)
-                constraints->fCA =
-                 info->SubjectType.pbData[0] & CERT_CA_SUBJECT_FLAG;
+            /* Without the one byte that holds the CA flag it is no CA */
+            constraints->fCA = info->SubjectType.cbData == 1 &&
+             (info->SubjectType.pbData[0] & CERT_CA_SUBJECT_FLAG);
             LocalFree(info);
         }
     }
@@ -1529,7 +1529,8 @@ static void dump_basic_constraints(const CERT_EXTENSION *ext)
      ext->Value.pbData, ext->Value.cbData, CRYPT_DECODE_ALLOC_FLAG,
      NULL, &info, &size))
     {
-        TRACE_(chain)("SubjectType: %02x\n", info->SubjectType.pbData[0]);
+        if (info->SubjectType.cbData)
+            TRACE_(chain)("SubjectType: %02x\n", info->SubjectType.pbData[0]);
         TRACE_(chain)("%s path length constraint\n",
          info->fPathLenConstraint ? "has" : "doesn't have");
         TRACE_(chain)("path length=%ld\n", info->dwPathLenConstraint);
@@ -1785,11 +1786,11 @@ static BOOL CRYPT_KeyUsageValid(CertificateChainEngine *engine,
              */
             return FALSE;
         }
-        else
+        else if (usage.cbData)
         {
             /* The only bit relevant to chain validation is the keyCertSign
              * bit, which is always in the least significant byte of the
-             * key usage bits.
+             * key usage bits.  An empty bit string asserts no usage.
              */
             usageBits = usage.pbData[usage.cbData - 1];
         }

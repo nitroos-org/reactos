@@ -358,6 +358,12 @@ SelectPartitionByTableNumber(
     _In_ ULONG PartitionNumber);
 
 PPARTENTRY
+FindFreeSpaceOnDisk(
+    _In_ PPARTLIST List,
+    _In_ ULONG DiskNumber,
+    _In_ ULONG MinSizeInMB);
+
+PPARTENTRY
 SelectPartition(
     _In_ PPARTLIST List,
     _In_ ULONG DiskNumber,
