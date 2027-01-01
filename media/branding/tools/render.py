@@ -273,7 +273,9 @@ def sos_band(server):
     write_like(fp, fb, rle4(fidx), pal, pal_image(fidx, pal))
 
 # ---- banners and logos ------------------------------------------------------------------------------------
-COPY = 'Copyright © 1996-2026 ReactOS Team & Contributors'
+with open(os.path.join(ROOT, 'sdk/include/reactos/version.cmake'), encoding='utf-8') as fh:
+    YEAR = re.search(r'set\(COPYRIGHT_YEAR "(\d{4})"\)', fh.read()).group(1)
+COPY = f'Copyright © 1996-{YEAR} ReactOS Team & Contributors'
 def about_banner():
     p = 'dll/branding/rosbrand/resources/bmp/brand_banner.bmp'; ob = orig(p)
     img = hgrad(413, 72, [(0, C('deep')), (1, mix(C('deep'), C('ink'), 0.85))])
