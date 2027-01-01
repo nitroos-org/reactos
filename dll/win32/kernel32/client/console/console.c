@@ -2221,6 +2221,13 @@ IntGetConsoleTitle(LPVOID lpConsoleTitle, DWORD dwNumChars, BOOLEAN bUnicode)
 
     if (dwNumChars == 0) return 0;
 
+    /* The size in bytes must fit in the request; what was sent limits the copy below */
+    if (dwNumChars > MAXLONG / sizeof(WCHAR))
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return 0;
+    }
+
     TitleRequest->ConsoleHandle = NtCurrentPeb()->ProcessParameters->ConsoleHandle;
     TitleRequest->Length        = dwNumChars * (bUnicode ? sizeof(WCHAR) : sizeof(CHAR));
     TitleRequest->Unicode       = bUnicode;
@@ -2260,12 +2267,20 @@ IntGetConsoleTitle(LPVOID lpConsoleTitle, DWORD dwNumChars, BOOLEAN bUnicode)
 
     if (dwNumChars > 0)
     {
-        RtlCopyMemory(lpConsoleTitle, TitleRequest->Title, TitleRequest->Length);
-
         if (bUnicode)
-            ((LPWSTR)lpConsoleTitle)[dwNumChars] = UNICODE_NULL;
-        else if (dwNumChars < Size)
-            ((LPSTR)lpConsoleTitle)[dwNumChars] = ANSI_NULL;
+        {
+            /* The length is the one of the whole title, the buffer has what fits in */
+            Size = min(Size - 1, dwNumChars);
+            RtlCopyMemory(lpConsoleTitle, TitleRequest->Title, Size * sizeof(WCHAR));
+            ((LPWSTR)lpConsoleTitle)[Size] = UNICODE_NULL;
+        }
+        else
+        {
+            dwNumChars = min(dwNumChars, Size);
+            RtlCopyMemory(lpConsoleTitle, TitleRequest->Title, dwNumChars);
+            if (dwNumChars < Size)
+                ((LPSTR)lpConsoleTitle)[dwNumChars] = ANSI_NULL;
+        }
     }
 
     CsrFreeCaptureBuffer(CaptureBuffer);

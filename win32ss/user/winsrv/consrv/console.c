@@ -2570,12 +2570,10 @@ CON_API(SrvGetConsoleTitle,
             Length = min(TitleRequest->Length - sizeof(WCHAR), Console->Title.Length);
             RtlCopyMemory(TitleRequest->Title, Console->Title.Buffer, Length);
             ((PWCHAR)TitleRequest->Title)[Length / sizeof(WCHAR)] = UNICODE_NULL;
-            TitleRequest->Length = Length;
         }
-        else
-        {
-            TitleRequest->Length = Console->Title.Length;
-        }
+
+        /* The length of the whole title, also when the buffer has only a part of it */
+        TitleRequest->Length = Console->Title.Length;
     }
     else
     {

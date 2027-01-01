@@ -1,7 +1,8 @@
 /*
  * PROJECT:     NitroOS API tests
  * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
- * PURPOSE:     GetConsoleTitleA with code pages that have characters of more than one byte
+ * PURPOSE:     GetConsoleTitleA with code pages that have characters of more than one byte,
+ *              GetConsoleTitleW with buffers that are too small
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -43,6 +44,31 @@ static const struct
     { 932, L"\x3042\x3044", 3, "" },
 };
 
+/* The result is the length of the whole title, the buffer has the part that fits in, and a terminator */
+static void TestWide(PCWSTR Title, DWORD MaxSize)
+{
+    DWORD Length = (DWORD)wcslen(Title), Size, Result, Part, i;
+    WCHAR Buffer[400];
+
+    ok(SetConsoleTitleW(Title), "SetConsoleTitleW failed with %lu\n", GetLastError());
+    for (Size = 0; Size <= MaxSize; Size++)
+    {
+        for (i = 0; i < _countof(Buffer); i++)
+            Buffer[i] = L'#';
+        Result = GetConsoleTitleW(Buffer, Size);
+        if (Size == 0)
+        {
+            ok(Result == 0 && Buffer[0] == L'#', "Size 0: returned %lu, %04x\n", Result, Buffer[0]);
+            continue;
+        }
+        Part = min(Length, Size - 1);
+        ok(Result == Length, "Length %lu, size %lu: returned %lu\n", Length, Size, Result);
+        ok(!wcsncmp(Buffer, Title, Part) && Buffer[Part] == 0, "Length %lu, size %lu: other text, %04x %04x %04x %04x\n",
+           Length, Size, Buffer[0], Buffer[1], Buffer[2], Buffer[3]);
+        ok(Buffer[Part + 1] == L'#', "Length %lu, size %lu: wrote behind the terminator\n", Length, Size);
+    }
+}
+
 START_TEST(ConsoleTitleBytes)
 {
     WCHAR LongTitle[301];
@@ -77,13 +103,16 @@ START_TEST(ConsoleTitleBytes)
     Length = GetConsoleTitleA(Title, 64);
     ok(Length == 0 && Title[0] == '#', "Empty title: returned %lu, %02x\n", Length, (BYTE)Title[0]);
 
+    TestWide(L"abc", 6);
+    TestWide(L"a\x00e9" L"b", 6);
+
     /* 300 characters of two bytes */
     if (SetConsoleCP(CP_UTF8))
     {
         for (i = 0; i < 300; i++)
             LongTitle[i] = 0xe9;
         LongTitle[i] = 0;
-        SetConsoleTitleW(LongTitle);
+        TestWide(LongTitle, 303);
         for (i = 593; i < 608; i++)
         {
             memset(Title, '#', sizeof(Title));
