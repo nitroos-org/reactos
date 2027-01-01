@@ -998,6 +998,7 @@ GdiArtificialDecrementDriver(LPWSTR pDriverName,BOOL unknown)
 typedef struct _PRNDC_PAGE
 {
     HBITMAP hbm;
+    BOOL bBandGiven; /* NEXTBAND has handed out the page as its band */
     HGDIOBJ hbmOld;
     PVOID pvBits;
     ULONG cx;
@@ -1047,6 +1048,33 @@ PrnDcPageCaps(HDC hdc)
             pldc = NULL;
     }
     return pldc ? &pldc->DevCaps : NULL;
+}
+
+/*
+ * The NEXTBAND escape on a started page of a printer DC. The page is one band:
+ * the first call returns the whole page, the next one an empty rectangle, and
+ * the program then ends the page.
+ */
+INT
+FASTCALL
+PrnDcNextBand(HDC hdc, RECT *prcBand)
+{
+    PLDC pldc = PrnDcFromHdc(hdc);
+    PPRNDC_PAGE page;
+
+    if (!pldc || !(pldc->Flags & LDC_INIT_PAGE) || !prcBand)
+    {
+        SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+        return SP_ERROR;
+    }
+
+    page = PRNDC_PAGE_OF(pldc);
+    page->bBandGiven = !page->bBandGiven;
+    prcBand->left = 0;
+    prcBand->top = 0;
+    prcBand->right = page->bBandGiven ? page->cx : 0;
+    prcBand->bottom = page->bBandGiven ? page->cy : 0;
+    return 1;
 }
 
 /*
@@ -1782,6 +1810,7 @@ PrnDcStartPage(HDC hdc, PLDC pldc)
     SelectClipRgn(hdc, NULL);
     PatBlt(hdc, 0, 0, PRNDC_PAGE_OF(pldc)->cx, PRNDC_PAGE_OF(pldc)->cy, WHITENESS);
 
+    PRNDC_PAGE_OF(pldc)->bBandGiven = FALSE;
     pldc->Flags |= LDC_INIT_PAGE;
     return 1;
 }

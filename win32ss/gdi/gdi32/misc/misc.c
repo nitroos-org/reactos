@@ -156,6 +156,10 @@ Escape(
             retValue = PrnDcPageEscape(hdc, nEscape, cbInput, lpvInData, lpvOutData);
             break;
 
+        case NEXTBAND:
+            retValue = PrnDcNextBand(hdc, (RECT *)lpvOutData);
+            break;
+
         case STARTDOC:
         {
             DOCINFOA di;
