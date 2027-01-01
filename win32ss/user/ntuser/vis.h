@@ -11,6 +11,8 @@
 
 PREGION FASTCALL VIS_ComputeVisibleRegion(PWND Window, BOOLEAN ClientArea, BOOLEAN ClipChildren, BOOLEAN ClipSiblings);
 PREGION FASTCALL VIS_ComputeVisibleRegionEx(PWND Window, BOOLEAN ClientArea, BOOLEAN ClipChildren, BOOLEAN ClipSiblings, PWND Root);
+PREGION FASTCALL VIS_ComputeScreenDrawRegion(PWND Window, BOOLEAN ClientArea, BOOLEAN ClipChildren, BOOLEAN ClipSiblings);
+BOOL FASTCALL VIS_AddBelowComposed(PWND Window, BOOLEAN ClientArea, PREGION VisRgn);
 VOID FASTCALL co_VIS_WindowLayoutChanged(PWND Window, PREGION UncoveredRgn);
 
 /* EOF */

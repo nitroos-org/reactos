@@ -159,6 +159,7 @@ list(APPEND SOURCE
     WindowMoveSubtree.c
     WindowNestingLimit.c
     WindowPosChanged.c
+    WindowRgnCovered.c
     WindowRgnHandles.c
     WindowListOrder.c
     PowerSettingNotification.c
@@ -210,7 +211,9 @@ list(APPEND SOURCE
     WallpaperAccess.c
     WallpaperBitmaps.c
     WallpaperModeChange.c
+    LayeredBelow.c
     LayeredCompose.c
+    LayeredCovered.c
     KeyMessageLParam.c
     LoadImage.c
     LoadImageGCC.c

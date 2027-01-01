@@ -72,11 +72,18 @@ PREGION FASTCALL
 DceGetVisRgn(PWND Window, ULONG Flags, HWND hWndChild, ULONG CFlags, PWND Root)
 {
     PREGION Rgn;
-    Rgn = VIS_ComputeVisibleRegionEx( Window,
-                                      0 == (Flags & DCX_WINDOW),
-                                      0 != (Flags & DCX_CLIPCHILDREN),
-                                      0 != (Flags & DCX_CLIPSIBLINGS),
-                                      Root);
+
+    if (Root)
+        Rgn = VIS_ComputeVisibleRegionEx( Window,
+                                          0 == (Flags & DCX_WINDOW),
+                                          0 != (Flags & DCX_CLIPCHILDREN),
+                                          0 != (Flags & DCX_CLIPSIBLINGS),
+                                          Root);
+    else
+        Rgn = VIS_ComputeScreenDrawRegion( Window,
+                                           0 == (Flags & DCX_WINDOW),
+                                           0 != (Flags & DCX_CLIPCHILDREN),
+                                           0 != (Flags & DCX_CLIPSIBLINGS));
     /* Caller expects a non-null region */
     if (!Rgn)
         Rgn = IntSysCreateRectpRgn(0, 0, 0, 0);
@@ -185,10 +192,10 @@ DceGetInsideOfFrame(PWND Window)
 
 /*
  * A mirror DC of Window, its visible region computed by DceGetVisRgn(Window, Flags): the bounds on the screen of the
- * top-level windows over Window's top-level window that the region leaves in, as VIS_ComputeVisibleRegionEx does
- * (see-through ones where they were not drawn; all, without sibling clipping). Their pixels lie on the screen
- * inside the region and are not the window's (the windows inside its top-level window draw into the same surface).
- * Empty when there are none.
+ * top-level windows over Window's top-level window that the region leaves in, as VIS_ComputeScreenDrawRegion does
+ * (see-through ones where they were not drawn, composed ones with WS_EX_TRANSPARENT; all, without sibling clipping).
+ * Their pixels lie on the screen inside the region and are not the window's (the windows inside its top-level window
+ * draw into the same surface). Empty when there are none.
  */
 static VOID
 DceMirrorForeign(PWND Window, ULONG Flags, RECTL *prcl)
@@ -210,12 +217,12 @@ DceMirrorForeign(PWND Window, ULONG Flags, RECTL *prcl)
    {
       if (!(Sibling->style & WS_VISIBLE) || UserIsLayeredUnset(Sibling))
          continue;
-      if (ClipSiblings && !UserRedirIsSeeThrough(Sibling))
+      if (ClipSiblings && !UserRedirIsSeeThrough(Sibling) && !UserRedirScreenDrawsBelow(Sibling))
          continue;
       rcLeft = Sibling->rcWindow;
-      if (ClipSiblings && (Cover = UserRedirCoverRgn(Sibling)) != NULL)
+      if (ClipSiblings && !UserRedirScreenDrawsBelow(Sibling) && (Cover = UserRedirCoverRgn(Sibling)) != NULL)
       {
-         Rest = IntSysCreateRectpRgnIndirect(&Sibling->rcWindow);
+         Rest =IntSysCreateRectpRgnIndirect(&Sibling->rcWindow);
          if (Rest)
          {
             INT Kind = IntGdiCombineRgn(Rest, Rest, Cover, RGN_DIFF);
@@ -383,6 +390,25 @@ DceUnlockClipRgn(PREGION prgn, BOOL bForeign)
       REGION_UnlockRgn(prgn);
 }
 
+/*
+ * Level 2: the content of an UpdateLayeredWindow window is what it gave. GDI drawing through a DC that is bound to its
+ * surface or mirrors into it shows nothing. The DCE holds no reference to the record it mirrors into: that one is looked
+ * at only when it is the record the window has.
+ */
+static BOOL
+DceDrawsNothing(PDCE Dce, PWND Window)
+{
+   PWND Top = Window;
+
+   if (UserRedirIsUlw(Dce->pRedir))
+      return TRUE;
+   if (!Dce->pRedirLow || !Window)
+      return FALSE;
+   while (Top->spwndParent && !UserIsDesktopWindow(Top->spwndParent))
+      Top = Top->spwndParent;
+   return UserRedirFind(Top) == Dce->pRedirLow && UserRedirIsUlw(Dce->pRedirLow);
+}
+
 VOID
 FASTCALL
 DceUpdateVisRgn(DCE *Dce, PWND Window, ULONG Flags)
@@ -482,6 +508,15 @@ noparent:
    /* Clip regions are in screen coordinates; the DC of a redirected window draws in its surface's */
    if (Root && RgnVisible)
       REGION_bOffsetRgn(RgnVisible, -Root->rcWindow.left, -Root->rcWindow.top);
+
+   Dce->RedirFlags &= ~DCE_REDIR_NOTHING;
+   if (DceDrawsNothing(Dce, Window))
+   {
+      if (RgnVisible)
+         REGION_Delete(RgnVisible);
+      RgnVisible = IntSysCreateRectpRgn(0, 0, 0, 0);
+      Dce->RedirFlags |= DCE_REDIR_NOTHING;
+   }
 
    /* A failed allocation must not select the whole surface: select the empty default region */
    if (!RgnVisible && (Window || DesktopWindow))
@@ -639,6 +674,9 @@ DceRedirBindLow(PDCE Dce, PVOID pRedir)
    if (Status != REDIRBIND_OK)
       return FALSE;
    Dce->pRedirLow = pRedir;
+   /* Its visible region was empty for the record it mirrored into */
+   if (Dce->RedirFlags & DCE_REDIR_NOTHING)
+      Dce->RedirFlags |= DCE_REDIR_VISSTALE;
    return TRUE;
 }
 
@@ -790,8 +828,12 @@ DceRedirUnbindAll(PVOID pRedir)
       Dce = CONTAINING_RECORD(ListEntry, DCE, List);
       ListEntry = ListEntry->Flink;
       /* A DC that mirrors into it stops (one that cannot be changed now keeps the record alive and is changed at its next GetDC) */
-      if (Dce->pRedirLow == pRedir)
-         DceRedirBindLow(Dce, NULL);
+      if (Dce->pRedirLow == pRedir && DceRedirBindLow(Dce, NULL) && (Dce->RedirFlags & DCE_REDIR_VISSTALE) &&
+          (Dce->DCXFlags & DCX_DCEBUSY) && Dce->pwndOrg)
+      {
+         DceUpdateVisRgn(Dce, Dce->pwndOrg, Dce->DCXFlags);
+         Dce->RedirFlags &= ~DCE_REDIR_VISSTALE;
+      }
       if (Dce->pRedir != pRedir)
          continue;
       if (!DceRedirBind(Dce, NULL))
@@ -980,21 +1022,19 @@ UserScreenDcOfCaller(HDC hdc, PWND Wnd)
  * A window marked as glass (HWNDPARAM_ROUTINE_ROS_SETGLASS): its DC blends 32 bpp DIB copies with alpha, or the strip
  * of it that is glass. pdc is the locked DC of Dce, or NULL when it is not locked yet. Called when the DC is taken and
  * when the window or its top-level window moved or changed its size, so that the rectangle of the strip is current.
- * Not when it draws into a surface at level 2: the copies keep their alpha there and the compositor blends a glass
- * top-level window; a glass child of an opaque top-level is drawn opaque (DWM glass is for top-level windows: verify).
  */
 static VOID
 DceUpdateGlass(PDCE Dce, PWND Wnd OPTIONAL, PDC pdc OPTIONAL)
 {
    PWND GlassWnd = Wnd;
-   HANDLE hGlass = (Wnd && !(gRedirCompose && Dce->pRedir)) ? UserGetProp(Wnd, gpsi->atomFrostedWindowProp, TRUE) : NULL;
+   HANDLE hGlass = Wnd ? UserGetProp(Wnd, gpsi->atomFrostedWindowProp, TRUE) : NULL;
    BOOL bGlass;
 
    /*
     * A child window that draws over the strip of its top-level window's frame (the ribbon of a program that
     * extends the frame into the client area): the strip is glass for it too, it is one surface.
     */
-   if (!hGlass && Wnd && (Wnd->style & WS_CHILD) && !(gRedirCompose && Dce->pRedir))
+   if (!hGlass && Wnd && (Wnd->style & WS_CHILD))
    {
       PWND Top = Wnd;
 
@@ -1417,11 +1457,11 @@ UserGetDCEx(PWND Wnd OPTIONAL, HANDLE ClipRegion, ULONG Flags)
 
    DceSetDrawable(Wnd, Dce->hDC, Flags, UpdateClipOrigin, Dce->pRedir ? UserRedirWindow(Dce->pRedir) : NULL);
 
-   if (bUpdateVisRgn) DceUpdateVisRgn(Dce, Wnd, Flags);
+   /* The region of a DC that was not in use when its window became one of UpdateLayeredWindow is from before that */
+   if (!(Dce->RedirFlags & DCE_REDIR_NOTHING) && DceDrawsNothing(Dce, Wnd))
+      bUpdateVisRgn = TRUE;
 
-   /* Level 2: the content of an UpdateLayeredWindow window is what it gave; GDI drawing into it shows nothing */
-   if (Dce->pRedir && UserRedirIsUlw(Dce->pRedir))
-      bRedirLost = TRUE;
+   if (bUpdateVisRgn) DceUpdateVisRgn(Dce, Wnd, Flags);
 
    if (bRedirLost)
    {

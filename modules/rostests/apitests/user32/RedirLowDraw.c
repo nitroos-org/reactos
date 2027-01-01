@@ -164,9 +164,9 @@ static BOOL PopupContent(HWND hwnd)
     return Ret;
 }
 
-static HWND ShowPopup(HWND hwndOwner)
+static HWND ShowPopupEx(HWND hwndOwner, DWORD ExStyle)
 {
-    HWND hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"RedirLowDrawClass", L"", WS_POPUP,
+    HWND hwnd = CreateWindowExW(ExStyle | WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"RedirLowDrawClass", L"", WS_POPUP,
                                 PX, PY, PW, PH, hwndOwner, NULL, GetModuleHandleW(NULL), NULL);
 
     ok(hwnd != NULL, "CreateWindowExW of the popup failed (%lu)\n", GetLastError());
@@ -178,6 +178,11 @@ static HWND ShowPopup(HWND hwndOwner)
         Pump(200);
     }
     return hwnd;
+}
+
+static HWND ShowPopup(HWND hwndOwner)
+{
+    return ShowPopupEx(hwndOwner, 0);
 }
 
 /* Window B of the held-DC rows */
@@ -385,6 +390,160 @@ static DWORD LevelOf(void)
 #define MIDDLE_Y (PY + PH / 2)
 #define OUTSIDE_X (AX + AW - 10)
 #define OUTSIDE_Y (AY + AH - 10)
+
+/* The Low process fills a window that UpdateLayeredWindow gave its content: that shows nothing, the content stays */
+static void Test_LayeredContent(HANDLE Low)
+{
+    HWND hwndP = ShowPopup(NULL);
+    PROCESS_INFORMATION Pi;
+    DWORD Failures;
+    COLORREF c;
+    int i;
+
+    if (!hwndP)
+        return;
+    for (i = 0; i < 2; i++)
+    {
+        if (!StartChild(Low, L"child", hwndP, &Pi))
+        {
+            skip("CreateProcessAsUser failed (%lu)\n", GetLastError());
+            break;
+        }
+        Failures = WaitChild(&Pi);
+        ok(Failures == 0, "layered: the child reported %lu failures\n", Failures);
+        Pump(200);
+        c = ScreenPixel(MIDDLE_X, MIDDLE_Y);
+        ok(c == RGB(255, 255, 255), "layered, round %d: middle %08lx after the child drew, expected its content, white\n", i, c);
+        c = ScreenPixel(MARGIN_X, MARGIN_Y);
+        ok(c == CCOLOUR, "layered, round %d: margin %08lx after the child drew, expected window C, %08lx\n", i, c, CCOLOUR);
+        /* All of it is drawn again */
+        ShowWindow(hwndP, SW_HIDE);
+        Pump(100);
+        ShowWindow(hwndP, SW_SHOWNOACTIVATE);
+        Pump(200);
+        c = ScreenPixel(MIDDLE_X, MIDDLE_Y);
+        ok(c == RGB(255, 255, 255), "layered, round %d: middle %08lx when shown again, expected its content, white\n", i, c);
+        c = ScreenPixel(MARGIN_X, MARGIN_Y);
+        ok(c == CCOLOUR, "layered, round %d: margin %08lx when shown again, expected window C, %08lx\n", i, c, CCOLOUR);
+    }
+    DestroyWindow(hwndP);
+    Pump(200);
+}
+
+/*
+ * Window S over window C never paints. The Low process fills it, then a popup with a transparent margin comes over it: the
+ * margin shows what the process drew. S has WS_EX_TRANSPARENT from the start, or gets it after it was drawn into.
+ */
+static void Test_SeeThrough(HANDLE Low, BOOL bLater)
+{
+    const char *What = bLater ? "made see-through later" : "see-through";
+    PROCESS_INFORMATION Pi;
+    HWND hwndS, hwndP;
+    DWORD Failures;
+    COLORREF c;
+    HDC hdc;
+
+    hwndS = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | (bLater ? 0 : WS_EX_TRANSPARENT), L"RedirLowDrawClass", L"S", WS_POPUP,
+                            AX, AY, AW, AH, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    ok(hwndS != NULL, "CreateWindowExW of S failed (%lu)\n", GetLastError());
+    if (!hwndS)
+        return;
+    ShowWindow(hwndS, SW_SHOWNA);
+    Pump(100);
+    /* Its first DC: its surface */
+    hdc = GetDC(hwndS);
+    if (hdc)
+    {
+        PatBlt(hdc, 0, 0, 2, 2, BLACKNESS);
+        ReleaseDC(hwndS, hdc);
+    }
+    Pump(100);
+    if (!StartChild(Low, L"child", hwndS, &Pi))
+    {
+        skip("CreateProcessAsUser failed (%lu)\n", GetLastError());
+        DestroyWindow(hwndS);
+        return;
+    }
+    Failures = WaitChild(&Pi);
+    ok(Failures == 0, "%s: the child reported %lu failures\n", What, Failures);
+    Pump(200);
+    if (bLater)
+    {
+        SetWindowLongW(hwndS, GWL_EXSTYLE, GetWindowLongW(hwndS, GWL_EXSTYLE) | WS_EX_TRANSPARENT);
+        Pump(100);
+    }
+    c = ScreenPixel(MARGIN_X, MARGIN_Y);
+    ok(c == ACOLOUR, "%s: %08lx after the child drew, expected %08lx\n", What, c, ACOLOUR);
+
+    hwndP = ShowPopup(NULL);
+    c = ScreenPixel(MARGIN_X, MARGIN_Y);
+    ok(c == ACOLOUR, "%s: popup margin %08lx, expected the child's draw, %08lx (window C is %08lx)\n", What, c, ACOLOUR, CCOLOUR);
+    if (hwndP)
+        DestroyWindow(hwndP);
+    Pump(200);
+    c = ScreenPixel(MARGIN_X, MARGIN_Y);
+    ok(c == ACOLOUR, "%s: %08lx after the popup was destroyed, expected %08lx\n", What, c, ACOLOUR);
+    DestroyWindow(hwndS);
+    Pump(200);
+}
+
+/*
+ * The Low process draws into window S while a popup that lets the mouse through (WS_EX_TRANSPARENT) is over it: the popup's
+ * transparent margin shows the drawing. A fill leaves its opaque middle as it is, and stays in S when the popup goes. With
+ * bLater the popup gets the style after its content.
+ */
+static void Test_UnderClickThrough(HANDLE Low, BOOL bEllipse, BOOL bLater)
+{
+    const char *What = bEllipse ? "ellipse under a popup" : bLater ? "fill under a popup, style set later" : "fill under a popup";
+    COLORREF Drawn = bEllipse ? ECOLOUR : ACOLOUR;
+    int x = MARGIN_X, y = bEllipse ? AY + EY + EH / 2 : MARGIN_Y;
+    PROCESS_INFORMATION Pi;
+    HWND hwndS, hwndP;
+    DWORD Failures;
+    COLORREF c;
+
+    hwndS = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, L"RedirLowDrawClass", L"S", WS_POPUP, AX, AY, AW, AH,
+                            NULL, NULL, GetModuleHandleW(NULL), NULL);
+    ok(hwndS != NULL, "CreateWindowExW of S failed (%lu)\n", GetLastError());
+    if (!hwndS)
+        return;
+    SetWindowLongW(hwndS, GWL_USERDATA, DCOLOUR);
+    ShowWindow(hwndS, SW_SHOWNA);
+    Pump(100);
+    hwndP = ShowPopupEx(NULL, bLater ? 0 : WS_EX_TRANSPARENT);
+    if (bLater)
+    {
+        SetWindowLongW(hwndP, GWL_EXSTYLE, GetWindowLongW(hwndP, GWL_EXSTYLE) | WS_EX_TRANSPARENT);
+        Pump(100);
+    }
+    c = ScreenPixel(x, y);
+    ok(c == DCOLOUR, "%s: margin %08lx, expected S, %08lx\n", What, c, DCOLOUR);
+    if (!StartChild(Low, bEllipse ? L"ellipse" : L"child", hwndS, &Pi))
+    {
+        skip("CreateProcessAsUser failed (%lu)\n", GetLastError());
+    }
+    else
+    {
+        Failures = WaitChild(&Pi);
+        ok(Failures == 0, "%s: the child reported %lu failures\n", What, Failures);
+        Pump(300);
+        c = ScreenPixel(x, y);
+        ok(c == Drawn, "%s: margin %08lx after the child drew, expected its draw, %08lx\n", What, c, Drawn);
+        c = ScreenPixel(MIDDLE_X, MIDDLE_Y);
+        ok(c == RGB(255, 255, 255), "%s: the popup's middle %08lx after the child drew, expected white\n", What, c);
+        ShowWindow(hwndP, SW_HIDE);
+        Pump(300);
+        if (!bEllipse)
+        {
+            c = ScreenPixel(x, y);
+            ok(c == Drawn, "%s: %08lx when the popup is gone, expected the draw, %08lx\n", What, c, Drawn);
+        }
+    }
+    if (hwndP)
+        DestroyWindow(hwndP);
+    DestroyWindow(hwndS);
+    Pump(200);
+}
 
 START_TEST(RedirLowDraw)
 {
@@ -713,6 +872,19 @@ START_TEST(RedirLowDraw)
             DestroyWindow(hwndT);
         if (hwndD)
             DestroyWindow(hwndD);
+    }
+
+    /* Without A: window C is what is below */
+    if (bSurfaces)
+    {
+        ShowWindow(hwndA, SW_HIDE);
+        Pump(200);
+        Test_SeeThrough(Low, FALSE);
+        Test_SeeThrough(Low, TRUE);
+        Test_LayeredContent(Low);
+        Test_UnderClickThrough(Low, FALSE, FALSE);
+        Test_UnderClickThrough(Low, FALSE, TRUE);
+        Test_UnderClickThrough(Low, TRUE, FALSE);
     }
 
 cleanup:

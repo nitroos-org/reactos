@@ -23,18 +23,29 @@ typedef struct _LRD_PROP
 /*
  * A layered window that has had neither SetLayeredWindowAttributes nor UpdateLayeredWindow is not shown (MSDN, "Layered
  * Windows"): it has no pixels on the screen and does not hide what is below it. It still is a window (hit-testing is
- * unchanged). Not with the composition of translucent windows (level 2, not the behaviour yet): it has this in its
- * compositor (redir.c).
+ * unchanged).
  */
 BOOL FASTCALL
 UserIsLayeredUnset(PWND pWnd)
 {
    PLRD_PROP pLrdProp;
 
-   if (gRedirCompose || !(pWnd->ExStyle & WS_EX_LAYERED))
+   if (!(pWnd->ExStyle & WS_EX_LAYERED))
       return FALSE;
    pLrdProp = UserGetProp(pWnd, AtomLayer, TRUE);
    return !pLrdProp || (!pLrdProp->is_Layered && !pLrdProp->bUlwSeen);
+}
+
+/* A layered window whose content UpdateLayeredWindow gives */
+BOOL FASTCALL
+UserIsUlwWindow(PWND pWnd)
+{
+   PLRD_PROP pLrdProp;
+
+   if (!(pWnd->ExStyle & WS_EX_LAYERED))
+      return FALSE;
+   pLrdProp = UserGetProp(pWnd, AtomLayer, TRUE);
+   return pLrdProp && !pLrdProp->is_Layered && pLrdProp->bUlwSeen;
 }
 
 /* The window is being destroyed: the layered data hangs on it as a system property whose node
@@ -74,14 +85,7 @@ co_UserLayeredStyleChanged(PWND pWnd)
       return;
 
    UserRefObjectCo(pWnd, &Ref);
-   if (gRedirCompose)
-   {
-      /* Level 2: what the screen shows follows from a compose pass (it hides or shows the window) */
-      UserRedirLayoutChanged(pWnd, &pWnd->rcWindow);
-      if (!(pWnd->ExStyle & WS_EX_LAYERED))
-         co_UserRedrawWindow(pWnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
-   }
-   else if (UserIsLayeredUnset(pWnd))
+   if (UserIsLayeredUnset(pWnd))
    {
       Rgn = IntSysCreateRectpRgn(0, 0, pWnd->rcWindow.right - pWnd->rcWindow.left, pWnd->rcWindow.bottom - pWnd->rcWindow.top);
       if (Rgn)
@@ -110,7 +114,11 @@ IntLayeredMarkUlwSeen(PWND pWnd)
       if (!pLrdProp)
          return bWasUnset;
       RtlZeroMemory(pLrdProp, sizeof(LRD_PROP));
-      UserSetProp(pWnd, AtomLayer, (HANDLE)pLrdProp, TRUE);
+      if (!UserSetProp(pWnd, AtomLayer, (HANDLE)pLrdProp, TRUE))
+      {
+         ExFreePoolWithTag(pLrdProp, USERTAG_REDIRECT);
+         return bWasUnset;
+      }
    }
    pLrdProp->bUlwSeen = 1;
    if (bWasUnset)
@@ -182,7 +190,11 @@ IntSetLayeredWindowAttributes(PWND pWnd,
          return FALSE;
       }
       RtlZeroMemory(pLrdProp, sizeof(LRD_PROP));
-      UserSetProp(pWnd, AtomLayer, (HANDLE)pLrdProp, TRUE);
+      if (!UserSetProp(pWnd, AtomLayer, (HANDLE)pLrdProp, TRUE))
+      {
+         ExFreePoolWithTag(pLrdProp, USERTAG_REDIRECT);
+         return FALSE;
+      }
    }
 
    if (pLrdProp)
@@ -204,17 +216,18 @@ IntSetLayeredWindowAttributes(PWND pWnd,
 
       pLrdProp->is_Layered = 1;
 
-      /* Levels 0 and 1: the window was not drawn until now (it may have had UpdateLayeredWindow content: then it was) */
-      if (!was_Layered && !pLrdProp->bUlwSeen && !gRedirCompose)
+      /* The window was not drawn until now (it may have had UpdateLayeredWindow content: then it was) */
+      if (!was_Layered && !pLrdProp->bUlwSeen)
          UserLayeredShownChanged(pWnd);
 
-      /* Level 2 (redir.c): the compositor applies the alpha and the colour key to what the window paints */
-      UserRedirLayeredSet(pWnd, !was_Layered);
+      /* Level 2 (redir.c): a surface with UpdateLayeredWindow content is let go, the window paints itself from now on */
+      if (!was_Layered)
+         UserRedirLayeredSet(pWnd);
 
       if (!was_Layered)
          co_UserRedrawWindow(pWnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
    }
-   /* Nothing applies them (no backing store for layered windows); level 2 (redir.c, not the behaviour yet) composes them */
+   /* Nothing applies the alpha and the colour key: the window is shown opaque */
    return TRUE;
 }
 
@@ -272,7 +285,7 @@ IntUpdateLayeredWindowI( PWND pWnd,
    BOOL Moved = FALSE, PointerCrossed = FALSE, UseBackdrop = FALSE;
    /* Level 2 (redir.c): a top-level window keeps the content in its surface, composed with what is below
       (decided once the new size is known: a window that cannot have a surface keeps the snapshot path) */
-   BOOL Redirect = FALSE;
+   BOOL Redirect = FALSE, WasUnset = FALSE;
    RECT NewRect = { 0 };
    SIZE Offset;
    BOOL ret = FALSE;
@@ -328,21 +341,20 @@ IntUpdateLayeredWindowI( PWND pWnd,
     * apart from the screen here). The screen under the window is kept as a snapshot (glassblt.c) that is taken
     * before the window moves onto it or draws. A window that is a child or hidden, or a screen that cannot be captured,
     * leaves the blend on the screen.
+    *
+    * Level 2: the content goes to the window's surface and is composed with what is below at every pass (redir.c). The
+    * snapshot is taken all the same, for every kind of blend: it is the base where a window below has no surface, and
+    * the fallback when no surface can be made (memory).
     */
    Redirect = UserRedirLayeredFits(pWnd, Window.right - Window.left, Window.bottom - Window.top);
    if (!Redirect)
       UserRedirLayeredNoSurface(pWnd);
 
-   /*
-    * Level 2: a surface of the new size that exists is certain to be there; one that has to be made can fail (memory),
-    * and then the blend falls back to the snapshot, which must be taken before the window moves onto the screen
-    */
-   if ((!Redirect || !UserRedirLayeredHasSize(pWnd, Window.right - Window.left, Window.bottom - Window.top)) &&
-       (info->dwFlags & ULW_ALPHA) && info->hdcSrc && (pWnd->style & WS_VISIBLE) && !(pWnd->style & WS_CHILD) &&
+   if ((Redirect || (info->dwFlags & ULW_ALPHA)) && info->hdcSrc && (pWnd->style & WS_VISIBLE) && !(pWnd->style & WS_CHILD) &&
        pWnd->head.rpdesk == gpdeskInputDesktop)
    {
       NewRect = Window;
-      UseBackdrop = GlassBackdropPrepare(UserHMGetHandle(pWnd), (PRECTL)&NewRect);
+      UseBackdrop = GlassBackdropPrepare(UserHMGetHandle(pWnd), (PRECTL)&NewRect) && (info->dwFlags & ULW_ALPHA);
    }
 
    /*
@@ -383,19 +395,19 @@ IntUpdateLayeredWindowI( PWND pWnd,
       }
    }
 
-   /* Levels 0 and 1: from now on the window is drawn (the content below is drawn through its own DC) */
-   if (info->hdcSrc && !gRedirCompose)
-      IntLayeredMarkUlwSeen(pWnd);
+   /* From now on the window is drawn (without a surface the content below is drawn through its own DC) */
+   if (info->hdcSrc)
+      WasUnset = IntLayeredMarkUlwSeen(pWnd);
 
    if (Redirect &&
        UserRedirUpdateLayered(pWnd, &OldWindow, info->hdcSrc, info->pptSrc, info->prcDirty, info->pblend,
                               info->crKey, info->dwFlags, &ret))
    {
-      /* Done in the window's surface: a snapshot taken in case it could not be is not needed */
-      if (UseBackdrop)
+      /* It has got no content: it is not shown, as before the call */
+      if (!ret && WasUnset)
       {
-         GlassBackdropDrop(UserHMGetHandle(pWnd));
-         UseBackdrop = FALSE;
+         SetLayeredStatus(pWnd, 0);
+         UserLayeredShownChanged(pWnd);
       }
    }
    else if (info->hdcSrc)
@@ -406,14 +418,6 @@ IntUpdateLayeredWindowI( PWND pWnd,
       COLORREF color_key = (info->dwFlags & ULW_COLORKEY) ? info->crKey : CLR_INVALID;
       HBITMAP hOldBitmap, hOldBitmap1, hbmSrc, hbmDst;
       DIBSECTION dibs;
-
-      /* Level 2, no surface after all (no memory): a snapshot taken now, as without composition */
-      if (Redirect && !UseBackdrop && (info->dwFlags & ULW_ALPHA) && (pWnd->style & WS_VISIBLE) && !(pWnd->style & WS_CHILD) &&
-          pWnd->head.rpdesk == gpdeskInputDesktop)
-      {
-         NewRect = pWnd->rcWindow;
-         UseBackdrop = GlassBackdropPrepare(UserHMGetHandle(pWnd), (PRECTL)&NewRect);
-      }
 
       Rect = Window;
 
@@ -489,10 +493,6 @@ IntUpdateLayeredWindowI( PWND pWnd,
    }
    else
       ret = TRUE;
-
-   /* Level 2: it has had content from UpdateLayeredWindow (also drawn on the screen, without a surface) */
-   if (ret && info->hdcSrc)
-      UserRedirUlwSeen(pWnd);
 
    if (Moved)
       co_WinPosNoMessagesNotify(pWnd, PointerCrossed);

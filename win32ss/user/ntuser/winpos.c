@@ -2611,12 +2611,14 @@ WinPosPaintsOwnSurface(PWND Wnd)
  * What the window shows before its position changes, relative to the window: VisBefore is the whole window, with a
  * change of the size VisBeforeJustClient is the client area. Both are NULL when there is nothing. No message may be
  * sent between this and the change: another window that uncovers this one shows its pixels, and only VisBefore tells
- * to remove them. Returns TRUE when the window is painted into its own surface.
+ * to remove them. Returns TRUE when the window is painted into its own surface. WasComposed is set when VisBefore also
+ * holds what a composed window over this one blends (level 2).
  */
 static BOOL
 WinPosHoldVisBefore(PWND Window, UINT Flags,
                     PREGION *VisBefore, PUSER_HELD_POOL_ENTRY HeldVisBefore,
-                    PREGION *VisBeforeJustClient, PUSER_HELD_POOL_ENTRY HeldVisBeforeJustClient)
+                    PREGION *VisBeforeJustClient, PUSER_HELD_POOL_ENTRY HeldVisBeforeJustClient,
+                    BOOL *WasComposed)
 {
    BOOL ClipSiblings = (Window->style & WS_CLIPSIBLINGS) ? TRUE : FALSE;
    PWND SurfaceRoot;
@@ -2631,6 +2633,7 @@ WinPosHoldVisBefore(PWND Window, UINT Flags,
    SurfaceRoot = WinPosSurfaceRoot(Window);
    *VisBefore = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, FALSE, FALSE, ClipSiblings, SurfaceRoot),
                                  HeldVisBefore);
+   *WasComposed = VIS_AddBelowComposed(Window, FALSE, *VisBefore);
    if (*VisBefore != NULL && REGION_Complexity(*VisBefore) == NULLREGION)
    {
       UserFreeRegionCo(VisBefore, HeldVisBefore);
@@ -2649,6 +2652,7 @@ WinPosHoldVisBefore(PWND Window, UINT Flags,
    {
       *VisBeforeJustClient = UserHoldRegionCo(VIS_ComputeVisibleRegionEx(Window, TRUE, FALSE, ClipSiblings, SurfaceRoot),
                                               HeldVisBeforeJustClient);
+      VIS_AddBelowComposed(Window, TRUE, *VisBeforeJustClient);
       if (*VisBeforeJustClient != NULL && REGION_Complexity(*VisBeforeJustClient) == NULLREGION)
          UserFreeRegionCo(VisBeforeJustClient, HeldVisBeforeJustClient);
       else if (*VisBeforeJustClient != NULL)
@@ -2715,6 +2719,7 @@ co_WinPosSetWindowPosEx(
    BOOL bVisAfterCalc;
    PREGION SurfaceAfter = NULL; /* with bOwnSurface: all of the window, also what is covered or off the screen */
    BOOL bNewRgn = FALSE;
+   BOOL bWasComposed = FALSE; /* level 2: VisBefore holds what a composed window over it blends */
    BOOL bInSurface = FALSE;
    LONG ClientDx, ClientDy;
    BOOL bHadVisBefore, bHadVisAfter;
@@ -2856,15 +2861,17 @@ co_WinPosSetWindowPosEx(
    if (!bVisAfterCalc)
    {
       bOwnSurface = WinPosHoldVisBefore(Window, WinPos.flags, &VisBefore, &HeldVisBefore,
-                                        &VisBeforeJustClient, &HeldVisBeforeJustClient);
+                                        &VisBeforeJustClient, &HeldVisBeforeJustClient, &bWasComposed);
    }
 
    //// HACK 3
    if (Window->hrgnNewFrame)
    {
+       bNewRgn = !(WinPos.flags & SWP_NOREDRAW);
+       if (bNewRgn)
+          UserRedirWindowRgnChanging(Window);
        SelectWindowRgn( Window, Window->hrgnNewFrame ); // Should be PSMWP->acvr->hrgnClip
        Window->hrgnNewFrame = NULL;
-       bNewRgn = !(WinPos.flags & SWP_NOREDRAW);
    }
 
    if (NoMessages)
@@ -2897,7 +2904,7 @@ co_WinPosSetWindowPosEx(
    if (bVisAfterCalc)
    {
       bOwnSurface = WinPosHoldVisBefore(Window, WinPos.flags, &VisBefore, &HeldVisBefore,
-                                        &VisBeforeJustClient, &HeldVisBeforeJustClient);
+                                        &VisBeforeJustClient, &HeldVisBeforeJustClient, &bWasComposed);
    }
 
 //   ERR("co_WinPosDoNCCALCSize returned 0x%x\n valid dest: %d %d %d %d\n valid src : %d %d %d %d\n", WvrFlags,
@@ -2955,10 +2962,12 @@ co_WinPosSetWindowPosEx(
       UserSpbNoteRect(Window, &NewWindowRect);
    }
 
-   /* A visible glass window that moves or grows: its snapshot is made for the new rectangle before the bits are copied */
+   /* A visible glass window (or one composed from UpdateLayeredWindow content) that moves or grows: its snapshot is made
+      for the new rectangle before the bits are copied */
    if (!(WinPos.flags & (SWP_HIDEWINDOW | SWP_SHOWWINDOW)) && (Window->style & WS_VISIBLE) &&
        !(Window->style & WS_CHILD) && !RtlEqualMemory(&OldWindowRect, &NewWindowRect, sizeof(RECTL)) &&
-       Window->head.rpdesk == gpdeskInputDesktop && UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE) == (HANDLE)1)
+       Window->head.rpdesk == gpdeskInputDesktop &&
+       (UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE) == (HANDLE)1 || (gRedirCompose && UserIsUlwWindow(Window))))
    {
       GlassBackdropMove(UserHMGetHandle(Window), (PRECTL)&NewWindowRect);
    }
@@ -2973,10 +2982,11 @@ co_WinPosSetWindowPosEx(
        * cleared there), and that would become the backdrop of every blend.
        * Only on the desktop that has the input: the screen shows another desktop otherwise (the logon or the
        * elevation prompt), which a program of this one must not read (dclife.c, blind DCs).
+       * The same for a window that has its UpdateLayeredWindow content already: it is composed from it when it is shown.
        */
       if ((WinPos.flags & SWP_SHOWWINDOW) && !(WinPos.flags & SWP_HIDEWINDOW) && !(Window->style & WS_CHILD) &&
           Window->head.rpdesk == gpdeskInputDesktop &&
-          UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE) == (HANDLE)1)
+          (UserGetProp(Window, gpsi->atomFrostedWindowProp, TRUE) == (HANDLE)1 || (gRedirCompose && UserIsUlwWindow(Window))))
       {
          GlassBackdropPrepare(UserHMGetHandle(Window), (PRECTL)&Window->rcWindow);
       }
@@ -3096,6 +3106,11 @@ co_WinPosSetWindowPosEx(
       return FALSE;
    }
 
+   /* Level 2: a minimized window has another size, its surface would keep a corner of UpdateLayeredWindow's content. It
+      goes: the window is painted when it is restored and can give its content again */
+   if ((Window->style & WS_MINIMIZE) && UserRedirNoPaint(Window) && !UserRedirHasSurface(Window))
+      UserRedirDetachWindow(Window);
+
    if (Window->hrgnUpdate != NULL && Window->hrgnUpdate != HRGN_WINDOW)
    {
       NtGdiOffsetRgn(Window->hrgnUpdate,
@@ -3148,6 +3163,7 @@ co_WinPosSetWindowPosEx(
                                                           SurfaceRoot),
                                &HeldVisAfter);
 
+      VIS_AddBelowComposed(Window, FALSE, VisAfter);
       if ( VisAfter != NULL &&
            REGION_Complexity(VisAfter) == NULLREGION )
       {
@@ -3368,6 +3384,11 @@ co_WinPosSetWindowPosEx(
                   /* A DC that draws nothing copies nothing: what it should have moved is painted again */
                   bCopy = FALSE;
                }
+               else if (DcKind == REDIR_DC_SCREEN && bWasComposed)
+               {
+                  /* Level 2: the screen shows a blend where a composed window is over the old place, not the window */
+                  bCopy = FALSE;
+               }
 
                if (bCopy && DcKind == REDIR_DC_SURFACE && UserRedirHasSurface(Window) && (SrcDx != 0 || SrcDy != 0))
                {
@@ -3476,8 +3497,9 @@ co_WinPosSetWindowPosEx(
                       goto WindowGone;
                    }
                 }
-                /* Level 2: a layered window not set yet, or UpdateLayeredWindow's, is not painted (redir.c, oracle W3) */
-                if (!bRedirKeep && !UserRedirNoPaint(Window))
+                /* Level 2: a layered window not set yet, or UpdateLayeredWindow's, is not painted (redir.c, oracle W3). One
+                   of UpdateLayeredWindow that changes its size here is: its content does not fill it any more */
+                if (!bRedirKeep && (!UserRedirNoPaint(Window) || !(WinPos.flags & SWP_NOSIZE)))
                    IntInvalidateWindows(Window, DirtyRgn, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
              }
              else if (RgnType != ERROR && RgnType == NULLREGION) // Must be the same. See CORE-7166 & CORE-15934, NC HACK fix.

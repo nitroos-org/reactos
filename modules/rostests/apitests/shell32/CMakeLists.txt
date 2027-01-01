@@ -6,6 +6,7 @@ list(APPEND SOURCE
     AppsFolder.cpp
     AssocCreateElement.cpp
     CDefViewBckgrndMenu.cpp
+    CDefViewDateColumn.cpp
     CDefViewStatusBar.cpp
     CFSFolder.cpp
     CFolderItems.cpp

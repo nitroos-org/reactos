@@ -9,28 +9,26 @@
 #include <win32k.h>
 DBG_DEFAULT_CHANNEL(UserWinpos);
 
-PREGION FASTCALL
-VIS_ComputeVisibleRegion(
-   PWND Wnd,
-   BOOLEAN ClientArea,
-   BOOLEAN ClipChildren,
-   BOOLEAN ClipSiblings)
-{
-   return VIS_ComputeVisibleRegionEx(Wnd, ClientArea, ClipChildren, ClipSiblings, NULL);
-}
-
 /*
  * With Root (a redirected top-level window, redir.c), the region is the one inside Root's surface:
  * the walk stops at Root, so neither the screen nor the other top-level windows clip it. Screen
  * coordinates still; the caller moves it to the surface.
+ * With Below VIS_BELOW_ALL, the windows that are composed with what is below them (redir.c) do not clip it. With
+ * VIS_BELOW_SCREEN those with WS_EX_TRANSPARENT do not: the region is for drawing on the screen. They never clip a window
+ * without a surface (VIS_BELOW_NONE too).
  */
-PREGION FASTCALL
-VIS_ComputeVisibleRegionEx(
+#define VIS_BELOW_NONE   0
+#define VIS_BELOW_SCREEN 1
+#define VIS_BELOW_ALL    2
+
+static PREGION
+VIS_ComputeRegion(
    PWND Wnd,
    BOOLEAN ClientArea,
    BOOLEAN ClipChildren,
    BOOLEAN ClipSiblings,
-   PWND Root)
+   PWND Root,
+   ULONG Below)
 {
    PREGION VisRgn, ClipRgn;
    PWND PreviousWindow, CurrentWindow, CurrentSibling;
@@ -110,6 +108,9 @@ VIS_ComputeVisibleRegionEx(
 
             if ((CurrentSibling->style & WS_VISIBLE) &&
                 !UserIsLayeredUnset(CurrentSibling) &&
+                !(Below == VIS_BELOW_ALL && UserRedirIsComposed(CurrentSibling)) &&
+                !(UserRedirScreenDrawsBelow(CurrentSibling) &&
+                  (Below == VIS_BELOW_SCREEN || UserRedirDrawsOnScreen(Wnd))) &&
                 (!bSeeThrough || (ClipRgn = UserRedirCoverRgn(CurrentSibling)) != NULL))
             {
                /* A see-through window lets what is below it draw there, except where one with a surface of its own was drawn */
@@ -190,6 +191,64 @@ VIS_ComputeVisibleRegionEx(
    }
 
    return VisRgn;
+}
+
+PREGION FASTCALL
+VIS_ComputeVisibleRegion(
+   PWND Wnd,
+   BOOLEAN ClientArea,
+   BOOLEAN ClipChildren,
+   BOOLEAN ClipSiblings)
+{
+   return VIS_ComputeRegion(Wnd, ClientArea, ClipChildren, ClipSiblings, NULL, VIS_BELOW_NONE);
+}
+
+/* The region of a DC that draws on the screen, also one of a window that has a surface (windc.c: a lower integrity level) */
+PREGION FASTCALL
+VIS_ComputeScreenDrawRegion(
+   PWND Wnd,
+   BOOLEAN ClientArea,
+   BOOLEAN ClipChildren,
+   BOOLEAN ClipSiblings)
+{
+   return VIS_ComputeRegion(Wnd, ClientArea, ClipChildren, ClipSiblings, NULL, VIS_BELOW_SCREEN);
+}
+
+/* The region inside the surface of the redirected top-level window Root (VIS_ComputeRegion); Root NULL: the visible region */
+PREGION FASTCALL
+VIS_ComputeVisibleRegionEx(
+   PWND Wnd,
+   BOOLEAN ClientArea,
+   BOOLEAN ClipChildren,
+   BOOLEAN ClipSiblings,
+   PWND Root)
+{
+   return VIS_ComputeRegion(Wnd, ClientArea, ClipChildren, ClipSiblings, Root, VIS_BELOW_NONE);
+}
+
+/*
+ * Adds to the visible region of the window what lies under windows that are composed with it: the window draws it into
+ * its surface, and its pixels show in their blend (redir.c). Only for a window that draws into a surface. Clipped by
+ * siblings as VisRgn is for a window with or without WS_CLIPSIBLINGS. VisRgn can be NULL. TRUE: such a window is over it,
+ * and the screen does not show the window's own pixels in all of VisRgn.
+ */
+BOOL FASTCALL
+VIS_AddBelowComposed(
+   PWND Wnd,
+   BOOLEAN ClientArea,
+   PREGION VisRgn)
+{
+   PREGION ShownRgn;
+
+   if (!VisRgn || !UserRedirIsBelowComposed(Wnd))
+      return FALSE;
+   ShownRgn = VIS_ComputeRegion(Wnd, ClientArea, FALSE, (Wnd->style & WS_CLIPSIBLINGS) != 0, NULL, VIS_BELOW_ALL);
+   if (ShownRgn)
+   {
+      IntGdiCombineRgn(VisRgn, VisRgn, ShownRgn, RGN_OR);
+      REGION_Delete(ShownRgn);
+   }
+   return TRUE;
 }
 
 VOID FASTCALL
