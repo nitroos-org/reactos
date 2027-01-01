@@ -130,21 +130,51 @@ static inline struct index_entry *ngf_ie_at(const struct index_header *ih, u32 o
 }
 
 /*
+ * Whether an entry of the header @ih (@room bytes after its start) points at a subnode.  Only the entries inside the header are
+ * looked at: a header or an entry that is not well formed ends the search.
+ */
+static inline bool ngf_ih_has_node(const struct index_header *ih, u32 room)
+{
+	u32 ofs = le32_to_cpu(ih->entries_offset), end = le32_to_cpu(ih->index_length), len;
+	struct index_entry *ie;
+	if (!ngf_ih_ok(ih, room))
+		return false;
+	while ((ie = ngf_ie_at(ih, ofs, end, &len))) {
+		if (ie->flags & INDEX_ENTRY_NODE)
+			return true;
+		if (ie->flags & INDEX_ENTRY_END)
+			break;
+		ofs += len;
+	}
+	return false;
+}
+
+/* An index block size from disk: a power of two from 512 bytes to 64 KiB.  Any other value is not divided by. */
+static inline bool ngf_ibs_ok(u32 ibs)
+{
+	return ibs >= 512 && ibs <= 65536 && !(ibs & (ibs - 1));
+}
+
+/*
  * A subnode VCN from disk to the byte position of its block in an allocation of @size bytes (@ibs-byte blocks, a VCN is
- * 1 << @vbits bytes): false unless the block lies wholly inside the allocation (no shift or sum that can overflow).
+ * 1 << @vbits bytes): false unless the block size is valid and the block lies wholly inside the allocation (no shift or sum
+ * that can overflow).
  */
 static inline bool ngf_vcn_pos(s64 vcn, u8 vbits, u32 ibs, s64 size, s64 *pos)
 {
-	if (vcn < 0 || size < (s64)ibs || vcn > ((size - ibs) >> vbits))
+	if (!ngf_ibs_ok(ibs) || vcn < 0 || size < (s64)ibs || vcn > ((size - ibs) >> vbits))
 		return false;
 	*pos = vcn << vbits;
 	return !(*pos % ibs);
 }
 
-/* A subnode VCN from disk to its block number (@ibs-byte blocks), or ~0 when it is negative or the shift would overflow. */
+/*
+ * A subnode VCN from disk to its block number (@ibs-byte blocks), or ~0 when it is negative, the shift would overflow or the
+ * block size is not valid (a directory without an index allocation is walked whatever its root says the block size is).
+ */
 static inline u64 ngf_vcn_bn(s64 vcn, u8 vbits, u32 ibs)
 {
-	if (vcn < 0 || (u64)vcn > (~0ULL >> vbits))
+	if (!ngf_ibs_ok(ibs) || vcn < 0 || (u64)vcn > (~0ULL >> vbits))
 		return ~0ULL;
 	return ((u64)vcn << vbits) / ibs;
 }
