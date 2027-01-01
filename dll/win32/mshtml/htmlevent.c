@@ -4816,14 +4816,16 @@ HRESULT attach_event(EventTarget *event_target, BSTR name, IDispatch *disp, VARI
     eventid_t eid;
 
     if(!disp) {
-        *res = VARIANT_FALSE;
+        if(res)
+            *res = VARIANT_FALSE;
         return S_OK;
     }
 
     eid = attr_to_eid(name);
     if(eid == EVENTID_LAST) {
         WARN("Unknown event\n");
-        *res = VARIANT_TRUE;
+        if(res)
+            *res = VARIANT_TRUE;
         return S_OK;
     }
 
@@ -4842,7 +4844,8 @@ HRESULT attach_event(EventTarget *event_target, BSTR name, IDispatch *disp, VARI
     else
         list_add_tail(&container->listeners, &listener->entry);
 
-    *res = VARIANT_TRUE;
+    if(res)
+        *res = VARIANT_TRUE;
     return S_OK;
 }
 
