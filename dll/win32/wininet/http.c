@@ -4455,6 +4455,11 @@ static DWORD HTTP_HandleRedirect(http_request_t *request, WCHAR *url)
     if(!request->hdr.valid_handle)
         return ERROR_INTERNET_OPERATION_CANCELLED;
 
+    /* The certificate errors that the client accepts end with every redirection, one to the same server too. It can
+       accept them again. SECURITY_FLAG_IGNORE_REVOCATION accepts no certificate by itself and stays. */
+    request->security_flags &= ~(SECURITY_FLAG_IGNORE_UNKNOWN_CA | SECURITY_FLAG_IGNORE_WRONG_USAGE
+                                 | SECURITY_FLAG_IGNORE_CERT_CN_INVALID | SECURITY_FLAG_IGNORE_CERT_DATE_INVALID);
+
     if(urlComponents.dwHostNameLength) {
         BOOL same_server = is_redirect_to_same_server(request, &urlComponents);
         BOOL custom_port = FALSE;
