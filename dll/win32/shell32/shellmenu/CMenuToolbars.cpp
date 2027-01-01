@@ -780,7 +780,13 @@ LRESULT CMenuToolbarBase::ChangeTrackedItem(UINT uMsg, WPARAM wParam, LPARAM lPa
 
     TRACE("ChangeTrackedItem %d, %d\n", idx, wasTracking);
     m_isTrackingPopup = wasTracking;
-    return m_menuBand->_ChangeHotItem(this, btn.idCommand, mouse ? HICF_MOUSE : 0);
+
+    /* With a popup open on a menu bar the change opens the popup of the new item */
+    CComPtr<CMenuBand> band = m_menuBand;
+    band->_SetOpenByKey(wasTracking && !mouse);
+    HRESULT hr = band->_ChangeHotItem(this, btn.idCommand, mouse ? HICF_MOUSE : 0);
+    band->_SetOpenByKey(FALSE);
+    return hr;
 }
 
 HRESULT CMenuToolbarBase::PopupSubMenu(UINT iItem, UINT index, IShellMenu* childShellMenu, BOOL keyInitiated)

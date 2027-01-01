@@ -53,7 +53,10 @@ CMenuBand::CMenuBand() :
     m_Show(FALSE),
     m_shellBottom(FALSE),
     m_trackedPopup(NULL),
-    m_trackedHwnd(NULL)
+    m_trackedHwnd(NULL),
+    m_barFocus(FALSE),
+    m_openByKey(FALSE),
+    m_popupEscape(FALSE)
 {
     m_focusManager = CMenuFocusManager::AcquireManager();
 }
@@ -407,6 +410,8 @@ HRESULT STDMETHODCALLTYPE  CMenuBand::ShowDW(BOOL fShow)
         return S_OK;
 
     m_Show = fShow;
+    if (!fShow)
+        m_barFocus = FALSE;
 
     if (m_staticToolbar != NULL)
     {
@@ -618,7 +623,13 @@ HRESULT CMenuBand::_SetChildBand(CMenuBand * child)
     m_childBand = child;
     if (!child)
     {
+        CMenuToolbarBase * popupBar = m_popupBar;
+        INT popupItem = m_popupItem;
+
         _ChangePopupItem(NULL, -1);
+        /* With m_openByKey the popup of another item follows */
+        if (_IsPopup() == S_FALSE && !m_openByKey)
+            _BarPopupClosed(popupBar, popupItem);
     }
     return S_OK;
 }
@@ -688,6 +699,18 @@ HRESULT STDMETHODCALLTYPE CMenuBand::TranslateMenuMessage(MSG *pmsg, LRESULT *pl
             m_staticToolbar->Invalidate();
         if (m_SFToolbar)
             m_SFToolbar->Invalidate();
+        if (LOWORD(pmsg->wParam) == WA_INACTIVE)
+            _SetBarFocus(FALSE);
+    }
+
+    /* Alt or F10, pressed and released: the bar takes the keyboard, as the menu bar of a window does.
+     * With a character (Alt+Space: the system menu) the message goes on to the window. */
+    if (pmsg->message == WM_SYSCOMMAND && (pmsg->wParam & 0xFFF0) == SC_KEYMENU && !pmsg->lParam &&
+        _IsPopup() == S_FALSE && m_Show && !::IsIconic(pmsg->hwnd))
+    {
+        _SetBarFocus(TRUE);
+        *plRet = 0;
+        return S_OK;
     }
 
     return S_FALSE;
@@ -819,6 +842,15 @@ HRESULT CMenuBand::_TrackSubMenu(HMENU popup, INT x, INT y, RECT& rcExclude)
     m_trackedPopup = popup;
     m_trackedHwnd = hwnd;
 
+    m_popupEscape = FALSE;
+    if (m_openByKey)
+    {
+        /* The menu loop takes this key and selects the first item */
+        m_openByKey = FALSE;
+        m_barFocus = TRUE;
+        ::PostMessageW(hwnd, WM_KEYDOWN, VK_DOWN, 0);
+    }
+
     m_focusManager->PushTrackedPopup(popup);
     ::TrackPopupMenuEx(popup, flags, x, y, hwnd, &params);
     m_focusManager->PopTrackedPopup(popup);
@@ -827,6 +859,9 @@ HRESULT CMenuBand::_TrackSubMenu(HMENU popup, INT x, INT y, RECT& rcExclude)
     m_trackedHwnd = NULL;
 
     _DisableMouseTrack(FALSE);
+
+    if (_IsPopup() == S_FALSE)
+        _BarPopupClosed(m_popupBar, m_popupItem);
 
     return S_OK;
 }
@@ -904,6 +939,10 @@ HRESULT CMenuBand::_ChangeHotItem(CMenuToolbarBase * tb, INT id, DWORD dwFlags)
     if (m_hotBar == tb && m_hotItem == id)
         return S_FALSE;
 
+    /* The mouse leaving the bar does not take the item from the keyboard */
+    if (m_barFocus && !tb && (dwFlags & HICF_MOUSE))
+        return S_FALSE;
+
     TRACE("Hot item changed from %p %p, to %p %p\n", m_hotBar, m_hotItem, tb, id);
 
     _KillPopupTimers();
@@ -937,21 +976,12 @@ HRESULT  CMenuBand::_KeyboardItemChange(DWORD change)
 
     if (!tb)
     {
-        // If no hot item was selected choose the appropriate toolbar
-        if (change == VK_UP || change == VK_END)
-        {
-            if (m_staticToolbar)
-                tb = m_staticToolbar;
-            else
-                tb = m_SFToolbar;
-        }
-        else if (change == VK_DOWN || change == VK_HOME)
-        {
-            if (m_SFToolbar)
-                tb = m_SFToolbar;
-            else
-                tb = m_staticToolbar;
-        }
+        // If no hot item was selected choose the appropriate toolbar: the lower one for the last item, else the upper one
+        BOOL last = (change == VK_UP || change == VK_END);
+        if (last == m_shellBottom)
+            tb = m_SFToolbar ? static_cast<CMenuToolbarBase *>(m_SFToolbar) : m_staticToolbar;
+        else
+            tb = m_staticToolbar ? static_cast<CMenuToolbarBase *>(m_staticToolbar) : m_SFToolbar;
     }
 
     // Ask the first toolbar to change
@@ -970,7 +1000,7 @@ HRESULT  CMenuBand::_KeyboardItemChange(DWORD change)
         return hr;
 
     // Ask the second toolbar to change
-    return tb->KeyboardItemChange(change == VK_DOWN ? VK_HOME : VK_END);
+    return tb->KeyboardItemChange((change == VK_DOWN || change == VK_HOME) ? VK_HOME : VK_END);
 }
 
 HRESULT CMenuBand::_MenuItemSelect(DWORD changeType)
@@ -1120,6 +1150,118 @@ HRESULT CMenuBand::_SelectByChar(WCHAR ch)
     return _MenuItemSelect(MPOS_EXECUTE);
 }
 
+/* The keyboard on a menu bar with no popup open. The focus window does not change: the focus manager takes the keys
+ * out of the message queue while the bar has the keyboard. */
+HRESULT CMenuBand::_SetBarFocus(BOOL focus)
+{
+    if (m_barFocus == focus || (!m_staticToolbar && !m_SFToolbar))
+        return S_FALSE;
+
+    m_barFocus = focus;
+    if (focus)
+        _KeyboardItemChange(VK_HOME);
+    else
+        _ChangeHotItem(NULL, -1, 0);
+    return S_OK;
+}
+
+/* Escape closes a popup and leaves the keyboard on the bar; any other end of the popup ends the use of the bar */
+void CMenuBand::_BarPopupClosed(CMenuToolbarBase * tb, INT id)
+{
+    if (m_popupEscape && m_Show)
+    {
+        m_barFocus = TRUE;
+        if (!m_hotBar)
+            _ChangeHotItem(tb, id, 0);
+    }
+    else
+    {
+        _SetBarFocus(FALSE);
+    }
+}
+
+/* A key while the bar has the keyboard; the rules are those of the menu loop of USER */
+HRESULT CMenuBand::_BarKeyDown(UINT vk)
+{
+    switch (vk)
+    {
+    case VK_ESCAPE:
+    case VK_MENU:
+    case VK_LMENU:
+    case VK_RMENU:
+    case VK_F10:
+        return _SetBarFocus(FALSE);
+
+    case VK_LEFT:
+    case VK_RIGHT:
+        return _MenuItemSelect(vk);
+
+    case VK_HOME:
+    case VK_END:
+        return _KeyboardItemChange(vk);
+
+    case VK_UP:
+    case VK_DOWN:
+    case VK_RETURN:
+    case VK_SPACE:
+        return m_hotBar ? _OpenBarItem(m_hotBar, m_hotItem) : S_FALSE;
+
+    default:
+    {
+        UINT ch = MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR);
+        if (GetKeyState(VK_CONTROL) < 0 || ch <= L' ' || (ch & 0x80000000))
+            return S_FALSE;
+        HRESULT hr = _OpenBarItemByChar((WCHAR)ch);
+        if (hr != S_OK)
+            MessageBeep(0);
+        return hr;
+    }
+    }
+}
+
+/* Open a popup of the bar with the keyboard, or execute an item that has none. Returns when the popup is closed again. */
+HRESULT CMenuBand::_OpenBarItem(CMenuToolbarBase * tb, INT id)
+{
+    CComPtr<CMenuBand> safeThis = this;
+
+    m_openByKey = TRUE;
+    HRESULT hr = tb->PopupItem(id, TRUE);
+    m_openByKey = FALSE;
+    if (hr == S_FALSE)
+    {
+        m_barFocus = FALSE;
+        hr = tb->PrepareExecuteItem(id);
+        _ChangeHotItem(NULL, -1, 0);
+        if (SUCCEEDED(hr))
+            hr = tb->ExecuteItem();
+    }
+    return hr;
+}
+
+/* Open the popup of the first item of the bar with this mnemonic; S_FALSE if there is none */
+HRESULT CMenuBand::_OpenBarItemByChar(WCHAR ch)
+{
+    CMenuToolbarBase *bars[2] = { m_staticToolbar, m_SFToolbar };
+
+    if (ch <= L' ')
+        return S_FALSE;
+
+    for (UINT i = 0; i < _countof(bars); i++)
+    {
+        INT id, count = 0;
+
+        if (bars[i])
+            bars[i]->FindItemsByChar(ch, TRUE, &id, 1, &count);
+        if (count)
+        {
+            _OpenBarItem(bars[i], id);
+            return S_OK;
+        }
+    }
+
+    return S_FALSE;
+}
+
 HRESULT CMenuBand::_CancelCurrentPopup()
 {
     if (m_subMenuChild)
@@ -1177,6 +1319,14 @@ HRESULT CMenuBand::_OnPopupSubMenu(IShellMenu * childShellMenu, POINTL * pAt, RE
 
     if (keyInitiated && m_dwFlags & SMINIT_VERTICAL)
         flags |= MPPF_INITIALSELECT;
+
+    m_popupEscape = FALSE;
+    if (m_openByKey)
+    {
+        m_openByKey = FALSE;
+        m_barFocus = TRUE;
+        flags |= MPPF_INITIALSELECT;
+    }
 
     popup->Popup(pAt, pExclude, flags);
 
@@ -1356,8 +1506,17 @@ HRESULT STDMETHODCALLTYPE CMenuBand::HasFocusIO()
 
 HRESULT STDMETHODCALLTYPE CMenuBand::TranslateAcceleratorIO(LPMSG lpMsg)
 {
-    // TODO: Alt down -> toggle menu focus
-    return S_FALSE;
+    HWND hwndBar;
+
+    /* Alt and a letter open the menu of the bar that has this mnemonic, whatever window of the frame has the focus */
+    if (!lpMsg || lpMsg->message != WM_SYSCHAR || !(HIWORD(lpMsg->lParam) & KF_ALTDOWN))
+        return S_FALSE;
+    if (_IsPopup() != S_FALSE || !m_Show || FAILED(GetWindow(&hwndBar)))
+        return S_FALSE;
+    if (::GetAncestor(lpMsg->hwnd, GA_ROOT) != ::GetAncestor(hwndBar, GA_ROOT))
+        return S_FALSE;
+
+    return _OpenBarItemByChar((WCHAR)lpMsg->wParam);
 }
 
 HRESULT STDMETHODCALLTYPE CMenuBand::IsDirty()
