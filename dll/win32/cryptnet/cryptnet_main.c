@@ -44,6 +44,10 @@ WINE_DEFAULT_DEBUG_CHANNEL(cryptnet);
 
 #define IS_INTOID(x)    (((ULONG_PTR)(x) >> 16) == 0)
 
+#ifndef szOID_PKIX_KP_OCSP_SIGNING
+#define szOID_PKIX_KP_OCSP_SIGNING "1.3.6.1.5.5.7.3.9"
+#endif
+
 #ifdef __REACTOS__
 /* We don't have SHGetKnownFolderPath yet */
 #define SHGetKnownFolderPath(a,b,c,out) CryptnetSHGetKnownFolderPath(out)
@@ -1555,7 +1559,9 @@ BOOL WINAPI CryptRetrieveObjectByUrlW(LPCWSTR pszURL, LPCSTR pszObjectOid,
  * contents do not.
  */
 
-static const char revocation_cache_signature[] = "Wine cached revocation";
+/* The number is part of the signature: a file without it may hold the status of a response whose signature was
+ * not verified, and is not read. */
+static const char revocation_cache_signature[] = "Wine cached revocation 2";
 
 #define CACHED_CERT_HASH_SIZE 20
 
@@ -1618,7 +1624,7 @@ static BOOL find_cached_revocation_status(const CERT_CONTEXT *cert, const CERT_R
         const FILETIME *time, CERT_REVOCATION_STATUS *status)
 {
     char buffer[sizeof(revocation_cache_signature)];
-    FILETIME update_time;
+    FILETIME update_time, now;
     FILE *file;
     int len;
 
@@ -1640,7 +1646,9 @@ static BOOL find_cached_revocation_status(const CERT_CONTEXT *cert, const CERT_R
         return FALSE;
     }
 
-    if (CompareFileTime(time, &update_time) > 0)
+    /* The time to verify for can be in the past. That does not make an old status current. */
+    GetSystemTimeAsFileTime(&now);
+    if (CompareFileTime(time, &update_time) > 0 || CompareFileTime(&now, &update_time) > 0)
     {
         TRACE("Cached revocation status is potentially out of date.\n");
         fclose(file);
@@ -1941,91 +1949,161 @@ static BOOL match_cert_id(const OCSP_CERT_ID *id, const CERT_INFO *cert, const C
     return !memcmp(cert->SerialNumber.pbData, id->SerialNumber.pbData, id->SerialNumber.cbData);
 }
 
+/* Whether newer information was due before now. The field is optional. It is compared with the current time also
+ * when the caller verifies the certificate for a time in the past. */
+static BOOL is_next_update_past(const FILETIME *next_update)
+{
+    FILETIME now;
+
+    if (!next_update->dwLowDateTime && !next_update->dwHighDateTime) return FALSE;
+    GetSystemTimeAsFileTime(&now);
+    return CompareFileTime(&now, next_update) > 0;
+}
+
 static DWORD check_ocsp_response_info(const CERT_INFO *cert, const CERT_INFO *issuer,
-                                      const CRYPT_OBJID_BLOB *blob, DWORD *status, FILETIME *next_update)
+                                      const CRYPT_DER_BLOB *blob, FILETIME *next_update)
 {
     OCSP_BASIC_RESPONSE_INFO *info;
-    DWORD size, i;
+    DWORD size, i, status = CRYPT_E_REVOCATION_OFFLINE;
 
-    memset(next_update, 0, sizeof(*next_update));
     if (!CryptDecodeObjectEx(X509_ASN_ENCODING, OCSP_BASIC_RESPONSE, blob->pbData, blob->cbData,
-                             CRYPT_DECODE_ALLOC_FLAG, NULL, &info, &size)) return GetLastError();
+                             CRYPT_DECODE_ALLOC_FLAG, NULL, &info, &size))
+    {
+        WARN("failed to decode response %#lx\n", GetLastError());
+        return CRYPT_E_REVOCATION_OFFLINE;
+    }
 
-    FIXME("check responder id\n");
     for (i = 0; i < info->cResponseEntry; i++)
     {
         OCSP_BASIC_RESPONSE_ENTRY *entry = &info->rgResponseEntry[i];
-        if (match_cert_id(&entry->CertId, cert, issuer))
+        if (!match_cert_id(&entry->CertId, cert, issuer)) continue;
+        /* An old response can still tell that the certificate was revoked, but not that it is good. */
+        if (entry->dwCertStatus != OCSP_BASIC_REVOKED_CERT_STATUS && is_next_update_past(&entry->NextUpdate))
         {
-            *status = map_ocsp_status(entry->dwCertStatus);
-            *next_update = entry->NextUpdate;
+            WARN("response is out of date\n");
+            continue;
         }
+        status = map_ocsp_status(entry->dwCertStatus);
+        *next_update = entry->NextUpdate;
     }
 
     LocalFree(info);
-    return ERROR_SUCCESS;
-}
-
-static DWORD verify_signed_ocsp_response_info(const CERT_INFO *cert, const CERT_INFO *issuer,
-                                              const CRYPT_OBJID_BLOB *blob, FILETIME *next_update)
-{
-    OCSP_BASIC_SIGNED_RESPONSE_INFO *info;
-    DWORD size, error, status = CRYPT_E_REVOCATION_OFFLINE;
-    CRYPT_ALGORITHM_IDENTIFIER *alg;
-    CRYPT_BIT_BLOB *sig;
-    HCRYPTPROV prov = 0;
-    HCRYPTHASH hash = 0;
-    HCRYPTKEY key = 0;
-    DWORD algid;
-
-    if (!CryptDecodeObjectEx(X509_ASN_ENCODING, OCSP_BASIC_SIGNED_RESPONSE, blob->pbData, blob->cbData,
-                             CRYPT_DECODE_ALLOC_FLAG, NULL, &info, &size)) return GetLastError();
-
-    if ((error = check_ocsp_response_info(cert, issuer, &info->ToBeSigned, &status, next_update))) goto done;
-
-    alg = &info->SignatureInfo.SignatureAlgorithm;
-    if (!alg->pszObjId || !(algid = CertOIDToAlgId(alg->pszObjId)))
-    {
-        FIXME("unhandled signature algorithm %s\n", debugstr_a(alg->pszObjId));
-        error = CRYPT_E_NO_REVOCATION_CHECK;
-        goto done;
-    }
-
-    if (!CryptAcquireContextW(&prov, NULL, NULL, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT)) goto done;
-    if (!CryptCreateHash(prov, algid, 0, 0, &hash)) goto done;
-    if (!CryptHashData(hash, info->ToBeSigned.pbData, info->ToBeSigned.cbData, 0)) goto done;
-
-    sig = &info->SignatureInfo.Signature;
-    if (!CryptImportPublicKeyInfoEx(prov, X509_ASN_ENCODING, (CERT_PUBLIC_KEY_INFO *)&issuer->SubjectPublicKeyInfo,
-                                    0, 0, NULL, &key))
-    {
-        error = GetLastError();
-        TRACE("failed to import public key %#lx\n", error);
-    }
-    else if (!CryptVerifySignatureW(hash, sig->pbData, sig->cbData, key, NULL, 0))
-    {
-        error = GetLastError();
-        TRACE("failed to verify signature %#lx\n", error);
-    }
-    else error = ERROR_SUCCESS;
-
-done:
-    CryptDestroyKey(key);
-    CryptDestroyHash(hash);
-    CryptReleaseContext(prov, 0);
-    LocalFree(info);
-    if (error) return error;
     return status;
 }
 
-static DWORD handle_ocsp_response(const CERT_INFO *cert, const CERT_INFO *issuer, const BYTE *encoded,
+static BOOL is_weak_signature_algorithm(const CRYPT_ALGORITHM_IDENTIFIER *alg, BOOL allow_sha1)
+{
+    const CRYPT_OID_INFO *info;
+
+    if (!alg->pszObjId) return TRUE;
+    if (!(info = CryptFindOIDInfo(CRYPT_OID_INFO_OID_KEY, alg->pszObjId, CRYPT_SIGN_ALG_OID_GROUP_ID))) return FALSE;
+    if (info->Algid == CALG_SHA1) return !allow_sha1;
+    return info->Algid == CALG_MD2 || info->Algid == CALG_MD4 || info->Algid == CALG_MD5;
+}
+
+/* A responder may sign with a certificate of its own, which the issuer of the checked certificate has issued
+ * for this purpose (RFC 6960, 4.2.2.2). */
+static BOOL is_delegated_ocsp_responder(const CERT_CONTEXT *responder, const CERT_CONTEXT *issuer)
+{
+    CERT_ENHKEY_USAGE *usage;
+    CERT_EXTENSION *ext;
+    BOOL found = FALSE;
+    DWORD size, i;
+
+    if (!CertCompareCertificateName(X509_ASN_ENCODING, &responder->pCertInfo->Issuer, &issuer->pCertInfo->Subject))
+        return FALSE;
+    if (CertVerifyTimeValidity(NULL, responder->pCertInfo)) return FALSE;
+
+    if (!(ext = CertFindExtension(szOID_ENHANCED_KEY_USAGE, responder->pCertInfo->cExtension,
+                                  responder->pCertInfo->rgExtension))) return FALSE;
+    if (!CryptDecodeObjectEx(X509_ASN_ENCODING, X509_ENHANCED_KEY_USAGE, ext->Value.pbData, ext->Value.cbData,
+                             CRYPT_DECODE_ALLOC_FLAG, NULL, &usage, &size)) return FALSE;
+    for (i = 0; i < usage->cUsageIdentifier && !found; i++)
+        found = !strcmp(usage->rgpszUsageIdentifier[i], szOID_PKIX_KP_OCSP_SIGNING);
+    LocalFree(usage);
+    if (!found) return FALSE;
+
+    if (is_weak_signature_algorithm(&responder->pCertInfo->SignatureAlgorithm, TRUE)) return FALSE;
+    return CryptVerifyCertificateSignatureEx(0, X509_ASN_ENCODING, CRYPT_VERIFY_CERT_SIGN_SUBJECT_CERT,
+                                             (void *)responder, CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT, (void *)issuer,
+                                             0, NULL);
+}
+
+static BOOL verify_ocsp_signature(const OCSP_BASIC_SIGNED_RESPONSE_INFO *info, const CERT_CONTEXT *issuer)
+{
+    CERT_SIGNED_CONTENT_INFO content;
+    CRYPT_DATA_BLOB blob;
+    BOOL ret;
+    DWORD i;
+
+    if (is_weak_signature_algorithm(&info->SignatureInfo.SignatureAlgorithm, FALSE))
+    {
+        WARN("signature algorithm %s not accepted\n", debugstr_a(info->SignatureInfo.SignatureAlgorithm.pszObjId));
+        return FALSE;
+    }
+
+    /* Without the certificates at its end the response has the form of any other signed object. */
+    content.ToBeSigned = info->ToBeSigned;
+    content.SignatureAlgorithm = info->SignatureInfo.SignatureAlgorithm;
+    content.Signature = info->SignatureInfo.Signature;
+    if (!CryptEncodeObjectEx(X509_ASN_ENCODING, X509_CERT, &content,
+                             CRYPT_ENCODE_ALLOC_FLAG | CRYPT_ENCODE_NO_SIGNATURE_BYTE_REVERSAL_FLAG, NULL,
+                             &blob.pbData, &blob.cbData)) return FALSE;
+
+    ret = CryptVerifyCertificateSignatureEx(0, X509_ASN_ENCODING, CRYPT_VERIFY_CERT_SIGN_SUBJECT_BLOB, &blob,
+                                            CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT, (void *)issuer, 0, NULL);
+    for (i = 0; i < info->SignatureInfo.cCertEncoded && !ret; i++)
+    {
+        const CERT_BLOB *encoded = &info->SignatureInfo.rgCertEncoded[i];
+        const CERT_CONTEXT *responder;
+
+        if (!(responder = CertCreateCertificateContext(X509_ASN_ENCODING, encoded->pbData, encoded->cbData))) continue;
+        if (is_delegated_ocsp_responder(responder, issuer))
+            ret = CryptVerifyCertificateSignatureEx(0, X509_ASN_ENCODING, CRYPT_VERIFY_CERT_SIGN_SUBJECT_BLOB, &blob,
+                                                    CRYPT_VERIFY_CERT_SIGN_ISSUER_CERT, (void *)responder, 0, NULL);
+        CertFreeCertificateContext(responder);
+    }
+
+    LocalFree(blob.pbData);
+    return ret;
+}
+
+static DWORD verify_signed_ocsp_response_info(const CERT_INFO *cert, const CERT_CONTEXT *issuer,
+                                              const CRYPT_OBJID_BLOB *blob, FILETIME *next_update)
+{
+    OCSP_BASIC_SIGNED_RESPONSE_INFO *info;
+    DWORD size, status = CRYPT_E_REVOCATION_OFFLINE;
+
+    if (!CryptDecodeObjectEx(X509_ASN_ENCODING, OCSP_BASIC_SIGNED_RESPONSE, blob->pbData, blob->cbData,
+                             CRYPT_DECODE_ALLOC_FLAG, NULL, &info, &size))
+    {
+        WARN("failed to decode signed response %#lx\n", GetLastError());
+        return CRYPT_E_REVOCATION_OFFLINE;
+    }
+
+    /* Nothing of the response is used before its signature is verified. */
+    if (verify_ocsp_signature(info, issuer))
+        status = check_ocsp_response_info(cert, issuer->pCertInfo, &info->ToBeSigned, next_update);
+    else
+        WARN("signature with algorithm %s not verified, error %#lx\n",
+             debugstr_a(info->SignatureInfo.SignatureAlgorithm.pszObjId), GetLastError());
+
+    LocalFree(info);
+    return status;
+}
+
+static DWORD handle_ocsp_response(const CERT_INFO *cert, const CERT_CONTEXT *issuer, const BYTE *encoded,
                                   DWORD encoded_size, FILETIME *next_update)
 {
     OCSP_RESPONSE_INFO *info;
     DWORD size, error = CRYPT_E_NO_REVOCATION_CHECK;
 
     if (!CryptDecodeObjectEx(X509_ASN_ENCODING, OCSP_RESPONSE, encoded, encoded_size, CRYPT_DECODE_ALLOC_FLAG, NULL,
-                             &info, &size)) return GetLastError();
+                             &info, &size))
+    {
+        WARN("failed to decode response %#lx\n", GetLastError());
+        return CRYPT_E_REVOCATION_OFFLINE;
+    }
 
     switch (info->dwStatus)
     {
@@ -2095,17 +2173,10 @@ static DWORD verify_cert_revocation_with_ocsp(const CERT_CONTEXT *cert, const WC
         goto done;
     }
 
-    if (!(ses = InternetOpenW(L"CryptoAPI", 0, NULL, NULL, 0)))
-    {
-        ret = GetLastError();
-        goto done;
-    }
+    if (!(ses = InternetOpenW(L"CryptoAPI", 0, NULL, NULL, 0))) goto done;
     comp.lpszHostName[comp.dwHostNameLength] = 0;
     if (!(con = InternetConnectW(ses, comp.lpszHostName, comp.nPort, NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0)))
-    {
-        ret = GetLastError();
         goto done;
-    }
     comp.lpszHostName[comp.dwHostNameLength] = '/';
     if (!(req = HttpOpenRequestW(con, NULL, comp.lpszUrlPath, NULL, NULL, NULL, flags, 0)) ||
         !HttpSendRequestW(req, NULL, 0, NULL, 0)) goto done;
@@ -2119,8 +2190,7 @@ static DWORD verify_cert_revocation_with_ocsp(const CERT_CONTEXT *cert, const WC
             !response_len || !(response_data = malloc(response_len)) ||
             !InternetReadFile(req, response_data, response_len, &count) || count != response_len) goto done;
 
-        ret = handle_ocsp_response(cert->pCertInfo, revpara->pIssuerCert->pCertInfo, response_data, response_len,
-                                   next_update);
+        ret = handle_ocsp_response(cert->pCertInfo, revpara->pIssuerCert, response_data, response_len, next_update);
     }
     if (ret == ERROR_SUCCESS || ret == CRYPT_E_REVOKED) goto done;
 
@@ -2150,8 +2220,7 @@ static DWORD verify_cert_revocation_with_ocsp(const CERT_CONTEXT *cert, const WC
         !response_len || !(response_data = malloc(response_len)) ||
         !InternetReadFile(req, response_data, response_len, &count) || count != response_len) goto done;
 
-    ret = handle_ocsp_response(cert->pCertInfo, revpara->pIssuerCert->pCertInfo, response_data, response_len,
-                               next_update);
+    ret = handle_ocsp_response(cert->pCertInfo, revpara->pIssuerCert, response_data, response_len, next_update);
 
 done:
     LocalFree(request_data);
