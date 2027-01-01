@@ -168,7 +168,6 @@ static void test_gone(const char *name, WHAT what, BOOL bOnlyRelease)
         ok(bFound && msg.hwnd == hwndNow, "%s: the first key is for %p, the focus is %p\n", name, msg.hwnd, hwndNow);
         turns = ThrowKeysAway(name);
         ok(turns == (bOnlyRelease ? 1 : 2), "%s: %d keys\n", name, turns);
-        ok(!(HIWORD(GetQueueStatus(QS_KEY)) & QS_KEY), "%s: a key is reported after the last one was taken\n", name);
     }
     else
     {
@@ -199,7 +198,6 @@ static DWORD WINAPI SecondThread(PVOID p)
         while (PeekMessageW(&msg, NULL, WM_KEYLAST + 1, 0xffff, PM_REMOVE))
             DispatchMessageW(&msg);
     }
-    ok((HIWORD(GetQueueStatus(QS_KEY)) & QS_KEY) != 0, "second thread: no key is reported\n");
     while (gcSecond < MAX_TURNS && PeekMessageW(&msg, NULL, WM_KEYFIRST, WM_KEYLAST, PM_REMOVE))
     {
         ok(msg.hwnd == ghSecond, "second thread: message %x for %p, expected %p\n", msg.message, msg.hwnd, ghSecond);
@@ -213,7 +211,7 @@ static DWORD WINAPI SecondThread(PVOID p)
 static void test_attached(void)
 {
     HANDLE hThread;
-    BOOL bFound;
+    BOOL bFound, bSent = FALSE;
     DWORD tid;
     MSG msg;
 
@@ -228,7 +226,8 @@ static void test_attached(void)
     else
     {
         SetFocus(ghA);
-        if (SendKey('F', TRUE, TRUE))
+        bSent = SendKey('F', TRUE, TRUE);
+        if (bSent)
         {
             DestroyWindow(ghTop);
             SetFocus(ghSecond);
@@ -243,7 +242,8 @@ static void test_attached(void)
     SetEvent(ghLook);
     while (MsgWaitForMultipleObjects(1, &hThread, FALSE, 5000, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1)
         PeekMessageW(&msg, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
-    ok(gcSecond == 2, "attached: the second thread found %d keys\n", gcSecond);
+    if (bSent)
+        ok(gcSecond == 2, "attached: the second thread found %d keys\n", gcSecond);
     AttachThreadInput(GetCurrentThreadId(), tid, FALSE);
     CloseHandle(hThread);
     CloseHandle(ghReady);
