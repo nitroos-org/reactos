@@ -471,7 +471,7 @@ static struct domnode *get_node_of_caller(const struct domnode *node, void *ifac
         return domnode_addref(obj);
 
     /* Only the nodes of version 6 ask */
-    if (!node_is_msxml6_interface(node, &IID_msxml6_node))
+    if (!node || !node_is_msxml6_interface(node, &IID_msxml6_node))
         return NULL;
 
     if (FAILED(IUnknown_QueryInterface((IUnknown *)iface, &IID_IServiceProvider, (void **)&provider)) || !provider)
@@ -3577,7 +3577,7 @@ struct xsl_scripts
     struct
     {
         xmlDocPtr doc;
-        IXMLDOMNode *node;
+        struct domnode *node;
     } *returned;
     size_t returned_count;
     size_t returned_capacity;
@@ -3698,6 +3698,7 @@ done:
 static HRESULT xslt_add_returned_node(struct xsl_scripts *scripts, xmlNodeSetPtr set, IUnknown *unk)
 {
     struct domnode *domnode, *doc;
+    struct caller_node caller;
     xmlNodePtr node = NULL;
     IXMLDOMNode *iface;
     HRESULT hr;
@@ -3705,11 +3706,10 @@ static HRESULT xslt_add_returned_node(struct xsl_scripts *scripts, xmlNodeSetPtr
     if (FAILED(hr = IUnknown_QueryInterface(unk, &IID_IXMLDOMNode, (void **)&iface)))
         return hr;
 
-    if (!(domnode = get_node_obj(iface)))
-    {
-        IXMLDOMNode_Release(iface);
+    caller_node_init(&caller, scripts->input->_private2, iface);
+    IXMLDOMNode_Release(iface);
+    if (!(domnode = caller.node))
         return E_FAIL;
-    }
 
     doc = node_get_doc(domnode);
     if (scripts->input->_private2 == doc)
@@ -3725,16 +3725,15 @@ static HRESULT xslt_add_returned_node(struct xsl_scripts *scripts, xmlNodeSetPtr
         if (!array_reserve((void **)&scripts->returned, &scripts->returned_capacity,
                 scripts->returned_count + 1, sizeof(*scripts->returned)))
         {
-            IXMLDOMNode_Release(iface);
+            caller_node_cleanup(&caller);
             return E_OUTOFMEMORY;
         }
 
         scripts->returned[scripts->returned_count].doc = create_xmldoc_from_domdoc(domnode, &node);
-        scripts->returned[scripts->returned_count].node = iface;
-        IXMLDOMNode_AddRef(iface);
+        scripts->returned[scripts->returned_count].node = domnode_addref(domnode);
         ++scripts->returned_count;
     }
-    IXMLDOMNode_Release(iface);
+    caller_node_cleanup(&caller);
 
     if (!node)
         return E_FAIL;
@@ -4562,7 +4561,7 @@ HRESULT node_transform_node_params(struct domnode *node, IXMLDOMNode *stylesheet
         for (size_t i = 0; i < scripts.returned_count; ++i)
         {
             xmlFreeDoc(scripts.returned[i].doc);
-            IXMLDOMNode_Release(scripts.returned[i].node);
+            domnode_release(scripts.returned[i].node);
         }
         free(scripts.returned);
 
