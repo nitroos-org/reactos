@@ -58,6 +58,7 @@ static DWORD WINAPI Server(void *Argument)
     int Length, Got;
     char Method[16], Echo[200];
     const char *Status, *Size;
+    BOOL Unauthorized;
 
     while ((Client = accept(Listener, NULL, NULL)) != INVALID_SOCKET)
     {
@@ -80,6 +81,7 @@ static DWORD WINAPI Server(void *Argument)
         Path[0] = Method[0] = 0;
         sscanf(Request, "%15s %63s", Method, Path);
         Status = "302 Found";
+        Unauthorized = FALSE;
         Body = "<d/>";
         Location[0] = 0;
         if (!strcmp(Path, "/dir/same"))
@@ -107,6 +109,22 @@ static DWORD WINAPI Server(void *Argument)
                     strstr(Request, "X-Test: one") ? " header" : "", strstr(Request, "Referer: ") ? " referer" : "");
             Body = Echo;
         }
+        else if (!strcmp(Path, "/dir/keep-secret") || !strcmp(Path, "/dir/keep-secret-other")
+                 || !strcmp(Path, "/dir/keep-locked"))
+        {
+            sprintf(Location, "http://%s:%u/dir/%s", strstr(Path, "-other") ? "localhost" : "127.0.0.1", g_Port,
+                    strstr(Path, "locked") ? "locked" : "secret");
+            Status = "307 Temporary Redirect";
+        }
+        else if (!strcmp(Path, "/dir/locked") && !strstr(Request, "Authorization: Basic "))
+            Unauthorized = TRUE;
+        else if (!strcmp(Path, "/dir/secret") || !strcmp(Path, "/dir/locked"))
+        {
+            /* What came with the request that is for one server only */
+            sprintf(Echo, "<d>%s%s%s%s</d>", Method, strstr(Request, "Authorization: ") ? " authorization" : "",
+                    strstr(Request, "Cookie: own=1") ? " cookie" : "", strstr(Request, "X-Test: one") ? " header" : "");
+            Body = Echo;
+        }
         else if (!strcmp(Path, "/dir/file"))
             sprintf(Location, "%S", g_FileUrl);
         else if (!strcmp(Path, "/dir/other.xdr") || !strcmp(Path, "/dir/other.xsd"))
@@ -131,6 +149,9 @@ static DWORD WINAPI Server(void *Argument)
             Sleep(g_Delay);
         if (Location[0])
             sprintf(Answer, "HTTP/1.0 %s\r\nLocation: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", Status, Location);
+        else if (Unauthorized)
+            strcpy(Answer, "HTTP/1.0 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"\r\nContent-Length: 0\r\n"
+                           "Connection: close\r\n\r\n");
         else
             sprintf(Answer, "HTTP/1.0 200 OK\r\nContent-Type: text/xml\r\nContent-Length: %u\r\nConnection: close\r\n\r\n%s",
                     (UINT)strlen(Body), Body);
@@ -713,6 +734,91 @@ static void TestRedirectedRequest(void)
     SysFreeString(Type);
     SysFreeString(TypeValue);
     VariantClear(&Body);
+}
+
+/* Without a restriction a request is repeated at another server too, but what is for the first server stays there */
+static void TestRedirectedSecrets(void)
+{
+    static const struct
+    {
+        PCWSTR Method, Name, Text;
+        BOOL Login;
+    } Tests[] =
+    {
+        { L"PUT", L"P/dir/secret", L"<d>PUT authorization cookie header</d>" },
+        { L"PUT", L"P/dir/keep-secret", L"<d>PUT cookie header</d>" },
+        { L"PUT", L"P/dir/keep-secret-other", L"<d>PUT header</d>" },
+        { L"POST", L"P/dir/keep-secret", L"<d>POST cookie header</d>" },
+        { L"POST", L"P/dir/keep-secret-other", L"<d>POST header</d>" },
+        { L"DELETE", L"P/dir/keep-secret-other", L"<d>DELETE header</d>" },
+        /* The login of open() is still for the same server */
+        { L"PUT", L"P/dir/keep-locked", L"<d>PUT authorization cookie header</d>", TRUE },
+    };
+    static const PCWSTR Headers[][2] = { { L"X-Test", L"one" }, { L"Cookie", L"own=1" }, { L"Authorization", L"Test dGVzdA==" } };
+    BSTR Method, Str, Value, Text;
+    IXMLHTTPRequest *Request;
+    VARIANT Async, Empty, User, Password;
+    WCHAR Url[MAX_PATH + 20];
+    DWORD Start;
+    LONG State;
+    HRESULT hr;
+    UINT i, j, k;
+    MSG Msg;
+
+    VariantInit(&Empty);
+    V_VT(&Async) = VT_BOOL;
+    V_VT(&User) = V_VT(&Password) = VT_BSTR;
+    V_BSTR(&User) = SysAllocString(L"someone");
+    V_BSTR(&Password) = SysAllocString(L"something");
+    for (i = 0; i < RTL_NUMBER_OF(Tests); i++)
+    {
+        for (j = 0; j < 2; j++)
+        {
+            hr = CoCreateInstance(&TEST_XMLHTTP30, NULL, CLSCTX_INPROC_SERVER, &IID_IXMLHTTPRequest, (void **)&Request);
+            ok(hr == S_OK, "CoCreateInstance returned 0x%lx\n", hr);
+            if (hr != S_OK)
+                break;
+            MakeUrl(Url, Tests[i].Name);
+            Str = SysAllocString(Url);
+            Method = SysAllocString(Tests[i].Method);
+            V_BOOL(&Async) = j ? VARIANT_TRUE : VARIANT_FALSE;
+            hr = IXMLHTTPRequest_open(Request, Method, Str, Async, Tests[i].Login ? User : Empty, Tests[i].Login ? Password : Empty);
+            ok(hr == S_OK, "%u, %u: open returned 0x%lx\n", i, j, hr);
+            SysFreeString(Method);
+            SysFreeString(Str);
+            /* The login makes its own Authorization */
+            for (k = 0; k < RTL_NUMBER_OF(Headers) - (Tests[i].Login ? 1 : 0); k++)
+            {
+                Str = SysAllocString(Headers[k][0]);
+                Value = SysAllocString(Headers[k][1]);
+                hr = IXMLHTTPRequest_setRequestHeader(Request, Str, Value);
+                ok(hr == S_OK, "%u, %u: setRequestHeader %u returned 0x%lx\n", i, j, k, hr);
+                SysFreeString(Str);
+                SysFreeString(Value);
+            }
+
+            hr = IXMLHTTPRequest_send(Request, Empty);
+            ok(SUCCEEDED(hr), "%u, %u: send returned 0x%lx\n", i, j, hr);
+            State = 0;
+            Start = GetTickCount();
+            while (j && GetTickCount() - Start < 5000)
+            {
+                while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+                    DispatchMessageW(&Msg);
+                if (IXMLHTTPRequest_get_readyState(Request, &State) == S_OK && State == 4)
+                    break;
+                MsgWaitForMultipleObjects(0, NULL, FALSE, 20, QS_ALLINPUT);
+            }
+
+            Text = NULL;
+            hr = IXMLHTTPRequest_get_responseText(Request, &Text);
+            ok(hr == S_OK && Text && !wcscmp(Text, Tests[i].Text), "%u, %u: text 0x%lx %S\n", i, j, hr, Text);
+            SysFreeString(Text);
+            IXMLHTTPRequest_Release(Request);
+        }
+    }
+    VariantClear(&User);
+    VariantClear(&Password);
 }
 
 /* An asynchronous request can go away at any time before its answer, and nothing of it is used after that */
@@ -1690,6 +1796,7 @@ START_TEST(UntrustedLoad)
     TestValidate(&TEST_DOMDocument60, "6.0");
     TestRequest();
     TestRedirectedRequest();
+    TestRedirectedSecrets();
     TestReleasedRequest();
     TestReleasedByHandler();
     TestRefusedRequestGivenUp(Listener);
