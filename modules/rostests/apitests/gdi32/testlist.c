@@ -157,6 +157,7 @@ extern void func_LineToMetafileDC(void);
 extern void func_MappedTextCompatible(void);
 extern void func_TextMappedClearType(void);
 extern void func_MaskBlt(void);
+extern void func_MetafileColorTable(void);
 extern void func_MetafileFontName(void);
 extern void func_NaturalWidths(void);
 extern void func_NtGdiAddFontResource(void);
@@ -390,6 +391,7 @@ const struct test winetest_testlist[] =
     { "MappedTextCompatible", func_MappedTextCompatible },
     { "TextMappedClearType", func_TextMappedClearType },
     { "MaskBlt", func_MaskBlt },
+    { "MetafileColorTable", func_MetafileColorTable },
     { "MetafileFontName", func_MetafileFontName },
     { "NaturalWidths", func_NaturalWidths },
     { "NtGdiAddFontResource", func_NtGdiAddFontResource},

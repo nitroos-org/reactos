@@ -218,6 +218,10 @@ static inline int get_dib_image_size( const BITMAPINFO *info )
 static inline int get_dib_info_size( const BITMAPINFO *info, UINT coloruse )
 {
     DWORD colors = min( info->bmiHeader.biClrUsed, 256 );
+    /* no number: one color for each value a pixel can have */
+    if (!colors && info->bmiHeader.biSize == sizeof(BITMAPINFOHEADER) &&
+        (info->bmiHeader.biBitCount == 1 || info->bmiHeader.biBitCount == 4 || info->bmiHeader.biBitCount == 8))
+        colors = 1 << info->bmiHeader.biBitCount;
     if (info->bmiHeader.biCompression == BI_BITFIELDS)
         return sizeof(BITMAPINFOHEADER) + 3 * sizeof(DWORD);
     if (coloruse == DIB_PAL_COLORS)

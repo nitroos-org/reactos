@@ -1,0 +1,251 @@
+/*
+ * PROJECT:     ReactOS API tests
+ * LICENSE:     GPL-2.0-or-later (https://spdx.org/licenses/GPL-2.0-or-later)
+ * PURPOSE:     The color table of a DIB in the records of StretchDIBits and SetDIBitsToDevice
+ * COPYRIGHT:   Copyright 2027 Tomas Srnka <tomas.srnka@gmail.com>
+ */
+
+#include "precomp.h"
+
+#define CX 16
+#define CY 2
+
+static struct
+{
+    BITMAPINFOHEADER bmih;
+    DWORD Colors[256];
+} Dib;
+static BYTE Bits[CX * CY * 3];
+static BYTE Metafile[16384];
+
+typedef struct
+{
+    WORD BitCount;
+    WORD Used;      /* biClrUsed */
+    WORD Table;     /* entries in the record */
+} CASE;
+
+static const CASE Cases[] =
+{
+    { 1, 0, 2 }, { 1, 1, 1 }, { 1, 2, 2 },
+    { 4, 0, 16 }, { 4, 3, 3 }, { 4, 16, 16 },
+    { 8, 0, 256 }, { 8, 3, 3 }, { 8, 256, 256 },
+    { 24, 0, 0 },
+};
+
+static DWORD FillDib(const CASE *Case, UINT Usage)
+{
+    DWORD Size = ((CX * Case->BitCount + 31) / 32) * 4 * CY;
+    UINT i;
+
+    ZeroMemory(&Dib, sizeof(Dib));
+    Dib.bmih.biSize = sizeof(Dib.bmih);
+    Dib.bmih.biWidth = CX;
+    Dib.bmih.biHeight = CY;
+    Dib.bmih.biPlanes = 1;
+    Dib.bmih.biBitCount = Case->BitCount;
+    Dib.bmih.biCompression = BI_RGB;
+    Dib.bmih.biSizeImage = Size;
+    Dib.bmih.biClrUsed = Case->Used;
+    for (i = 0; i < Case->Table; i++)
+    {
+        if (Usage == DIB_PAL_COLORS)
+            ((WORD *)Dib.Colors)[i] = (WORD)(i % 20);
+        else
+            Dib.Colors[i] = RGB(255 - i, 100 + i / 2, i);
+    }
+    return Size;
+}
+
+static void Draw(HDC hdc, BOOL Stretch, UINT Usage)
+{
+    INT Ret;
+
+    if (Stretch)
+    {
+        Ret = StretchDIBits(hdc, 0, 0, CX, CY, 0, 0, CX, CY, Bits, (BITMAPINFO *)&Dib, Usage, SRCCOPY);
+    }
+    else
+    {
+        Ret = SetDIBitsToDevice(hdc, 0, 0, CX, CY, 0, 0, 0, CY, Bits, (BITMAPINFO *)&Dib, Usage);
+    }
+    ok(Ret == CY, "%u bits, %lu used, %s: %d lines\n", Dib.bmih.biBitCount, Dib.bmih.biClrUsed,
+       Stretch ? "StretchDIBits" : "SetDIBitsToDevice", Ret);
+}
+
+static void TestEnhanced(const CASE *Case, BOOL Stretch, UINT Usage)
+{
+    DWORD Size = FillDib(Case, Usage), Type = Stretch ? EMR_STRETCHDIBITS : EMR_SETDIBITSTODEVICE;
+    DWORD TableSize = Case->Table * (Usage == DIB_PAL_COLORS ? sizeof(WORD) : sizeof(RGBQUAD));
+    DWORD offBmi, cbBmi, offBits, cbBits, Total, Offset;
+    const char *Name = Stretch ? "EMR_STRETCHDIBITS" : "EMR_SETDIBITSTODEVICE";
+    HDC hdc = CreateEnhMetaFileW(NULL, NULL, NULL, NULL);
+    const EMR *Record = NULL;
+    HENHMETAFILE hemf;
+
+    Draw(hdc, Stretch, Usage);
+    hemf = CloseEnhMetaFile(hdc);
+    Total = GetEnhMetaFileBits(hemf, sizeof(Metafile), Metafile);
+    DeleteEnhMetaFile(hemf);
+    for (Offset = 0; Offset < Total; Offset += Record->nSize)
+    {
+        Record = (const EMR *)(Metafile + Offset);
+        if (Record->iType == Type || Record->nSize < sizeof(EMR))
+            break;
+    }
+    ok(Offset < Total && Record->iType == Type, "%s: no record for %u bits\n", Name, Case->BitCount);
+    if (Offset >= Total || Record->iType != Type)
+        return;
+
+    if (Stretch)
+    {
+        const EMRSTRETCHDIBITS *Emr = (const EMRSTRETCHDIBITS *)Record;
+        offBmi = Emr->offBmiSrc; cbBmi = Emr->cbBmiSrc; offBits = Emr->offBitsSrc; cbBits = Emr->cbBitsSrc;
+    }
+    else
+    {
+        const EMRSETDIBITSTODEVICE *Emr = (const EMRSETDIBITSTODEVICE *)Record;
+        offBmi = Emr->offBmiSrc; cbBmi = Emr->cbBmiSrc; offBits = Emr->offBitsSrc; cbBits = Emr->cbBitsSrc;
+    }
+    ok(cbBmi == sizeof(BITMAPINFOHEADER) + TableSize, "%s, %u bits, %u used, usage %u: header and table %lu bytes, expected %lu\n",
+       Name, Case->BitCount, Case->Used, Usage, cbBmi, sizeof(BITMAPINFOHEADER) + TableSize);
+    ok(cbBits == Size, "%s, %u bits, %u used: %lu bytes of bits, expected %lu\n", Name, Case->BitCount, Case->Used, cbBits, Size);
+    ok(offBmi + cbBmi <= offBits && offBits + cbBits <= Record->nSize, "%s, %u bits, %u used: %lu + %lu, %lu + %lu in %lu bytes\n",
+       Name, Case->BitCount, Case->Used, offBmi, cbBmi, offBits, cbBits, Record->nSize);
+    if (cbBmi >= sizeof(BITMAPINFOHEADER) + TableSize && offBits + Size <= Record->nSize)
+    {
+        ok(!memcmp((const BYTE *)Record + offBmi + sizeof(BITMAPINFOHEADER), Dib.Colors, TableSize),
+           "%s, %u bits, %u used, usage %u: wrong colors\n", Name, Case->BitCount, Case->Used, Usage);
+        ok(!memcmp((const BYTE *)Record + offBits, Bits, Size), "%s, %u bits, %u used: wrong bits\n", Name, Case->BitCount,
+           Case->Used);
+    }
+}
+
+static void TestWindows(const CASE *Case, BOOL Stretch, UINT Usage)
+{
+    DWORD Size = FillDib(Case, Usage), Expected, Total, Offset;
+    DWORD TableSize = Case->Table * (Usage == DIB_PAL_COLORS ? sizeof(WORD) : sizeof(RGBQUAD));
+    WORD Function = Stretch ? META_STRETCHDIB : META_SETDIBTODEV, Parameters = Stretch ? 11 : 9;
+    const char *Name = Stretch ? "META_STRETCHDIB" : "META_SETDIBTODEV";
+    HDC hdc = CreateMetaFileW(NULL);
+    const METARECORD *Record = NULL;
+    const BYTE *Info;
+    HMETAFILE hmf;
+
+    Draw(hdc, Stretch, Usage);
+    hmf = CloseMetaFile(hdc);
+    Total = GetMetaFileBitsEx(hmf, sizeof(Metafile), Metafile);
+    DeleteMetaFile(hmf);
+    for (Offset = sizeof(METAHEADER); Offset < Total; Offset += Record->rdSize * sizeof(WORD))
+    {
+        Record = (const METARECORD *)(Metafile + Offset);
+        if (Record->rdFunction == Function || Record->rdSize < 3)
+            break;
+    }
+    ok(Offset < Total && Record->rdFunction == Function, "%s: no record for %u bits\n", Name, Case->BitCount);
+    if (Offset >= Total || Record->rdFunction != Function)
+        return;
+
+    Expected = FIELD_OFFSET(METARECORD, rdParm) + Parameters * sizeof(WORD) + sizeof(BITMAPINFOHEADER) + TableSize + Size;
+    ok(Record->rdSize * sizeof(WORD) == Expected, "%s, %u bits, %u used, usage %u: %lu bytes, expected %lu\n", Name, Case->BitCount,
+       Case->Used, Usage, Record->rdSize * sizeof(WORD), Expected);
+    if (Record->rdSize * sizeof(WORD) >= Expected)
+    {
+        Info = (const BYTE *)&Record->rdParm[Parameters];
+        ok(!memcmp(Info + sizeof(BITMAPINFOHEADER), Dib.Colors, TableSize), "%s, %u bits, %u used, usage %u: wrong colors\n", Name,
+           Case->BitCount, Case->Used, Usage);
+        ok(!memcmp(Info + sizeof(BITMAPINFOHEADER) + TableSize, Bits, Size), "%s, %u bits, %u used: wrong bits\n", Name,
+           Case->BitCount, Case->Used);
+    }
+}
+
+/* The picture of the played metafile is the picture of the call itself */
+static void TestPlayed(const CASE *Case, BOOL Stretch, BOOL Enhanced, HDC hdcDib, const DWORD *Pixels)
+{
+    static DWORD Direct[CX * CY];
+    UINT i, Different = 0;
+
+    FillDib(Case, DIB_RGB_COLORS);
+    PatBlt(hdcDib, 0, 0, CX, CY, WHITENESS);
+    Draw(hdcDib, Stretch, DIB_RGB_COLORS);
+    GdiFlush();
+    memcpy(Direct, Pixels, sizeof(Direct));
+    PatBlt(hdcDib, 0, 0, CX, CY, WHITENESS);
+
+    if (Enhanced)
+    {
+        HDC hdc = CreateEnhMetaFileW(hdcDib, NULL, NULL, NULL);
+        HENHMETAFILE hemf;
+        ENHMETAHEADER Header;
+        RECT rc;
+
+        Draw(hdc, Stretch, DIB_RGB_COLORS);
+        hemf = CloseEnhMetaFile(hdc);
+        GetEnhMetaFileHeader(hemf, sizeof(Header), &Header);
+        rc.left = MulDiv(Header.rclFrame.left, Header.szlDevice.cx, Header.szlMillimeters.cx * 100);
+        rc.top = MulDiv(Header.rclFrame.top, Header.szlDevice.cy, Header.szlMillimeters.cy * 100);
+        rc.right = MulDiv(Header.rclFrame.right, Header.szlDevice.cx, Header.szlMillimeters.cx * 100);
+        rc.bottom = MulDiv(Header.rclFrame.bottom, Header.szlDevice.cy, Header.szlMillimeters.cy * 100);
+        ok(PlayEnhMetaFile(hdcDib, hemf, &rc), "PlayEnhMetaFile failed\n");
+        DeleteEnhMetaFile(hemf);
+    }
+    else
+    {
+        HDC hdc = CreateMetaFileW(NULL);
+        HMETAFILE hmf;
+
+        Draw(hdc, Stretch, DIB_RGB_COLORS);
+        hmf = CloseMetaFile(hdc);
+        ok(PlayMetaFile(hdcDib, hmf), "PlayMetaFile failed\n");
+        DeleteMetaFile(hmf);
+    }
+    GdiFlush();
+    for (i = 0; i < CX * CY; i++)
+        Different += ((Direct[i] ^ Pixels[i]) & 0xFFFFFF) != 0;
+    ok(Different == 0, "%s, %s, %u bits, %u used: %u pixels differ\n", Enhanced ? "Enhanced" : "Windows",
+       Stretch ? "StretchDIBits" : "SetDIBitsToDevice", Case->BitCount, Case->Used, Different);
+}
+
+START_TEST(MetafileColorTable)
+{
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), CX, -CY, 1, 32, BI_RGB } };
+    HDC hdcDib = CreateCompatibleDC(NULL);
+    HGDIOBJ hbmOld;
+    HBITMAP hbm;
+    DWORD *Pixels;
+    UINT i, j;
+
+    hbm = CreateDIBSection(hdcDib, &bmi, DIB_RGB_COLORS, (void **)&Pixels, NULL, 0);
+    ok(hbm != NULL, "CreateDIBSection failed\n");
+    if (!hbm)
+        return;
+    hbmOld = SelectObject(hdcDib, hbm);
+
+    for (i = 0; i < _countof(Cases); i++)
+    {
+        /* Pixels inside of the smallest table of the depth */
+        for (j = 0; j < sizeof(Bits); j++)
+        {
+            if (Cases[i].BitCount == 1)
+                Bits[j] = Cases[i].Table < 2 ? 0 : 0x5A;
+            else if (Cases[i].BitCount == 4)
+                Bits[j] = (BYTE)((j % Cases[i].Table) << 4 | (j * 5 + 1) % Cases[i].Table);
+            else if (Cases[i].BitCount == 8)
+                Bits[j] = (BYTE)(j * 7 % Cases[i].Table);
+            else
+                Bits[j] = (BYTE)(j * 7);
+        }
+        for (j = 0; j < 2; j++)
+        {
+            TestEnhanced(&Cases[i], j, DIB_RGB_COLORS);
+            TestEnhanced(&Cases[i], j, DIB_PAL_COLORS);
+            TestWindows(&Cases[i], j, DIB_RGB_COLORS);
+            TestWindows(&Cases[i], j, DIB_PAL_COLORS);
+            TestPlayed(&Cases[i], j, TRUE, hdcDib, Pixels);
+            TestPlayed(&Cases[i], j, FALSE, hdcDib, Pixels);
+        }
+    }
+    SelectObject(hdcDib, hbmOld);
+    DeleteObject(hbm);
+    DeleteDC(hdcDib);
+}
