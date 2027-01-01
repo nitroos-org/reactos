@@ -1140,6 +1140,22 @@ UDFReleaseIrpContext(
 } // end UDFReleaseIrpContext()
 
 
+/*
+    Completes a request that is not for the device it was sent to. The devices
+    of the file system itself have no volume behind them: their extension is
+    not a Vcb and their file objects have neither an Fcb nor a Ccb.
+*/
+NTSTATUS
+UDFRefuseRequest(
+    IN PIRP Irp
+    )
+{
+    Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_INVALID_DEVICE_REQUEST;
+} // end UDFRefuseRequest()
+
 /*************************************************************************
 *
 * Function: UDFPostRequest()
@@ -2119,7 +2135,7 @@ UDFGetCfgParameter(
             continue;
         }
         if(wait_val) {
-            if(i+3 > Length) {
+            if(i+3 <= Length) {
                 if(a=='0' && Cfg[i+1]=='x') {
                     i+=2;
                     radix=16;

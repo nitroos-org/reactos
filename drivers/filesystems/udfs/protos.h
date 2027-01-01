@@ -520,8 +520,7 @@ extern NTSTATUS UDFGetVolumeBitmap(IN PtrUDFIrpContext IrpContext,
                                    IN PIRP Irp);
 
 extern NTSTATUS UDFGetRetrievalPointers(IN PtrUDFIrpContext IrpContext,
-                                        IN PIRP  Irp,
-                                        IN ULONG Special);
+                                        IN PIRP  Irp);
 
 extern NTSTATUS UDFInvalidateVolumes(IN PtrUDFIrpContext IrpContext,
                                      IN PIRP Irp);
@@ -637,6 +636,9 @@ PDEVICE_OBJECT              PtrTargetDeviceObject);
 
 extern VOID UDFReleaseIrpContext(
 PtrUDFIrpContext            PtrIrpContext);
+
+extern NTSTATUS UDFRefuseRequest(
+    IN PIRP Irp);
 
 extern NTSTATUS UDFPostRequest(
 PtrUDFIrpContext            PtrIrpContext,

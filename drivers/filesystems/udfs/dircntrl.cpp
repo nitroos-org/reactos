@@ -69,9 +69,14 @@ UDFDirControl(
     ASSERT(DeviceObject);
     ASSERT(Irp);
 
+    if (UDFIsFSDevObj(DeviceObject)) {
+        RC = UDFRefuseRequest(Irp);
+        FsRtlExitFileSystem();
+        return(RC);
+    }
+
     // set the top level context
     AreWeTopLevel = UDFIsIrpTopLevel(Irp);
-    ASSERT(!UDFIsFSDevObj(DeviceObject));
 
     _SEH2_TRY {
 
@@ -466,6 +471,9 @@ UDFQueryDirectory(
         }
         CurrentOffset=0;
         BytesRemainingInBuffer = pStackLocation->Parameters.QueryDirectory.Length;
+        if(BytesRemainingInBuffer < BaseLength) {
+            try_return(RC = STATUS_INFO_LENGTH_MISMATCH);
+        }
         RtlZeroMemory(Buffer,BytesRemainingInBuffer);
 
         if((!FirstTimeQuery) && !UDFDirIndex(hDirIndex, (uint_di)NextMatch) ) {
@@ -521,7 +529,8 @@ UDFQueryDirectory(
                 }
                 // strange policy...
                 ReturnSingleEntry = TRUE;
-                FileNameBytes = BaseLength + FileNameBytes - BytesRemainingInBuffer;
+                // As much of the name as fits; its length is reported whole
+                FileNameBytes = BytesRemainingInBuffer - BaseLength;
                 RC = STATUS_BUFFER_OVERFLOW;
             }
             //  Now we have an entry to return to our caller.
@@ -536,14 +545,14 @@ UDFQueryDirectory(
                 BothDirInformation = (PFILE_BOTH_DIR_INFORMATION)(Buffer + CurrentOffset);
                 RtlCopyMemory(BothDirInformation,DirInformation,BaseLength);
                 BothDirInformation->FileIndex = NextMatch;
-                BothDirInformation->FileNameLength = FileNameBytes;
+                BothDirInformation->FileNameLength = DirInformation->FileNameLength;
                 break;
 
             case FileNamesInformation:
 
                 NamesInfo = (PFILE_NAMES_INFORMATION)(Buffer + CurrentOffset);
                 NamesInfo->FileIndex = NextMatch;
-                NamesInfo->FileNameLength = FileNameBytes;
+                NamesInfo->FileNameLength = DirInformation->FileNameLength;
                 break;
 
             default:
@@ -566,7 +575,8 @@ UDFQueryDirectory(
             PrevMatch     = NextMatch;
             NextMatch++;
             CurrentOffset = UDFQuadAlign(Information);
-            BytesRemainingInBuffer = BufferLength - CurrentOffset;
+            // The alignment can lead past the end of the buffer
+            BytesRemainingInBuffer = (CurrentOffset < BufferLength) ? (BufferLength - CurrentOffset) : 0;
         }
 
 try_exit:   NOTHING;
@@ -582,9 +592,15 @@ try_exit:   NOTHING;
             }
             // Map the users buffer and then post the request.
             RC = UDFLockCallersBuffer(PtrIrpContext, Irp, TRUE, BufferLength);
-            ASSERT(NT_SUCCESS(RC));
-
-            RC = UDFPostRequest(PtrIrpContext, Irp);
+            if (NT_SUCCESS(RC)) {
+                RC = UDFPostRequest(PtrIrpContext, Irp);
+            } else {
+                // The address means nothing in the context of the worker thread
+                Irp->IoStatus.Status = RC;
+                Irp->IoStatus.Information = 0;
+                IoCompleteRequest(Irp, IO_DISK_INCREMENT);
+                UDFReleaseIrpContext(PtrIrpContext);
+            }
 
         } else {
 #ifdef UDF_DBG

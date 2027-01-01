@@ -15,6 +15,7 @@
 #include <winbase.h>
 #include <winuser.h>
 #include <winioctl.h>
+#include <ntddscsi.h>
 #include <vcdioctl.h>
 
 #define SECTOR 2048
@@ -664,6 +665,437 @@ START_TEST(UdfRemoval)
 Close:
     CloseHandle(Control);
 Cleanup:
+    DeleteFileW(Path);
+}
+
+/* The requests of the tests below. Every address given to the system is one of this process. */
+typedef struct
+{
+    LONG_PTR Status;
+    ULONG_PTR Information;
+} REQ_IOSB;
+typedef struct
+{
+    USHORT Length, MaximumLength;
+    PWSTR Buffer;
+} REQ_STRING;
+typedef LONG (NTAPI *PFN_QUERY_FILE)(HANDLE, REQ_IOSB *, PVOID, ULONG, ULONG);
+typedef LONG (NTAPI *PFN_QUERY_DIR)(HANDLE, HANDLE, PVOID, PVOID, REQ_IOSB *, PVOID, ULONG, ULONG, BOOLEAN,
+                                    REQ_STRING *, BOOLEAN);
+#ifndef FSCTL_IS_VOLUME_MOUNTED
+#define FSCTL_IS_VOLUME_MOUNTED CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 10, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#endif
+#ifndef FSCTL_IS_PATHNAME_VALID
+#define FSCTL_IS_PATHNAME_VALID CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 11, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#endif
+#define REQ_INVALID_DEVICE_REQUEST ((LONG)0xC0000010)
+#define REQ_BUFFER_OVERFLOW        ((LONG)0x80000005)
+
+static DWORD Request(HANDLE File, DWORD Code, PVOID In, DWORD InSize, PVOID Out, DWORD OutSize, DWORD *Returned)
+{
+    DWORD Bytes = 0;
+    BOOL Ok = DeviceIoControl(File, Code, In, InSize, Out, OutSize, &Bytes, NULL);
+    if (Returned)
+        *Returned = Bytes;
+    return Ok ? ERROR_SUCCESS : GetLastError();
+}
+
+/* The private codes of the driver: 0x911 is its own device type, 0x999 the one of a CD-RW filter driver */
+static void CheckPrivateCodes(HANDLE File, BOOL Read, const char *What)
+{
+    BYTE In[64], Out[64];
+    DWORD i, Error, Expected, Access;
+
+    for (i = 1; i <= 0x10; i++)
+    {
+        ZeroMemory(In, sizeof(In));
+        Access = (i <= 0xa) ? FILE_READ_ACCESS : FILE_ANY_ACCESS;
+        Expected = (Access == FILE_READ_ACCESS && !Read) ? ERROR_ACCESS_DENIED : ERROR_INVALID_FUNCTION;
+        Error = Request(File, CTL_CODE(0x911, i, METHOD_BUFFERED, Access), In, sizeof(In), Out, sizeof(Out), NULL);
+        ok(Error == Expected, "%s: private code %lx: error %lu, expected %lu\n", What, i, Error, Expected);
+        Error = Request(File, CTL_CODE(0x911, i, METHOD_BUFFERED, Access), NULL, 0, NULL, 0, NULL);
+        ok(Error == Expected, "%s: private code %lx, no buffers: error %lu, expected %lu\n", What, i, Error, Expected);
+    }
+    for (i = 0x801; i <= 0x82e; i++)
+    {
+        ZeroMemory(In, sizeof(In));
+        Error = Request(File, CTL_CODE(0x999, i, METHOD_BUFFERED, FILE_ANY_ACCESS), In, sizeof(In), Out, sizeof(Out), NULL);
+        ok(Error == ERROR_INVALID_FUNCTION, "%s: CD-RW code %lx: error %lu\n", What, i, Error);
+    }
+}
+
+/* The devices of the file system itself: opens, and no request for a volume or a file */
+static void CheckControlDevice(HANDLE File, const char *What)
+{
+    PFN_QUERY_FILE QueryFile = (PFN_QUERY_FILE)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationFile");
+    PFN_QUERY_FILE QueryVolume = (PFN_QUERY_FILE)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryVolumeInformationFile");
+    static const ULONG FileClasses[] = { 4, 5, 6, 34 };         /* basic, standard, internal, network open */
+    static const ULONG VolumeClasses[] = { 1, 3, 5, 7 };        /* volume, size, attribute, full size */
+    static const DWORD Codes[] = { FSCTL_FILESYSTEM_GET_STATISTICS, FSCTL_GET_VOLUME_BITMAP, FSCTL_GET_RETRIEVAL_POINTERS,
+                                   FSCTL_IS_VOLUME_MOUNTED, FSCTL_LOCK_VOLUME, FSCTL_DISMOUNT_VOLUME, FSCTL_IS_PATHNAME_VALID,
+                                   IOCTL_STORAGE_GET_MEDIA_TYPES_EX, IOCTL_DISK_IS_WRITABLE };
+    ULONGLONG Buf[64], In[8];
+    REQ_IOSB Iosb;
+    DWORD i, Error;
+    LONG Status;
+
+    for (i = 0; i < ARRAYSIZE(FileClasses); i++)
+    {
+        Status = QueryFile(File, &Iosb, Buf, sizeof(Buf), FileClasses[i]);
+        ok(Status == REQ_INVALID_DEVICE_REQUEST, "%s: file information %lu: %lx\n", What, FileClasses[i], Status);
+    }
+    for (i = 0; i < ARRAYSIZE(VolumeClasses); i++)
+    {
+        Status = QueryVolume(File, &Iosb, Buf, sizeof(Buf), VolumeClasses[i]);
+        ok(Status == REQ_INVALID_DEVICE_REQUEST, "%s: volume information %lu: %lx\n", What, VolumeClasses[i], Status);
+    }
+    for (i = 0; i < ARRAYSIZE(Codes); i++)
+    {
+        ZeroMemory(In, sizeof(In));
+        Error = Request(File, Codes[i], In, sizeof(In), Buf, sizeof(Buf), NULL);
+        ok(Error == ERROR_INVALID_FUNCTION, "%s: request %lx: error %lu\n", What, Codes[i], Error);
+    }
+}
+
+static BOOL BitSet(const BYTE *Bits, ULONGLONG Bit)
+{
+    return (Bits[Bit / 8] >> (Bit % 8)) & 1;
+}
+
+/* The two controls whose buffers the I/O manager does not look at */
+static void CheckCallerBuffers(HANDLE File, HANDLE Volume, BYTE *NoAccess, BYTE *ReadOnly)
+{
+    static ULONGLONG Full[512], Again[512];
+    VOLUME_BITMAP_BUFFER *Map = (VOLUME_BITMAP_BUFFER *)Full, *Part = (VOLUME_BITMAP_BUFFER *)Again;
+    RETRIEVAL_POINTERS_BUFFER *Extents = (RETRIEVAL_POINTERS_BUFFER *)Again;
+    LARGE_INTEGER Start;
+    DWORD Error, Bytes, i, k;
+    ULONGLONG Clusters = 0, Lcn, Block;
+    BYTE *Bad[2];
+    PVOID In;
+
+    Bad[0] = NoAccess;
+    Bad[1] = ReadOnly;
+    Start.QuadPart = 0;
+
+    FillMemory(Full, sizeof(Full), 0xAA);
+    Error = Request(Volume, FSCTL_GET_VOLUME_BITMAP, &Start, sizeof(Start), Full, sizeof(Full), &Bytes);
+    ok_dec(Error, ERROR_SUCCESS);
+    ok(Map->StartingLcn.QuadPart == 0, "starts at %lu\n", Map->StartingLcn.LowPart);
+    ok(Map->BitmapSize.QuadPart >= IMAGE_SECTORS && Map->BitmapSize.QuadPart < IMAGE_SECTORS + 256,
+       "%lu clusters, %u sectors\n", Map->BitmapSize.LowPart, IMAGE_SECTORS);
+    ok(Bytes == FIELD_OFFSET(VOLUME_BITMAP_BUFFER, Buffer) + (Map->BitmapSize.LowPart + 7) / 8, "%lu bytes\n", Bytes);
+    ok(((BYTE *)Full)[Bytes] == 0xAA, "a byte after the map was written\n");
+
+    /* The clusters of a file are in use */
+    Error = Request(File, FSCTL_GET_RETRIEVAL_POINTERS, &Start, sizeof(Start), Again, sizeof(Again), &Bytes);
+    ok_dec(Error, ERROR_SUCCESS);
+    ok(Extents->ExtentCount >= 1 && Extents->ExtentCount < 8, "%lu extents\n", Extents->ExtentCount);
+    for (i = 0; Error == ERROR_SUCCESS && i < Extents->ExtentCount && i < 8; i++)
+    {
+        Lcn = Extents->Extents[i].Lcn.QuadPart;
+        for (Block = Clusters; Block < (ULONGLONG)Extents->Extents[i].NextVcn.QuadPart; Block++, Lcn++)
+            if (Lcn >= (ULONGLONG)Map->BitmapSize.QuadPart || !BitSet(Map->Buffer, Lcn))
+                break;
+        ok(Block == (ULONGLONG)Extents->Extents[i].NextVcn.QuadPart, "extent %lu: cluster %lu is not in use\n", i, (DWORD)Lcn);
+        Clusters = Extents->Extents[i].NextVcn.QuadPart;
+    }
+    ok(Clusters == FILE_BLOCKS, "%lu clusters\n", (DWORD)Clusters);
+
+    /* A part of the map, and one from the middle */
+    Error = Request(Volume, FSCTL_GET_VOLUME_BITMAP, &Start, sizeof(Start), Again, sizeof(VOLUME_BITMAP_BUFFER), &Bytes);
+    ok_dec(Error, ERROR_MORE_DATA);
+    ok(Part->BitmapSize.QuadPart == Map->BitmapSize.QuadPart, "%lu clusters\n", Part->BitmapSize.LowPart);
+    ok(!memcmp(Part->Buffer, Map->Buffer, sizeof(VOLUME_BITMAP_BUFFER) - FIELD_OFFSET(VOLUME_BITMAP_BUFFER, Buffer)),
+       "the part differs\n");
+    Start.QuadPart = 261;
+    Error = Request(Volume, FSCTL_GET_VOLUME_BITMAP, &Start, sizeof(Start), Again, sizeof(Again), &Bytes);
+    ok_dec(Error, ERROR_SUCCESS);
+    ok(Part->StartingLcn.QuadPart == 256, "starts at %lu\n", Part->StartingLcn.LowPart);
+    ok(Part->BitmapSize.QuadPart == Map->BitmapSize.QuadPart - 256, "%lu clusters\n", Part->BitmapSize.LowPart);
+    ok(!memcmp(Part->Buffer, Map->Buffer + 32, (Part->BitmapSize.LowPart + 7) / 8), "the end differs\n");
+    Start.QuadPart = Map->BitmapSize.QuadPart;
+    Error = Request(Volume, FSCTL_GET_VOLUME_BITMAP, &Start, sizeof(Start), Again, sizeof(Again), &Bytes);
+    ok_dec(Error, ERROR_INVALID_PARAMETER);
+
+    /* Too short, not there, read only */
+    Start.QuadPart = 0;
+    for (i = 0; i < 2; i++)
+    {
+        HANDLE h = i ? File : Volume;
+        DWORD Code = i ? FSCTL_GET_RETRIEVAL_POINTERS : FSCTL_GET_VOLUME_BITMAP;
+        DWORD Min = i ? sizeof(RETRIEVAL_POINTERS_BUFFER) : sizeof(VOLUME_BITMAP_BUFFER);
+
+        Error = Request(h, Code, &Start, sizeof(Start) - 1, Again, sizeof(Again), &Bytes);
+        ok_dec(Error, ERROR_INSUFFICIENT_BUFFER);
+        Error = Request(h, Code, &Start, sizeof(Start), Again, Min - 1, &Bytes);
+        ok_dec(Error, ERROR_INSUFFICIENT_BUFFER);
+        for (k = 0; k < 2; k++)
+        {
+            Error = Request(h, Code, &Start, sizeof(Start), Bad[k], 512, &Bytes);
+            ok(Error == ERROR_INVALID_USER_BUFFER || Error == ERROR_NOACCESS, "%lx, output %lu: error %lu\n", Code, k, Error);
+            /* good at its start only */
+            Error = Request(h, Code, &Start, sizeof(Start), Bad[k] - 64, 512, &Bytes);
+            ok(Error == ERROR_INVALID_USER_BUFFER || Error == ERROR_NOACCESS, "%lx, output end %lu: error %lu\n", Code, k, Error);
+        }
+        In = NoAccess;
+        Error = Request(h, Code, In, sizeof(Start), Again, sizeof(Again), &Bytes);
+        ok(Error == ERROR_INVALID_USER_BUFFER || Error == ERROR_NOACCESS, "%lx, input: error %lu\n", Code, Error);
+    }
+    for (i = 0; i < 512; i++)
+        if (ReadOnly[i])
+            break;
+    ok(i == 512, "the read-only page was written\n");
+
+    /* The driver's own map is what it was */
+    FillMemory(Again, sizeof(Again), 0xAA);
+    Error = Request(Volume, FSCTL_GET_VOLUME_BITMAP, &Start, sizeof(Start), Again, sizeof(Again), &Bytes);
+    ok_dec(Error, ERROR_SUCCESS);
+    ok(!memcmp(Full, Again, sizeof(Full)), "the map changed\n");
+}
+
+static DWORD PathnameValid(HANDLE File, DWORD Length, const WCHAR *Name, DWORD InSize)
+{
+    static ULONG Buf[256];
+    ZeroMemory(Buf, sizeof(Buf));
+    Buf[0] = Length;
+    wcscpy((WCHAR *)&Buf[1], Name);
+    return Request(File, FSCTL_IS_PATHNAME_VALID, InSize ? Buf : NULL, InSize, NULL, 0, NULL);
+}
+
+static void CheckPathnames(HANDLE File)
+{
+    ok_dec(PathnameValid(File, 16, L"\\dir\\nam", 4 + 16), ERROR_SUCCESS);
+    ok_dec(PathnameValid(File, 16, L"\\dir\\n*m", 4 + 16), ERROR_INVALID_NAME);
+    ok_dec(PathnameValid(File, 0, L"", 4), ERROR_SUCCESS);
+    ok_dec(PathnameValid(File, 18, L"\\dir\\nam", 4 + 16), ERROR_INVALID_PARAMETER);
+    ok_dec(PathnameValid(File, 0xFFFFFFFC, L"\\dir\\nam", 4 + 16), ERROR_INVALID_PARAMETER);
+    ok_dec(PathnameValid(File, 0xFFFFFFFF, L"\\dir\\nam", 4 + 16), ERROR_INVALID_PARAMETER);
+    ok_dec(PathnameValid(File, 0, L"", 2), ERROR_INVALID_PARAMETER);
+    ok_dec(PathnameValid(File, 0, L"", 0), ERROR_INVALID_PARAMETER);
+}
+
+/* Every length of the buffer, with nothing accessible behind it */
+static void CheckDirectoryLengths(WCHAR Letter, BYTE *NoAccess)
+{
+    PFN_QUERY_DIR QueryDir = (PFN_QUERY_DIR)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryDirectoryFile");
+    /* class, offset of the name length, offset of the name */
+    static const ULONG Classes[][3] = { { 1, 60, 64 }, { 2, 60, 68 }, { 3, 60, 94 }, { 12, 8, 12 } };
+    WCHAR Root[4] = { Letter, L':', L'\\', 0 };
+    ULONG c, Length, Name, Rounds, Fit;
+    LONG Status;
+    REQ_IOSB Iosb;
+    BYTE *Buffer;
+    HANDLE Dir;
+    BOOL Found;
+
+    for (c = 0; c < ARRAYSIZE(Classes); c++)
+    {
+        for (Length = (Classes[c][2] + 4 + 7) & ~7; Length <= Classes[c][2] + 160; Length += 4)
+        {
+            Dir = CreateFileW(Root, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                              FILE_FLAG_BACKUP_SEMANTICS, NULL);
+            if (Dir == INVALID_HANDLE_VALUE)
+            {
+                ok(FALSE, "root directory: error %lu\n", GetLastError());
+                return;
+            }
+            Buffer = NoAccess - Length;
+            Fit = Length - Classes[c][2];
+            Found = FALSE;
+            for (Rounds = 0; Rounds < 16 && !Found; Rounds++)
+            {
+                BYTE *Entry = Buffer;
+
+                Status = QueryDir(Dir, NULL, NULL, NULL, &Iosb, Buffer, Length, Classes[c][0], FALSE, NULL, FALSE);
+                if (Status < 0 && Status != REQ_BUFFER_OVERFLOW)
+                    break;
+                ok(Iosb.Information <= Length, "class %lu, length %lu: %lu bytes\n", Classes[c][0], Length, (ULONG)Iosb.Information);
+                for (;;)
+                {
+                    Name = *(ULONG *)(Entry + Classes[c][1]);
+                    if (Name == 18 && !memcmp(Entry + Classes[c][2], L"HELLO.TXT", min(18, Fit & ~1)))
+                        Found = TRUE;
+                    if (*(ULONG *)Entry == 0)
+                        break;
+                    Entry += *(ULONG *)Entry;
+                }
+                if (Status == REQ_BUFFER_OVERFLOW)
+                    break;
+            }
+            /* The entry does not fit: its beginning comes with the warning */
+            if (Fit < 18)
+                ok(Status == REQ_BUFFER_OVERFLOW, "class %lu, length %lu: %lx\n", Classes[c][0], Length, Status);
+            ok(Found, "class %lu, length %lu: HELLO.TXT not found, %lx\n", Classes[c][0], Length, Status);
+            CloseHandle(Dir);
+        }
+    }
+}
+
+static HANDLE OpenDevice(PCWSTR Name, DWORD Access, DWORD *Error)
+{
+    HANDLE File = CreateFileW(Name, Access, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    *Error = (File == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
+    return File;
+}
+
+/* The same token without the Administrators group and without privileges, as a standard user has it */
+static HANDLE StandardUserToken(void)
+{
+    SID_IDENTIFIER_AUTHORITY Authority = { SECURITY_NT_AUTHORITY };
+    SID_AND_ATTRIBUTES Disable;
+    HANDLE Token, Restricted = NULL;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_IMPERSONATE, &Token))
+        return NULL;
+    Disable.Attributes = 0;
+    if (AllocateAndInitializeSid(&Authority, 2, SECURITY_BUILTIN_DOMAIN_RID, DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0,
+                                 &Disable.Sid))
+    {
+        if (!CreateRestrictedToken(Token, DISABLE_MAX_PRIVILEGE, 1, &Disable, 0, NULL, 0, NULL, &Restricted))
+            Restricted = NULL;
+        FreeSid(Disable.Sid);
+    }
+    CloseHandle(Token);
+    return Restricted;
+}
+
+/* What the driver answers to requests that are not its business, and to buffers that are not good */
+START_TEST(UdfRequests)
+{
+    WCHAR Path[MAX_PATH], Letter = 0, Dev[8];
+    DWORD Error, Bytes, Old, User;
+    HANDLE Control, Volume, File, Device, Token;
+    ULONGLONG Buf[32];
+    BYTE *Pages;
+
+    if (!WriteUdf(Path))
+    {
+        skip("cannot write the image\n");
+        return;
+    }
+    /* Writable pages with an inaccessible one behind them, and with a read-only one behind them */
+    Pages = VirtualAlloc(NULL, 4 * 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    ok(Pages != NULL, "no memory\n");
+    Control = CreateFileW(L"\\\\.\\VirtualCdRom", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (Control == INVALID_HANDLE_VALUE || !Pages)
+    {
+        skip("no virtual CD-ROM driver (%lu)\n", GetLastError());
+        goto Cleanup;
+    }
+    VirtualProtect(Pages + 0x1000, 0x1000, PAGE_NOACCESS, &Old);
+    VirtualProtect(Pages + 0x3000, 0x1000, PAGE_READONLY, &Old);
+
+    Error = Attach(Control, Path, 0, &Letter);
+    ok_dec(Error, ERROR_SUCCESS);
+    if (Error != ERROR_SUCCESS || Letter == 0)
+        goto Cleanup;
+    ok(ReadHello(Letter), "HELLO.TXT on %c: does not read back\n", Letter);
+    wsprintfW(Dev, L"\\\\.\\%c:", Letter);
+
+    /* As an administrator, and as a standard user */
+    Token = StandardUserToken();
+    ok(Token != NULL, "no restricted token: %lu\n", GetLastError());
+    for (User = 0; User < (Token ? 2 : 1); User++)
+    {
+        const char *Who = User ? "user" : "administrator";
+
+        trace("%s\n", Who);
+        if (User)
+            ok(ImpersonateLoggedOnUser(Token), "impersonate: %lu\n", GetLastError());
+        Volume = OpenDrive(Letter);
+        ok(Volume != INVALID_HANDLE_VALUE, "%s: volume: error %lu\n", Who, GetLastError());
+        File = OpenHello(Letter);
+        ok(File != INVALID_HANDLE_VALUE, "%s: file: error %lu\n", Who, GetLastError());
+        if (Volume != INVALID_HANDLE_VALUE && File != INVALID_HANDLE_VALUE)
+        {
+            CheckPrivateCodes(Volume, TRUE, "volume");
+            CheckPrivateCodes(File, TRUE, "file");
+            CheckCallerBuffers(File, Volume, Pages + 0x1000, Pages + 0x3000);
+            CheckPathnames(Volume);
+            CheckPathnames(File);
+            Error = Request(Volume, FSCTL_FILESYSTEM_GET_STATISTICS, NULL, 0, Buf, sizeof(Buf), &Bytes);
+            ok(Error == ERROR_SUCCESS || Error == ERROR_MORE_DATA, "%s: statistics: error %lu\n", Who, Error);
+            ok(Bytes != 0 && Bytes <= sizeof(Buf), "%s: statistics: %lu bytes\n", Who, Bytes);
+            /* No input: the output buffer is not one */
+            FillMemory(Buf, sizeof(Buf), 0xFF);
+            Error = Request(Volume, IOCTL_STORAGE_MEDIA_REMOVAL, NULL, 0, Buf, sizeof(Buf), &Bytes);
+            ok_dec(Error, ERROR_INVALID_PARAMETER);
+        }
+        CloseHandle(File);
+        CloseHandle(Volume);
+        CheckDirectoryLengths(Letter, Pages + 0x1000);
+
+        Device = OpenDevice(L"\\\\.\\DwUdf", 0, &Error);
+        ok_dec(Error, ERROR_SUCCESS);
+        if (Error == ERROR_SUCCESS)
+        {
+            CheckPrivateCodes(Device, FALSE, "device");
+            CheckControlDevice(Device, "device");
+            CloseHandle(Device);
+        }
+        /* The descriptor of the device holds for the names below it */
+        Device = OpenDevice(L"\\\\.\\DwUdf", GENERIC_READ, &Error);
+        ok_dec(Error, User ? ERROR_ACCESS_DENIED : ERROR_SUCCESS);
+        if (Error == ERROR_SUCCESS)
+        {
+            CheckPrivateCodes(Device, TRUE, "device, read");
+            Error = ReadFile(Device, Buf, sizeof(Buf), &Bytes, NULL) ? ERROR_SUCCESS : GetLastError();
+            ok_dec(Error, ERROR_INVALID_FUNCTION);
+            CloseHandle(Device);
+        }
+        Device = OpenDevice(L"\\\\.\\DwUdf\\x", GENERIC_READ, &Error);
+        ok_dec(Error, User ? ERROR_ACCESS_DENIED : ERROR_SUCCESS);
+        if (Error == ERROR_SUCCESS)
+            CloseHandle(Device);
+        if (User)
+            RevertToSelf();
+    }
+    if (Token)
+        CloseHandle(Token);
+
+    /* Pass-through with a buffer that is too short, and a MODE SELECT whose data is not there */
+    Volume = OpenDevice(Dev, GENERIC_READ | GENERIC_WRITE, &Error);
+    ok_dec(Error, ERROR_SUCCESS);
+    if (Error == ERROR_SUCCESS)
+    {
+        SCSI_PASS_THROUGH_DIRECT Direct;
+        SCSI_PASS_THROUGH Buffered;
+
+        ZeroMemory(&Direct, sizeof(Direct));
+        Direct.Length = sizeof(Direct);
+        Direct.CdbLength = 10;
+        Direct.DataIn = SCSI_IOCTL_DATA_OUT;
+        Direct.TimeOutValue = 5;
+        Direct.Cdb[0] = 0x55;
+        Error = Request(Volume, IOCTL_SCSI_PASS_THROUGH_DIRECT, &Direct, 8, &Direct, 8, &Bytes);
+        ok(Error != ERROR_SUCCESS, "a pass-through request of 8 bytes was accepted\n");
+        Direct.DataTransferLength = 16;
+        Direct.DataBuffer = Pages + 0x1000;
+        Error = Request(Volume, IOCTL_SCSI_PASS_THROUGH_DIRECT, &Direct, sizeof(Direct), &Direct, sizeof(Direct), &Bytes);
+        ok(Error != ERROR_SUCCESS, "a pass-through request without data was accepted\n");
+
+        ZeroMemory(&Buffered, sizeof(Buffered));
+        Buffered.Length = sizeof(Buffered);
+        Buffered.CdbLength = 10;
+        Buffered.DataIn = SCSI_IOCTL_DATA_OUT;
+        Buffered.TimeOutValue = 5;
+        Buffered.Cdb[0] = 0x55;
+        Buffered.DataTransferLength = 16;
+        Buffered.DataBufferOffset = sizeof(Buffered) + 0x100;
+        Error = Request(Volume, IOCTL_SCSI_PASS_THROUGH, &Buffered, sizeof(Buffered), &Buffered, sizeof(Buffered), &Bytes);
+        ok(Error != ERROR_SUCCESS, "a pass-through request with its data outside the buffer was accepted\n");
+        CloseHandle(Volume);
+    }
+
+    ok(ReadHello(Letter), "HELLO.TXT on %c: does not read back after the requests\n", Letter);
+    ok(RemoveDrive(Letter), "drive %c: is still there\n", Letter);
+
+Cleanup:
+    if (Control != INVALID_HANDLE_VALUE)
+        CloseHandle(Control);
+    if (Pages)
+        VirtualFree(Pages, 0, MEM_RELEASE);
     DeleteFileW(Path);
 }
 

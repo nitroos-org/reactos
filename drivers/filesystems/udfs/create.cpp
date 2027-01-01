@@ -727,7 +727,7 @@ op_vol_accs_dnd:
         }
 
         if((Vcb->VCBFlags & UDF_VCB_FLAGS_RAW_DISK) &&
-           (!(Vcb->CompatFlags & UDF_VCB_IC_SHOW_BLANK_CD) || UDFGlobalData.AutoFormatCount)) {
+           !(Vcb->CompatFlags & UDF_VCB_IC_SHOW_BLANK_CD)) {
             ReturnedInformation = 0;
             AdPrint(("    Can't open anything on blank volume ;)\n"));
             try_return(RC = STATUS_OBJECT_NAME_NOT_FOUND);
