@@ -213,6 +213,7 @@ list(APPEND SOURCE
     WallpaperBitmaps.c
     WallpaperModeChange.c
     LayeredBelow.c
+    LayeredColorKey.c
     LayeredCompose.c
     LayeredCovered.c
     KeyMessageLParam.c

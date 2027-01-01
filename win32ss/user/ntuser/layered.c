@@ -48,6 +48,18 @@ UserIsUlwWindow(PWND pWnd)
    return pLrdProp && !pLrdProp->is_Layered && pLrdProp->bUlwSeen;
 }
 
+/* A layered window to which SetLayeredWindowAttributes gave a colour key */
+BOOL FASTCALL
+UserIsKeyedWindow(PWND pWnd)
+{
+   PLRD_PROP pLrdProp;
+
+   if (!(pWnd->ExStyle & WS_EX_LAYERED))
+      return FALSE;
+   pLrdProp = UserGetProp(pWnd, AtomLayer, TRUE);
+   return pLrdProp && pLrdProp->is_Layered && (pLrdProp->Flags & LWA_COLORKEY);
+}
+
 /* The window is being destroyed: the layered data hangs on it as a system property whose node
  * UserRemoveWindowProps frees but whose data it does not know, so free the data here */
 VOID FASTCALL
@@ -172,6 +184,7 @@ IntSetLayeredWindowAttributes(PWND pWnd,
 {
    PLRD_PROP pLrdProp;
    INT was_Layered;
+   BOOL bWasKeyed = UserIsKeyedWindow(pWnd);
 
    if (!(pWnd->ExStyle & WS_EX_LAYERED) )
    {
@@ -224,10 +237,12 @@ IntSetLayeredWindowAttributes(PWND pWnd,
       if (!was_Layered)
          UserRedirLayeredSet(pWnd);
 
+      /* The colour key is applied there, and the alpha with it. An alpha alone is not: such a window is shown opaque */
+      UserRedirKeyChanged(pWnd, bWasKeyed);
+
       if (!was_Layered)
          co_UserRedrawWindow(pWnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
    }
-   /* Nothing applies the alpha and the colour key: the window is shown opaque */
    return TRUE;
 }
 

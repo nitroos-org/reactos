@@ -390,6 +390,7 @@ extern void func_CallbackStateDestroyMessageSelfDestroy(void);
 extern void func_TrackPopupMenuEx(void);
 extern void func_UnicodeToAnsiMessage(void);
 extern void func_LayeredBelow(void);
+extern void func_LayeredColorKey(void);
 extern void func_LayeredCompose(void);
 extern void func_LayeredCovered(void);
 extern void func_UpdateLayeredWindow(void);
@@ -828,6 +829,7 @@ const struct test winetest_testlist[] =
     { "TrackPopupMenuEx", func_TrackPopupMenuEx },
     { "UnicodeToAnsiMessage", func_UnicodeToAnsiMessage },
     { "LayeredBelow", func_LayeredBelow },
+    { "LayeredColorKey", func_LayeredColorKey },
     { "LayeredCompose", func_LayeredCompose },
     { "LayeredCovered", func_LayeredCovered },
     { "UpdateLayeredWindow", func_UpdateLayeredWindow },
