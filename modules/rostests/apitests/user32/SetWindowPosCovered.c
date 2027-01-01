@@ -286,6 +286,40 @@ TestUncoveredMeanwhile(const char *what, BOOL minimize)
     Pump();
 }
 
+typedef enum { REGION_GROWS, REGION_REMOVED, REGION_RESTORED, REGION_SHRINKS } REGION_CHANGE;
+
+/* A window gets a new window region while another window covers a part of it: nothing is missing when that one goes */
+static void
+TestNewRegion(const char *what, REGION_CHANGE change)
+{
+    HWND hwnd = Create(NULL, WS_POPUP | WS_MINIMIZEBOX, LOWER_COLOR, 100, 50, 300, 200), cover;
+    BOOL shrinks = (change == REGION_SHRINKS);
+
+    ok(SetWindowRgn(hwnd, shrinks ? CreateRectRgn(0, 0, 300, 200) : CreateRectRgn(0, 0, 160, 25), TRUE),
+       "%s: SetWindowRgn failed\n", what);
+    Pump();
+    if (change == REGION_RESTORED)
+    {
+        ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+        Pump();
+    }
+    cover = Create(NULL, WS_POPUP, RGB(200, 200, 0), 150, 60, 200, 100);
+    SetWindowPos(cover, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    Pump();
+    if (change == REGION_RESTORED)
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    ok(SetWindowRgn(hwnd, change == REGION_REMOVED ? NULL : CreateRectRgn(0, 0, 300, shrinks ? 100 : 200), TRUE),
+       "%s: SetWindowRgn failed\n", what);
+    Pump();
+
+    DestroyWindow(cover);
+    Pump();
+    CheckArea(hwnd, 2, shrinks ? 99 : 199, LOWER_COLOR, what);
+
+    DestroyWindow(hwnd);
+    Pump();
+}
+
 START_TEST(SetWindowPosCovered)
 {
     WNDCLASSW wc = { 0 };
@@ -308,6 +342,10 @@ START_TEST(SetWindowPosCovered)
     TestMinimizedByThread();
     TestUncoveredMeanwhile("minimized, uncovered meanwhile", TRUE);
     TestUncoveredMeanwhile("moved and resized, uncovered meanwhile", FALSE);
+    TestNewRegion("new region is larger", REGION_GROWS);
+    TestNewRegion("region removed", REGION_REMOVED);
+    TestNewRegion("restored, then a new region", REGION_RESTORED);
+    TestNewRegion("new region is smaller", REGION_SHRINKS);
 
     UnregisterClassW(L"CoveredTest", GetModuleHandleW(NULL));
 }
