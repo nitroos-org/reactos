@@ -399,12 +399,30 @@ IsReconnectHackNeeded(PDHCP_ADAPTER Adapter, const MIB_IFROW* IfEntry)
     }
 }
 
+/* Frees an adapter with its leases. Its timers and its protocol entry must be gone: they point into it */
 VOID
 FreeAdapter(
     PDHCP_ADAPTER Adapter)
 {
+    struct client_state *client;
+    struct client_lease *lease;
+
     if (Adapter == NULL)
         return;
+
+    /* A lease belongs to one of these only: an offer leaves the list when it is picked, and the new lease becomes the
+       active one when it is bound */
+    client = &Adapter->DhclientState;
+    while ((lease = client->offered_leases) != NULL)
+    {
+        client->offered_leases = lease->next;
+        free_client_lease(lease);
+    }
+    if (client->new)
+        free_client_lease(client->new);
+    if (client->active)
+        free_client_lease(client->active);
+
     if (Adapter->AlternateConfiguration)
         free(Adapter->AlternateConfiguration);
     free(Adapter);
