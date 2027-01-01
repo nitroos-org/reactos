@@ -1,7 +1,7 @@
 /*
  * PROJECT:         ReactOS api tests
  * LICENSE:         GPL - See COPYING in the top level directory
- * PURPOSE:         Letter keys in a shell menu (CMenuBand + CMenuDeskBar hosted in a test window)
+ * PURPOSE:         Letter keys and the mouse pointer in a shell menu (CMenuBand + CMenuDeskBar hosted in a test window)
  *
  * The menu is shown like test_CShellMenu_with_DeskBar does; characters are sent with SendInput while the thread pumps messages.
  * The callback records SMC_EXEC (the item that was executed). Needs a desktop that accepts input (the logged-on session).
@@ -124,6 +124,22 @@ static void DetachClientThenSelect(IMenuPopup *menuPopup)
     menuPopup->OnSelect(MPOS_FULLCANCEL);
 }
 
+/* The menu is open and has the capture: the pointer is the arrow, also after the mouse has moved outside of the menu */
+static void CheckPointer(IMenuPopup *menuPopup)
+{
+    HCURSOR hArrow = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    CURSORINFO info = { sizeof(info) };
+    POINT pt;
+
+    ok(GetCapture() != NULL, "the menu does not have the capture\n");
+    ok(GetCursor() == hArrow, "the cursor of the thread is %p, expected the arrow %p\n", GetCursor(), hArrow);
+    GetCursorPos(&pt);
+    SetCursorPos(pt.x + 5, pt.y + 5);
+    Pump(200);
+    ok(GetCursorInfo(&info), "GetCursorInfo: %lu\n", GetLastError());
+    ok(info.hCursor == hArrow, "the pointer is %p, expected the arrow %p\n", info.hCursor, hArrow);
+}
+
 /* show the menu, send the keys, return the callback state; returns FALSE if the menu could not be shown */
 static BOOL RunCase(HWND hwndOwner, const WORD *keys, int nkeys, int *pExec, int *pCount, TEARDOWN teardown = NULL)
 {
@@ -230,6 +246,23 @@ START_TEST(menukeys)
             ok(exec == 1 && count == 1, "run, then no client: executed %d (%d times)\n", exec, count);
         if (RunCase(hwndOwner, &key, 0, &exec, &count, DetachClientThenSelect))
             ok(exec == 0 && count == 0, "shown, then no client: executed %d (%d times)\n", exec, count);
+    }
+
+    {   /* whatever cursor the thread has when the menu opens: the hourglass is the one a new thread starts with */
+        static const LPCWSTR cursors[] = { (LPCWSTR)IDC_WAIT, (LPCWSTR)IDC_IBEAM };
+        WORD key = 0;
+        int exec = -2, count = -2;
+        POINT pt;
+
+        GetCursorPos(&pt);
+        for (size_t i = 0; i < _countof(cursors); i++)
+        {
+            SetCursorPos(600, 400);     /* not over the owner, not over the menu */
+            Pump(200);
+            SetCursor(LoadCursorW(NULL, cursors[i]));
+            RunCase(hwndOwner, &key, 0, &exec, &count, CheckPointer);
+        }
+        SetCursorPos(pt.x, pt.y);
     }
 
     ok(IsWindow(hwndOwner), "the test process and its window are still alive\n");
