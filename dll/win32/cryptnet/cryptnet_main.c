@@ -2420,6 +2420,11 @@ static DWORD verify_cert_revocation(const CERT_CONTEXT *cert, FILETIME *pTime,
                  ext->Value.pbData, ext->Value.cbData,
                  CRYPT_DECODE_NOCOPY_FLAG, NULL, &usage, &size))
                     canSignCRLs = FALSE;
+                else if (!usage.cbData)
+                {
+                    /* The extension is there and allows nothing */
+                    canSignCRLs = FALSE;
+                }
                 else if (usage.cbData > 2)
                 {
                     /* The key usage extension only defines 9 bits => no more
