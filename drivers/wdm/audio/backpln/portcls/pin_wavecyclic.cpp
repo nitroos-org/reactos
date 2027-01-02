@@ -965,6 +965,9 @@ CPortPinWaveCyclic::DeviceIoControl(
             //determine state of reset request
             if (ResetValue == KSRESET_BEGIN)
             {
+                // a STOP of the pin cancels the buffers too, one of the two does it at a time
+                CPinControlLock Lock(&m_ControlLock);
+
                 // start reset process
                 // incoming read/write requests will be rejected
                 m_ResetState = KSRESET_BEGIN;
@@ -1102,6 +1105,9 @@ CPortPinWaveCyclic::Close(
         }
         // set state to stop
         m_State = KSSTATE_STOP;
+
+        // the service group of the stream goes away with it, its DPC can still be queued or running
+        KeFlushQueuedDpcs();
 
         DPRINT("Closing stream at Irql %u\n", KeGetCurrentIrql());
 

@@ -957,7 +957,10 @@ static void KillPlayer(const char *Flow, const char *What, ULONG Round)
         Sleep(Round * 7 % 45);
         TerminateProcess(Process.hProcess, 0);
     }
-    ok(WaitForSingleObject(Process.hProcess, 10000) == WAIT_OBJECT_0, "%s %s %lu: the process does not end\n", Flow, What, Round);
+    Wait = WaitForSingleObject(Process.hProcess, 10000);
+    ok(Wait == WAIT_OBJECT_0, "%s %s %lu: the process does not end\n", Flow, What, Round);
+    if (Wait != WAIT_OBJECT_0)
+        TerminateProcess(Process.hProcess, 1);
     if (!strcmp(What, "close"))
     {
         GetExitCodeProcess(Process.hProcess, &Code);

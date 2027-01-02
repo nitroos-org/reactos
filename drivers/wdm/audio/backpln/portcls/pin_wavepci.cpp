@@ -667,6 +667,9 @@ CPortPinWavePci::Close(
         // set state to stop
         m_State = KSSTATE_STOP;
 
+        // the service group of the stream goes away with it, its DPC can still be queued or running
+        KeFlushQueuedDpcs();
+
         DPRINT("Closing stream at Irql %u\n", KeGetCurrentIrql());
 
         // release stream
