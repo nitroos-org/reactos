@@ -308,6 +308,8 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
     {
         if (rc == NU_E_BASE_TOO_OLD)
             say(cfg, "this system is older than the newest release needs: install the image of release %lld first", (long long)s->ver.need_base);
+        else if (rc == NU_E_ROOT_SPEC || rc == NU_E_CHANNEL_SPEC || rc == NU_E_RELEASE_SPEC)
+            say(cfg, "the update information was made for a newer update program: %s", nu_code_name(rc));
         else
             say(cfg, "the mirrors' metadata did not verify: %s", nu_code_name(rc));
         if (s->log[0])
@@ -481,7 +483,7 @@ static int report_result(sess *s, const char *what, int rc, const nu_txn_result 
 {
     if (rc == NU_E_PENDING || (rc == NU_OK && res->state == NU_TX_PENDING))
     {
-        say(s->cfg, "%s: %u file(s) in use; the rest is finished by the next run (restart the computer, or run: nitro-update recover)", what,
+        say(s->cfg, "%s: %u file(s) in use; the rest is finished by a later run (restart the computer; if they stay, run: nitro-update recover, then restart again)", what,
             (unsigned)res->npending);
         return NU_CMD_PENDING;
     }

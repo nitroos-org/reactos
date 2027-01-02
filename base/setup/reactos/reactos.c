@@ -2404,6 +2404,25 @@ PrepareAndDoCopyThread(
         }
     }
 
+    /* The last step before the copy: the update service of the old system has nothing more to finish or undo. Not when the user
+     * has cancelled: then nothing is copied */
+    if (pSetupData->RepairUpdateFlag && !pSetupData->bAbortInstall)
+    {
+        WCHAR Path[MAX_PATH];
+        NTSTATUS Status;
+
+        PropSheet_SetCloseCancel(hWndParent, FALSE);
+        Success = ClearUpdateDirectory(&pSetupData->USetupData, Path, &Status);
+        PropSheet_SetCloseCancel(hWndParent, TRUE);
+        if (!Success)
+        {
+            DisplayMessage(hWndParent, MB_ICONERROR, NULL,
+                           MAKEINTRESOURCEW(IDS_ERROR_UPDATE_SERVICE),
+                           Status, Path);
+            goto Quit;
+        }
+    }
+
 
     /*
      * Perform the file copy

@@ -10893,6 +10893,38 @@ HRESULT WINAPI OleConvertOLESTREAMToIStorage (
 }
 
 /*************************************************************************
+ * OLECONVERT_GetOLE10Object[Internal]
+ *
+ * Reads the class name, the data and the cached presentation of a storage object
+ */
+static HRESULT OLECONVERT_GetOLE10Object(LPSTORAGE pstg, OLECONVERT_OLESTREAM_DATA *pOleStreamData)
+{
+    IStream *pStream;
+    HRESULT hRes;
+
+    /* Get the ProgID */
+    pOleStreamData[0].dwOleTypeNameLength = OLESTREAM_MAX_STR_LEN;
+    hRes = OLECONVERT_GetOLE10ProgID(pstg, pOleStreamData[0].strOleTypeName, &(pOleStreamData[0].dwOleTypeNameLength));
+    if(hRes != S_OK)
+        return hRes;
+
+    /* Was it originally Ole10 */
+    hRes = IStorage_OpenStream(pstg, L"\1Ole10Native", 0, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &pStream);
+    if(hRes == S_OK)
+    {
+        IStream_Release(pStream);
+        /* Get Presentation Data for Ole10Native */
+        OLECONVERT_GetOle10PresData(pstg, pOleStreamData);
+    }
+    else
+    {
+        /* Get Presentation Data (OLE20) */
+        OLECONVERT_GetOle20PresData(pstg, pOleStreamData);
+    }
+    return S_OK;
+}
+
+/*************************************************************************
  * OleConvertIStorageToOLESTREAM [OLE32.@]
  *
  * Read info on MSDN
@@ -10911,7 +10943,6 @@ HRESULT WINAPI OleConvertIStorageToOLESTREAM (
 {
     int i;
     HRESULT hRes = S_OK;
-    IStream *pStream;
     OLECONVERT_OLESTREAM_DATA pOleStreamData[2];
 
     TRACE("%p %p\n", pstg, pOleStream);
@@ -10923,27 +10954,9 @@ HRESULT WINAPI OleConvertIStorageToOLESTREAM (
         hRes = E_INVALIDARG;
     }
     if(hRes == S_OK)
-    {
-        /* Get the ProgID */
-        pOleStreamData[0].dwOleTypeNameLength = OLESTREAM_MAX_STR_LEN;
-        hRes = OLECONVERT_GetOLE10ProgID(pstg, pOleStreamData[0].strOleTypeName, &(pOleStreamData[0].dwOleTypeNameLength));
-    }
+        hRes = OLECONVERT_GetOLE10Object(pstg, pOleStreamData);
     if(hRes == S_OK)
     {
-        /* Was it originally Ole10 */
-        hRes = IStorage_OpenStream(pstg, L"\1Ole10Native", 0, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &pStream);
-        if(hRes == S_OK)
-        {
-            IStream_Release(pStream);
-            /* Get Presentation Data for Ole10Native */
-            OLECONVERT_GetOle10PresData(pstg, pOleStreamData);
-        }
-        else
-        {
-            /* Get Presentation Data (OLE20) */
-            OLECONVERT_GetOle20PresData(pstg, pOleStreamData);
-        }
-
         /* Save OLESTREAM */
         hRes = OLECONVERT_SaveOLE10(&(pOleStreamData[0]), pOleStream);
         if(hRes == S_OK)
@@ -10968,14 +10981,108 @@ enum stream_1ole_flags {
 };
 
 /*************************************************************************
+ * OLECONVERT_ReadMedium[Internal]
+ *
+ * Copies the serialized presentation data of a STGMEDIUM, which stays with the caller
+ */
+static HRESULT OLECONVERT_ReadMedium(const STGMEDIUM *medium, BYTE *data, DWORD size)
+{
+    const void *src;
+    ULONG read;
+    HRESULT hr;
+
+    switch (medium->tymed)
+    {
+    case TYMED_HGLOBAL:
+        if (GlobalSize(medium->hGlobal) < size || !(src = GlobalLock(medium->hGlobal)))
+            return DV_E_STGMEDIUM;
+        memcpy(data, src, size);
+        GlobalUnlock(medium->hGlobal);
+        return S_OK;
+
+    case TYMED_ISTREAM:
+        if (!medium->pstm)
+            return DV_E_STGMEDIUM;
+        while (size)
+        {
+            read = 0;
+            hr = IStream_Read(medium->pstm, data, size, &read);
+            if (FAILED(hr))
+                return hr;
+            if (!read || read > size)
+                return DV_E_STGMEDIUM;
+            data += read;
+            size -= read;
+        }
+        return S_OK;
+
+    default:
+        return DV_E_TYMED;
+    }
+}
+
+/*************************************************************************
  * OleConvertIStorageToOLESTREAMEx [OLE32.@]
+ *
+ * Like OleConvertIStorageToOLESTREAM, with the presentation that the caller gives. The OLE 1 form of a metafile
+ * is described in [MS-OLEDS] 2.2.2.1: the negative height, and eight reserved bytes in front of the metafile.
  */
 HRESULT WINAPI OleConvertIStorageToOLESTREAMEx ( LPSTORAGE stg, CLIPFORMAT cf, LONG width, LONG height,
                                                  DWORD size, LPSTGMEDIUM medium, LPOLESTREAM olestream )
 {
-    FIXME("%p, %x, %ld, %ld, %ld, %p, %p: stub\n", stg, cf, width, height, size, medium, olestream);
+    static const char metafile_name[] = "METAFILEPICT";
+    OLECONVERT_OLESTREAM_DATA data[2], presentation;
+    METAFILEPICT16 header;
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("%p, %x, %ld, %ld, %ld, %p, %p\n", stg, cf, width, height, size, medium, olestream);
+
+    if (!stg || !olestream || (cf && !medium))
+        return E_INVALIDARG;
+    if (cf && cf != CF_METAFILEPICT)
+    {
+        FIXME("presentation format %#x not supported\n", cf);
+        return E_NOTIMPL;
+    }
+
+    memset(&presentation, 0, sizeof(presentation));
+    presentation.dwOleID = OLESTREAM_ID;
+    if (cf)
+    {
+        if (size > ~0u - sizeof(header))
+            return DV_E_STGMEDIUM;
+        presentation.dwTypeID = 5;
+        presentation.dwOleTypeNameLength = sizeof(metafile_name);
+        strcpy(presentation.strOleTypeName, metafile_name);
+        presentation.dwMetaFileWidth = width;
+        presentation.dwMetaFileHeight = -height;
+        presentation.dwDataLength = sizeof(header) + size;
+        if (!(presentation.pData = HeapAlloc(GetProcessHeap(), 0, presentation.dwDataLength)))
+            return E_OUTOFMEMORY;
+        header.mm = MM_ANISOTROPIC;
+        header.xExt = width;
+        header.yExt = height;
+        header.hMF = 0;
+        memcpy(presentation.pData, &header, sizeof(header));
+        hr = OLECONVERT_ReadMedium(medium, presentation.pData + sizeof(header), size);
+        if (FAILED(hr))
+        {
+            HeapFree(GetProcessHeap(), 0, presentation.pData);
+            return hr;
+        }
+    }
+
+    memset(data, 0, sizeof(data));
+    hr = OLECONVERT_GetOLE10Object(stg, data);
+    if (hr == S_OK)
+        hr = OLECONVERT_SaveOLE10(&data[0], olestream);
+    if (hr == S_OK)
+        hr = OLECONVERT_SaveOLE10(&presentation, olestream);
+
+    HeapFree(GetProcessHeap(), 0, data[0].pData);
+    HeapFree(GetProcessHeap(), 0, data[1].pData);
+    HeapFree(GetProcessHeap(), 0, presentation.pData);
+    return hr;
 }
 
 /***********************************************************************

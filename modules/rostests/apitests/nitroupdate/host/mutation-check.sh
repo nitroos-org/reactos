@@ -1,6 +1,8 @@
 #!/bin/bash
 # mutation-check.sh TREE WORKDIR VECTOR_DIR...  -- breaks one rule at a time in a copy of the core and requires the vectors to notice.
 # Prints "KILLED name (n mismatches)" or "SURVIVED name". Exit 1 if any mutation survives, does not apply or does not build.
+# VECTOR_DIR is a vector directory or a packed .nuv file. Every mutation is killed by testdata/nitro-update-test-vectors.nuv together with
+# testdata/nitro-update-test-vectors-large.nuv.gz (unpack it first) and testdata/nitro-update-spec.nuv; with the first pack alone some survive.
 T=$(readlink -f "${1:?tree}"); W=$(readlink -f "${2:?work}"); shift 2; VDIRS="$*"; surv=0
 N=$T/base/system/nitro-update; A=$T/modules/rostests/apitests/nitroupdate
 mut() { # name file sed-expr   (file is looked up in the core directory, then in the test directory)
@@ -21,7 +23,7 @@ mut root-expiry-ignored nu_verify.c 's/if (cur->expires <= now)/if (0)/'
 mut channel-expiry-ignored nu_verify.c 's/if (exp <= now)/if (0)/'
 mut signature-always-valid nu_crypto.c 's/return diff == 0;/return 1;/'
 mut threshold-ignored nu_verify.c 's/return n >= ro->threshold;/return n >= 1;/'
-mut stale-channel-ignored nu_verify.c 's/if (cseq < st->last_channel_seq)/if (0)/'
+mut stale-channel-ignored nu_verify.c 's/if (cseq < fseq)/if (0)/'
 mut revoked-ignored nu_verify.c 's/rev->items\[i\].num == rseq/0/'
 mut duplicate-json-keys-allowed nu_json.c 's/if (!strcmp(sorted\[i - 1\], sorted\[i\]))/if (0)/'
 mut dest-check-off nu_verify.c 's/rc = nu_dest_check(dest);/rc = 0;/'
@@ -47,4 +49,9 @@ mut powershell-modules-row-widened nu_plan.c 's/windowspowershell\/v1.0\/modules
 mut powershell-parent-row nu_plan.c 's/{ "system32\/windowspowershell\/v1.0\/modules", 3 }/{ "system32\/windowspowershell", 8 }/'
 mut config-allow-list-off nu_verify.c 's/!nu_dest_config_allowed(dest) || //'
 mut sysnative-allowed nu_verify.c 's/if (!ci_eq_n(c, n, "sysnative"))/if (0)/'
+mut spec-any-value-accepted nu_verify.c 's/return get_int(o, "spec", \&v) \&\& v == 1;/return 1;/'
+mut spec-missing-accepted nu_verify.c 's/return get_int(o, "spec", \&v) \&\& v == 1;/return !get_int(o, "spec", \&v) || v == 1;/'
+mut root-spec-unchecked nu_verify.c '/^static int root_parse/,/^}/s/if (!spec_ok(j))/if (0)/'
+mut channel-spec-unchecked nu_verify.c 's/if (!spec_ok(c))/if (0)/'
+mut release-spec-unchecked nu_verify.c '/^int nu_release_parse/,/^}/s/if (!spec_ok(j))/if (0)/'
 exit $surv

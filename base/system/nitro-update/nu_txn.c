@@ -24,6 +24,7 @@
 #include <stdarg.h>
 #include "nu_core.h"
 #include "nu_txn.h"
+#include "nu_watch.h"
 
 /* ---------------------------------------------------------------- small helpers */
 typedef struct sb { char *p; size_t n, cap; int oom; } sb;
@@ -1888,6 +1889,19 @@ int nu_txn_unfinished(const nu_txn_env *env, int *unfinished)
     return NU_OK;
 }
 
+/* The record of attempts that the step before the logon leaves (nu_watch.h) names a transaction by its plan, which an equal later one shares:
+ * it goes before anything new is started, and when the user asks for recovery. The file is removed by its name; a link is not followed. */
+int nu_txn_forget_boot_attempts(const nu_txn_env *env)
+{
+    int r = env->fs->remove(env->fs->ctx, NU_BOOT_RECORD);
+
+    if (r == NU_FS_NOENT)
+        return NU_OK;
+    if (r == NU_FS_OK)
+        r = env->fs->flush_dir(env->fs->ctx, NU_P_ENGINE);       /* gone for good before the new work is written down */
+    return r == NU_FS_OK ? NU_OK : NU_E_FS;
+}
+
 /* Reads the journal and changes nothing (a torn last record is ignored, not repaired). *needed is 1 when the last record belongs to a transaction whose
  * files are armed, done or being rolled back: the part of recovery that only completes renames and removals that were already decided. A missing journal, a
  * finished transaction and one that was only planned, staged or backed up (recovery would abort it) are 0. NU_E_JOURNAL when the journal is damaged. */
@@ -2060,6 +2074,8 @@ static int run_txn(const nu_txn_env *env, mani *m, const src *source, int backup
     if (rc) { jnl_free(&j); free(body.p); return rc; }
     rc = reserve_make(env);                             /* before anything is changed: a volume with no room for it is refused here */
     if (rc) { jnl_free(&j); free(body.p); return rc; }
+    rc = nu_txn_forget_boot_attempts(env);
+    if (rc) { note(res, NU_BOOT_RECORD); reserve_release(env); jnl_free(&j); free(body.p); return rc; }
     /* a fresh journal for this transaction */
     if (j.nrec)
     {

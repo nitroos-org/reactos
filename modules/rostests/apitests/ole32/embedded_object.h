@@ -363,7 +363,7 @@ static HRESULT AskProcess(REFIID riid, IUnknown *Iface, DWORD *Pid)
     UINT Count = 0;
     HRESULT hr;
 
-    if (IsEqualIID(riid, &IID_IObjectPrivate))
+    if (IsEqualIID(riid, &IID_IObjectPrivate) || IsEqualIID(riid, &IID_IDispatch))
     {
         hr = IDispatch_GetTypeInfoCount((IDispatch *)Iface, &Count);
         *Pid = Count;

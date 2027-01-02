@@ -20,7 +20,7 @@ static const char *const code_names[NU_E_COUNT] =
     "ROOT_ROLLBACK", "ROOT_EXPIRED", "BAD_SIG", "CHANNEL_MISMATCH", "CHANNEL_EXPIRED", "CLOCK_FUTURE", "CLOCK_BACK",
     "STALE_CHANNEL", "HASH_MISMATCH", "SEQ_MISMATCH", "REVOKED", "BELOW_MIN", "RELEASE_OLDER", "BASE_TOO_OLD", "BLOB_SIZE",
     "BLOB_HASH", "FILE_SIZE", "FILE_HASH", "BAD_DEST", "BOOT_CRITICAL", "INSECURE_URL", "ROOT_CHAIN_LONG", "BOOT_LIST", "DIR_REFUSED", "CONFIG_CLASS", "HELD", "PENDING", "FS", "NOSPACE", "JOURNAL", "STORE", "RACE", "NOTHING", "NOMEM", "UNREACHABLE",
-    "STALE_RECORD", "FORMAT", "REGISTRY_OPS"
+    "STALE_RECORD", "FORMAT", "REGISTRY_OPS", "ROOT_SPEC", "CHANNEL_SPEC", "RELEASE_SPEC"
 };
 
 const char *nu_code_name(int code)
@@ -84,6 +84,15 @@ static int get_int(const nu_jv *o, const char *key, int64_t *out)
     return 1;
 }
 
+/* The format of a root, channel or release document: this program reads format 1 only. A later format may give a field another meaning or add a
+ * restriction, so any other value, or none, is refused. Asked only of bytes whose signature holds (and of the root built into the image). */
+static int spec_ok(const nu_jv *o)
+{
+    int64_t v;
+
+    return get_int(o, "spec", &v) && v == 1;
+}
+
 /* ---- root ---- */
 typedef struct rkey { char id[17]; const char *pem; size_t pemlen; int alg_ok; nu_rsa_key *key; } rkey;
 typedef struct role { int64_t threshold; size_t n; const char *ids[NU_MAX_ROLE_KEYS]; } role;
@@ -132,7 +141,7 @@ static int parse_role(const nu_jv *roles, const char *name, role *out)
     return 1;
 }
 
-/* Structure only (no key checks): NU_OK or NU_E_BAD_JSON/NU_E_NOMEM. */
+/* Format and structure only (no key checks): NU_OK or NU_E_BAD_JSON/NU_E_ROOT_SPEC/NU_E_NOMEM. */
 static int root_parse(const uint8_t *buf, size_t len, nu_root **out)
 {
     nu_root *r = calloc(1, sizeof(*r));
@@ -149,6 +158,11 @@ static int root_parse(const uint8_t *buf, size_t len, nu_root **out)
     rc = NU_E_BAD_JSON;
     if (j->type != NU_J_OBJ || strcmp(nu_jstr(nu_jget(j, "type")) ? nu_jstr(nu_jget(j, "type")) : "", "root"))
         goto bad;
+    if (!spec_ok(j))
+    {
+        rc = NU_E_ROOT_SPEC;
+        goto bad;
+    }
     if (!get_int(j, "version", &r->version) || r->version < 1 || !get_ts(j, "expires", &r->expires))
         goto bad;
     keys = nu_jget(j, "keys");
@@ -604,6 +618,11 @@ int nu_release_parse(const uint8_t *buf, size_t len, nu_release **out)
     j = nu_json_root(r->doc);
     if (j->type != NU_J_OBJ || !nu_jstr(nu_jget(j, "type")) || strcmp(nu_jstr(nu_jget(j, "type")), "release"))
         goto bad;
+    if (!spec_ok(j))
+    {
+        rc = NU_E_RELEASE_SPEC;
+        goto bad;
+    }
     if (!get_int(j, "seq", &r->seq) || r->seq < 1)
         goto bad;
     r->min_base_seq = 0;
@@ -850,6 +869,11 @@ int nu_verify_metadata(const nu_source *src, const uint8_t *pinned, size_t pinne
         !nu_jstr(nu_jget(c, "channel")) || strcmp(nu_jstr(nu_jget(c, "channel")), channel))
     {
         rc = NU_E_CHANNEL_MISMATCH;
+        goto done;
+    }
+    if (!spec_ok(c))
+    {
+        rc = NU_E_CHANNEL_SPEC;
         goto done;
     }
     if (!get_ts(c, "expires", &exp) || !get_ts(c, "signed_at", &sa) || !get_int(c, "seq", &cseq) ||

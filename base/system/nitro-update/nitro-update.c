@@ -39,6 +39,7 @@
 #include "nu_lock.h"
 #include "nu_cmd.h"
 #include "nu_core.h"
+#include "nu_watch.h"
 
 #ifdef NU_HAVE_PINNED_ROOT
 #include "nu_pinned_root.h"
@@ -270,7 +271,7 @@ static void record_run(const recon *r)
 
 /* One reconciliation: under the machine lock, run recovery on the system directory. A system that never had an update has no engine directory:
  * nothing is created and nothing is written then. */
-static void reconcile(DWORD lock_wait_ms, recon *r)
+static void reconcile(DWORD lock_wait_ms, int asked, recon *r)
 {
     WCHAR sys[MAX_PATH];
     nu_lock *lock = NULL;
@@ -315,6 +316,9 @@ static void reconcile(DWORD lock_wait_ms, recon *r)
     memset(&env, 0, sizeof(env));
     env.fs = fs;
     memset(&res, 0, sizeof(res));
+    /* asked for by the user: the step before the logon gets its attempts again (not beside records of another format, which are left alone) */
+    if (asked && nu_txn_format_check(fs) == NU_OK && nu_txn_forget_boot_attempts(&env) != NU_OK)
+        say("recovery: system32\\nitro\\bootrec.last cannot be removed (status 0x%08lx)", (unsigned long)nu_fs_win32_last_status());
     rc = nu_txn_recover(&env, &res);
     r->rc = rc;
     r->state = res.state;
@@ -330,7 +334,7 @@ static void reconcile(DWORD lock_wait_ms, recon *r)
     {
         r->exit_code = EX_PENDING;
         r->pending = (DWORD)res.npending;
-        say("recovery: %u file(s) in use, will be finished by a later run", (unsigned)res.npending);
+        say("recovery: %u file(s) in use, will be finished by a later run%s", (unsigned)res.npending, asked ? "; restart the computer" : "");
     }
     else if (rc == NU_E_FORMAT)
     {
@@ -401,7 +405,15 @@ static int cmd_status(void)
             while (m && (line[m - 1] == '\n' || line[m - 1] == '\r'))
                 m--;
             line[m] = 0;
-            say("boot step (before the logon), last time it had work: %s", line);
+            unsigned ended = nu_boot_record_count(d, n, NULL);
+
+            if (ended >= NU_BOOT_ATTEMPTS)
+                say("boot step (before the logon): was ended %u times before it finished and now leaves this update alone; pending files wait. "
+                    "To let it try again: run nitro-update recover in a command prompt run as administrator, then restart the computer", ended);
+            else if (ended)
+                say("boot step (before the logon): was ended before it finished (%u time(s) in a row)", ended);
+            else
+                say("boot step (before the logon), last time it had work: %s", line);
             free(d);
         }
         else
@@ -428,7 +440,7 @@ static int cmd_status(void)
             GetSystemTimeAsFileTime(&now);
             a.LowPart = since.dwLowDateTime; a.HighPart = since.dwHighDateTime;
             b.LowPart = now.dwLowDateTime; b.HighPart = now.dwHighDateTime;
-            say("%lu file(s) in use, waiting for %llu minute(s). Close the programs that run them (or restart the computer) and, in a command prompt run as administrator, run: nitro-update recover",
+            say("%lu file(s) in use, waiting for %llu minute(s). Close the programs that run them, run nitro-update recover in a command prompt run as administrator, and restart the computer",
                 (unsigned long)pend, (unsigned long long)((b.QuadPart - a.QuadPart) / 600000000ULL));
         }
         RegCloseKey(k);
@@ -477,7 +489,7 @@ static DWORD WINAPI worker(LPVOID arg)
         else
         {
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);   /* background work */
-            reconcile(60 * 1000, &r);
+            reconcile(60 * 1000, 0, &r);
             record_run(&r);
         }
         if (r.exit_code == EX_CLEAN)
@@ -528,7 +540,7 @@ static VOID WINAPI ServiceMain(DWORD argc, LPWSTR *argv)
     SetServiceStatus(g_hStatus, &g_Status);
     g_ckpt_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     t = g_ckpt_stop ? CreateThread(NULL, 0, checkpointer, NULL, 0, NULL) : NULL;
-    reconcile(10 * 1000, &g_first);
+    reconcile(10 * 1000, 0, &g_first);
     record_run(&g_first);
     if (t)
     {
@@ -574,7 +586,7 @@ int wmain(int argc, WCHAR **argv)
         cfg.say = cmd_say;
         if ((ec = nu_cmd_need_ntfs(&cfg)))
             return ec;
-        reconcile(0, &r);
+        reconcile(0, 1, &r);
         return r.exit_code;
     }
     if (argc == 2 && !_wcsicmp(argv[1], L"status"))

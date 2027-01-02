@@ -42,6 +42,7 @@
 #include "nu_win.h"
 #include "nu_cmd.h"
 #include "nu_vecrun.h"
+#include "nu_watch.h"
 
 /* the tree's msvcrt has the old swprintf (no size argument): the sized one is _snwprintf */
 #undef swprintf
@@ -2044,7 +2045,7 @@ static void row_net(const WCHAR *root)
     };
     static const struct { int status, want; } chain[] =
     {
-        { 404, NU_OK }, { 410, NU_OK }, { 500, NU_E_UNREACHABLE }, { 403, NU_E_UNREACHABLE }, { 302, NU_E_UNREACHABLE }, { -200, NU_E_BAD_JSON },
+        { 404, NU_OK }, { 410, NU_OK }, { 500, NU_E_UNREACHABLE }, { 403, NU_E_UNREACHABLE }, { 302, NU_E_UNREACHABLE }, { -200, NU_E_ROOT_CHAIN_SIG },
     };
     size_t plen = 0, ilen = 0, nids = 0, i;
     uint8_t *pack = testdata("nitro-update-test-vectors.nuv", &plen), *ids = testdata("nitro-update-test-key-ids.txt", &ilen);
@@ -5232,6 +5233,54 @@ static int set_engine_dacl(const WCHAR *sys, int everyone)
     return ok;
 }
 
+/* whether a short text file contains the words */
+static int file_has(const WCHAR *path, const char *words)
+{
+    char buf[256];
+    DWORD got = 0;
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+
+    if (h == INVALID_HANDLE_VALUE)
+        return 0;
+    ReadFile(h, buf, sizeof(buf) - 1, &got, NULL);
+    CloseHandle(h);
+    buf[got] = 0;
+    return strstr(buf, words) != NULL;
+}
+
+/* the backend counts what it does: the time bound of the step before the logon rests on it */
+static void bound_counts(void)
+{
+    const WCHAR *dir = L"C:\\nuprog";
+    size_t len = 40u << 20;
+    uint8_t *data = calloc(1, len), h[32];
+    nu_w32fs *w = NULL;
+    nu_fs *fs = NULL;
+    unsigned long before, written, hashed;
+    uint64_t size = 0;
+    int exists = 0, rc = NU_FS_ERR;
+
+    CreateDirectoryW(dir, NULL);
+    NUT_CHECK(data && nu_fs_win32_open(dir, &w, &fs) == NU_OK, "a scratch directory for the counting\n");
+    if (!data || !fs)
+    {
+        free(data);
+        return;
+    }
+    before = nu_fs_win32_progress();
+    rc = fs->write_new(fs->ctx, "big", data, len);
+    written = nu_fs_win32_progress() - before;
+    NUT_CHECK(rc == NU_FS_OK && written >= 40 + 2, "40 MiB written: a mark per MiB and one per flush step (%d, %lu marks)\n", rc, written);
+    before = nu_fs_win32_progress();
+    rc = fs->hash(fs->ctx, "big", h, &exists, &size);
+    hashed = nu_fs_win32_progress() - before;
+    NUT_CHECK(rc == NU_FS_OK && hashed >= 40 + 1, "hashed: a mark per MiB and one at the end (%d, %lu marks)\n", rc, hashed);
+    fs->remove(fs->ctx, "big");
+    nu_fs_win32_close(w);
+    RemoveDirectoryW(dir);
+    free(data);
+}
+
 /* the time bound: a build of the program that hangs when it has work (test material only) must be ended by its own watchdog */
 static void row_bootbound(void)
 {
@@ -5251,6 +5300,7 @@ static void row_bootbound(void)
         NUT_CHECK(0, "refused to run on a system that has an engine directory (a throwaway guest only)\n");
         return;
     }
+    bound_counts();
     rc = jc_prep(&J, &JL);
     NUT_CHECK(!rc && J && JL >= 4096, "prepare the machine (%s)\n", nu_code_name(rc));
     if (!J)
@@ -5264,7 +5314,7 @@ static void row_bootbound(void)
     ms = GetTickCount() - t0;
     printf("MEAS bound: a program that hangs when it has work: exit 0x%08lx after %lu ms\n", (unsigned long)code, (unsigned long)ms);
     NUT_CHECK(code == 0x00000102u, "the watchdog ended it with the timeout status (0x%08lx)\n", (unsigned long)code);
-    NUT_CHECK(ms >= 19000 && ms <= 24000, "after about 20 seconds (%lu ms)\n", (unsigned long)ms);
+    NUT_CHECK(ms >= 29000 && ms <= 36000, "after about 30 seconds without progress (%lu ms)\n", (unsigned long)ms);
     /* the same journal, and a build whose time bound cannot be set: it does nothing and ends at once; the real program then finishes the work */
     {
         WCHAR nowd[MAX_PATH], real[MAX_PATH], lastp[MAX_PATH];
@@ -5277,6 +5327,18 @@ static void row_bootbound(void)
         slash = wcsrchr(real, L'\\');
         wcscpy(slash + 1, L"nitro-bootrec.exe");
         swprintf(lastp, L"%ls\\system32\\nitro\\bootrec.last", sys);
+        /* three attempts that never finish, then the step leaves the transaction alone */
+        code = run_native(hang, 90000);
+        NUT_CHECK(code == 0x00000102u, "the second attempt is ended (0x%08lx)\n", (unsigned long)code);
+        code = run_native(hang, 90000);
+        NUT_CHECK(code == 0x00000102u, "the third attempt is ended (0x%08lx)\n", (unsigned long)code);
+        t0 = GetTickCount();
+        code = run_native(real, 60000);
+        ms = GetTickCount() - t0;
+        NUT_CHECK(code == 0 && ms < 5000 && file_fnv(jp) == jh, "the fourth boot does not try: it ends at once and the journal is as it was (0x%08lx, %lu ms)\n",
+                  (unsigned long)code, (unsigned long)ms);
+        NUT_CHECK(file_has(lastp, "started 3 ") && file_has(lastp, "pending files wait"), "and the record says why\n");
+        DeleteFileW(lastp);
         t0 = GetTickCount();
         code = run_native(nowd, 60000);
         ms = GetTickCount() - t0;

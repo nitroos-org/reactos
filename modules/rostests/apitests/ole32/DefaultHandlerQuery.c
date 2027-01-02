@@ -37,6 +37,7 @@ static const struct
     { "IOleInPlaceObject", &IID_IOleInPlaceObject, { E_NOINTERFACE, S_OK, CO_E_OBJNOTCONNECTED }, TRUE },
     { "IOleWindow", &IID_IOleWindow, { E_NOINTERFACE, S_OK, CO_E_OBJNOTCONNECTED }, TRUE },
     { "IOleInPlaceActiveObject", &IID_IOleInPlaceActiveObject, { E_NOINTERFACE, S_OK, CO_E_OBJNOTCONNECTED }, TRUE },
+    { "IDispatch", &IID_IDispatch, { E_NOINTERFACE, S_OK, CO_E_OBJNOTCONNECTED }, TRUE },
     { "private interface", &IID_IObjectPrivate, { E_NOINTERFACE, E_NOINTERFACE, CO_E_OBJNOTCONNECTED }, FALSE },
     { "IOleControl", &IID_IOleControl, { E_NOINTERFACE, E_NOINTERFACE, CO_E_OBJNOTCONNECTED }, FALSE },
     { "IOleObject", &IID_IOleObject, { S_OK, S_OK, S_OK }, FALSE },
