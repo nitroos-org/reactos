@@ -217,7 +217,8 @@ static const char *get_emr_name(DWORD type)
 static BOOL emr_dib_in_record_usage( const ENHMETARECORD *mr, DWORD offBmi, DWORD cbBmi,
                                      DWORD offBits, DWORD cbBits, DWORD usage )
 {
-    const DWORD cbColor = (usage == DIB_PAL_COLORS) ? sizeof(WORD) : sizeof(RGBQUAD);
+    /* a usage that does not exist is checked for the largest table */
+    const DWORD cbColor = (usage > DIB_PAL_MONO) ? sizeof(RGBQUAD) : get_dib_color_size( usage );
     const BITMAPINFOHEADER *bih;
     ULONGLONG cbInfo, colors;
     DWORD bpp;
@@ -246,7 +247,7 @@ static BOOL emr_dib_in_record_usage( const ENHMETARECORD *mr, DWORD offBmi, DWOR
         if (bih->biCompression == BI_BITFIELDS && bih->biSize < sizeof(BITMAPV4HEADER))
             cbInfo += 3 * sizeof(DWORD);
         /* More than 8 bits: win32k takes all the colors that are counted, up to this size */
-        if (bpp > 8 && bih->biClrUsed > 256)
+        if (bpp > 8 && bih->biClrUsed > 256 && usage != DIB_PAL_MONO)
             cbInfo = min((ULONGLONG)bih->biSize + (ULONGLONG)bih->biClrUsed * sizeof(RGBQUAD),
                          sizeof(BITMAPV5HEADER) + 256 * sizeof(RGBQUAD));
     }
@@ -283,7 +284,7 @@ static ULONGLONG emr_dib_info_size( const BITMAPINFO *info, DWORD usage )
     if (!colors && bih->biBitCount <= 8) colors = 1u << bih->biBitCount;
     return (ULONGLONG)max(bih->biSize, sizeof(BITMAPINFOHEADER) +
                           (bih->biCompression == BI_BITFIELDS ? 3 * sizeof(DWORD) : 0)) +
-           colors * ((usage == DIB_RGB_COLORS) ? sizeof(RGBQUAD) : sizeof(WORD));
+           colors * get_dib_color_size( usage );
 }
 
 /***********************************************************************

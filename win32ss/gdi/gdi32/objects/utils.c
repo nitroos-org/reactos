@@ -335,8 +335,11 @@ ConvertBitmapInfo(
     Size = NewBitmapInfo->bmiHeader.biSize;
     if (ColorSpec == DIB_RGB_COLORS)
         Size += PaletteEntryCount * sizeof(RGBQUAD);
-    else
+    else if (ColorSpec == DIB_PAL_COLORS || NewBitmapInfo != BitmapInfo ||
+             NewBitmapInfo->bmiHeader.biCompression == BI_BITFIELDS)
         Size += PaletteEntryCount * sizeof(USHORT);
+    /* else there is no color table and the bits follow the header. What the conversion of a
+       BITMAPCOREHEADER copied is counted above, and so are the entries for the masks */
     Size += DataSize;
     *BitmapInfoSize = Size;
 

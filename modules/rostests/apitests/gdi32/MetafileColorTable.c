@@ -253,6 +253,104 @@ static void TestPlayed(const CASE *Case, BOOL Stretch, BOOL Enhanced, HDC hdcDib
        Stretch ? "StretchDIBits" : "SetDIBitsToDevice", HeaderSize, Case->BitCount, Case->Used, Different);
 }
 
+/* An enhanced metafile with the picture is played into another one, which has the picture too: the record is accepted.
+ * With Enhanced == FALSE the first one is a Windows metafile */
+static void TestReplay(const CASE *Case, BOOL Stretch, BOOL Enhanced)
+{
+    const char *Name = Enhanced ? "Enhanced" : "Windows";
+    DWORD Size = FillDib(Case, DIB_PAL_INDICES), Type = Stretch ? EMR_STRETCHDIBITS : EMR_SETDIBITSTODEVICE;
+    HDC hdc = Enhanced ? CreateEnhMetaFileW(NULL, NULL, NULL, NULL) : CreateMetaFileW(NULL);
+    HDC hdcSecond = CreateEnhMetaFileW(NULL, NULL, NULL, NULL);
+    const EMR *Record = NULL;
+    HENHMETAFILE hemf;
+    HMETAFILE hmf;
+    DWORD Total, Offset;
+    RECT rc = { 0, 0, 100, 100 };
+
+    Draw(hdc, Stretch, DIB_PAL_INDICES);
+    if (Enhanced)
+    {
+        hemf = CloseEnhMetaFile(hdc);
+        PlayEnhMetaFile(hdcSecond, hemf, &rc);
+        DeleteEnhMetaFile(hemf);
+    }
+    else
+    {
+        hmf = CloseMetaFile(hdc);
+        PlayMetaFile(hdcSecond, hmf);
+        DeleteMetaFile(hmf);
+    }
+    hemf = CloseEnhMetaFile(hdcSecond);
+    Total = GetEnhMetaFileBits(hemf, sizeof(Metafile), Metafile);
+    DeleteEnhMetaFile(hemf);
+    for (Offset = 0; Offset < Total; Offset += Record->nSize)
+    {
+        Record = (const EMR *)(Metafile + Offset);
+        if (Record->iType == Type || Record->nSize < sizeof(EMR))
+            break;
+    }
+    ok(Offset < Total && Record->iType == Type, "%s, type %lu, header %lu, %u bits, %u used: the picture is not played\n", Name,
+       Type, HeaderSize, Case->BitCount, Case->Used);
+    if (Offset < Total && Record->iType == Type)
+    {
+        DWORD offBits = Stretch ? ((const EMRSTRETCHDIBITS *)Record)->offBitsSrc : ((const EMRSETDIBITSTODEVICE *)Record)->offBitsSrc;
+
+        ok(offBits + Size <= Record->nSize && !memcmp((const BYTE *)Record + offBits, Bits, Size),
+           "%s, type %lu, header %lu, %u bits, %u used: wrong bits\n", Name, Type, HeaderSize, Case->BitCount, Case->Used);
+    }
+}
+
+/* Without a color table nothing behind the header is needed: the header, or the packed DIB, ends with the memory */
+static void TestEndOfMemory(const CASE *Case)
+{
+    BITMAPINFO bmi = { { sizeof(BITMAPINFOHEADER), CX, -CY, 1, 32, BI_RGB } };
+    DWORD Size = FillDib(Case, DIB_PAL_INDICES), OldProtect;
+    INT Lines, Expected;
+    SYSTEM_INFO Info;
+    HBITMAP hbm, hbmOld;
+    HBRUSH hbr;
+    PVOID Pixels;
+    BYTE *Memory, *End;
+    UINT Stretch;
+    HDC hdc;
+
+    GetSystemInfo(&Info);
+    Memory = VirtualAlloc(NULL, 2 * Info.dwPageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    hdc = CreateCompatibleDC(NULL);
+    bmi.bmiHeader.biBitCount = Case->BitCount;
+    hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &Pixels, NULL, 0);
+    ok(Memory != NULL && hbm != NULL, "no memory\n");
+    if (!Memory || !hbm)
+        return;
+    hbmOld = SelectObject(hdc, hbm);
+    End = Memory + Info.dwPageSize;
+    VirtualProtect(End, Info.dwPageSize, PAGE_NOACCESS, &OldProtect);
+
+    CopyMemory(End - HeaderSize, &Dib, HeaderSize);
+    for (Stretch = 0; Stretch < 2; Stretch++)
+    {
+        Expected = Draw(hdc, Stretch, DIB_PAL_INDICES);
+        if (Stretch)
+            Lines = StretchDIBits(hdc, 0, 0, CX, CY, 0, 0, CX, CY, Bits, (BITMAPINFO *)(End - HeaderSize), DIB_PAL_INDICES, SRCCOPY);
+        else
+            Lines = SetDIBitsToDevice(hdc, 0, 0, CX, CY, 0, 0, 0, CY, Bits, (BITMAPINFO *)(End - HeaderSize), DIB_PAL_INDICES);
+        ok(Expected == CY && Lines == Expected, "%s, header %lu, %u bits, %u used: %d lines at the end of the memory, else %d\n",
+           Stretch ? "StretchDIBits" : "SetDIBitsToDevice", HeaderSize, Case->BitCount, Case->Used, Lines, Expected);
+    }
+
+    CopyMemory(End - Size - HeaderSize, &Dib, HeaderSize);
+    CopyMemory(End - Size, Bits, Size);
+    hbr = CreateDIBPatternBrushPt(End - Size - HeaderSize, DIB_PAL_INDICES);
+    ok(hbr != NULL, "CreateDIBPatternBrushPt, header %lu, %u bits, %u used: no brush at the end of the memory\n", HeaderSize,
+       Case->BitCount, Case->Used);
+    DeleteObject(hbr);
+
+    SelectObject(hdc, hbmOld);
+    DeleteObject(hbm);
+    DeleteDC(hdc);
+    VirtualFree(Memory, 0, MEM_RELEASE);
+}
+
 START_TEST(MetafileColorTable)
 {
     static const DWORD HeaderSizes[] = { sizeof(BITMAPINFOHEADER), sizeof(BITMAPV4HEADER), sizeof(BITMAPV5HEADER) };
@@ -293,6 +391,10 @@ START_TEST(MetafileColorTable)
             }
             TestPlayed(&Cases[i], j % 2, TRUE, hdcDib, Pixels);
             TestPlayed(&Cases[i], j % 2, FALSE, hdcDib, Pixels);
+            TestReplay(&Cases[i], j % 2, TRUE);
+            TestReplay(&Cases[i], j % 2, FALSE);
+            if (j % 2)
+                TestEndOfMemory(&Cases[i]);
         }
     }
     HeaderSize = sizeof(BITMAPINFOHEADER);
