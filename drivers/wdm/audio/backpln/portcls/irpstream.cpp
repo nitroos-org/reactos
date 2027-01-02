@@ -64,6 +64,19 @@ protected:
 
     ULONG m_CurrentOffset;
     PIRP m_Irp;
+
+    /*
+     * GetMapping and UpdateMapping: between the two the buffer of the current IRP is in use and the IRP stays; else,
+     * when it is partly processed, a cancel routine of our own can complete it. While CancelBuffers runs, no new
+     * GetMapping starts. All three under m_IrpListLock.
+     */
+    BOOLEAN m_Busy;
+    BOOLEAN m_Cancelling;
+    BOOLEAN m_Armed;
+
+    static DRIVER_CANCEL CurrentIrpCancel;
+    VOID CompleteCancelled(PIRP Irp);
+    VOID LeaveCurrentIrp(VOID);
 };
 
 typedef struct
@@ -79,9 +92,85 @@ typedef struct
 
     PVOID * Data;
     PKSSTREAM_TAG Tags;
+    CIrpQueue * Queue;
 }KSSTREAM_DATA, *PKSSTREAM_DATA;
 
 #define STREAM_DATA_OFFSET   (0)
+
+/* Completes an IRP which has left the queue and of whose buffers nobody makes use */
+VOID
+CIrpQueue::CompleteCancelled(
+    PIRP Irp)
+{
+    PKSSTREAM_DATA StreamData = (PKSSTREAM_DATA)Irp->Tail.Overlay.DriverContext[STREAM_DATA_OFFSET];
+    PMDL Mdl = Irp->MdlAddress;
+    ULONG Index;
+
+    for (Index = 0; Index < StreamData->StreamHeaderCount; Index++)
+    {
+        MmUnmapLockedPages(StreamData->Data[Index], Mdl);
+        Mdl = Mdl->Next;
+    }
+    FreeItem(StreamData->Data, TAG_PORTCLASS);
+    if (m_TagSupportEnabled)
+        FreeItem(StreamData->Tags, TAG_PORTCLASS);
+    FreeItem(StreamData, TAG_PORTCLASS);
+
+    Irp->IoStatus.Status = STATUS_CANCELLED;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+}
+
+VOID
+NTAPI
+CIrpQueue::CurrentIrpCancel(
+    PDEVICE_OBJECT DeviceObject,
+    PIRP Irp)
+{
+    CIrpQueue * Queue = ((PKSSTREAM_DATA)Irp->Tail.Overlay.DriverContext[STREAM_DATA_OFFSET])->Queue;
+    KIRQL OldLevel;
+
+    IoReleaseCancelSpinLock(Irp->CancelIrql);
+
+    /* whoever finds the routine gone leaves the IRP alone, so it is still the current one */
+    KeAcquireSpinLock(&Queue->m_IrpListLock, &OldLevel);
+    ASSERT(Queue->m_Irp == Irp);
+    Queue->m_Irp = NULL;
+    Queue->m_Armed = FALSE;
+    Queue->m_CurrentOffset = 0;
+    KeReleaseSpinLock(&Queue->m_IrpListLock, OldLevel);
+
+    Queue->CompleteCancelled(Irp);
+}
+
+/* The end of a GetMapping and UpdateMapping pair which leaves, or has just completed, the current IRP */
+VOID
+CIrpQueue::LeaveCurrentIrp(VOID)
+{
+    PIRP Irp = NULL;
+    KIRQL OldLevel;
+
+    KeAcquireSpinLock(&m_IrpListLock, &OldLevel);
+    if (m_Irp)
+    {
+        IoSetCancelRoutine(m_Irp, CurrentIrpCancel);
+        m_Armed = TRUE;
+
+        /* cancelled while the routine was not set */
+        if (m_Irp->Cancel && IoSetCancelRoutine(m_Irp, NULL))
+        {
+            Irp = m_Irp;
+            m_Irp = NULL;
+            m_Armed = FALSE;
+            m_CurrentOffset = 0;
+        }
+    }
+    m_Busy = FALSE;
+    KeReleaseSpinLock(&m_IrpListLock, OldLevel);
+
+    if (Irp)
+        CompleteCancelled(Irp);
+}
 
 NTSTATUS
 NTAPI
@@ -113,6 +202,8 @@ CIrpQueue::Init(
     m_MaxFrameSize = FrameSize;
     m_Alignment = Alignment;
     m_TagSupportEnabled = TagSupportEnabled;
+    m_Irp = NULL;
+    m_Busy = m_Cancelling = m_Armed = FALSE;
 
     InitializeListHead(&m_IrpList);
     InitializeListHead(&m_FreeIrpList);
@@ -312,6 +403,7 @@ CIrpQueue::AddMapping(
     }
 
     // store stream data
+    StreamData->Queue = this;
     Irp->Tail.Overlay.DriverContext[STREAM_DATA_OFFSET] = (PVOID)StreamData;
 
     *Data = TotalStreamData;
@@ -336,23 +428,33 @@ CIrpQueue::GetMapping(
     ULONG Offset;
     PKSSTREAM_DATA StreamData;
 
+    KIRQL OldLevel;
+
+    KeAcquireSpinLock(&m_IrpListLock, &OldLevel);
+    if (m_Cancelling)
+    {
+        KeReleaseSpinLock(&m_IrpListLock, OldLevel);
+        return STATUS_UNSUCCESSFUL;
+    }
+    if (m_Armed)
+    {
+        if (!IoSetCancelRoutine(m_Irp, NULL))
+        {
+            // the cancel routine is on its way and takes the IRP
+            KeReleaseSpinLock(&m_IrpListLock, OldLevel);
+            return STATUS_UNSUCCESSFUL;
+        }
+        m_Armed = FALSE;
+    }
+    m_Busy = TRUE;
+    KeReleaseSpinLock(&m_IrpListLock, OldLevel);
+
     // check if there is an irp in the partially processed
     if (m_Irp)
     {
         // use last irp
-        if (m_Irp->Cancel == FALSE)
-        {
-            Irp = m_Irp;
-            Offset = m_CurrentOffset;
-        }
-        else
-        {
-            // irp has been cancelled
-            m_Irp->IoStatus.Status = STATUS_CANCELLED;
-            IoCompleteRequest(m_Irp, IO_NO_INCREMENT);
-            m_Irp = Irp = NULL;
-            m_CurrentOffset = 0;
-        }
+        Irp = m_Irp;
+        Offset = m_CurrentOffset;
     }
     else
     {
@@ -373,6 +475,7 @@ CIrpQueue::GetMapping(
     if (!Irp)
     {
         // no irp buffer available
+        LeaveCurrentIrp();
         return STATUS_UNSUCCESSFUL;
     }
 
@@ -452,6 +555,7 @@ CIrpQueue::UpdateMapping(
             m_CurrentOffset = 0;
 
             // done
+            LeaveCurrentIrp();
             return;
         }
 
@@ -474,6 +578,7 @@ CIrpQueue::UpdateMapping(
             m_CurrentOffset = 0;
 
             // done
+            LeaveCurrentIrp();
             return;
         }
 
@@ -514,6 +619,8 @@ CIrpQueue::UpdateMapping(
         // reset offset
         m_CurrentOffset = 0;
     }
+
+    LeaveCurrentIrp();
 }
 
 ULONG
@@ -590,19 +697,46 @@ BOOL
 NTAPI
 CIrpQueue::CancelBuffers()
 {
-    //TODO: own cancel routine
+    PIRP Irp = NULL;
+    KIRQL OldLevel;
 
-    // is there an active irp
-    if (m_Irp)
+    // one caller sweeps at a time, and no new mapping starts while it does
+    KeAcquireSpinLock(&m_IrpListLock, &OldLevel);
+    while (m_Cancelling)
     {
-        // re-insert it to cancelable queue
-        KsAddIrpToCancelableQueue(&m_IrpList, &m_IrpListLock, m_Irp, KsListEntryTail, NULL);
-        //set it to zero
-        m_Irp = NULL;
+        KeReleaseSpinLock(&m_IrpListLock, OldLevel);
+        YieldProcessor();
+        KeAcquireSpinLock(&m_IrpListLock, &OldLevel);
     }
+    m_Cancelling = TRUE;
+
+    // wait for a buffer which is being copied on another processor: the callers are below DISPATCH_LEVEL. A looped
+    // stream has put its IRP back into the queue by then
+    while (m_Busy)
+    {
+        KeReleaseSpinLock(&m_IrpListLock, OldLevel);
+        YieldProcessor();
+        KeAcquireSpinLock(&m_IrpListLock, &OldLevel);
+    }
+
+    // is there an active irp, which its cancel routine has not taken yet
+    if (m_Irp && (!m_Armed || IoSetCancelRoutine(m_Irp, NULL)))
+    {
+        Irp = m_Irp;
+        m_Irp = NULL;
+        m_Armed = FALSE;
+    }
+    KeReleaseSpinLock(&m_IrpListLock, OldLevel);
+
+    if (Irp)
+        CompleteCancelled(Irp);
 
     // cancel all irps
     KsCancelIo(&m_IrpList, &m_IrpListLock);
+
+    KeAcquireSpinLock(&m_IrpListLock, &OldLevel);
+    m_Cancelling = FALSE;
+    KeReleaseSpinLock(&m_IrpListLock, OldLevel);
 
     // done
     return TRUE;
