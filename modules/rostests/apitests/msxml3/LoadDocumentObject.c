@@ -68,12 +68,86 @@ Exit:
     SysFreeString(Xml);
 }
 
+/* Objects that give no document: load answers hrExpected, and the document has the text Expected afterwards */
+static void TestNoDocument(const GUID *Clsid, const WCHAR *SourceXml, BOOL Element, VARTYPE Type, HRESULT hrExpected,
+                           const WCHAR *Expected, const char *Name)
+{
+    IXMLDOMDocument *Source = NULL, *Document = NULL;
+    BSTR Xml = SysAllocString(SourceXml), Other = SysAllocString(L"<old/>"), Text = NULL;
+    VARIANT_BOOL Loaded;
+    IXMLDOMElement *Root = NULL;
+    IUnknown *Object;
+    VARIANT Value;
+    HRESULT hr;
+
+    hr = CoCreateInstance(Clsid, NULL, CLSCTX_INPROC_SERVER, &TEST_IID_IXMLDOMDocument, (void **)&Source);
+    ok(hr == S_OK, "%s: CoCreateInstance 0x%08lx\n", Name, hr);
+    hr = CoCreateInstance(Clsid, NULL, CLSCTX_INPROC_SERVER, &TEST_IID_IXMLDOMDocument, (void **)&Document);
+    ok(hr == S_OK, "%s: CoCreateInstance 0x%08lx\n", Name, hr);
+    if (!Source || !Document)
+        goto Exit;
+    if (*SourceXml)
+    {
+        hr = IXMLDOMDocument_loadXML(Source, Xml, &Loaded);
+        ok(hr == S_OK && Loaded == VARIANT_TRUE, "%s: loadXML 0x%08lx\n", Name, hr);
+    }
+    hr = IXMLDOMDocument_loadXML(Document, Other, &Loaded);
+    ok(hr == S_OK && Loaded == VARIANT_TRUE, "%s: loadXML 0x%08lx\n", Name, hr);
+
+    Object = (IUnknown *)Source;
+    if (Element)
+    {
+        hr = IXMLDOMDocument_get_documentElement(Source, &Root);
+        ok(hr == S_OK && Root, "%s: no root element 0x%08lx\n", Name, hr);
+        if (!Root)
+            goto Exit;
+        Object = (IUnknown *)Root;
+    }
+    V_VT(&Value) = Type;
+    if (Type == VT_DISPATCH)
+        V_DISPATCH(&Value) = (IDispatch *)Object;
+    else
+        V_UNKNOWN(&Value) = Object;
+    Loaded = VARIANT_TRUE;
+    hr = IXMLDOMDocument_load(Document, Value, &Loaded);
+    ok(hr == hrExpected && Loaded == VARIANT_FALSE, "%s, type %u: load 0x%08lx, %d, expected 0x%08lx\n", Name, Type, hr, Loaded,
+       hrExpected);
+    hr = IXMLDOMDocument_get_xml(Document, &Text);
+    ok(SUCCEEDED(hr) && !wcsncmp(Text ? Text : L"", Expected, max(wcslen(Expected), 1)), "%s, type %u: xml 0x%08lx \"%ls\"\n", Name, Type,
+       hr, Text ? Text : L"(none)");
+    SysFreeString(Text);
+
+Exit:
+    if (Root)
+        IXMLDOMElement_Release(Root);
+    if (Document)
+        IXMLDOMDocument_Release(Document);
+    if (Source)
+        IXMLDOMDocument_Release(Source);
+    SysFreeString(Other);
+    SysFreeString(Xml);
+}
+
 START_TEST(LoadDocumentObject)
 {
+    static const VARTYPE Types[] = { VT_UNKNOWN, VT_DISPATCH };
+    UINT i;
+
     HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 
     ok(hr == S_OK, "CoInitializeEx 0x%08lx\n", hr);
     TestLoad(&TEST_DOMDocument30, &TEST_DOMDocument30, "3.0");
     TestLoad(&TEST_DOMDocument60, &TEST_DOMDocument60, "6.0");
+    for (i = 0; i < _countof(Types); i++)
+    {
+        TestNoDocument(&TEST_DOMDocument30, L"", FALSE, Types[i], S_FALSE, L"", "3.0, no root element");
+        TestNoDocument(&TEST_DOMDocument60, L"", FALSE, Types[i], S_FALSE, L"", "6.0, no root element");
+        TestNoDocument(&TEST_DOMDocument30, L"<a/>", TRUE, Types[i], E_INVALIDARG, L"<old/>", "3.0, an element");
+        TestNoDocument(&TEST_DOMDocument60, L"<a/>", TRUE, Types[i], E_INVALIDARG, L"<old/>", "6.0, an element");
+        TestNoDocument(&TEST_DOMDocument30, L"<?xml version=\"1.0\" encoding=\"no-such-name\"?><a/>", FALSE, Types[i], S_FALSE,
+                       L"", "3.0, unknown encoding");
+        TestNoDocument(&TEST_DOMDocument60, L"<?xml version=\"1.0\" encoding=\"no-such-name\"?><a/>", FALSE, Types[i], S_FALSE,
+                       L"", "6.0, unknown encoding");
+    }
     CoUninitialize();
 }

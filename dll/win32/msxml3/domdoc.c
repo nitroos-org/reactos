@@ -302,8 +302,10 @@ static HRESULT domdoc_load_from_stream(domdoc *doc, ISequentialStream *stream)
 
     do
     {
-        ISequentialStream_Read(stream, buf, sizeof(buf), &read);
-        hr = IStream_Write(hstream, buf, read, &written);
+        read = 0;
+        hr = ISequentialStream_Read(stream, buf, sizeof(buf), &read);
+        if (SUCCEEDED(hr))
+            hr = IStream_Write(hstream, buf, read, &written);
     } while (SUCCEEDED(hr) && written != 0 && read != 0);
 
     if (FAILED(hr))
@@ -1399,7 +1401,7 @@ static HRESULT WINAPI domdoc_load(IXMLDOMDocument3 *iface, VARIANT source, VARIA
     struct load_origin origin;
     struct domnode *node;
     bool refused = false;
-    IUnknown *unk;
+    IUnknown *object, *unk;
 
     TRACE("%p, %s, %p.\n", iface, debugstr_variant(&source), result);
 
@@ -1469,48 +1471,18 @@ static HRESULT WINAPI domdoc_load(IXMLDOMDocument3 *iface, VARIANT source, VARIA
         }
         break;
     case VT_UNKNOWN:
-
-        if (!V_UNKNOWN(&source)) return E_INVALIDARG;
-
-        if (IUnknown_QueryInterface(V_UNKNOWN(&source), &IID_IStream, (void **)&stream) == S_OK
-            || IUnknown_QueryInterface(V_UNKNOWN(&source), &IID_ISequentialStream, (void **)&stream) == S_OK)
-        {
-            hr = doc->error = domdoc_load_from_stream(doc, stream);
-            if (SUCCEEDED(hr))
-                *result = VARIANT_TRUE;
-            ISequentialStream_Release(stream);
-            return hr;
-        }
-        else if (IUnknown_QueryInterface(V_UNKNOWN(&source), &IID_IPersistStream, (void **)&unk) == S_OK)
-        {
-            FIXME("Loading from IPersistStream is not implemented.\n");
-            IUnknown_Release(unk);
-            hr = E_NOTIMPL;
-        }
-        else if (IUnknown_QueryInterface(V_UNKNOWN(&source), &IID_IPersistStreamInit, (void **)&unk) == S_OK)
-        {
-            FIXME("Loading from IPersistStreamInit is not implemented.\n");
-            IUnknown_Release(unk);
-            hr = E_NOTIMPL;
-        }
-        else if (IUnknown_QueryInterface(V_UNKNOWN(&source), &IID_IRequest, (void **)&unk) == S_OK)
-        {
-            FIXME("Loading from IRequest is not implemented.\n");
-            IUnknown_Release(unk);
-            hr = E_NOTIMPL;
-        }
-        else
-        {
-            WARN("Unsupported destination type.\n");
-            hr = E_INVALIDARG;
-        }
-        break;
-
     case VT_DISPATCH:
         /* Another document, or any object that can be read as a stream */
-        if (V_DISPATCH(&source)
-            && (IDispatch_QueryInterface(V_DISPATCH(&source), &IID_IStream, (void **)&stream) == S_OK
-            || IDispatch_QueryInterface(V_DISPATCH(&source), &IID_ISequentialStream, (void **)&stream) == S_OK))
+        object = V_VT(&source) == VT_UNKNOWN ? V_UNKNOWN(&source) : (IUnknown *)V_DISPATCH(&source);
+        if (!object)
+        {
+            if (V_VT(&source) == VT_UNKNOWN) return E_INVALIDARG;
+            FIXME("No object.\n");
+            break;
+        }
+
+        if (IUnknown_QueryInterface(object, &IID_IStream, (void **)&stream) == S_OK
+            || IUnknown_QueryInterface(object, &IID_ISequentialStream, (void **)&stream) == S_OK)
         {
             hr = doc->error = domdoc_load_from_stream(doc, stream);
             ISequentialStream_Release(stream);
@@ -1519,10 +1491,37 @@ static HRESULT WINAPI domdoc_load(IXMLDOMDocument3 *iface, VARIANT source, VARIA
                 *result = VARIANT_TRUE;
                 return hr;
             }
+
+            /* A document that cannot be read, as one without a root element, leaves an empty document */
+            if (V_VT(&source) == VT_UNKNOWN)
+            {
+                if (IUnknown_QueryInterface(object, &IID_IXMLDOMDocument, (void **)&unk) != S_OK)
+                    return hr;
+                IUnknown_Release(unk);
+            }
+        }
+        else if (IUnknown_QueryInterface(object, &IID_IPersistStream, (void **)&unk) == S_OK)
+        {
+            FIXME("Loading from IPersistStream is not implemented.\n");
+            IUnknown_Release(unk);
+            hr = E_NOTIMPL;
+        }
+        else if (IUnknown_QueryInterface(object, &IID_IPersistStreamInit, (void **)&unk) == S_OK)
+        {
+            FIXME("Loading from IPersistStreamInit is not implemented.\n");
+            IUnknown_Release(unk);
+            hr = E_NOTIMPL;
+        }
+        else if (IUnknown_QueryInterface(object, &IID_IRequest, (void **)&unk) == S_OK)
+        {
+            FIXME("Loading from IRequest is not implemented.\n");
+            IUnknown_Release(unk);
+            hr = E_NOTIMPL;
         }
         else
         {
-            FIXME("Unsupported object.\n");
+            WARN("Unsupported object.\n");
+            return E_INVALIDARG;
         }
         break;
     default:
