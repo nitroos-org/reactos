@@ -2398,13 +2398,16 @@ GuiGetFont(IN OUT PFRONTEND This,
            OUT PTERMINAL_FONT Font)
 {
     PGUI_CONSOLE_DATA GuiData = This->Context;
+    INT Dpi;
 
     if (!GuiData->IsWindowVisible) return FALSE;
 
-    /* The height is the one asked for, the width the one the window measured: it follows from the face */
-    Font->Size.X = (SHORT)GuiData->CharWidth;
+    /* The height is the one asked for, the width the one the window measured: it follows from the face.
+     * Both are for 96 DPI. */
+    Dpi = GuiData->FontDpi > 0 ? GuiData->FontDpi : USER_DEFAULT_SCREEN_DPI;
+    Font->Size.X = (SHORT)MulDiv(GuiData->CharWidth, USER_DEFAULT_SCREEN_DPI, Dpi);
     Font->Size.Y = GuiData->GuiInfo.FontSize.Y;
-    if (Font->Size.Y == 0) Font->Size.Y = (SHORT)GuiData->CharHeight;
+    if (Font->Size.Y == 0) Font->Size.Y = (SHORT)MulDiv(GuiData->CharHeight, USER_DEFAULT_SCREEN_DPI, Dpi);
     Font->Family = GuiData->FontFamily;
     Font->Weight = GuiData->GuiInfo.FontWeight;
     StringCchCopyNW(Font->FaceName, ARRAYSIZE(Font->FaceName),
