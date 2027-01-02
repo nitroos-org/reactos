@@ -1847,6 +1847,11 @@ SelectPartitionPage(PINPUT_RECORD Ir)
 
     MUIDisplayPage(SELECT_PARTITION_PAGE);
 
+    /* The first time, start with free space for the installation; without any, nothing is selected */
+    if (!CurrentPartition)
+        CurrentPartition = FindPreferredFreeSpace(PartitionList, USetupData.RequiredPartitionDiskSpace,
+                                                  USetupData.SourcePath.Buffer);
+
     InitPartitionListUi(&ListUi, PartitionList,
                         CurrentPartition,
                         2, 21,
@@ -1904,7 +1909,10 @@ SelectPartitionPage(PINPUT_RECORD Ir)
 
         if (USetupData.AutoPartition)
         {
-            CurrentPartition = ListUi.CurrentPartition;
+            /* The first entry of the first disk */
+            CurrentPartition = GetNextPartition(PartitionList, NULL);
+            if (CurrentPartition && PartitionList->DiskListHead.Flink != &CurrentPartition->DiskEntry->ListEntry)
+                CurrentPartition = NULL;
             // TODO: Do more checks, and loop until we find a valid partition.
             if (CurrentPartition && !IsContainerPartition(CurrentPartition->PartitionType) &&
                 !CurrentPartition->IsPartitioned &&
@@ -1931,7 +1939,7 @@ SelectPartitionPage(PINPUT_RECORD Ir)
                         Free->DiskEntry->DiskNumber != (ULONG)AutoDisk ||
                         Free->DiskEntry->MediaType != FixedMedia)
                         continue;
-                    if (PartitionCreateChecks(Free, 0ULL, 0) != NOT_AN_ERROR)
+                    if (PartitionCreateChecks(Free, MB, 0) != NOT_AN_ERROR)
                         continue;
                     SetupLogFormat("AutoPartition: using the free space of disk %lu (%lu MB)", Free->DiskEntry->DiskNumber,
                                    (ULONG)(GetPartEntrySizeInBytes(Free) / MB));
@@ -2018,6 +2026,11 @@ SelectPartitionPage(PINPUT_RECORD Ir)
         {
             ScrollUpDownPartitionList(&ListUi, FALSE);
         }
+        else if (!CurrentPartition)
+        {
+            /* The other keys act on the selected entry, and nothing is selected yet */
+            continue;
+        }
         else if (Ir->Event.KeyEvent.wVirtualKeyCode == VK_RETURN)  /* ENTER */
         {
             ASSERT(CurrentPartition);
@@ -2049,7 +2062,8 @@ SelectPartitionPage(PINPUT_RECORD Ir)
         {
             ASSERT(CurrentPartition);
 
-            Error = PartitionCreateChecks(CurrentPartition, 0ULL, 0);
+            /* The size comes on the next page */
+            Error = PartitionCreateChecks(CurrentPartition, MB, 0);
             if (Error != NOT_AN_ERROR)
             {
                 MUIDisplayError(Error, Ir, POPUP_WAIT_ANY_KEY);
@@ -2067,7 +2081,7 @@ SelectPartitionPage(PINPUT_RECORD Ir)
             if (CurrentPartition->LogicalPartition)
                 continue;
 
-            Error = PartitionCreateChecks(CurrentPartition, 0ULL, PARTITION_EXTENDED);
+            Error = PartitionCreateChecks(CurrentPartition, MB, PARTITION_EXTENDED);
             if (Error != NOT_AN_ERROR)
             {
                 MUIDisplayError(Error, Ir, POPUP_WAIT_ANY_KEY);
@@ -2222,7 +2236,8 @@ CreateInstallPartition:
             if (IsUnattendedSetup)
             {
                 UnattendedFatal("the partition cannot be created in the free space",
-                                "Check PartitionSizeMB and the disk (an MBR disk holds four partitions).", NULL);
+                                "Check PartitionSizeMB and the disk (an MBR disk holds four partitions,",
+                                "in its first 2 TB with 512-byte sectors).");
                 return QUIT_PAGE;
             }
             MUIDisplayError(Error, Ir, POPUP_WAIT_ANY_KEY);
@@ -2549,6 +2564,13 @@ CreatePartitionPage(PINPUT_RECORD Ir)
         DPRINT("Partition size: %I64u bytes\n", PartSize);
 
         ASSERT(PartSize <= MaxPartSize);
+
+        if (PartitionCreateChecks(CurrentPartition, PartSize,
+                                  (PartCreateType == PartTypeData) ? 0 : PARTITION_EXTENDED) == ERROR_BEYOND_MBR_LIMIT)
+        {
+            MUIDisplayError(ERROR_BEYOND_MBR_LIMIT, Ir, POPUP_WAIT_ENTER);
+            return SELECT_PARTITION_PAGE;
+        }
 
         CreatePartition(PartitionList,
                         CurrentPartition,

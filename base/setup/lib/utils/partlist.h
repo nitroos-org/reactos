@@ -22,6 +22,10 @@
 /* Stand-in MBR type of a GPT partition that is neither basic data nor an EFI system partition */
 #define PARTITION_GPT_OTHER     0xF8
 
+/* MBR types of an EFI system partition and of a recovery partition (see partinfo.c) */
+#define PARTITION_MBR_ESP       0xEF
+#define PARTITION_MBR_RECOVERY  0x27
+
 #define IsOEMPartition(PartitionType) \
     ( ((PartitionType) == PARTITION_EISA)        || \
       ((PartitionType) == PARTITION_HIBERNATION) || \
@@ -364,6 +368,12 @@ FindFreeSpaceOnDisk(
     _In_ ULONG MinSizeInMB);
 
 PPARTENTRY
+FindPreferredFreeSpace(
+    _In_ PPARTLIST List,
+    _In_ ULONG MinSizeInMB,
+    _In_opt_ PCWSTR SourcePath);
+
+PPARTENTRY
 SelectPartition(
     _In_ PPARTLIST List,
     _In_ ULONG DiskNumber,
@@ -393,6 +403,10 @@ GetAdjUnpartitionedEntry(
     _In_ PPARTENTRY PartEntry,
     _In_ BOOLEAN Direction);
 
+/* One past the last sector that the partition table of an MBR disk can describe */
+#define MBR_SECTOR_LIMIT    0x100000000ULL
+
+/* SizeBytes: as for CreatePartition, 0 is the whole region. To ask whether any partition fits, give a small size. */
 ERROR_NUMBER
 NTAPI
 PartitionCreateChecks(

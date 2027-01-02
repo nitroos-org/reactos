@@ -59,7 +59,10 @@ typedef enum _ERROR_NUMBER
     ERROR_ONLY_ONE_EXTENDED,
     ERROR_FORMATTING_PARTITION,
 
-    ERROR_LAST_ERROR_CODE
+    ERROR_LAST_ERROR_CODE,
+
+    /* Not in the translated tables of the text-mode setup */
+    ERROR_BEYOND_MBR_LIMIT
 } ERROR_NUMBER;
 
 /* EOF */
