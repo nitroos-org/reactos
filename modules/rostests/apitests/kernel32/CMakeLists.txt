@@ -210,6 +210,7 @@ list(APPEND SOURCE
     FindNextBoundary.c
     FindNLSString.c
     FindNLSStringEx.c
+    FindResourceNumberName.c
     FindStringOrdinal.c
     FlushProcessWriteBuffers.c
     RegCurrentVersion.c
