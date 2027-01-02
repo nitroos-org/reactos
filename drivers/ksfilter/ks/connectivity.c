@@ -872,7 +872,8 @@ KsHandleSizedListQuery(
     }
 
     Item->Count = DataItemsCount;
-    Item->Size = DataItemSize;
+    /* the size of the header and all the items, as for a query of the size alone */
+    Item->Size = Size;
 
     if (IoStack->Parameters.DeviceIoControl.OutputBufferLength == sizeof(KSMULTIPLE_ITEM))
     {

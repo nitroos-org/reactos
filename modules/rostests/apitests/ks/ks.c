@@ -224,6 +224,44 @@ static void InitHeader(PKSSTREAM_HEADER Header, PVOID Data, ULONG Length)
     Header->DataUsed = Length;
 }
 
+#define NO_PIN MAXULONG
+
+/* A list of a filter or of one of its pins: every form of the query names the size of the whole list */
+static void CheckList(HANDLE Filter, const GUID *Set, ULONG Id, ULONG PinId, ULONG ItemSize)
+{
+    KSP_PIN In;
+    ULONG InLength, Returned, Needed = 0, Size = 0;
+    KSMULTIPLE_ITEM Header;
+    PKSMULTIPLE_ITEM Item;
+    NTSTATUS Status;
+
+    ZeroMemory(&In, sizeof(In));
+    In.Property.Set = *Set;
+    In.Property.Id = Id;
+    In.Property.Flags = KSPROPERTY_TYPE_GET;
+    In.PinId = PinId;
+    InLength = PinId == NO_PIN ? sizeof(KSPROPERTY) : sizeof(KSP_PIN);
+
+    Status = Request(Filter, IOCTL_KS_PROPERTY, &In, InLength, NULL, 0, &Needed);
+    ok(Status == STATUS_BUFFER_OVERFLOW, "List %lu of pin %lx: status %lx\n", Id, PinId, Status);
+    if (Status != STATUS_BUFFER_OVERFLOW || Needed < sizeof(Header))
+        return;
+
+    ok_ntstatus(Request(Filter, IOCTL_KS_PROPERTY, &In, InLength, &Size, sizeof(Size), &Returned), STATUS_SUCCESS);
+    ok(Size == Needed && Returned == sizeof(Size), "List %lu: size %lu of %lu, %lu bytes\n", Id, Size, Needed, Returned);
+
+    ZeroMemory(&Header, sizeof(Header));
+    ok_ntstatus(Request(Filter, IOCTL_KS_PROPERTY, &In, InLength, &Header, sizeof(Header), &Returned), STATUS_SUCCESS);
+    ok(Header.Size == Needed && Returned == sizeof(Header), "List %lu: size %lu of %lu, %lu bytes\n", Id, Header.Size, Needed, Returned);
+    ok(Needed == sizeof(Header) + Header.Count * ItemSize, "List %lu: %lu items in %lu bytes\n", Id, Header.Count, Needed);
+
+    Item = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, Needed);
+    ok_ntstatus(Request(Filter, IOCTL_KS_PROPERTY, &In, InLength, Item, Needed, &Returned), STATUS_SUCCESS);
+    ok(Item->Size == Needed && Returned == Needed, "List %lu: size %lu of %lu, %lu bytes\n", Id, Item->Size, Needed, Returned);
+    ok(Item->Count == Header.Count, "List %lu: %lu and %lu items\n", Id, Item->Count, Header.Count);
+    HeapFree(GetProcessHeap(), 0, Item);
+}
+
 static void CheckFilter(HANDLE Filter, ULONG FilterIndex)
 {
     ULONG Pins = 0, Pin, Returned, Index, Offset;
@@ -238,6 +276,15 @@ static void CheckFilter(HANDLE Filter, ULONG FilterIndex)
 
     Status = Property(Filter, &TopologySet, KSPROPERTY_TOPOLOGY_NODES, KSPROPERTY_TYPE_GET, NULL, 0, &Returned);
     trace("filter %lu: %lu pins, nodes %lx %lu\n", FilterIndex, Pins, Status, Returned);
+
+    CheckList(Filter, &TopologySet, KSPROPERTY_TOPOLOGY_CATEGORIES, NO_PIN, sizeof(GUID));
+    CheckList(Filter, &TopologySet, KSPROPERTY_TOPOLOGY_NODES, NO_PIN, sizeof(GUID));
+    CheckList(Filter, &TopologySet, KSPROPERTY_TOPOLOGY_CONNECTIONS, NO_PIN, sizeof(KSTOPOLOGY_CONNECTION));
+    for (Pin = 0; Pin < Pins && Pin < 32; Pin++)
+    {
+        CheckList(Filter, &PinSet, KSPROPERTY_PIN_INTERFACES, Pin, sizeof(KSPIN_INTERFACE));
+        CheckList(Filter, &PinSet, KSPROPERTY_PIN_MEDIUMS, Pin, sizeof(KSPIN_MEDIUM));
+    }
 
     for (Pin = 0; Pin < Pins && Pin < 32; Pin++)
     {
