@@ -17,6 +17,7 @@ typedef struct
     BOOL bOneBit;           /* of the result */
     COLORREF clrFirst;      /* the pixel at the left of the last row, and the one right of it */
     COLORREF clrSecond;
+    BOOL bTopDown;          /* the first row of the source is the top one */
 } TEST;
 
 static const TEST s_aTests[] =
@@ -29,6 +30,10 @@ static const TEST s_aTests[] =
     { 215, 8, FALSE, RGB(255, 255, 255), RGB(0, 0, 0) },
     { 216, 8, FALSE, RGB(255, 255, 255), RGB(0, 0, 0) },
     { 217, 8, FALSE, RGB(0, 0, 255),     RGB(255, 0, 0) },
+    { 218, 8, TRUE,  RGB(255, 255, 255), RGB(0, 0, 0), TRUE },
+    { 219, 24, FALSE, RGB(255, 255, 255), RGB(0, 0, 0), TRUE },
+    { 220, 1, TRUE,  RGB(255, 255, 255), RGB(0, 0, 0), TRUE },
+    { 221, 4, TRUE,  RGB(255, 255, 255), RGB(0, 0, 0), TRUE },
 };
 
 static VOID Check(const TEST *pTest, PCSTR pszHow, HBITMAP hbm, WORD cBits, BOOL bSection, INT nScale)
@@ -52,6 +57,9 @@ static VOID Check(const TEST *pTest, PCSTR pszHow, HBITMAP hbm, WORD cBits, BOOL
 
     hdc = CreateCompatibleDC(NULL);
     hbmOld = SelectObject(hdc, hbm);
+    /* The pixel above the first one has the other color */
+    ok(GetPixel(hdc, 0, 0) == pTest->clrSecond, "%u, %s: top pixel 0x%lx, expected 0x%lx\n", pTest->wId, pszHow,
+       GetPixel(hdc, 0, 0), pTest->clrSecond);
     ok(GetPixel(hdc, 0, CY * nScale - 1) == pTest->clrFirst, "%u, %s: first pixel 0x%lx, expected 0x%lx\n", pTest->wId, pszHow,
        GetPixel(hdc, 0, CY * nScale - 1), pTest->clrFirst);
     ok(GetPixel(hdc, nScale, CY * nScale - 1) == pTest->clrSecond, "%u, %s: second pixel 0x%lx, expected 0x%lx\n", pTest->wId,
@@ -61,12 +69,21 @@ static VOID Check(const TEST *pTest, PCSTR pszHow, HBITMAP hbm, WORD cBits, BOOL
     DeleteObject(hbm);
 }
 
+/* LoadImage gives no bitmap. The last error is not the same in 32 and 64 bits. */
+static VOID CheckNone(const TEST *pTest, PCSTR pszHow, HBITMAP hbm)
+{
+    ok(hbm == NULL, "%u, %s: a bitmap\n", pTest->wId, pszHow);
+    if (hbm)
+        DeleteObject(hbm);
+}
+
 static VOID TestFile(const TEST *pTest, PCWSTR pszFile, WORD cBits)
 {
     HRSRC hRes = FindResourceW(NULL, MAKEINTRESOURCEW(pTest->wId), (LPCWSTR)RT_BITMAP);
     const BITMAPINFOHEADER *pHeader = (const BITMAPINFOHEADER *)LockResource(LoadResource(NULL, hRes));
     DWORD cb = SizeofResource(NULL, hRes), cbWritten;
     BITMAPFILEHEADER bfh;
+    HBITMAP hbm;
     HANDLE hFile;
 
     ok(pHeader != NULL, "%u: no resource\n", pTest->wId);
@@ -85,7 +102,15 @@ static VOID TestFile(const TEST *pTest, PCWSTR pszFile, WORD cBits)
     WriteFile(hFile, pHeader, cb, &cbWritten, NULL);
     CloseHandle(hFile);
 
-    Check(pTest, "file", (HBITMAP)LoadImageW(NULL, pszFile, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE), cBits, FALSE, 1);
+    SetLastError(0xDEADBEEF);
+    hbm = (HBITMAP)LoadImageW(NULL, pszFile, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE);
+    if (pTest->bTopDown)
+    {
+        ok(GetLastError() == ERROR_SUCCESS, "%u, file: error %lu\n", pTest->wId, GetLastError());
+        CheckNone(pTest, "file", hbm);
+    }
+    else
+        Check(pTest, "file", hbm, cBits, FALSE, 1);
 }
 
 START_TEST(LoadImageTwoColors)
@@ -94,6 +119,7 @@ START_TEST(LoadImageTwoColors)
     WCHAR szDir[MAX_PATH], szFile[MAX_PATH];
     HDC hdc = GetDC(NULL);
     WORD cScreen = (WORD)(GetDeviceCaps(hdc, BITSPIXEL) * GetDeviceCaps(hdc, PLANES));
+    HBITMAP hbm;
     UINT i;
 
     ReleaseDC(NULL, hdc);
@@ -114,11 +140,23 @@ START_TEST(LoadImageTwoColors)
         PCWSTR pszName = MAKEINTRESOURCEW(pTest->wId);
         WORD cBits = pTest->bOneBit ? 1 : cScreen;
 
-        Check(pTest, "LoadBitmap", LoadBitmapW(hInst, pszName), cBits, FALSE, 1);
-        Check(pTest, "no flag", (HBITMAP)LoadImageW(hInst, pszName, IMAGE_BITMAP, 0, 0, 0), cBits, FALSE, 1);
-        Check(pTest, "LR_LOADMAP3DCOLORS", (HBITMAP)LoadImageW(hInst, pszName, IMAGE_BITMAP, 0, 0, LR_LOADMAP3DCOLORS),
-              cBits, FALSE, 1);
-        Check(pTest, "twice the size", (HBITMAP)LoadImageW(hInst, pszName, IMAGE_BITMAP, 2 * CX, 2 * CY, 0), cBits, FALSE, 2);
+        if (pTest->bTopDown && !pTest->bOneBit)
+        {
+            CheckNone(pTest, "LoadBitmap", LoadBitmapW(hInst, pszName));
+            CheckNone(pTest, "no flag", (HBITMAP)LoadImageW(hInst, pszName, IMAGE_BITMAP, 0, 0, 0));
+        }
+        else
+        {
+            Check(pTest, "LoadBitmap", LoadBitmapW(hInst, pszName), cBits, FALSE, 1);
+            Check(pTest, "no flag", (HBITMAP)LoadImageW(hInst, pszName, IMAGE_BITMAP, 0, 0, 0), cBits, FALSE, 1);
+            Check(pTest, "LR_LOADMAP3DCOLORS", (HBITMAP)LoadImageW(hInst, pszName, IMAGE_BITMAP, 0, 0, LR_LOADMAP3DCOLORS),
+                  cBits, FALSE, 1);
+        }
+        hbm = (HBITMAP)LoadImageW(hInst, pszName, IMAGE_BITMAP, 2 * CX, 2 * CY, 0);
+        if (pTest->bTopDown)
+            CheckNone(pTest, "twice the size", hbm);
+        else
+            Check(pTest, "twice the size", hbm, cBits, FALSE, 2);
         Check(pTest, "LR_CREATEDIBSECTION", (HBITMAP)LoadImageW(hInst, pszName, IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION),
               pTest->cBits, TRUE, 1);
 
