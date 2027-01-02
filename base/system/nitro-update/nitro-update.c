@@ -39,6 +39,7 @@
 #include "nu_lock.h"
 #include "nu_cmd.h"
 #include "nu_core.h"
+#include "nu_watch.h"
 
 #ifdef NU_HAVE_PINNED_ROOT
 #include "nu_pinned_root.h"
@@ -401,7 +402,15 @@ static int cmd_status(void)
             while (m && (line[m - 1] == '\n' || line[m - 1] == '\r'))
                 m--;
             line[m] = 0;
-            say("boot step (before the logon), last time it had work: %s", line);
+            unsigned ended = nu_boot_record_count(d, n, NULL);
+
+            if (ended >= NU_BOOT_ATTEMPTS)
+                say("boot step (before the logon): was ended %u times before it finished and now leaves this update alone; pending files wait "
+                    "(the service finishes those not in use; delete system32\\nitro\\bootrec.last to let the boot step try again)", ended);
+            else if (ended)
+                say("boot step (before the logon): was ended before it finished (%u time(s) in a row)", ended);
+            else
+                say("boot step (before the logon), last time it had work: %s", line);
             free(d);
         }
         else

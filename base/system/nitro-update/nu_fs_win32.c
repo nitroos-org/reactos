@@ -17,6 +17,7 @@
 #include <ntddstor.h>
 #include "nu_txn.h"
 #include "nu_fs_win32.h"
+#include "nu_watch.h"
 
 /* This file calls ntdll only (NtXxx and RtlXxx) and the C runtime memory and string functions: it is linked into the native program that runs
  * before the logon as well as into the Win32 ones. */
@@ -237,21 +238,31 @@ static int walk(struct nu_w32fs *fs, const char *path, char *buf, size_t cap, ch
 
 /* Moves whenever the backend got somewhere: a file hashed to its end, a rename, a removal or a flush done, and every further megabyte read or
  * written (one file can be as large as NU_MAX_FILE). The step before the logon watches it (see nu_watch.h); one thread writes it. */
-static volatile unsigned long g_progress;
-static unsigned long g_progress_bytes;
+static nu_progress g_progress;
+static void (*g_on_progress)(void);
 
-unsigned long nu_fs_win32_progress(void) { return g_progress; }
+unsigned long nu_fs_win32_progress(void) { return g_progress.count; }
+void nu_fs_win32_on_progress(void (*fn)(void)) { g_on_progress = fn; }
 
-static void progress_step(void) { g_progress++; }
+static void progress_told(void)
+{
+    if (g_on_progress)
+        g_on_progress();
+}
+
+static void progress_step(void)
+{
+    nu_progress_step(&g_progress);
+    progress_told();
+}
 
 static void progress_bytes(ULONG_PTR n)
 {
-    g_progress_bytes += (unsigned long)n;
-    if (g_progress_bytes >= (1u << 20))
-    {
-        g_progress_bytes = 0;
-        progress_step();
-    }
+    unsigned long before = g_progress.count;
+
+    nu_progress_bytes(&g_progress, n);
+    if (g_progress.count != before)
+        progress_told();
 }
 
 static int flush_handle(HANDLE h)
@@ -496,6 +507,8 @@ static int write_all(HANDLE h, const uint8_t *data, size_t len, int append)
             return NU_FS_ERR;               /* a success that wrote nothing would loop for ever */
         done += iosb.Information;
         progress_bytes(iosb.Information);
+        if (nu_flush_due(done - iosb.Information, done, len) && flush_handle(h) != NU_FS_OK)
+            return NU_FS_ERR;
     }
     return NU_FS_OK;
 }
