@@ -1786,6 +1786,112 @@ static void cmd_not_ntfs(const nu_cmd_cfg *cfg, const char *fsname, const WCHAR 
     NUT_CHECK(GetFileAttributesW(nitro) == INVALID_FILE_ATTRIBUTES, "...and they made nothing either\n");
 }
 
+/* The value as the registry holds it, read from a scratch key in place of the session manager's: every type, a value that is not there, one that is
+ * longer than the program reads and a key that cannot be opened. cfg is a build with a root. */
+static void cmd_boot_list_values(const nu_cmd_cfg *cfg)
+{
+    static const WCHAR key[] = L"SOFTWARE\\ReactOS\\Nitro\\UpdateTestBootList";
+    static const WCHAR with[] = L"autocheck autochk *\0nitro-bootrec\0", without[] = L"autocheck autochk *\0";
+    static WCHAR huge[40000];
+    static const DWORD number = 1;
+    static const struct { DWORD type; const void *data; DWORD size; int want; const char *say; const char *what; } row[] =
+    {
+        { REG_MULTI_SZ, with, sizeof(with), NU_BOOT_STEP_OK, "", "a list with the step" },
+        { REG_MULTI_SZ, without, sizeof(without), NU_BOOT_STEP_NOT_LISTED, "has no nitro-bootrec", "a list without it" },
+        { REG_MULTI_SZ, with, sizeof(with) - 2 * sizeof(WCHAR), NU_BOOT_STEP_OK, "", "a list stored without its final zeros" },
+        { REG_SZ, L"nitro-bootrec", sizeof(L"nitro-bootrec"), NU_BOOT_STEP_OK, "", "a single string that is the step" },
+        { REG_SZ, L"autocheck autochk *", sizeof(L"autocheck autochk *"), NU_BOOT_STEP_WRONG_TYPE, "has type 1", "a single string that is not" },
+        { REG_DWORD, &number, sizeof(number), NU_BOOT_STEP_WRONG_TYPE, "has type 4", "a number" },
+        { REG_MULTI_SZ, huge, sizeof(huge), NU_BOOT_STEP_UNREADABLE, "cannot be read (BootExecute, error 234)", "a value longer than is read" },
+    };
+    char text[NU_BOOT_STEP_TEXT];
+    HKEY k;
+    int rc;
+
+    for (size_t i = 0; i < sizeof(huge) / sizeof(huge[0]) - 2; i++)
+        huge[i] = L'x';
+    nu_cmd_test_boot_list = NULL;
+    nu_cmd_test_boot_key = key;
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, key);
+
+    rc = nu_cmd_boot_step(text, sizeof(text));
+    NUT_CHECK(rc == NU_BOOT_STEP_UNREADABLE && strstr(text, "cannot be read (BootExecute, error 2)"), "a key that cannot be opened (%d: %s)\n", rc, text);
+    rc = cmd_run(cfg, 2, 0);
+    NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "refused: restart the computer") && strstr(g_cmd_out, "cannot be read") && !strstr(g_cmd_out, "ISO"),
+              "apply is refused with its own sentence (exit %d: %s)\n", rc, g_cmd_out);
+    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) != ERROR_SUCCESS)
+    {
+        NUT_CHECK(0, "cannot make the scratch key\n");
+        nu_cmd_test_boot_key = NULL;
+        return;
+    }
+    rc = nu_cmd_boot_step(text, sizeof(text));
+    NUT_CHECK(rc == NU_BOOT_STEP_NOT_LISTED, "a key without the value (%d: %s)\n", rc, text);
+    for (unsigned i = 0; i < sizeof(row) / sizeof(row[0]); i++)
+    {
+        RegSetValueExW(k, L"BootExecute", 0, row[i].type, row[i].data, row[i].size);
+        rc = nu_cmd_boot_step(text, sizeof(text));
+        NUT_CHECK(rc == row[i].want && (row[i].say[0] ? strstr(text, row[i].say) != NULL : !text[0]), "%s (%d: %s)\n", row[i].what, rc, text);
+    }
+    RegCloseKey(k);
+    RegDeleteKeyW(HKEY_LOCAL_MACHINE, key);
+    nu_cmd_test_boot_key = NULL;
+}
+
+/* The step before the logon: a list without it makes apply, repair and rollback refuse with one sentence before anything is made or written, the
+ * commands that only look answer as before. cfg's scratch root has release 2 installed and everything as recorded. */
+static void cmd_no_boot_step(const nu_cmd_cfg *cfg, const WCHAR *root)
+{
+    static const struct { const WCHAR *list; const char *what; } without[] =
+    {
+        { L"\0", "an empty list" },
+        { L"autocheck autochk *\0", "the list without the step" },
+        { L"autocheck autochk *\0nitro-bootrec2\0", "another program's name that begins the same" },
+        { L"autocheck nitro-bootrec\0", "the name inside another entry" },
+    };
+    static const struct { int which; const char *name; } refused[] = { { 2, "apply" }, { 3, "repair" }, { 6, "rollback" } };
+    static const uint8_t no_mirror[] = "never read";
+    const WCHAR *was = nu_cmd_test_boot_list;
+    nu_cmd_cfg c = *cfg;
+    WCHAR journal[MAX_PATH], lock[MAX_PATH];
+    WIN32_FILE_ATTRIBUTE_DATA before, after;
+    char text[NU_BOOT_STEP_TEXT];
+    int rc;
+
+    c.root = no_mirror;                     /* a build with a root; the refusal comes before it is parsed or a mirror is asked */
+    c.root_len = sizeof(no_mirror) - 1;
+    swprintf(journal, L"%ls\\system32\\nitro\\journal", root);
+    swprintf(lock, L"%ls\\system32\\nitro\\lock", root);
+    NUT_CHECK(GetFileAttributesExW(journal, GetFileExInfoStandard, &before), "the journal of the installed release is there (%lu)\n", GetLastError());
+    DeleteFileW(lock);
+    for (unsigned i = 0; i < sizeof(without) / sizeof(without[0]); i++)
+    {
+        nu_cmd_test_boot_list = without[i].list;
+        NUT_CHECK(nu_cmd_boot_step(text, sizeof(text)) == NU_BOOT_STEP_NOT_LISTED, "%s: not registered (%s)\n", without[i].what, text);
+        for (unsigned k = 0; k < sizeof(refused) / sizeof(refused[0]); k++)
+        {
+            rc = cmd_run(&c, refused[k].which, 0);
+            NUT_CHECK(rc == NU_CMD_FAILED && strstr(g_cmd_out, "BootExecute has no nitro-bootrec") && strstr(g_cmd_out, "ISO of this release or a newer one"),
+                      "%s with %s: refused (exit %d: %s)\n", refused[k].name, without[i].what, rc, g_cmd_out);
+        }
+    }
+    NUT_CHECK(GetFileAttributesW(lock) == INVALID_FILE_ATTRIBUTES && GetFileAttributesExW(journal, GetFileExInfoStandard, &after)
+              && after.nFileSizeLow == before.nFileSizeLow && !CompareFileTime(&after.ftLastWriteTime, &before.ftLastWriteTime),
+              "the refused commands took no lock and wrote no journal\n");
+    rc = cmd_run(&c, 4, 0);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "release 2") && !strstr(g_cmd_out, "BootExecute"), "verify without the step answers as before (exit %d: %s)\n", rc, g_cmd_out);
+    rc = cmd_run(&c, 5, -1);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "not set"), "hold without the step answers as before (exit %d: %s)\n", rc, g_cmd_out);
+    rc = cmd_run(&c, 0, 0);
+    NUT_CHECK(!strstr(g_cmd_out, "BootExecute"), "check is not refused for the step (exit %d: %s)\n", rc, g_cmd_out);
+    nu_cmd_test_boot_list = L"autocheck autochk *\0NITRO-BOOTREC\0";
+    NUT_CHECK(nu_cmd_boot_step(text, sizeof(text)) == NU_BOOT_STEP_OK && !text[0], "the step in another letter case is registered\n");
+    rc = cmd_run(&c, 2, 0);
+    NUT_CHECK(!strstr(g_cmd_out, "BootExecute"), "...and apply goes on to its next question (exit %d: %s)\n", rc, g_cmd_out);
+    cmd_boot_list_values(&c);
+    nu_cmd_test_boot_list = was;
+}
+
 /* ---- the transport against a mirror of its own on the loopback ---- */
 /* The stub serves the files below origin/ of one test vector. One path at a time can be given another status, and the paths asked for are kept. */
 static struct
