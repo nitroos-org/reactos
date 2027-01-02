@@ -1319,7 +1319,10 @@ NtUserEnableScrollBar(
    TRACE("Enter NtUserEnableScrollBar\n");
    UserEnterExclusive();
 
-   if (!(Window = UserGetWindowObject(hWnd)) || UserIsDesktopWindow(Window) || UserIsMessageWindow(Window))
+   Window = UserGetWindowObject(hWnd);
+   if (Window && (UserIsDesktopWindow(Window) || UserIsMessageWindow(Window)))
+      Window = NULL; /* not held: nothing to release */
+   if (!Window)
       goto Cleanup; // Return FALSE
 
    UserRefObjectCo(Window, &Ref);
@@ -1435,7 +1438,10 @@ NtUserSetScrollInfo(
    TRACE("Enter NtUserSetScrollInfo\n");
    UserEnterExclusive();
 
-   if(!(Window = UserGetWindowObject(hWnd)) || UserIsDesktopWindow(Window) || UserIsMessageWindow(Window))
+   Window = UserGetWindowObject(hWnd);
+   if (Window && (UserIsDesktopWindow(Window) || UserIsMessageWindow(Window)))
+      Window = NULL; /* not held: nothing to release */
+   if (!Window)
       goto Cleanup; // Return 0
 
    UserRefObjectCo(Window, &Ref);

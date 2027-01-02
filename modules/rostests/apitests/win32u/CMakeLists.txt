@@ -82,6 +82,7 @@ list(APPEND SOURCE
     ntuser/NtUserGetAsyncKeyState.c
     ntuser/NtUserGetAtomName.c
     ntuser/NtUserGetClassInfo.c
+    ntuser/NtUserGetControlColor.c
     ntuser/NtUserGetCursorInfo.c
 #    ntuser/NtUserGetIconInfo.c
     ntuser/NtUserGetIconInfoProbe.c

@@ -105,6 +105,7 @@ extern void func_DM_REPOSITION(void);
 extern void func_DpiFunctions(void);
 extern void func_DpiProcess(void);
 extern void func_DrawEdge(void);
+extern void func_DrawCaptionNoWindow(void);
 extern void func_DrawFrameControlMarks(void);
 extern void func_DrawIconEx(void);
 extern void func_DrawText(void);
@@ -326,6 +327,7 @@ extern void func_RegisterClassEx(void);
 extern void func_RestrictedTokenStart(void);
 extern void func_SaveBits(void);
 extern void func_ScrollBarRedraw(void);
+extern void func_ScrollDesktopWindow(void);
 extern void func_ScrollBarWndExtra(void);
 extern void func_ScrollDC(void);
 extern void func_ScrollDCUnits(void);
@@ -553,6 +555,7 @@ const struct test winetest_testlist[] =
     { "DpiFunctions", func_DpiFunctions },
     { "DpiProcess", func_DpiProcess },
     { "DrawEdge", func_DrawEdge },
+    { "DrawCaptionNoWindow", func_DrawCaptionNoWindow },
     { "DrawFrameControlMarks", func_DrawFrameControlMarks },
     { "DrawIconEx", func_DrawIconEx },
     { "DrawText", func_DrawText },
@@ -774,6 +777,7 @@ const struct test winetest_testlist[] =
     { "RestrictedTokenStart", func_RestrictedTokenStart },
     { "SaveBits", func_SaveBits },
     { "ScrollBarRedraw", func_ScrollBarRedraw },
+    { "ScrollDesktopWindow", func_ScrollDesktopWindow },
     { "ScrollBarWndExtra", func_ScrollBarWndExtra },
     { "ScrollDC", func_ScrollDC },
     { "ScrollDCUnits", func_ScrollDCUnits },

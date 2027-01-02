@@ -157,6 +157,7 @@ GetControlColor(
    UINT CtlMsg)
 {
     HBRUSH hBrush;
+    USER_REFERENCE_ENTRY Ref, ParentRef;
 
     /* no parent, or a parent that its own thread destroyed (a child of another process that outlived it) */
     if (!pwndParent || (pwndParent->state & WNDS_DESTROYED)) pwndParent = pwnd;
@@ -166,12 +167,20 @@ GetControlColor(
        return (HBRUSH)IntDefWindowProc( pwndParent, CtlMsg, (WPARAM)hdc, (LPARAM)UserHMGetHandle(pwnd), FALSE);
     }
 
+    /* The message goes to user mode, where both windows can be destroyed */
+    UserRefObjectCo(pwnd, &Ref);
+    UserRefObjectCo(pwndParent, &ParentRef);
+
     hBrush = (HBRUSH)co_IntSendMessage( UserHMGetHandle(pwndParent), CtlMsg, (WPARAM)hdc, (LPARAM)UserHMGetHandle(pwnd));
 
-    if (!hBrush || !GreIsHandleValid(hBrush))
+    if (!hBrush || !GreIsHandleValid(hBrush) ||
+        (pwnd->state & WNDS_DESTROYED) || (pwndParent->state & WNDS_DESTROYED))
     {
        hBrush = (HBRUSH)IntDefWindowProc( pwndParent, CtlMsg, (WPARAM)hdc, (LPARAM)UserHMGetHandle(pwnd), FALSE);
     }
+
+    UserDerefObjectCo(pwndParent);
+    UserDerefObjectCo(pwnd);
     return hBrush;
 }
 
