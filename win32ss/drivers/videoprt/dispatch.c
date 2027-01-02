@@ -301,6 +301,7 @@ IntVideoPortInbvCleanup(
     IN PDEVICE_OBJECT DeviceObject)
 {
     PVIDEO_PORT_DEVICE_EXTENSION DeviceExtension;
+    PVIDEO_HW_RESET_HW HwResetHw;
     // HANDLE ThreadHandle;
 
     DeviceExtension = (PVIDEO_PORT_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
@@ -310,6 +311,15 @@ IntVideoPortInbvCleanup(
         // RemoveEntryList(&DeviceExtension->HwResetListEntry);
         InbvNotifyDisplayOwnershipLost(NULL);
         IntVideoPortResetDisplayParametersEx(80, 50, FALSE);
+
+        /*
+         * That resets the adapters that are open. This one is not any more, but it
+         * still shows a mode of its own if one was set since it was opened.
+         */
+        HwResetHw = DeviceExtension->DriverExtension->InitializationData.HwResetHw;
+        if (DeviceExtension->ModeSet && HwResetHw)
+            HwResetHw(&DeviceExtension->MiniPortDeviceExtension, 80, 50);
+        DeviceExtension->ModeSet = FALSE;
         // or InbvAcquireDisplayOwnership(); ?
     }
 
@@ -750,6 +760,8 @@ VideoPortForwardDeviceControl(
     switch (Irp->IoStatus.Status)
     {
         case NO_ERROR:
+            if (vrp.IoControlCode == IOCTL_VIDEO_SET_CURRENT_MODE)
+                DeviceExtension->ModeSet = TRUE;
             return STATUS_SUCCESS;
         case ERROR_NOT_ENOUGH_MEMORY:
             return STATUS_INSUFFICIENT_RESOURCES;

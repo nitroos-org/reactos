@@ -58,7 +58,7 @@
 #define IGFX_DUMP_COUNT     1024                /* Registers in a log value */
 
 /* Values of the adapter's registry key. All are binary. */
-#define VALUE_PENDING       L"ModeSetPending"       /* ULONG: a mode set began and did not end */
+#define VALUE_PENDING       L"ModeSetPending"       /* ULONG: PENDING_xxx */
 #define VALUE_START         L"LastStart"            /* IGFX_START_LOG */
 #define VALUE_MODE_SET      L"LastModeSet"          /* IGFX_MODE_SET_LOG */
 #define VALUE_FIRMWARE      L"FirmwareRegisters"    /* Pairs of offset and value */
@@ -67,6 +67,16 @@
 #define VALUE_RESTORE       L"LastRestore"          /* Three ULONGs: IGFX_STATUS of the firmware's mode, of its check, mHz */
 #define VALUE_RESTORED      L"RestoredRegisters"    /* The registers after it */
 #define VALUE_EDID          L"Edid"
+
+/*
+ * What is known of the last mode set. After one that did not end, the next
+ * start offers only the firmware's mode, and the one after it all modes again.
+ * After a second one only the firmware's mode is left, until the value is deleted.
+ */
+#define PENDING_NONE        0
+#define PENDING_FIRST       1   /* A mode set began */
+#define PENDING_RETRY       2   /* It did not end, and a start with the firmware's mode followed */
+#define PENDING_SECOND      3   /* After that a mode set began again */
 
 /* Failures in a row of a mode that worked before, until the display driver is told that it is set */
 #define IGFX_MAX_FAILURES   3
@@ -98,6 +108,7 @@ typedef struct _IGFX_DEVICE_EXTENSION
     IGFX_START_LOG Start;
     IGFX_SINK Sink;                     /* Its modes are those that fit in memory */
     BOOLEAN Ready;
+    BOOLEAN LeftOut;                    /* This start goes without our modes, the next one can have them */
     ULONG CurrentMode;                  /* Index, Sink.ModeCount is the firmware's mode; ~0 if unknown */
     ULONG ReportedMode;                 /* The one the display driver was told is set */
     ULONG WorkedModes;                  /* Bit mask of indexes */
@@ -208,14 +219,14 @@ IgfxPendingCallback(
 }
 
 CODE_SEG("PAGE")
-static BOOLEAN
-IgfxIsModeSetPending(
+static ULONG
+IgfxReadModeSetPending(
     _In_ PIGFX_DEVICE_EXTENSION DeviceExtension)
 {
-    ULONG Pending = 0;
+    ULONG Pending = PENDING_NONE;
 
     VideoPortGetRegistryParameters(DeviceExtension, VALUE_PENDING, FALSE, IgfxPendingCallback, &Pending);
-    return Pending != 0;
+    return Pending;
 }
 
 /* The value must be on the disk before the first register is written: after a hang nothing else is */
@@ -603,7 +614,7 @@ IgfxBuildModeList(
     _Inout_ PIGFX_DEVICE_EXTENSION DeviceExtension)
 {
     PIGFX_SINK Sink = &DeviceExtension->Sink;
-    ULONG Memory, MemorySize, Size, Largest = 0, i, Count = 0;
+    ULONG Memory, MemorySize, Size, Largest = 0, i, Count = 0, Pending;
     IGFX_STATUS Status;
 
     /* Safe Mode must show a picture even when a stored mode does not */
@@ -650,11 +661,13 @@ IgfxBuildModeList(
     if (Count == 0)
         return IgfxNoMemory;
 
-    if (IgfxIsModeSetPending(DeviceExtension))
+    Pending = IgfxReadModeSetPending(DeviceExtension);
+    if (Pending != PENDING_NONE && Pending != PENDING_RETRY)
     {
         VideoDebugPrint((Error, "IntelGfx: the last mode set did not end, offering only the firmware's mode\n"));
         Sink->ModeCount = 0;
-        return IgfxLastModeSetUnfinished;
+        DeviceExtension->LeftOut = (Pending == PENDING_FIRST);
+        return DeviceExtension->LeftOut ? IgfxLastModeSetUnfinished : IgfxModeSetsGivenUp;
     }
 
     /* Compression writes to an unknown range of the stolen memory, and is set up for the firmware's mode */
@@ -740,6 +753,15 @@ IgfxGoToFirmwareMode(
     return Status;
 }
 
+/* The value for a mode set that begins, or for a screen that stays dark */
+CODE_SEG("PAGE")
+static ULONG
+IgfxNextPending(
+    _In_ ULONG Pending)
+{
+    return (Pending == PENDING_NONE || Pending == PENDING_FIRST) ? PENDING_FIRST : PENDING_SECOND;
+}
+
 /* Sets a mode of the list. When it does not run, the firmware's mode is set again. */
 CODE_SEG("PAGE")
 static IGFX_STATUS
@@ -751,14 +773,14 @@ IgfxSetListedMode(
     PIGFX_HW Hw = &DeviceExtension->Hw;
     IGFX_MODE_SET_LOG Log;
     IGFX_STATE State;
-    BOOLEAN WasPending = IgfxIsModeSetPending(DeviceExtension);
+    ULONG WasPending = IgfxReadModeSetPending(DeviceExtension);
     ULONG Registers;
 
     IgfxBuildState(Hw, Mode, &DeviceExtension->Sink, DeviceExtension->Start.Surface, &State);
     VideoPortZeroMemory(&Log, sizeof(Log));
     Log.RestoreStatus = IgfxNotRun;
 
-    if (IgfxSetModeSetPending(DeviceExtension, 1))
+    if (IgfxSetModeSetPending(DeviceExtension, IgfxNextPending(WasPending)))
     {
         DeviceExtension->CurrentMode = ~0UL;
         VideoPortZeroMemory(DeviceExtension->FrameBuffer, IgfxModeStride(Mode) * Mode->VDisplay);
@@ -789,7 +811,7 @@ IgfxSetListedMode(
     if (Log.Status == IgfxGuardNotWritten)
         IgfxSetModeSetPending(DeviceExtension, WasPending);
     else if (Log.Status == IgfxOk || Log.RestoreStatus == IgfxOk)
-        IgfxSetModeSetPending(DeviceExtension, 0);
+        IgfxSetModeSetPending(DeviceExtension, PENDING_NONE);
 
     VideoDebugPrint((Warn, "IntelGfx: %lux%lu, %lu kHz: status %lu, %lu mHz measured, %lu expected, restore %lu\n",
                      Log.Width, Log.Height, Log.Clock, Log.Status, Log.MeasuredMilliHz, Log.ExpectedMilliHz,
@@ -841,7 +863,7 @@ IgfxSetMode(
         Failure[0] = Status;
         Failure[1] = DeviceExtension->Failures;
         VideoPortSetRegistryParameters(DeviceExtension, VALUE_FAILURE, Failure, sizeof(Failure));
-        IgfxSetModeSetPending(DeviceExtension, 1);
+        IgfxSetModeSetPending(DeviceExtension, IgfxNextPending(IgfxReadModeSetPending(DeviceExtension)));
     }
     else if (!(DeviceExtension->WorkedModes & (1UL << Index)) || DeviceExtension->Failures < IGFX_MAX_FAILURES)
     {
@@ -971,13 +993,21 @@ IgfxFindAdapter(
     return NO_ERROR;
 }
 
+/* Called when the display is opened. That does not happen in base video mode, which so does not count as a start. */
 CODE_SEG("PAGE")
 BOOLEAN
 NTAPI
 IgfxInitialize(
     _In_ PVOID HwDeviceExtension)
 {
-    return ((PIGFX_DEVICE_EXTENSION)HwDeviceExtension)->Ready;
+    PIGFX_DEVICE_EXTENSION DeviceExtension = HwDeviceExtension;
+
+    if (DeviceExtension->Ready && DeviceExtension->LeftOut)
+    {
+        DeviceExtension->LeftOut = FALSE;
+        IgfxSetModeSetPending(DeviceExtension, PENDING_RETRY);
+    }
+    return DeviceExtension->Ready;
 }
 
 /* Called when the system takes the screen back, at any IRQL. The boot screen draws in the firmware's frame buffer. */

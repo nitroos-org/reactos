@@ -116,6 +116,7 @@ typedef struct _VIDEO_PORT_DEVICE_EXTENSTION
    BOOLEAN IsVgaDriver;
    BOOLEAN IsVgaDetect;
    BOOLEAN ReportDevice;
+   BOOLEAN ModeSet; /* A mode was set since the device was opened */
    CHAR POINTER_ALIGNMENT MiniPortDeviceExtension[1];
 } VIDEO_PORT_DEVICE_EXTENSION, *PVIDEO_PORT_DEVICE_EXTENSION;
 
