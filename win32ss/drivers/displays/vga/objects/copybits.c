@@ -24,7 +24,10 @@ DrvCopyBits(
         (!ClipObj || ClipObj->iDComplexity == DC_TRIVIAL) &&
         (!XLateObj || (XLateObj->flXlate & XO_TRIVIAL)) &&
         DestRectL->left == 0 && DestRectL->top == 0 &&
-        DestRectL->right == DestObj->sizlBitmap.cx && DestRectL->bottom <= DestObj->sizlBitmap.cy)
+        DestRectL->right == DestObj->sizlBitmap.cx &&
+        DestRectL->bottom > 0 && DestRectL->bottom <= DestObj->sizlBitmap.cy &&
+        SrcPointL->x >= 0 && SrcPointL->x <= SourceObj->sizlBitmap.cx - DestRectL->right &&
+        SrcPointL->y >= 0 && SrcPointL->y <= SourceObj->sizlBitmap.cy - DestRectL->bottom)
     {
         /* Screen to all of a 4 BPP DIB: whole bytes, the rest of each line is cleared */
         DIB_BltFromVGA(SrcPointL->x, SrcPointL->y,

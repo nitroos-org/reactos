@@ -13,6 +13,7 @@
 #define CY 13
 #define MARGIN 3
 
+/* 32 stays the first: windows are drawn in this depth, and nothing else is tried on a screen where it does not arrive */
 static const WORD gDepths[] = { 32, 24, 16, 8, 4, 1 };
 
 typedef struct
@@ -143,6 +144,81 @@ Done:
     return bArrived;
 }
 
+/* A mirrored copy of the same size from a bitmap: it is on the screen, or the call says that it is not */
+static void TestMirrored(HDC hdcScreen, int x, int y, BOOL bHorizontal)
+{
+    HDC hdcSrc = CreateCompatibleDC(hdcScreen);
+    HBITMAP hbmSrc = CreateDib(hdcScreen, 32);
+    int i, j, drawn = 0;
+    BOOL ret;
+
+    hbmSrc = SelectObject(hdcSrc, hbmSrc);
+    PatBlt(hdcSrc, 0, 0, CX, CY, BLACKNESS);
+    PatBlt(hdcScreen, x, y, CX, CY, WHITENESS);
+    if (bHorizontal)
+        ret = StretchBlt(hdcScreen, x + CX - 1, y, -CX, CY, hdcSrc, 0, 0, CX, CY, SRCCOPY);
+    else
+        ret = StretchBlt(hdcScreen, x, y + CY - 1, CX, -CY, hdcSrc, 0, 0, CX, CY, SRCCOPY);
+
+    /* Not at the edges */
+    for (j = 2; j < CY - 2; j++)
+        for (i = 2; i < CX - 2; i++)
+            if (Index(GetPixel(hdcScreen, x + i, y + j)) == 0)
+                drawn++;
+    ok(drawn == (ret ? (CX - 4) * (CY - 4) : 0), "mirrored %s: returned %d, %d pixels drawn\n",
+       bHorizontal ? "left to right" : "top to bottom", ret, drawn);
+
+    DeleteObject(SelectObject(hdcSrc, hbmSrc));
+    DeleteDC(hdcSrc);
+}
+
+/* A copy from the screen to the screen, the two parts overlap; with bClip only three columns of it are drawn */
+static void TestOverlap(HDC hdcScreen, int x, int y, int dx, int dy, BOOL bClip)
+{
+    HDC hdcSrc = CreateCompatibleDC(hdcScreen);
+    HBITMAP hbmSrc = CreateDib(hdcScreen, 32);
+    HRGN hrgn, hrgnColumn;
+    int i, j, bad = 0;
+    BOOL ret;
+
+    hbmSrc = SelectObject(hdcSrc, hbmSrc);
+    for (j = 0; j < CY; j++)
+        for (i = 0; i < CX; i++)
+            SetPixelV(hdcSrc, i, j, Color(Pattern(i, j, 32)));
+    BitBlt(hdcScreen, x, y, CX, CY, hdcSrc, 0, 0, SRCCOPY);
+
+    if (bClip)
+    {
+        hrgn = CreateRectRgn(x + dx, y + dy, x + dx + 12, y + dy + CY);
+        for (i = 14; i <= 28; i += 14)
+        {
+            hrgnColumn = CreateRectRgn(x + dx + i, y + dy, x + dx + i + 12, y + dy + CY);
+            CombineRgn(hrgn, hrgn, hrgnColumn, RGN_OR);
+            DeleteObject(hrgnColumn);
+        }
+        SelectClipRgn(hdcScreen, hrgn);
+        DeleteObject(hrgn);
+    }
+    ret = BitBlt(hdcScreen, x + dx, y + dy, CX, CY, hdcScreen, x, y, SRCCOPY);
+    SelectClipRgn(hdcScreen, NULL);
+    ok(ret, "the copy by %d,%d failed, clip %d\n", dx, dy, bClip);
+
+    for (j = 0; j < CY; j++)
+    {
+        for (i = 0; i < CX; i++)
+        {
+            if (bClip && (i >= 40 || i % 14 >= 12))
+                continue;
+            if (Index(GetPixel(hdcScreen, x + dx + i, y + dy + j)) != Pattern(i, j, 32))
+                bad++;
+        }
+    }
+    ok(!bad, "copied by %d,%d, clip %d: %d wrong pixels\n", dx, dy, bClip, bad);
+
+    DeleteObject(SelectObject(hdcSrc, hbmSrc));
+    DeleteDC(hdcSrc);
+}
+
 START_TEST(ScreenCopyFormats)
 {
     HWND hwnd;
@@ -178,6 +254,13 @@ START_TEST(ScreenCopyFormats)
         }
         if (x < 56)
             break;
+    }
+    if (i == (int)_countof(gDepths))
+    {
+        TestMirrored(hdc, 50, 50, TRUE);
+        TestMirrored(hdc, 50, 50, FALSE);
+        for (i = 0; i < 16; i++)
+            TestOverlap(hdc, 70, 60, (i & 1) ? 5 : -5, (i & 4) ? ((i & 2) ? 3 : -3) : 0, i >= 8);
     }
     ReleaseDC(NULL, hdc);
     DestroyWindow(hwnd);

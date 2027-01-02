@@ -251,35 +251,32 @@ VGAtoVGA(
     IN RECTL *DestRect,
     IN POINTL *SourcePoint)
 {
-    LONG i, i2, j, dx, dy, alterx, altery;
-    static char buf[SCREEN_X];
+    UCHAR Scan[SCREEN_X];
+    RECTL Rect;
+    POINTL Point;
+    LONG y, Width, Height;
 
-    /* Calculate deltas */
-    dx = DestRect->right  - DestRect->left;
-    dy = DestRect->bottom - DestRect->top;
+    if (!VGADDI_ClipCopy(Dest, Source, DestRect, SourcePoint, &Rect, &Point))
+        return TRUE;
 
-    alterx = DestRect->left - SourcePoint->x;
-    altery = DestRect->top - SourcePoint->y;
+    Width = Rect.right - Rect.left;
+    Height = Rect.bottom - Rect.top;
 
-    i = SourcePoint->x;
-    i2 = i + alterx;
-
-    if (SourcePoint->y >= DestRect->top)
+    /* The two parts may overlap: no line is written before it is read */
+    if (Point.y >= Rect.top)
     {
-        for (j = SourcePoint->y; j < SourcePoint->y + dy; j++)
+        for (y = 0; y < Height; y++)
         {
-            LONG j2 = j + altery;
-            vgaReadScan  ( i,  j,  dx, buf );
-            vgaWriteScan ( i2, j2, dx, buf );
+            vgaReadScan(Point.x, Point.y + y, Width, Scan);
+            vgaWriteScan(Rect.left, Rect.top + y, Width, Scan);
         }
     }
     else
     {
-        for(j = (SourcePoint->y + dy - 1); j >= SourcePoint->y; j--)
+        for (y = Height - 1; y >= 0; y--)
         {
-            LONG j2 = j + altery;
-            vgaReadScan  ( i,  j,  dx, buf );
-            vgaWriteScan ( i2, j2, dx, buf );
+            vgaReadScan(Point.x, Point.y + y, Width, Scan);
+            vgaWriteScan(Rect.left, Rect.top + y, Width, Scan);
         }
     }
 
@@ -549,6 +546,9 @@ DrvBitBlt(
             break;
 
         case ROP3_TO_ROP4(SRCCOPY):
+            /* Mirrored copies are not supported */
+            if (DestRect->left > DestRect->right || DestRect->top > DestRect->bottom)
+                return FALSE;
             BltRectFunc = VGADDI_BltSrc;
             break;
 
@@ -564,7 +564,7 @@ DrvBitBlt(
     {
         case DC_TRIVIAL:
             Ret = (*BltRectFunc)(Dest, Source, Mask, ColorTranslation, DestRect,
-                                 SourcePoint, MaskPoint, Brush, BrushPoint,
+                                 &FinalSourcePoint, MaskPoint, Brush, BrushPoint,
                                  rop4);
             break;
         case DC_RECT:
@@ -581,7 +581,7 @@ DrvBitBlt(
             if (Dest == Source)
             {
                 if (DestRect->top <= FinalSourcePoint.y)
-                    Direction = DestRect->left < FinalSourcePoint.y ? CD_RIGHTDOWN : CD_LEFTDOWN;
+                    Direction = DestRect->left < FinalSourcePoint.x ? CD_RIGHTDOWN : CD_LEFTDOWN;
                 else
                     Direction = DestRect->left < FinalSourcePoint.x ? CD_RIGHTUP : CD_LEFTUP;
             }
