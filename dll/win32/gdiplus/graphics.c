@@ -1995,6 +1995,34 @@ static void shorten_bezier_amt(GpPointF * pt, REAL amt, BOOL rev)
     }
 }
 
+/* Whether the pen is so thin on the device that it draws a line of one pixel */
+static GpStatus is_thin_pen(GpGraphics *graphics, GpPen *pen, BOOL *thin)
+{
+    GpPointF points[3] = {{0,0}, {1,0}, {0,1}};
+    GpStatus stat;
+
+    if (pen->unit == UnitPixel)
+    {
+        *thin = pen->width < 1.415;
+        return Ok;
+    }
+
+    points[1].X = pen->width;
+    points[2].Y = pen->width;
+
+    stat = gdip_transform_points(graphics, WineCoordinateSpaceGdiDevice,
+        CoordinateSpaceWorld, points, 3);
+
+    if (stat != Ok)
+        return stat;
+
+    *thin = ((points[1].X-points[0].X)*(points[1].X-points[0].X) +
+             (points[1].Y-points[0].Y)*(points[1].Y-points[0].Y) < 2.0001) &&
+            ((points[2].X-points[0].X)*(points[2].X-points[0].X) +
+             (points[2].Y-points[0].Y)*(points[2].Y-points[0].Y) < 2.0001);
+    return Ok;
+}
+
 /* Draws a combination of bezier curves and lines between points. */
 static GpStatus draw_poly(GpGraphics *graphics, GpPen *pen, GDIPCONST GpPointF * pt,
     GDIPCONST BYTE * types, INT count, BOOL caps)
@@ -2005,6 +2033,9 @@ static GpStatus draw_poly(GpGraphics *graphics, GpPen *pen, GDIPCONST GpPointF *
     GpPointF *ptcopy = malloc(count * sizeof(GpPointF));
     INT i, j;
     GpStatus status = GenericError;
+#ifdef __REACTOS__
+    BOOL thin;
+#endif
 
     if(!count){
         status = Ok;
@@ -2105,6 +2136,20 @@ static GpStatus draw_poly(GpGraphics *graphics, GpPen *pen, GDIPCONST GpPointF *
     }
 
     gdip_transform_points(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceWorld, ptcopy, count);
+
+#ifdef __REACTOS__
+    /* GDI takes pixel centres to be at integer coordinates. With these modes they are half way between.
+     * SOFTWARE_GdipDrawThinPath does the same for a line on an image. */
+    if (pen && (graphics->pixeloffset == PixelOffsetModeHalf || graphics->pixeloffset == PixelOffsetModeHighQuality) &&
+        is_thin_pen(graphics, pen, &thin) == Ok && thin)
+    {
+        for (i = 0; i < count; i++)
+        {
+            ptcopy[i].X -= 0.5;
+            ptcopy[i].Y -= 0.5;
+        }
+    }
+#endif
 
     round_points(pti, ptcopy, count);
 
@@ -4152,32 +4197,14 @@ static GpStatus SOFTWARE_GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *
     GpPath *wide_path;
     GpMatrix *transform=NULL;
     REAL flatness=1.0;
+    BOOL thin;
 
     /* Check if the final pen thickness in pixels is too thin. */
-    if (pen->unit == UnitPixel)
-    {
-        if (pen->width < 1.415)
-            return SOFTWARE_GdipDrawThinPath(graphics, pen, path);
-    }
-    else
-    {
-        GpPointF points[3] = {{0,0}, {1,0}, {0,1}};
-
-        points[1].X = pen->width;
-        points[2].Y = pen->width;
-
-        stat = gdip_transform_points(graphics, WineCoordinateSpaceGdiDevice,
-            CoordinateSpaceWorld, points, 3);
-
-        if (stat != Ok)
-            return stat;
-
-        if (((points[1].X-points[0].X)*(points[1].X-points[0].X) +
-             (points[1].Y-points[0].Y)*(points[1].Y-points[0].Y) < 2.0001) &&
-            ((points[2].X-points[0].X)*(points[2].X-points[0].X) +
-             (points[2].Y-points[0].Y)*(points[2].Y-points[0].Y) < 2.0001))
-            return SOFTWARE_GdipDrawThinPath(graphics, pen, path);
-    }
+    stat = is_thin_pen(graphics, pen, &thin);
+    if (stat != Ok)
+        return stat;
+    if (thin)
+        return SOFTWARE_GdipDrawThinPath(graphics, pen, path);
 
     stat = GdipClonePath(path, &wide_path);
 
