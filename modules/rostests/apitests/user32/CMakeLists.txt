@@ -284,6 +284,7 @@ list(APPEND SOURCE
     RedirSeeThrough.c
     RedirScroll.c
     RedrawWindow.c
+    RedrawWindowRgn.c
     RedrawWindowThreadEnd.c
     RegisterClassEx.c
     RegisterHotKey.c

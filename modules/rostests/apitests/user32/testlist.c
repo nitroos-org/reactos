@@ -314,6 +314,7 @@ extern void func_RedirPresent(void);
 extern void func_RedirSeeThrough(void);
 extern void func_RedirScroll(void);
 extern void func_RedrawWindow(void);
+extern void func_RedrawWindowRgn(void);
 extern void func_RedrawWindowThreadEnd(void);
 extern void func_RegisterHotKey(void);
 extern void func_RegisterClassEx(void);
@@ -754,6 +755,7 @@ const struct test winetest_testlist[] =
     { "RedirSeeThrough", func_RedirSeeThrough },
     { "RedirScroll", func_RedirScroll },
     { "RedrawWindow", func_RedrawWindow },
+    { "RedrawWindowRgn", func_RedrawWindowRgn },
     { "RedrawWindowThreadEnd", func_RedrawWindowThreadEnd },
     { "RegisterHotKey", func_RegisterHotKey },
     { "RegisterClassEx", func_RegisterClassEx },
