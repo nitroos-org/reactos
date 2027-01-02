@@ -2461,6 +2461,14 @@ void rpc_execute_call(struct dispatch_params *params)
     }
 
     apt = com_get_current_apt();
+    if (!apt)
+    {
+        /* The thread left its apartment while the call was in its message queue: the objects of the apartment are
+         * not called any more, and the caller gets a failure. */
+        WARN("the apartment of the call is gone\n");
+        params->hr = RPC_E_DISCONNECTED;
+        goto exit;
+    }
 
     /* handle ORPCTHIS and server extensions */
 

@@ -9,6 +9,8 @@
  * threading model in a host apartment. Here the ordinary uses of both still work:
  * - a call from another apartment of this process, and from another process, to an object of a single-threaded
  *   apartment; the cross-process call also from inside a sent message (an input-synchronized method);
+ * - a call from another process that is in the message queue of the apartment's thread when the thread leaves the
+ *   apartment: the object is not called, the caller gets a failure, and the thread goes on reading its messages;
  * - the creation of an object of an apartment-threaded class from a free-threaded apartment, and of a
  *   free-threaded class from a single-threaded apartment. The class is registered by the test with ole32.dll as its
  *   server, which has no such class: the request has run in the host apartment when COM returns the error of
@@ -113,7 +115,20 @@ static void PumpUntilReleased(DWORD Ms)
 
 /* ---- another process: the server of an object of its single-threaded apartment ---- */
 
-static void Server(void)
+/* Waits, without reading a message, until one is in the queue of this thread */
+static void WaitForPostedMessage(void)
+{
+    DWORD Start = GetTickCount();
+
+    while (!(HIWORD(GetQueueStatus(QS_POSTMESSAGE)) & QS_POSTMESSAGE))
+    {
+        if (GetTickCount() - Start > WAIT_MS)
+            ExitProcess(0x81);
+        Sleep(10);
+    }
+}
+
+static void Server(BOOL Leave)
 {
     LARGE_INTEGER Zero = { { 0 } };
     ULARGE_INTEGER Size;
@@ -122,6 +137,7 @@ static void Server(void)
     BYTE *Data;
     char Hex[2048];
     DWORD i, Len = 0, Done;
+    MSG Msg;
 
     if (FAILED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED)) ||
         FAILED(CreateStreamOnHGlobal(NULL, TRUE, &Stream)) ||
@@ -136,8 +152,18 @@ static void Server(void)
         Len += sprintf(Hex + Len, "%02x", Data[i]);
     GlobalUnlock(Global);
     Hex[Len++] = '\n';
+    while (PeekMessageW(&Msg, NULL, 0, 0, PM_REMOVE))
+        DispatchMessageW(&Msg);
     if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), Hex, Len, &Done, NULL))
         ExitProcess(0x80);
+
+    if (Leave)
+    {
+        /* the first call of the client is queued for this thread, which leaves its apartment before it reads it */
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        WaitForPostedMessage();
+        CoUninitialize();
+    }
 
     /* serves the calls until the client has released its proxy; the exit code is the number of calls it served */
     PumpUntilReleased(WAIT_MS);
@@ -205,39 +231,62 @@ static DWORD WINAPI SenderThread(LPVOID Param)
     return 0;
 }
 
-static void CrossProcessCells(const char *Exe, HWND Window)
+/* Starts this program as a server and gives its first line: the marshal data of its object */
+static BOOL StartServer(const char *Exe, const char *Mode, PROCESS_INFORMATION *Pi, HANDLE *OutRead, char *Hex, DWORD Max)
 {
     SECURITY_ATTRIBUTES Sa = { sizeof(Sa), NULL, TRUE };
     STARTUPINFOA Si = { sizeof(Si) };
-    PROCESS_INFORMATION Pi;
-    HANDLE OutRead, OutWrite;
-    char CommandLine[MAX_PATH + 64], Hex[2048];
-    DWORD Code = ~0u;
-    HWND Result = NULL;
-    HANDLE Thread;
-    HRESULT hr;
+    HANDLE OutWrite;
+    char CommandLine[MAX_PATH + 64];
 
-    if (!CreatePipe(&OutRead, &OutWrite, &Sa, 0))
+    if (!CreatePipe(OutRead, &OutWrite, &Sa, 0))
     {
         skip("CreatePipe failed: %lu\n", GetLastError());
-        return;
+        return FALSE;
     }
-    SetHandleInformation(OutRead, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(*OutRead, HANDLE_FLAG_INHERIT, 0);
     Si.dwFlags = STARTF_USESTDHANDLES;
     Si.hStdOutput = OutWrite;
     Si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
     Si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    sprintf(CommandLine, "\"%s\" ApartmentWindowCalls server", Exe);
-    if (!CreateProcessA(Exe, CommandLine, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &Si, &Pi))
+    sprintf(CommandLine, "\"%s\" ApartmentWindowCalls %s", Exe, Mode);
+    if (!CreateProcessA(Exe, CommandLine, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &Si, Pi))
     {
         skip("CreateProcessA failed: %lu\n", GetLastError());
-        CloseHandle(OutRead);
+        CloseHandle(*OutRead);
         CloseHandle(OutWrite);
-        return;
+        return FALSE;
     }
     CloseHandle(OutWrite);
+    ok(ReadLine(*OutRead, Hex, Max), "no marshal data from the server\n");
+    return TRUE;
+}
 
-    ok(ReadLine(OutRead, Hex, sizeof(Hex)), "no marshal data from the server\n");
+/* The exit code of the server: the number of calls it served */
+static DWORD EndServer(PROCESS_INFORMATION *Pi, HANDLE OutRead)
+{
+    DWORD Code = ~0u;
+
+    CloseHandle(OutRead);
+    if (WaitForSingleObject(Pi->hProcess, WAIT_MS + 10000) != WAIT_OBJECT_0)
+        TerminateProcess(Pi->hProcess, 0xff);
+    GetExitCodeProcess(Pi->hProcess, &Code);
+    CloseHandle(Pi->hThread);
+    CloseHandle(Pi->hProcess);
+    return Code;
+}
+
+static void CrossProcessCells(const char *Exe, HWND Window)
+{
+    PROCESS_INFORMATION Pi;
+    HANDLE OutRead, Thread;
+    char Hex[2048];
+    DWORD Code;
+    HWND Result = NULL;
+    HRESULT hr;
+
+    if (!StartServer(Exe, "server", &Pi, &OutRead, Hex, sizeof(Hex)))
+        return;
     g_proxy = NULL;
     hr = UnmarshalHex(Hex, &g_proxy);
     ok(hr == S_OK, "CoUnmarshalInterface returned %08lx\n", hr);
@@ -271,13 +320,34 @@ static void CrossProcessCells(const char *Exe, HWND Window)
         IOleWindow_Release(g_proxy);
         g_proxy = NULL;
     }
-    CloseHandle(OutRead);
-    if (WaitForSingleObject(Pi.hProcess, WAIT_MS + 10000) != WAIT_OBJECT_0)
-        TerminateProcess(Pi.hProcess, 0xff);
-    GetExitCodeProcess(Pi.hProcess, &Code);
+    Code = EndServer(&Pi, OutRead);
     ok(Code == 2, "the server served %lu calls, expected 2\n", Code);
-    CloseHandle(Pi.hThread);
-    CloseHandle(Pi.hProcess);
+}
+
+/* The thread of the object leaves its apartment while the call is in its message queue, and then reads the message */
+static void LeftApartmentCell(const char *Exe)
+{
+    PROCESS_INFORMATION Pi;
+    HANDLE OutRead;
+    IOleWindow *Proxy = NULL;
+    char Hex[2048];
+    DWORD Code;
+    HWND Result = NULL;
+    HRESULT hr;
+
+    if (!StartServer(Exe, "leave", &Pi, &OutRead, Hex, sizeof(Hex)))
+        return;
+    hr = UnmarshalHex(Hex, &Proxy);
+    ok(hr == S_OK, "CoUnmarshalInterface returned %08lx\n", hr);
+    if (hr == S_OK)
+    {
+        hr = IOleWindow_GetWindow(Proxy, &Result);
+        ok(FAILED(hr), "the call to the apartment that was left returned %08lx\n", hr);
+        trace("the call to the apartment that was left returned %08lx\n", hr);
+        IOleWindow_Release(Proxy);
+    }
+    Code = EndServer(&Pi, OutRead);
+    ok(Code == 0, "the server that left its apartment ended with %08lx, expected 0 calls\n", Code);
 }
 
 /* ---- a call from another apartment of this process ---- */
@@ -552,8 +622,8 @@ START_TEST(ApartmentWindowCalls)
     HWND Window;
     HRESULT hr;
 
-    if (winetest_get_mainargs(&Argv) >= 3 && !strcmp(Argv[2], "server"))
-        Server();
+    if (winetest_get_mainargs(&Argv) >= 3 && (!strcmp(Argv[2], "server") || !strcmp(Argv[2], "leave")))
+        Server(!strcmp(Argv[2], "leave"));
 
     hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     ok(hr == S_OK, "CoInitializeEx returned %08lx\n", hr);
@@ -569,6 +639,7 @@ START_TEST(ApartmentWindowCalls)
     SameProcessCell();
     FilterCell();
     CrossProcessCells(Exe, Window);
+    LeftApartmentCell(Exe);
 
     if (Register(KEY_APARTMENT, L"Apartment") && Register(KEY_FREE, L"Free"))
     {
