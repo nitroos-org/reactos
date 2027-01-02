@@ -12,6 +12,7 @@
 #include "nu_txn.h"
 #include "nu_fakefs.h"
 #include "nu_trel.h"
+#include "nu_watch.h"
 
 /* ---- a machine ---- */
 typedef struct world
@@ -4102,8 +4103,49 @@ static void t_engine_first(void)
     trel_free(&r1); trel_free(&r2); trel_free(&r3); trel_free(&r2n); trel_free(&r4);
 }
 
+/* the time bound of the step before the logon, with this loop as its clock */
+static unsigned watch_ends(unsigned every, unsigned until, int *how)
+{
+    nu_watch w = { 0 };
+    unsigned long progress = 0;
+    unsigned t;
+    int v = NU_WATCH_GO;
+
+    for (t = 1; t <= 100000 && v == NU_WATCH_GO; t++)
+    {
+        if (every && t <= until && t % every == 0)
+            progress++;                             /* something got done in this second */
+        v = nu_watch_second(&w, progress);
+    }
+    *how = v;
+    return w.elapsed;
+}
+
+static void t_watch(void)
+{
+    nu_watch w = { 0 };
+    unsigned t;
+    int how;
+
+    t = watch_ends(0, 0, &how);
+    NUT_CHECK(how == NU_WATCH_STALLED && t == NU_WATCH_STALL_SECONDS, "nothing moves: ended for that after the stall time (%d, %u s)\n", how, t);
+    t = watch_ends(NU_WATCH_STALL_SECONDS - 1, NU_WATCH_TOTAL_SECONDS / 2, &how);
+    NUT_CHECK(how == NU_WATCH_STALLED && t > NU_WATCH_TOTAL_SECONDS / 2 && t <= NU_WATCH_TOTAL_SECONDS / 2 + NU_WATCH_STALL_SECONDS,
+              "slow steady progress goes on, and is ended the stall time after it stops (%d, %u s)\n", how, t);
+    t = watch_ends(NU_WATCH_STALL_SECONDS - 1, 100000, &how);
+    NUT_CHECK(how == NU_WATCH_OVER && t == NU_WATCH_TOTAL_SECONDS, "progress that never ends: ended at the total (%d, %u s)\n", how, t);
+    t = watch_ends(1, 100000, &how);
+    NUT_CHECK(how == NU_WATCH_OVER && t == NU_WATCH_TOTAL_SECONDS, "fast progress too (%d, %u s)\n", how, t);
+    /* the count may wrap: any change is progress */
+    w.last = (unsigned long)-1;
+    w.idle = NU_WATCH_STALL_SECONDS - 1;
+    how = nu_watch_second(&w, 0);
+    NUT_CHECK(how == NU_WATCH_GO && w.idle == 0, "a count that wrapped is a change (%d, idle %u)\n", how, w.idle);
+}
+
 static void nut_run(int quick)
 {
+    t_watch();
     t_left_out();
     t_basic();
     t_rootcache();

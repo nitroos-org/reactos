@@ -6,8 +6,9 @@
  *              that could not be done while the old files ran) and does nothing else: no download, no signature decision, no new trust, no lock
  *              (nothing else of the engine runs yet). The journal is read first without changing anything; when it has nothing of that kind, or
  *              there is no engine directory, the program ends at once and creates nothing. Recovery of every other state is left to the service.
- *              It never delays the boot by more than BOUND_SECONDS: a watchdog thread ends the process after that, whatever it waits for. A
- *              transaction that is cut short that way is simply finished by the next run (the journal is the state).
+ *              A watchdog thread ends the process when nothing moved for a while, and after a fixed total whatever moves (nu_watch.h), so a boot
+ *              cannot hang on it; a large update on a slow disk is not cut off while it gets somewhere. When it takes more than a few seconds,
+ *              one line on the boot screen says why. A transaction that is cut short is finished by a later run (the journal is the state).
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 #define WIN32_NO_STATUS
@@ -18,8 +19,9 @@
 #include <ntstatus.h>
 #include "nu_txn.h"
 #include "nu_fs_win32.h"
+#include "nu_watch.h"
 
-#define BOUND_SECONDS 20
+#define NOTICE_SECONDS 5
 #define RESULT_FILE   NU_P_ENGINE "/bootrec.last"
 
 /* memory for the engine: the process heap (a native program has no C runtime) */
@@ -48,12 +50,21 @@ void free(void *p)
 #ifndef NU_BOOTREC_TEST_NOWATCHDOG
 static DWORD WINAPI watchdog(LPVOID arg)
 {
+    UNICODE_STRING notice = RTL_CONSTANT_STRING(L"Finishing an update, please wait...\n");
+    nu_watch watch = { 0 };
     LARGE_INTEGER d;
+    int v;
 
     (void)arg;
-    d.QuadPart = -(LONGLONG)BOUND_SECONDS * 10000000;
-    NtDelayExecution(FALSE, &d);
-    DbgPrint("NITRO-BOOTREC: not done after %d s, ended\n", BOUND_SECONDS);
+    d.QuadPart = -10000000;
+    do
+    {
+        NtDelayExecution(FALSE, &d);
+        v = nu_watch_second(&watch, nu_fs_win32_progress());
+        if (v == NU_WATCH_GO && watch.elapsed == NOTICE_SECONDS)
+            NtDisplayString(&notice);
+    } while (v == NU_WATCH_GO);
+    DbgPrint("NITRO-BOOTREC: %s after %u s, ended\n", v == NU_WATCH_STALLED ? "no progress" : "not done", watch.elapsed);
     NtTerminateProcess(NtCurrentProcess(), STATUS_TIMEOUT);
     return 0;
 }

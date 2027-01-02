@@ -5264,7 +5264,7 @@ static void row_bootbound(void)
     ms = GetTickCount() - t0;
     printf("MEAS bound: a program that hangs when it has work: exit 0x%08lx after %lu ms\n", (unsigned long)code, (unsigned long)ms);
     NUT_CHECK(code == 0x00000102u, "the watchdog ended it with the timeout status (0x%08lx)\n", (unsigned long)code);
-    NUT_CHECK(ms >= 19000 && ms <= 24000, "after about 20 seconds (%lu ms)\n", (unsigned long)ms);
+    NUT_CHECK(ms >= 29000 && ms <= 36000, "after about 30 seconds without progress (%lu ms)\n", (unsigned long)ms);
     /* the same journal, and a build whose time bound cannot be set: it does nothing and ends at once; the real program then finishes the work */
     {
         WCHAR nowd[MAX_PATH], real[MAX_PATH], lastp[MAX_PATH];
