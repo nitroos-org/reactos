@@ -2588,6 +2588,40 @@ Exit:
 }
 
 /*
+ * Makes a region of the system, without a handle, with what the region of the handle holds now. The pointer to the
+ * region of a handle is good only while that region is locked, and no region stays locked across a callback to user
+ * mode: what is used after the unlock is the copy. The thread holds the copy, UserFreeRegionCo frees it.
+ * STATUS_INVALID_HANDLE: the handle is not that of a region the process can use. *pRgn is NULL after a failure.
+ */
+NTSTATUS
+FASTCALL
+UserCopyRegionCo(HRGN hrgn, PREGION *pRgn, PUSER_HELD_POOL_ENTRY HeldEntry)
+{
+   PREGION Rgn;
+   NTSTATUS Status = STATUS_SUCCESS;
+
+   *pRgn = UserHoldRegionCo(IntSysCreateRectpRgn(0, 0, 0, 0), HeldEntry);
+   if (!*pRgn)
+      return STATUS_NO_MEMORY;
+
+   Rgn = REGION_LockRgn(hrgn);
+   if (Rgn)
+   {
+      if (IntGdiCombineRgn(*pRgn, Rgn, NULL, RGN_COPY) == ERROR)
+         Status = STATUS_NO_MEMORY;
+      REGION_UnlockRgn(Rgn);
+   }
+   else
+   {
+      Status = STATUS_INVALID_HANDLE;
+   }
+
+   if (!NT_SUCCESS(Status))
+      UserFreeRegionCo(pRgn, HeldEntry);
+   return Status;
+}
+
+/*
  * NtUserRedrawWindow
  *
  * Status
@@ -2607,6 +2641,7 @@ NtUserRedrawWindow(
    USER_REFERENCE_ENTRY Ref;
    NTSTATUS Status = STATUS_SUCCESS;
    PREGION RgnUpdate = NULL;
+   USER_HELD_POOL_ENTRY HeldUpdate;
 
    TRACE("Enter NtUserRedrawWindow\n");
    UserEnterExclusive();
@@ -2645,18 +2680,14 @@ NtUserRedrawWindow(
       goto Exit; // Return FALSE
    }
 
-   /* We can't hold lock on GDI objects while doing roundtrips to user mode,
-    * so it will be copied.
-    */
+   /* The redraw works on a copy of the caller's region */
    if (hrgnUpdate > HRGN_WINDOW)
    {
-       RgnUpdate = REGION_LockRgn(hrgnUpdate);
-       if (!RgnUpdate)
+       if (!NT_SUCCESS(UserCopyRegionCo(hrgnUpdate, &RgnUpdate, &HeldUpdate)))
        {
            EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
            goto Exit; // Return FALSE
        }
-       REGION_UnlockRgn(RgnUpdate);
    }
    else if (hrgnUpdate == HRGN_WINDOW) // Trap it out.
    {
@@ -2671,6 +2702,7 @@ NtUserRedrawWindow(
                               flags);
 
    UserDerefObjectCo(Wnd);
+   UserFreeRegionCo(&RgnUpdate, &HeldUpdate);
 
 Exit:
    TRACE("Leave NtUserRedrawWindow, ret=%i\n", Ret);
