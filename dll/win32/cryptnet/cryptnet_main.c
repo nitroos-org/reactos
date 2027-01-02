@@ -2082,7 +2082,7 @@ static BOOL is_weak_signature_algorithm(const CRYPT_ALGORITHM_IDENTIFIER *alg, B
 {
     const CRYPT_OID_INFO *info;
 
-    if (!alg->pszObjId) return TRUE;
+    if (!alg->pszObjId || !*alg->pszObjId) return TRUE;
     if (!(info = CryptFindOIDInfo(CRYPT_OID_INFO_OID_KEY, alg->pszObjId, CRYPT_SIGN_ALG_OID_GROUP_ID))) return FALSE;
     if (info->Algid == CALG_SHA1) return !allow_sha1;
     return info->Algid == CALG_MD2 || info->Algid == CALG_MD4 || info->Algid == CALG_MD5;
