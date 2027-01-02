@@ -58,6 +58,7 @@ typedef struct _IGFX_SINK
     BOOLEAN Hdmi;               /* Has the HDMI vendor block */
     BOOLEAN SelectableRange;    /* Honours the RGB range of the AVI infoframe */
     ULONG MaxClock;             /* kHz */
+    ULONG PreferredWidth, PreferredHeight;  /* What the monitor asks for, also when no mode has it; 0 if it does not say */
     ULONG ModeCount;
     IGFX_MODE Modes[IGFX_MAX_MODES];    /* The last one of a size has the rate to use by default */
 } IGFX_SINK, *PIGFX_SINK;
@@ -157,6 +158,7 @@ VOID IgfxBuildState(_In_ const IGFX_HW *Hw, _In_ const IGFX_MODE *Mode, _In_ con
 BOOLEAN IgfxEdidBlockValid(_In_reads_bytes_(IGFX_EDID_BLOCK) const UCHAR *Block, _In_ BOOLEAN Base);
 BOOLEAN IgfxParseEdid(_In_reads_bytes_(Length) const UCHAR *Edid, _In_ ULONG Length,
                       _In_ ULONG MaxClock, _Out_ PIGFX_SINK Sink);
+ULONG IgfxChooseDefaultMode(_In_ const IGFX_SINK *Sink, _In_ ULONG FirmwareWidth, _In_ ULONG FirmwareHeight);
 
 /* hw.c */
 IGFX_STATUS IgfxReadFirmwareState(_Inout_ PIGFX_HW Hw);
