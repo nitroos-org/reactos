@@ -6451,7 +6451,7 @@ static BOOL CRYPT_AsnDecodeOCSPBasicResponseEntry(const BYTE *pbEncoded, DWORD c
        CRYPT_AsnDecodeIntegerInternal, sizeof(CRYPT_INTEGER_BLOB), FALSE, TRUE,
        offsetof(OCSP_BASIC_RESPONSE_ENTRY, CertId.SerialNumber.pbData), 0 },
      { 0, offsetof(OCSP_BASIC_RESPONSE_ENTRY, dwCertStatus),
-       CRYPT_AsnDecodeCertStatus, sizeof(DWORD), FALSE, TRUE,
+       CRYPT_AsnDecodeCertStatus, MEMBERSIZE(OCSP_BASIC_RESPONSE_ENTRY, dwCertStatus, ThisUpdate), FALSE, TRUE,
        offsetof(OCSP_BASIC_RESPONSE_ENTRY, pRevokedInfo), 0 },
      { ASN_GENERALTIME, offsetof(OCSP_BASIC_RESPONSE_ENTRY, ThisUpdate),
        CRYPT_AsnDecodeGeneralizedTime, sizeof(FILETIME), FALSE, FALSE,
