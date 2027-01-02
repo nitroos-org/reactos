@@ -7,6 +7,7 @@
 
 #include "precomp.h"
 #include <wingdi.h>
+#include <winuser.h>
 
 #ifndef SW_SHOWNOACTIVATE
 #define SW_SHOWNOACTIVATE 4
@@ -178,6 +179,40 @@ CheckRequests(
     }
 }
 
+/* The size that the calls report is for 96 DPI, the cells of the window have it at the DPI of the screen */
+static
+VOID
+CheckDrawnSize(
+    _In_ HANDLE hCon,
+    _In_ COORD Size)
+{
+    CONSOLE_SCREEN_BUFFER_INFO Info;
+    BOOL (WINAPI *pSetProcessDPIAware)(VOID);
+    int Dpi, Rows, Expected;
+    RECT Client;
+    HDC hDC;
+
+    /* A process that does not know about the DPI may be told 96 */
+    pSetProcessDPIAware = (PVOID)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDPIAware");
+    if (pSetProcessDPIAware)
+        pSetProcessDPIAware();
+    hDC = GetDC(NULL);
+    Dpi = GetDeviceCaps(hDC, LOGPIXELSY);
+    ReleaseDC(NULL, hDC);
+
+    if (!GetConsoleScreenBufferInfo(hCon, &Info) || !GetClientRect(GetConsoleWindow(), &Client))
+    {
+        Fail("no window or buffer, error %lu", GetLastError());
+        return;
+    }
+
+    /* A scroll bar at the bottom is less than one row high or outside the client area */
+    Rows = Info.srWindow.Bottom - Info.srWindow.Top + 1;
+    Expected = Rows * MulDiv(Size.Y, Dpi, 96);
+    CHECK(Client.bottom >= Expected - Rows && Client.bottom <= Expected + Rows,
+          "%d rows of %d pixels at %d DPI are %ld pixels high", Rows, Size.Y, Dpi, Client.bottom);
+}
+
 /*
  * The child has a console of its own, with a shown window ("shown") or without
  * one ("hidden"). It checks the font calls and writes what failed to its output.
@@ -243,6 +278,11 @@ RunChild(
         CHECK(FontEx.dwFontSize.X == 0 && FontEx.dwFontSize.Y == 16 && FontEx.FontFamily == 4 && FontEx.FontWeight == 0,
               "hidden console font %dx%d family 0x%x weight %u", FontEx.dwFontSize.X, FontEx.dwFontSize.Y,
               FontEx.FontFamily, FontEx.FontWeight);
+    }
+
+    else
+    {
+        CheckDrawnSize(hCon, FontEx.dwFontSize);
     }
 
     /* The calls by number have nothing to count or select */

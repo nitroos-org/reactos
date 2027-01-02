@@ -622,6 +622,16 @@ CreateDerivedFont(HFONT OrgFont,
     return CreateFontIndirectW(&lf);
 }
 
+INT
+GuiGetScreenDpi(VOID)
+{
+    HDC hDC = GetDC(NULL);
+    INT Dpi = hDC ? GetDeviceCaps(hDC, LOGPIXELSY) : 0;
+
+    if (hDC) ReleaseDC(NULL, hDC);
+    return Dpi > 0 ? Dpi : USER_DEFAULT_SCREEN_DPI;
+}
+
 BOOL
 InitFonts(
     _Inout_ PGUI_CONSOLE_DATA GuiData,
@@ -642,6 +652,7 @@ InitFonts(
     UINT OldCharHeight = GuiData->CharHeight;
     COORD OldFontSize  = GuiData->GuiInfo.FontSize;
     WCHAR NewFaceName[LF_FACESIZE];
+    INT Dpi;
 
     /* Default to current code page if none has been provided */
     if (!CodePage)
@@ -657,9 +668,12 @@ InitFonts(
     StringCchCopyNW(NewFaceName, ARRAYSIZE(NewFaceName),
                     FaceName, LF_FACESIZE);
 
-    /* NOTE: FontSize is always in cell height/width units (pixels) */
-    hFont = CreateConsoleFontEx((LONG)(ULONG)FontSize.Y,
-                                (LONG)(ULONG)FontSize.X,
+    /* NOTE: FontSize is always in cell height/width units (pixels at 96 DPI). Only the
+     * font that is drawn with follows the DPI of the screen: programs and the stored
+     * settings of the console see the size for 96 DPI, whatever the DPI is. */
+    Dpi = GuiGetScreenDpi();
+    hFont = CreateConsoleFontEx(MulDiv(FontSize.Y, Dpi, USER_DEFAULT_SCREEN_DPI),
+                                MulDiv(FontSize.X, Dpi, USER_DEFAULT_SCREEN_DPI),
                                 NewFaceName,
                                 FontWeight,
                                 FontFamily,
@@ -728,13 +742,13 @@ InitFonts(
                     NewFaceName, ARRAYSIZE(NewFaceName));
     GuiData->GuiInfo.FontWeight = FontData.Weight;
     GuiData->GuiInfo.FontFamily = FontData.Family;
-    GuiData->GuiInfo.FontSize   = FontData.Size;
+    GuiData->GuiInfo.FontSize   = FontSize;
 
     /* Resize the terminal, in case the new font has a different size */
     if ((OldCharWidth  != GuiData->CharWidth)  ||
         (OldCharHeight != GuiData->CharHeight) ||
-        (OldFontSize.X != FontData.Size.X ||
-         OldFontSize.Y != FontData.Size.Y))
+        (OldFontSize.X != FontSize.X ||
+         OldFontSize.Y != FontSize.Y))
     {
         TermResizeTerminal(GuiData->Console);
     }
