@@ -62,6 +62,9 @@ enum nu_code
     NU_E_STALE_RECORD,          /* the installed record belongs to an earlier installation */
     NU_E_FORMAT,                /* the journal or a record is of another format than this program reads: left as it is */
     NU_E_REGISTRY_OPS,          /* a plan of a release that lists registry operations */
+    NU_E_ROOT_SPEC,             /* a signed document of a format this program does not read (its spec is not 1): one code per document */
+    NU_E_CHANNEL_SPEC,
+    NU_E_RELEASE_SPEC,
     NU_E_COUNT
 };
 
