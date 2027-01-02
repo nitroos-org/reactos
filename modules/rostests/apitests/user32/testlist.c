@@ -290,6 +290,7 @@ extern void func_MsgWaitForMultipleObjectsEx(void);
 extern void func_NCRButtonDown(void);
 extern void func_NcPaintActive(void);
 extern void func_NcPaintClient(void);
+extern void func_NcPaintMdiChild(void);
 extern void func_NcPaintRgn(void);
 extern void func_NcPaintSized(void);
 extern void func_NextDlgItem(void);
@@ -740,6 +741,7 @@ const struct test winetest_testlist[] =
     { "NCRButtonDown", func_NCRButtonDown },
     { "NcPaintActive", func_NcPaintActive },
     { "NcPaintClient", func_NcPaintClient },
+    { "NcPaintMdiChild", func_NcPaintMdiChild },
     { "NcPaintRgn", func_NcPaintRgn },
     { "NcPaintSized", func_NcPaintSized },
     { "NextDlgItem", func_NextDlgItem },

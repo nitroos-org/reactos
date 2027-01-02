@@ -261,6 +261,7 @@ list(APPEND SOURCE
     NCRButtonDown.c
     NcPaintActive.c
     NcPaintClient.c
+    NcPaintMdiChild.c
     NcPaintRgn.c
     NcPaintSized.c
     NextDlgItem.c
