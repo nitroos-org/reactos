@@ -193,6 +193,7 @@ list(APPEND SOURCE
     RealizePalette.c
     RemoveFontResourceEx.c
     ScaleExtents.c
+    ScreenCopyFormats.c
     SelectBitmapOwner.c
     SelectClipRgnWindow.c
     SelectObject.c

@@ -8,6 +8,8 @@
 
 #include <vgaddi.h>
 
+#include "bitblt.h"
+
 BOOL APIENTRY
 DrvCopyBits(
     OUT SURFOBJ*  DestObj,
@@ -17,29 +19,20 @@ DrvCopyBits(
     IN  RECTL*    DestRectL,
     IN  POINTL*   SrcPointL)
 {
-    BOOL Done = FALSE;
-
     if (STYPE_BITMAP == DestObj->iType && BMF_4BPP == DestObj->iBitmapFormat &&
-        STYPE_DEVICE == SourceObj->iType)
+        STYPE_DEVICE == SourceObj->iType &&
+        (!ClipObj || ClipObj->iDComplexity == DC_TRIVIAL) &&
+        (!XLateObj || (XLateObj->flXlate & XO_TRIVIAL)) &&
+        DestRectL->left == 0 && DestRectL->top == 0 &&
+        DestRectL->right == DestObj->sizlBitmap.cx && DestRectL->bottom <= DestObj->sizlBitmap.cy)
     {
-        /* Screen to 4 BPP DIB */
+        /* Screen to all of a 4 BPP DIB: whole bytes, the rest of each line is cleared */
         DIB_BltFromVGA(SrcPointL->x, SrcPointL->y,
-                       DestRectL->right - DestRectL->left,
-                       DestRectL->bottom - DestRectL->top,
+                       DestRectL->right, DestRectL->bottom,
                        DestObj->pvScan0, DestObj->lDelta);
-        Done = TRUE;
-    }
-    else if (STYPE_DEVICE == DestObj->iType &&
-             STYPE_BITMAP == SourceObj->iType && BMF_4BPP == SourceObj->iBitmapFormat)
-    {
-        /* 4 BPP DIB to Screen */
-        DIB_BltToVGA(DestRectL->left, DestRectL->top,
-                     DestRectL->right - DestRectL->left,
-                     DestRectL->bottom - DestRectL->top,
-                     SourceObj->pvScan0, SourceObj->lDelta,
-                     0);
-        Done = TRUE;
+        return TRUE;
     }
 
-    return Done;
+    return DrvBitBlt(DestObj, SourceObj, NULL, ClipObj, XLateObj, DestRectL, SrcPointL,
+                     NULL, NULL, NULL, ROP3_TO_ROP4(SRCCOPY));
 }
