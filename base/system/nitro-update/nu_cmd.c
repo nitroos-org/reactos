@@ -481,7 +481,7 @@ static int report_result(sess *s, const char *what, int rc, const nu_txn_result 
 {
     if (rc == NU_E_PENDING || (rc == NU_OK && res->state == NU_TX_PENDING))
     {
-        say(s->cfg, "%s: %u file(s) in use; the rest is finished by the next run (restart the computer, or run: nitro-update recover)", what,
+        say(s->cfg, "%s: %u file(s) in use; the rest is finished by a later run (restart the computer; if they stay, run: nitro-update recover, then restart again)", what,
             (unsigned)res->npending);
         return NU_CMD_PENDING;
     }

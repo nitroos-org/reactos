@@ -151,6 +151,10 @@ int nu_txn_recover(const nu_txn_env *env, nu_txn_result *res);
  * NU_E_FORMAT when it is of another format, NU_E_STORE when there is work and a record cannot be read. */
 int nu_txn_boot_pending(const nu_txn_env *env, int *needed);
 
+/* Removes the record of unfinished attempts of the step before the logon: done before a new transaction and on a recovery the user asks for.
+ * NU_OK when there is none; NU_E_FS when it cannot be removed. */
+int nu_txn_forget_boot_attempts(const nu_txn_env *env);
+
 /* Installs the release. Refuses when hold is set (NU_E_HELD), when the previous transaction cannot be finished, on any rule of the plan
  * (boot-critical, directory, config class), and when free space is short. Nothing is changed before the plan is durable in the journal. */
 int nu_txn_apply(const nu_txn_env *env, const nu_release *rel, const nu_txn_blobs *blobs, nu_txn_result *res);
