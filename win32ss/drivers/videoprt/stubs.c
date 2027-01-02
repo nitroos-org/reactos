@@ -24,15 +24,6 @@
 #define NDEBUG
 #include <debug.h>
 
-VP_STATUS
-NTAPI
-VideoPortFlushRegistry(
-    PVOID HwDeviceExtension)
-{
-    UNIMPLEMENTED;
-    return 0;
-}
-
 ULONG
 NTAPI
 VideoPortGetAssociatedDeviceID(

@@ -1380,6 +1380,45 @@ VideoPortSetRegistryParameters(
 
 /*
  * @implemented
+ *
+ * Writes the changes to the adapter's registry key to the disk.
+ */
+VP_STATUS
+NTAPI
+VideoPortFlushRegistry(
+    PVOID HwDeviceExtension)
+{
+    PVIDEO_PORT_DEVICE_EXTENSION DeviceExtension;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    HANDLE KeyHandle;
+    NTSTATUS Status;
+
+    DeviceExtension = VIDEO_PORT_GET_DEVICE_EXTENSION(HwDeviceExtension);
+    TRACE_(VIDEOPRT, "VideoPortFlushRegistry RegPath: %wZ\n", &DeviceExtension->RegistryPath);
+    ASSERT_IRQL_LESS_OR_EQUAL(PASSIVE_LEVEL);
+
+    InitializeObjectAttributes(&ObjectAttributes,
+                               &DeviceExtension->RegistryPath,
+                               OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE,
+                               NULL,
+                               NULL);
+    Status = ZwOpenKey(&KeyHandle, KEY_WRITE, &ObjectAttributes);
+    if (NT_SUCCESS(Status))
+    {
+        Status = ZwFlushKey(KeyHandle);
+        ZwClose(KeyHandle);
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        WARN_(VIDEOPRT, "VideoPortFlushRegistry failed with status 0x%lx\n", Status);
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    return NO_ERROR;
+}
+
+/*
+ * @implemented
  */
 VP_STATUS
 NTAPI

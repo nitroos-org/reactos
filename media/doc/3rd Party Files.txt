@@ -486,6 +486,12 @@ Used Version: git commit 045831e
 License: MIT (https://spdx.org/licenses/MIT.html)
 URL: https://github.com/microsoft/libdxg
 
+Title: Intel graphics display programming (from the Linux i915 driver)
+Path: win32ss/drivers/miniport/intelgfx
+Used Version: Linux 6.12.63, parts of drivers/gpu/drm/i915 and drivers/gpu/drm/drm_edid.c; no firmware files; the video miniport code is new
+License: MIT (https://spdx.org/licenses/MIT.html)
+URL: https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/i915?h=v6.12.63
+
 Title: PowerShell 7 (LTS), official x64 MSI (amd64 images only, not built from source)
 Path: base/applications/featmgr/payload/powershell-7 (stage-powershell7.sh downloads the MSI at configure time; the licence and ThirdPartyNotices.txt are copied verbatim from the release tag)
 Used Version: 7.6.9
