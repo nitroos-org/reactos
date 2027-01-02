@@ -1433,6 +1433,8 @@ IntDefWindowProc(
           /* (uxtheme draws the frame of a window without a region of the program, and gives it one) */
           if (!Wnd->hrgnClip)
               UserNoteSystemFrame(Wnd, (HRGN)wParam);
+          else if (Wnd->InNcPaint && (Wnd->style & WS_VISIBLE))
+              Wnd->NcPaintDefault = TRUE;
           Wnd->state |= WNDS_FORCEMENUDRAW;
           NC_DoNCPaint(Wnd, hDC, -1);
           Wnd->state &= ~WNDS_FORCEMENUDRAW;

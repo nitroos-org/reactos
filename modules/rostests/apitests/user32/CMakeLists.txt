@@ -259,6 +259,7 @@ list(APPEND SOURCE
     NcPaintActive.c
     NcPaintClient.c
     NcPaintRgn.c
+    NcPaintSized.c
     NextDlgItem.c
     NextForeground.c
     OwnDcDestroy.c

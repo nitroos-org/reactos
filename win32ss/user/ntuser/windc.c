@@ -140,6 +140,7 @@ UserNoteSystemFrame(PWND Window, HRGN hRgn)
    {
       return;
    }
+   Window->NcPaintDefault = TRUE;
 
    Sum = UserNcPaintRgnSum(Window, hRgn);
    if (Sum == 0 || (Sum != 1 && Sum == Window->NcPaintRgnSum))

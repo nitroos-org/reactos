@@ -396,6 +396,7 @@ IntSendNCPaint(PWND pWnd, HRGN hRgn)
       /* DefWindowProc sets it when the message gets to it (UserNoteSystemFrame) */
       UserSetSystemFrame(pWnd, FALSE);
       pWnd->InNcPaint = TRUE;
+      pWnd->NcPaintDefault = FALSE;
       pWnd->NcPaintRgnSum = UserNcPaintRgnSum(pWnd, hRgn);
       co_IntSendMessage(hWnd, WM_NCPAINT, (WPARAM)hRgn, 0);
 
@@ -444,6 +445,8 @@ co_IntPaintWindows(PWND Wnd, ULONG Flags, BOOL Recurse)
    HDC hDC;
    HWND hWnd = UserHMGetHandle(Wnd);
    HRGN TempRegion = NULL;
+   HRGN EmptyRegion;
+   BOOL FrameOnly = FALSE;
    USER_REFERENCE_ENTRY Ref;
 
    Wnd->state &= ~WNDS_PAINTNOTPROCESSED;
@@ -469,7 +472,11 @@ co_IntPaintWindows(PWND Wnd, ULONG Flags, BOOL Recurse)
             UserRefObjectCo(Wnd, &Ref);
             if (Wnd->state & WNDS_SENDNCPAINT)
             {
+               FrameOnly = (Wnd->hrgnUpdate != NULL);
                TempRegion = IntGetNCUpdateRgn(Wnd, TRUE);
+               /* Nothing is left to paint: only the frame was invalid */
+               FrameOnly = FrameOnly && (Flags & RDW_ERASENOW) && Wnd->hrgnUpdate == NULL &&
+                           !UserIsLayeredUnset(Wnd) && !UserIsUlwWindow(Wnd);
 
                IntSendNCPaint(Wnd, TempRegion);
 
@@ -507,6 +514,20 @@ co_IntPaintWindows(PWND Wnd, ULONG Flags, BOOL Recurse)
                      Wnd->state |= (WNDS_SENDERASEBACKGROUND|WNDS_ERASEBACKGROUND);
                   }
                   UserReleaseDC(Wnd, hDC, FALSE);
+               }
+               else if (FrameOnly && (EmptyRegion = NtGdiCreateRectRgn(0, 0, 0, 0)) != NULL)
+               {
+                  /* Windows 10 sends the message also then, for RDW_ERASENOW and for a change of the size. The client
+                     area is valid and no WM_PAINT follows: the DC draws nothing. */
+                  hDC = UserGetDCEx( Wnd,
+                                     EmptyRegion,
+                                     DCX_CACHE|DCX_USESTYLE|DCX_INTERSECTRGN|DCX_KEEPCLIPRGN);
+
+                  Wnd->state &= ~(WNDS_SENDERASEBACKGROUND|WNDS_ERASEBACKGROUND);
+                  co_IntSendMessage(hWnd, WM_ERASEBKGND, (WPARAM)hDC, 0);
+                  UserReleaseDC(Wnd, hDC, FALSE);
+                  if (GreIsHandleValid(EmptyRegion))
+                     GreDeleteObject(EmptyRegion);
                }
             }
             UserDerefObjectCo(Wnd);
@@ -938,6 +959,48 @@ IntInvalidateWindows(PWND Wnd, PREGION Rgn, ULONG Flags)
       }
    }
    TRACE("IntInvalidateWindows exit\n");
+}
+
+/*
+ * A top-level window with a caption has another size and its program was told so. Windows 10 sends WM_NCPAINT and
+ * WM_ERASEBKGND once more then, unless the frame is the system's: when the program answers WM_NCPAINT without
+ * DefWindowProc, or when it turned the non-client rendering off. What the program drew over its frame in WM_SIZE
+ * goes away. (Windows 10 sends WM_NCCALCSIZE before them, which is not done here.) The caller holds the window.
+ */
+VOID FASTCALL
+co_UserPaintSizedFrame(PWND Wnd)
+{
+   PREGION Rgn, RgnClient;
+   INT RgnType = ERROR;
+
+   /* The program draws nothing into a layered window without attributes or with a picture of its own */
+   if ((Wnd->style & (WS_CAPTION | WS_CHILD | WS_MINIMIZE)) != WS_CAPTION || !IntIsWindowDrawable(Wnd) ||
+       UserIsLayeredUnset(Wnd) || UserIsUlwWindow(Wnd) || UserRedirNoPaint(Wnd))
+   {
+      return;
+   }
+
+   /* (1 is DWMNCRP_DISABLED) */
+   if (Wnd->NcPaintDefault && ((ULONG_PTR)UserGetProp(Wnd, AtomDwmNc, TRUE) & 3) != 1)
+      return;
+
+   Rgn = IntSysCreateRectpRgnIndirect(&Wnd->rcWindow);
+   if (Rgn == NULL)
+      return;
+
+   RgnClient = IntSysCreateRectpRgnIndirect(&Wnd->rcClient);
+   if (RgnClient != NULL)
+   {
+      RgnType = IntGdiCombineRgn(Rgn, Rgn, RgnClient, RGN_DIFF);
+      REGION_Delete(RgnClient);
+   }
+
+   if (RgnType != ERROR && RgnType != NULLREGION)
+      IntInvalidateWindows(Wnd, Rgn, RDW_INVALIDATE | RDW_FRAME | RDW_ERASE | RDW_NOCHILDREN);
+   REGION_Delete(Rgn);
+
+   if (RgnType != ERROR && RgnType != NULLREGION)
+      UserSyncAndPaintWindows(Wnd, RDW_ERASENOW | RDW_NOCHILDREN);
 }
 
 /*
