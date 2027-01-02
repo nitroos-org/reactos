@@ -32,6 +32,7 @@ list(APPEND SOURCE
     SetupDiInstallClassExA.c
     SetupDiClassInstallParams.c
     SetupDiGetActualModelsSection.c
+    SetupDiGetDeviceInterfaceDetail.c
     SetupDiGetDeviceProperty.c
     SetupDiGetDeviceRegistryProperty.c
     SetupInstallServicesFromInfSectionEx.c
