@@ -113,9 +113,6 @@ GuiProcessWork(PGUI_CONSOLE_DATA GuiData, BOOLEAN BlinkTick);
 VOID
 GuiSetWindowLeader(HWND hWnd, const CLIENT_ID *Leader);
 
-INT
-GuiGetScreenDpi(VOID);
-
 BOOL
 InitFonts(
     _Inout_ PGUI_CONSOLE_DATA GuiData,

@@ -213,6 +213,79 @@ CheckDrawnSize(
           "%d rows of %d pixels at %d DPI are %ld pixels high", Rows, Size.Y, Dpi, Client.bottom);
 }
 
+static
+BOOL
+GetSettledClientRect(
+    _Out_ PRECT Client)
+{
+    RECT Now;
+    int i, Same = 0;
+
+    /* The window takes its new size some time after the call */
+    if (!GetClientRect(GetConsoleWindow(), Client))
+        return FALSE;
+    for (i = 0; i < 50 && Same < 5; i++)
+    {
+        Sleep(100);
+        if (!GetClientRect(GetConsoleWindow(), &Now))
+            return FALSE;
+        Same = EqualRect(&Now, Client) ? Same + 1 : 0;
+        *Client = Now;
+    }
+    return TRUE;
+}
+
+/*
+ * Without the name of a face the console looks for one, and the font has the width of the
+ * face that was found. Another code page makes the font again from what was kept: the size
+ * that is reported and the one that is drawn must stay.
+ */
+static
+VOID
+CheckFoundFace(
+    _In_ HANDLE hCon,
+    _In_ const FONT_INFOEX *FontEx,
+    _In_ PCWSTR FaceName)
+{
+    FONT_INFOEX Set = *FontEx, Before, After;
+    RECT ClientBefore, ClientAfter;
+    UINT CodePage = GetConsoleOutputCP();
+    UINT OtherPage = (CodePage == 850) ? 437 : 850;
+
+    /* Twice as wide as a face of this height is */
+    wcscpy(Set.FaceName, FaceName);
+    Set.dwFontSize.X = 16;
+    Set.dwFontSize.Y = 16;
+    Set.FontFamily = FF_MODERN;
+    if (!pSetEx(hCon, FALSE, &Set))
+    {
+        Fail("face '%ls': set failed, error %lu", FaceName, GetLastError());
+        return;
+    }
+
+    memset(&Before, POISON, sizeof(Before));
+    Before.cbSize = sizeof(Before);
+    memset(&After, POISON, sizeof(After));
+    After.cbSize = sizeof(After);
+    if (!pGetEx(hCon, FALSE, &Before) || !GetSettledClientRect(&ClientBefore) ||
+        !SetConsoleOutputCP(OtherPage) ||
+        !pGetEx(hCon, FALSE, &After) || !GetSettledClientRect(&ClientAfter))
+    {
+        Fail("face '%ls': no font, window or code page %u, error %lu", FaceName, OtherPage, GetLastError());
+    }
+    else
+    {
+        CHECK(After.dwFontSize.X == Before.dwFontSize.X && After.dwFontSize.Y == Before.dwFontSize.Y,
+              "face '%ls': '%ls' %dx%d, with code page %u '%ls' %dx%d", FaceName,
+              Before.FaceName, Before.dwFontSize.X, Before.dwFontSize.Y, OtherPage,
+              After.FaceName, After.dwFontSize.X, After.dwFontSize.Y);
+        CHECK(ClientAfter.right == ClientBefore.right && ClientAfter.bottom == ClientBefore.bottom,
+              "face '%ls': window %ldx%ld, with code page %u %ldx%ld", FaceName,
+              ClientBefore.right, ClientBefore.bottom, OtherPage, ClientAfter.right, ClientAfter.bottom);
+    }
+    SetConsoleOutputCP(CodePage);
+}
+
 /*
  * The child has a console of its own, with a shown window ("shown") or without
  * one ("hidden"). It checks the font calls and writes what failed to its output.
@@ -355,6 +428,10 @@ RunChild(
         Ret = pGetEx(hCon, FALSE, &Now);
         CHECK(Ret && Now.FaceName[0] != 0 && wcscmp(Now.FaceName, L"NoSuchFontFace") && Now.dwFontSize.Y > 0,
               "get after the unknown face: %d, %dx%d '%ls'", Ret, Now.dwFontSize.X, Now.dwFontSize.Y, Now.FaceName);
+
+        /* Any raster face, any TrueType face */
+        CheckFoundFace(hCon, &FontEx, L"");
+        CheckFoundFace(hCon, &FontEx, L"__DefaultTTFont__");
 
         /* A size of 0x0 is accepted */
         Bad = FontEx;

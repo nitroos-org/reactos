@@ -622,14 +622,24 @@ CreateDerivedFont(HFONT OrgFont,
     return CreateFontIndirectW(&lf);
 }
 
-INT
-GuiGetScreenDpi(VOID)
+static INT
+GetScreenDpi(VOID)
 {
     HDC hDC = GetDC(NULL);
     INT Dpi = hDC ? GetDeviceCaps(hDC, LOGPIXELSY) : 0;
 
     if (hDC) ReleaseDC(NULL, hDC);
     return Dpi > 0 ? Dpi : USER_DEFAULT_SCREEN_DPI;
+}
+
+/* A font size from one DPI to another, within what a COORD can hold */
+static SHORT
+ScaleFontSize(
+    _In_ INT Size,
+    _In_ INT ToDpi,
+    _In_ INT FromDpi)
+{
+    return (SHORT)max(-MAXSHORT, min(MAXSHORT, MulDiv(Size, ToDpi, FromDpi)));
 }
 
 BOOL
@@ -651,6 +661,7 @@ InitFonts(
     UINT OldCharWidth  = GuiData->CharWidth;
     UINT OldCharHeight = GuiData->CharHeight;
     COORD OldFontSize  = GuiData->GuiInfo.FontSize;
+    COORD DrawnSize;
     WCHAR NewFaceName[LF_FACESIZE];
     INT Dpi;
 
@@ -671,9 +682,11 @@ InitFonts(
     /* NOTE: FontSize is always in cell height/width units (pixels at 96 DPI). Only the
      * font that is drawn with follows the DPI of the screen: programs and the stored
      * settings of the console see the size for 96 DPI, whatever the DPI is. */
-    Dpi = GuiGetScreenDpi();
-    hFont = CreateConsoleFontEx(MulDiv(FontSize.Y, Dpi, USER_DEFAULT_SCREEN_DPI),
-                                MulDiv(FontSize.X, Dpi, USER_DEFAULT_SCREEN_DPI),
+    Dpi = GetScreenDpi();
+    DrawnSize.X = ScaleFontSize(FontSize.X, Dpi, USER_DEFAULT_SCREEN_DPI);
+    DrawnSize.Y = ScaleFontSize(FontSize.Y, Dpi, USER_DEFAULT_SCREEN_DPI);
+    hFont = CreateConsoleFontEx(DrawnSize.Y,
+                                DrawnSize.X,
                                 NewFaceName,
                                 FontWeight,
                                 FontFamily,
@@ -742,7 +755,15 @@ InitFonts(
                     NewFaceName, ARRAYSIZE(NewFaceName));
     GuiData->GuiInfo.FontWeight = FontData.Weight;
     GuiData->GuiInfo.FontFamily = FontData.Family;
-    GuiData->GuiInfo.FontSize   = FontSize;
+    GuiData->FontDpi = Dpi;
+
+    /* A font that replaces the one asked for can have a size of its own. The size asked
+     * for is kept as it is otherwise: scaling it back could change it by a pixel. */
+    if (FontData.Size.X != DrawnSize.X)
+        FontSize.X = ScaleFontSize(FontData.Size.X, USER_DEFAULT_SCREEN_DPI, Dpi);
+    if (FontData.Size.Y != DrawnSize.Y)
+        FontSize.Y = ScaleFontSize(FontData.Size.Y, USER_DEFAULT_SCREEN_DPI, Dpi);
+    GuiData->GuiInfo.FontSize = FontSize;
 
     /* Resize the terminal, in case the new font has a different size */
     if ((OldCharWidth  != GuiData->CharWidth)  ||
