@@ -6,8 +6,10 @@
  *              that could not be done while the old files ran) and does nothing else: no download, no signature decision, no new trust, no lock
  *              (nothing else of the engine runs yet). The journal is read first without changing anything; when it has nothing of that kind, or
  *              there is no engine directory, the program ends at once and creates nothing. Recovery of every other state is left to the service.
- *              It never delays the boot by more than BOUND_SECONDS: a watchdog thread ends the process after that, whatever it waits for. A
- *              transaction that is cut short that way is simply finished by the next run (the journal is the state).
+ *              A watchdog thread ends the process when nothing moved for a while, and after a fixed total whatever moves (nu_watch.h), so a boot
+ *              cannot hang on it; a large update on a slow disk is not cut off while it gets somewhere. When the work takes more than a few
+ *              seconds, one line on the boot screen says why. A transaction that is cut short is finished by a later run (the journal is the
+ *              state); after NU_BOOT_ATTEMPTS attempts at it that never finished, this step leaves it to the service (nu_watch.h).
  * COPYRIGHT:   Copyright 2026 Tomas Srnka <tomas.srnka@gmail.com>
  */
 #define WIN32_NO_STATUS
@@ -18,9 +20,10 @@
 #include <ntstatus.h>
 #include "nu_txn.h"
 #include "nu_fs_win32.h"
+#include "nu_watch.h"
 
-#define BOUND_SECONDS 20
-#define RESULT_FILE   NU_P_ENGINE "/bootrec.last"
+#define NOTICE_SECONDS 5
+#define RESULT_FILE   NU_BOOT_RECORD
 
 /* memory for the engine: the process heap (a native program has no C runtime) */
 void *malloc(size_t n) { return RtlAllocateHeap(RtlGetProcessHeap(), 0, n ? n : 1); }
@@ -48,16 +51,39 @@ void free(void *p)
 #ifndef NU_BOOTREC_TEST_NOWATCHDOG
 static DWORD WINAPI watchdog(LPVOID arg)
 {
+    nu_watch watch = { 0 };
     LARGE_INTEGER d;
+    int v;
 
     (void)arg;
-    d.QuadPart = -(LONGLONG)BOUND_SECONDS * 10000000;
-    NtDelayExecution(FALSE, &d);
-    DbgPrint("NITRO-BOOTREC: not done after %d s, ended\n", BOUND_SECONDS);
+    d.QuadPart = -10000000;
+    do
+    {
+        NtDelayExecution(FALSE, &d);
+        v = nu_watch_second(&watch, nu_fs_win32_progress());
+    } while (v == NU_WATCH_GO);
+    DbgPrint("NITRO-BOOTREC: %s after %u s, ended\n", v == NU_WATCH_STALLED ? "no progress" : "not done", watch.elapsed);
     NtTerminateProcess(NtCurrentProcess(), STATUS_TIMEOUT);
     return 0;
 }
 #endif
+
+/* The line on the boot screen. The thread that works prints it, never the watchdog: nothing may stand between that one and the end of the
+ * process. */
+static LARGE_INTEGER g_work_since;
+
+static void notice_when_late(void)
+{
+    UNICODE_STRING notice = RTL_CONSTANT_STRING(L"Finishing an update, please wait...\n");
+    LARGE_INTEGER now;
+
+    NtQuerySystemTime(&now);
+    if (now.QuadPart - g_work_since.QuadPart >= (LONGLONG)NOTICE_SECONDS * 10000000)
+    {
+        nu_fs_win32_on_progress(NULL);                      /* once */
+        NtDisplayString(&notice);
+    }
+}
 
 /* what this run found, for `nitro-update status` and for whoever looks at the machine: one line in the engine directory, written only after the
  * journal had something to finish or was damaged */
@@ -124,7 +150,17 @@ INT __cdecl _main(INT argc, PCHAR argv[], PCHAR envp[], ULONG debug)
         goto out;
     }
     if (!needed)
+    {
+        nu_boot_settled(fs);
         goto out;                       /* nothing to finish: nothing is written, nothing is created */
+    }
+    if (nu_boot_attempt(fs))
+    {
+        DbgPrint("NITRO-BOOTREC: ended %d times before it finished, the pending files are left to the service\n", NU_BOOT_ATTEMPTS);
+        goto out;
+    }
+    g_work_since = t0;
+    nu_fs_win32_on_progress(notice_when_late);
 #ifdef NU_BOOTREC_TEST_HANG
     for (;;)                            /* test build only: the time bound below must end this */
     {

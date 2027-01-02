@@ -28,6 +28,11 @@ int nu_fs_win32_lock_try(nu_w32fs *fs, int create, void **h);
  * characters only, "unknown" when it cannot be had. */
 void nu_fs_win32_fs_name(nu_w32fs *fs, char *name, size_t cap);
 
+/* A count that changes whenever a file operation of this backend got somewhere (see the definition). Only a change means anything. */
+unsigned long nu_fs_win32_progress(void);
+/* fn is called, on the thread that works, whenever that count changes (NULL: nobody) */
+void nu_fs_win32_on_progress(void (*fn)(void));
+
 /* the NTSTATUS behind the most recent failure of a backend call (not counting "not found"); 0 when there was none. For the log line of a refusal. */
 LONG nu_fs_win32_last_status(void);
 

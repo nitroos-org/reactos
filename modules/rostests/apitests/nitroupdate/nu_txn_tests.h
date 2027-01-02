@@ -12,6 +12,7 @@
 #include "nu_txn.h"
 #include "nu_fakefs.h"
 #include "nu_trel.h"
+#include "nu_watch.h"
 
 /* ---- a machine ---- */
 typedef struct world
@@ -4102,8 +4103,136 @@ static void t_engine_first(void)
     trel_free(&r1); trel_free(&r2); trel_free(&r3); trel_free(&r2n); trel_free(&r4);
 }
 
+/* the time bound of the step before the logon, with this loop as its clock */
+static unsigned watch_ends(unsigned every, unsigned until, int *how)
+{
+    nu_watch w = { 0 };
+    unsigned long progress = 0;
+    unsigned t;
+    int v = NU_WATCH_GO;
+
+    for (t = 1; t <= 100000 && v == NU_WATCH_GO; t++)
+    {
+        if (every && t <= until && t % every == 0)
+            progress++;                             /* something got done in this second */
+        v = nu_watch_second(&w, progress);
+    }
+    *how = v;
+    return w.elapsed;
+}
+
+static void t_watch(void)
+{
+    nu_watch w = { 0 };
+    unsigned t;
+    int how;
+
+    t = watch_ends(0, 0, &how);
+    NUT_CHECK(how == NU_WATCH_STALLED && t == NU_WATCH_STALL_SECONDS, "nothing moves: ended for that after the stall time (%d, %u s)\n", how, t);
+    t = watch_ends(NU_WATCH_STALL_SECONDS - 1, NU_WATCH_TOTAL_SECONDS / 2, &how);
+    NUT_CHECK(how == NU_WATCH_STALLED && t > NU_WATCH_TOTAL_SECONDS / 2 && t <= NU_WATCH_TOTAL_SECONDS / 2 + NU_WATCH_STALL_SECONDS,
+              "slow steady progress goes on, and is ended the stall time after it stops (%d, %u s)\n", how, t);
+    t = watch_ends(NU_WATCH_STALL_SECONDS - 1, 100000, &how);
+    NUT_CHECK(how == NU_WATCH_OVER && t == NU_WATCH_TOTAL_SECONDS, "progress that never ends: ended at the total (%d, %u s)\n", how, t);
+    t = watch_ends(1, 100000, &how);
+    NUT_CHECK(how == NU_WATCH_OVER && t == NU_WATCH_TOTAL_SECONDS, "fast progress too (%d, %u s)\n", how, t);
+    /* the count may wrap: any change is progress */
+    w.last = (unsigned long)-1;
+    w.idle = NU_WATCH_STALL_SECONDS - 1;
+    how = nu_watch_second(&w, 0);
+    NUT_CHECK(how == NU_WATCH_GO && w.idle == 0, "a count that wrapped is a change (%d, idle %u)\n", how, w.idle);
+}
+
+/* a large file written to a slow disk, one second of the clock per 5 MiB that reaches it: flushed in steps, or all at the end */
+static int flush_survives(size_t len, size_t step)
+{
+    nu_watch w = { 0 };
+    nu_progress p = { 0, 0 };
+    size_t done = 0, dirty = 0, per_second = 5u << 20;
+    int v = NU_WATCH_GO;
+
+    while (done < len && v == NU_WATCH_GO)
+    {
+        size_t before = done;
+        done += 1u << 20;
+        dirty += 1u << 20;
+        nu_progress_bytes(&p, 1u << 20);                    /* the write into the cache takes no time */
+        if (step ? nu_flush_due(before, done, len) || done >= len : done >= len)
+        {
+            size_t s;
+            for (s = 0; s < (dirty + per_second - 1) / per_second && v == NU_WATCH_GO; s++)
+                v = nu_watch_second(&w, p.count);           /* inside one flush: nothing moves */
+            nu_progress_step(&p);
+            dirty = 0;
+        }
+    }
+    return v == NU_WATCH_GO;
+}
+
+static void t_progress(void)
+{
+    NUT_CHECK(flush_survives(512u << 20, NU_FLUSH_STEP), "the largest file at 5 MB/s, flushed in steps, is not ended\n");
+    NUT_CHECK(!flush_survives(256u << 20, 0), "the same disk with one flush at the end: 256 MiB is ended\n");
+    NUT_CHECK(nu_flush_due(NU_FLUSH_STEP - 1, NU_FLUSH_STEP, NU_FLUSH_STEP + 1) && !nu_flush_due(0, 1u << 20, 512u << 20) &&
+              !nu_flush_due(NU_FLUSH_STEP - 1, NU_FLUSH_STEP, NU_FLUSH_STEP), "a flush falls due at each step boundary, never at the end\n");
+}
+
+/* the record of attempts that never finished, on the fake file system */
+static void boot_record_put(world *w, const char *text, size_t n)
+{
+    w->iface.remove(w->iface.ctx, NU_BOOT_RECORD);
+    w->iface.write_new(w->iface.ctx, NU_BOOT_RECORD, (const uint8_t *)text, n);
+}
+
+static void t_boot_attempts(void)
+{
+    static const char *const garbage[] = { "", "x", "started ", "started 3", "started 9999 0123456789abcdef\n", "started -1 0123456789abcdef\n",
+                                           "started 3 short\n", "finished rc=0 ms=5\n", "started 99999999999999999999 x\n" };
+    world w;
+    uint8_t *d = NULL;
+    size_t n = 0, i;
+    char big[200];
+
+    w_init(&w);
+    w.iface.mkdirs(w.iface.ctx, NU_P_ENGINE);
+    w.iface.write_new(w.iface.ctx, NU_P_JOURNAL, (const uint8_t *)"{\"k\":\"PLAN\",\"a\":1}\nmore", 22);
+    for (i = 1; i <= NU_BOOT_ATTEMPTS; i++)
+    {
+        NUT_CHECK(nu_boot_attempt(&w.iface) == 0, "attempt %u of one transaction runs\n", (unsigned)i);
+        NUT_CHECK(w.iface.read(w.iface.ctx, NU_BOOT_RECORD, &d, &n, 160) == NU_FS_OK && nu_boot_record_count(d, n, NULL) == i, "and is recorded\n");
+        free(d);
+        d = NULL;
+    }
+    NUT_CHECK(nu_boot_attempt(&w.iface) == 1 && nu_boot_attempt(&w.iface) == 1, "after that it is left alone, boot after boot\n");
+    w.iface.remove(w.iface.ctx, NU_P_JOURNAL);
+    w.iface.write_new(w.iface.ctx, NU_P_JOURNAL, (const uint8_t *)"{\"k\":\"PLAN\",\"a\":2}\n", 20);
+    NUT_CHECK(nu_boot_attempt(&w.iface) == 0, "another transaction starts afresh\n");
+    nu_boot_settled(&w.iface);
+    NUT_CHECK(w.iface.read(w.iface.ctx, NU_BOOT_RECORD, &d, &n, 160) == NU_FS_NOENT, "no work left: the record of attempts goes\n");
+    boot_record_put(&w, "finished rc=0 ms=5\n", 19);
+    nu_boot_settled(&w.iface);
+    NUT_CHECK(w.iface.read(w.iface.ctx, NU_BOOT_RECORD, &d, &n, 160) == NU_FS_OK, "a result stays\n");
+    free(d);
+    for (i = 0; i < sizeof(garbage) / sizeof(garbage[0]); i++)
+    {
+        boot_record_put(&w, garbage[i], strlen(garbage[i]));
+        NUT_CHECK(nu_boot_attempt(&w.iface) == 0, "garbage %u in the record: the step runs\n", (unsigned)i);
+    }
+    w.fs.untrusted_dir = NU_P_ENGINE;
+    boot_record_put(&w, "started 3 0123456789abcdef\n", 27);
+    NUT_CHECK(nu_boot_attempt(&w.iface) == 0, "a record in a directory others can write in is not listened to\n");
+    w.fs.untrusted_dir = NULL;
+    memset(big, '9', sizeof(big));
+    boot_record_put(&w, big, sizeof(big));
+    NUT_CHECK(nu_boot_attempt(&w.iface) == 0, "a record too large to be one: the step runs\n");
+    w_free(&w);
+}
+
 static void nut_run(int quick)
 {
+    t_watch();
+    t_progress();
+    t_boot_attempts();
     t_left_out();
     t_basic();
     t_rootcache();

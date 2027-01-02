@@ -17,6 +17,7 @@
 #include <ntddstor.h>
 #include "nu_txn.h"
 #include "nu_fs_win32.h"
+#include "nu_watch.h"
 
 /* This file calls ntdll only (NtXxx and RtlXxx) and the C runtime memory and string functions: it is linked into the native program that runs
  * before the logon as well as into the Win32 ones. */
@@ -235,12 +236,43 @@ static int walk(struct nu_w32fs *fs, const char *path, char *buf, size_t cap, ch
     return NU_FS_OK;
 }
 
+/* Moves whenever the backend got somewhere: a file hashed to its end, a rename, a removal or a flush done, and every further megabyte read or
+ * written (one file can be as large as NU_MAX_FILE). The step before the logon watches it (see nu_watch.h); one thread writes it. */
+static nu_progress g_progress;
+static void (*g_on_progress)(void);
+
+unsigned long nu_fs_win32_progress(void) { return g_progress.count; }
+void nu_fs_win32_on_progress(void (*fn)(void)) { g_on_progress = fn; }
+
+static void progress_told(void)
+{
+    if (g_on_progress)
+        g_on_progress();
+}
+
+static void progress_step(void)
+{
+    nu_progress_step(&g_progress);
+    progress_told();
+}
+
+static void progress_bytes(ULONG_PTR n)
+{
+    unsigned long before = g_progress.count;
+
+    nu_progress_bytes(&g_progress, n);
+    if (g_progress.count != before)
+        progress_told();
+}
+
 static int flush_handle(HANDLE h)
 {
     IO_STATUS_BLOCK iosb;
     NTSTATUS st = NtFlushBuffersFile(h, &iosb);
     if (!NT_SUCCESS(st))
         g_last_status = st;
+    else
+        progress_step();
     return NT_SUCCESS(st) ? NU_FS_OK : NU_FS_ERR;
 }
 
@@ -428,6 +460,7 @@ static int read_all(HANDLE h, uint8_t *buf, size_t len)
         if (!NT_SUCCESS(st) || !iosb.Information)
             return NU_FS_ERR;
         got += iosb.Information;
+        progress_bytes(iosb.Information);
     }
     return NU_FS_OK;
 }
@@ -473,6 +506,9 @@ static int write_all(HANDLE h, const uint8_t *data, size_t len, int append)
         if (!iosb.Information)
             return NU_FS_ERR;               /* a success that wrote nothing would loop for ever */
         done += iosb.Information;
+        progress_bytes(iosb.Information);
+        if (nu_flush_due(done - iosb.Information, done, len) && flush_handle(h) != NU_FS_OK)
+            return NU_FS_ERR;
     }
     return NU_FS_OK;
 }
@@ -855,6 +891,8 @@ static int rename_core(void *ctx, const char *from, const char *to, const char *
     CloseHandle(td);
     if (st == STATUS_SHARING_VIOLATION || st == STATUS_USER_MAPPED_FILE)
         return NU_FS_BUSY;
+    if (NT_SUCCESS(st))
+        progress_step();
     return map_status(st);
 }
 
@@ -899,6 +937,8 @@ static int w_remove(void *ctx, const char *path)
     CloseHandle(h);
     if (st == STATUS_ACCESS_DENIED || st == STATUS_CANNOT_DELETE)
         return NU_FS_BUSY;      /* the file opened for delete, so the ACL allows it: a program runs it or maps it */
+    if (NT_SUCCESS(st))
+        progress_step();
     return map_status(st);
 }
 
@@ -938,10 +978,12 @@ static int w_hash(void *ctx, const char *path, uint8_t out[32], int *exists, uin
         }
         nu_sha256_update(&c, buf, iosb.Information);
         left -= iosb.Information;
+        progress_bytes(iosb.Information);
     }
     free(buf);
     CloseHandle(h);
     nu_sha256_final(&c, out);
+    progress_step();
     *exists = 1;
     *size = sz;
     return NU_FS_OK;
