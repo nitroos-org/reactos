@@ -777,8 +777,15 @@ int nu_cmd_verify(const nu_cmd_cfg *cfg)
         ec = failed(cfg, "verify", rc, "");
     else
     {
-        say(cfg, "release %lld: %u file(s), %u as recorded, %u missing, %u changed, %u config file(s) edited (allowed)", (long long)rep.seq,
-            (unsigned)rep.nfiles, (unsigned)rep.nok, (unsigned)rep.nmissing, (unsigned)rep.nchanged, (unsigned)rep.nconfig_changed);
+        {
+            char kept[48] = "";
+
+            /* the files that are counted in the total but in none of the other numbers are named here, so that the line adds up */
+            if (rep.nkept)
+                _snprintf(kept, sizeof(kept) - 1, ", %u not checked", (unsigned)rep.nkept);
+            say(cfg, "release %lld: %u file(s), %u as recorded, %u missing, %u changed, %u config file(s) edited (allowed)%s", (long long)rep.seq,
+                (unsigned)rep.nfiles, (unsigned)rep.nok, (unsigned)rep.nmissing, (unsigned)rep.nchanged, (unsigned)rep.nconfig_changed, kept);
+        }
         if (rep.only_program)
             say(cfg, "only the update program is recorded (it was installed from a newer release): no other file of this system was checked");
         for (size_t i = 0; i < rep.nbad && i < 20; i++)

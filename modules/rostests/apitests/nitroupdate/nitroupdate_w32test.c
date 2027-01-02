@@ -2360,7 +2360,10 @@ static void row_cmd(void)
     NUT_CHECK(rc == NU_OK, "two releases installed for the commands (%s)\n", nu_code_name(rc));
     wenv_close(&e);
     rc = cmd_run(&cfg, 4, 0);
-    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "release 2") && strstr(g_cmd_out, "0 missing, 0 changed"), "verify: release 2, everything as recorded (exit %d: %s)\n", rc, g_cmd_out);
+    NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "release 2") && strstr(g_cmd_out, "0 missing, 0 changed") && !strstr(g_cmd_out, "not checked"),
+              "verify: release 2, everything as recorded (exit %d: %s)\n", rc, g_cmd_out);
+
+    cmd_no_boot_step(&cfg, root);
 
     /* a system installed again from release 3 over this one: the record and the kept files are of the older installation and are not used */
     {
@@ -2402,6 +2405,38 @@ static void row_cmd(void)
     NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "rolled back"), "rollback (exit %d: %s)\n", rc, g_cmd_out);
     rc = cmd_run(&cfg, 4, 0);
     NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "release 1") && strstr(g_cmd_out, "0 missing, 0 changed"), "after the rollback verify says release 1, all as recorded (exit %d: %s)\n", rc, g_cmd_out);
+    /* a driver of the system that is not the release's is counted in the total and in no other number: the line says so and the file is named */
+    {
+        trel k1;
+        nu_txn_blobs kb;
+        HANDLE h;
+        WCHAR a[MAX_PATH];
+        DWORD n = 0;
+
+        trel_init(&k1, 1);
+        trel_add(&k1, "system32/a.dll", "file 1", 0);
+        trel_add(&k1, "system32/drivers/vendor.sys", "the release's driver", 0);
+        k1.files[1].boot_critical = 1;
+        rc = layout_fresh('h', &e);
+        if (!rc)
+        {
+            e.c.iface.mkdirs(&e.c, "system32/drivers");
+            swprintf(a, L"%ls\\system32\\drivers\\vendor.sys", root);
+            h = CreateFileW(a, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            NUT_CHECK(h != INVALID_HANDLE_VALUE && WriteFile(h, "a vendor's driver", 17, &n, NULL), "a driver that is not the release's (%lu)\n", GetLastError());
+            if (h != INVALID_HANDLE_VALUE)
+                CloseHandle(h);
+        }
+        kb.get = blob_get; kb.ctx = &k1;
+        rc = rc ? rc : nu_txn_apply(&e.env, &k1.rel, &kb, &res);
+        NUT_CHECK(rc == NU_OK, "a release beside that driver (%s)\n", nu_code_name(rc));
+        nu_txn_result_free(&res);
+        wenv_close(&e);
+        rc = cmd_run(&cfg, 4, 0);
+        NUT_CHECK(rc == NU_CMD_OK && strstr(g_cmd_out, "2 file(s), 1 as recorded, 0 missing, 0 changed, 0 config file(s) edited (allowed), 1 not checked\n")
+                  && strstr(g_cmd_out, "kept: system32/drivers/vendor.sys"), "verify adds up and names the file (exit %d: %s)\n", rc, g_cmd_out);
+        trel_free(&k1);
+    }
     /* an update that has replaced the program and waits for another file: a roll-back says that, not that the record is of another installation */
     {
         trel p1, p2;
