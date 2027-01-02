@@ -1570,7 +1570,7 @@ BITMAP_LoadImageW(
     LONG width, height;
     WORD bpp;
     DWORD compr, ResSize = 0;
-    BOOL bBlackAndWhite, bTopDown;
+    BOOL bBlackAndWhite, bTopDown, bScaled, bFlip;
 
     /* Map the bitmap info */
     if(fuLoad & LR_LOADFROMFILE)
@@ -1631,9 +1631,18 @@ BITMAP_LoadImageW(
     else if(height < 0)
         cyDesired = -cyDesired;
 
-    /* FIXME: a bitmap whose first row is the top one is not drawn when it comes from a file or is scaled */
-    bTopDown = (height < 0) && !(fuLoad & LR_LOADFROMFILE) && (cxDesired == width) && (cyDesired == height) &&
-               (compr == BI_RGB || compr == BI_BITFIELDS);
+    /* A bitmap whose first row is the top one.
+     * FIXME: with 16 bits per pixel, with masks or compressed it is black, the answer to these is not known */
+    bTopDown = (height < 0) && (compr == BI_RGB) && (bpp != 16);
+    if (bTopDown && (fuLoad & LR_LOADFROMFILE))
+    {
+        SetLastError(ERROR_SUCCESS);
+        goto end;
+    }
+    bScaled = (cxDesired != width) || (cyDesired != height);
+    /* FIXME: with 32 bits per pixel it is scaled */
+    if (bTopDown && bScaled && (bpp != 32) && !(fuLoad & LR_MONOCHROME))
+        goto end;
 
     iBMISize = bitmap_info_size(pbmi, DIB_RGB_COLORS);
 
@@ -1646,9 +1655,12 @@ BITMAP_LoadImageW(
         goto end;
     CopyMemory(pbmiCopy, pbmi, iBMISize);
     bBlackAndWhite = BITMAP_IsBlackAndWhite(pbmiCopy);
-    /* FIXME: of the bitmaps with the top row first this is known for 1 and 8 bits per pixel */
-    if (height < 0 && bpp != 1 && !(bTopDown && bpp == 8))
-        bBlackAndWhite = FALSE;
+
+    /* Without a section only a black and white bitmap can have its top row first */
+    if (bTopDown && !bScaled && !bBlackAndWhite && !(fuLoad & (LR_CREATEDIBSECTION | LR_MONOCHROME)))
+        goto end;
+    /* FIXME: LR_MONOCHROME takes black or white for each color of the table. Such a table stays black here. */
+    bFlip = bTopDown && !bScaled && (bpp > 8 || bBlackAndWhite || !(fuLoad & LR_MONOCHROME));
 
     TRACE("Size Image %d, Size Header %d, ResSize %d\n",
         pbmiCopy->bmiHeader.biSizeImage, pbmiCopy->bmiHeader.biSize, ResSize);
@@ -1816,7 +1828,7 @@ create_bitmap:
     if(!hbmpOld)
         goto end;
     if(!StretchDIBits(hdc, 0, 0, cxDesired, cyDesired,
-                           0, 0, width, bTopDown ? -height : height,
+                           0, 0, width, bFlip ? -height : height,
                            pvBits, pbmiCopy, DIB_RGB_COLORS, SRCCOPY))
     {
         ERR("StretchDIBits failed!.\n");
