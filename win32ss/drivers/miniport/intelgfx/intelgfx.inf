@@ -1,0 +1,63 @@
+; SPDX-License-Identifier: MIT
+; Copyright 2027 Tomas Srnka <tomas.srnka@gmail.com>
+;
+; intelgfx.inf
+;
+; Installation file for Intel graphics of generation 9 (mode setting only)
+;
+[Version]
+Signature  = "$Windows NT$"
+LayoutFile = layout.inf
+Class      = Display
+ClassGUID  = {4D36E968-E325-11CE-BFC1-08002BE10318}
+Provider   = %ReactOS%
+DriverVer  = 01/01/2027,1.00
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%Intel% = Intel
+
+[Intel]
+; The PCI bus driver adds this compatible ID on a UEFI boot only: the driver needs the mode the UEFI firmware has set up
+%UHD630.DeviceDesc% = Igfx,PCI\VEN_8086&DEV_3E92&UEFI_FRAMEBUFFER
+
+;---------------------------- INTELGFX DRIVER ----------------------------
+
+[Igfx]
+; The display driver, framebuf.dll, is part of the system. Others use it too, so it is not replaced here.
+CopyFiles = Igfx.Miniport_CopyFiles
+
+[Igfx.Miniport_CopyFiles]
+intelgfx.sys
+
+[Igfx.SoftwareSettings]
+AddReg = Igfx_SoftwareSettings
+
+[Igfx_SoftwareSettings]
+HKR,, InstalledDisplayDrivers, %REG_MULTI_SZ%, framebuf
+HKR,, VgaCompatible,           %REG_DWORD%,    0
+
+[Igfx.Services]
+AddService = intelgfx, 0x00000002, Igfx_Service
+
+[Igfx_Service]
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 0
+ServiceBinary = %12%\intelgfx.sys
+LoadOrderGroup = Video
+
+;-------------------------------- STRINGS -------------------------------
+
+[Strings]
+; Non-localizable
+ReactOS = "ReactOS Project"
+Intel = "Intel"
+
+REG_MULTI_SZ   = 0x00010000
+REG_DWORD      = 0x00010001
+
+; Localizable
+UHD630.DeviceDesc = "Intel UHD Graphics 630 (mode setting only)"

@@ -436,12 +436,20 @@ PciCreateCompatibleIDsString(PUNICODE_STRING CompatibleIDs,
      * A display adapter of a UEFI boot that no driver matches by its own IDs: the framebuffer the firmware set
      * up is served by lfbmp.sys, which ranks below every driver of the adapter but above the generic VGA
      * class ID (the VBE miniport needs a VGA BIOS, which a UEFI boot does not have).
+     * The ID before it is for a driver of this adapter that takes over the framebuffer the firmware set up. It
+     * does not match on a BIOS boot, where the adapter shows the VGA planes and the VBE miniport drives it.
      */
     if ((Device->PciConfig.BaseClass == PCI_CLASS_DISPLAY_CTLR) &&
         ((Device->PciConfig.SubClass == PCI_SUBCLASS_VID_VGA_CTLR) ||
          (Device->PciConfig.SubClass == PCI_SUBCLASS_VID_XGA_CTLR)) &&
         PciIsUefiBoot())
     {
+        Index += _swprintf(&Buffer[Index],
+                           L"PCI\\VEN_%04X&DEV_%04X&UEFI_FRAMEBUFFER",
+                           Device->PciConfig.VendorID,
+                           Device->PciConfig.DeviceID);
+        Index++;
+
         Index += _swprintf(&Buffer[Index], L"PCI\\UEFI_FRAMEBUFFER");
         Index++;
     }
