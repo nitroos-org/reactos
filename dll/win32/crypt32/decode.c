@@ -1474,7 +1474,8 @@ static BOOL WINAPI CRYPT_AsnDecodeExtensions(DWORD dwCertEncodingType,
          offsetof(CERT_EXTENSION, pszObjId) };
         CERT_EXTENSIONS *exts = pvStructInfo;
 
-        if (pvStructInfo && !(dwFlags & CRYPT_DECODE_ALLOC_FLAG))
+        if (pvStructInfo && !(dwFlags & CRYPT_DECODE_ALLOC_FLAG) &&
+         *pcbStructInfo >= sizeof(*exts))
             exts->rgExtension = (CERT_EXTENSION *)(exts + 1);
         ret = CRYPT_AsnDecodeArray(&arrayDesc, pbEncoded, cbEncoded,
          dwFlags, pDecodePara, pvStructInfo, pcbStructInfo, NULL);
@@ -2371,7 +2372,8 @@ static BOOL WINAPI CRYPT_AsnDecodeSMIMECapabilities(DWORD dwCertEncodingType,
          offsetof(CRYPT_SMIME_CAPABILITY, pszObjId) };
         CRYPT_SMIME_CAPABILITIES *capabilities = pvStructInfo;
 
-        if (pvStructInfo && !(dwFlags & CRYPT_DECODE_ALLOC_FLAG))
+        if (pvStructInfo && !(dwFlags & CRYPT_DECODE_ALLOC_FLAG) &&
+         *pcbStructInfo >= sizeof(*capabilities))
             capabilities->rgCapability = (CRYPT_SMIME_CAPABILITY *)(capabilities + 1);
         ret = CRYPT_AsnDecodeArray(&arrayDesc, pbEncoded, cbEncoded,
          dwFlags, pDecodePara, pvStructInfo, pcbStructInfo, NULL);
@@ -2848,7 +2850,8 @@ static BOOL WINAPI CRYPT_AsnDecodePKCSAttributes(DWORD dwCertEncodingType,
          TRUE, offsetof(CRYPT_ATTRIBUTE, pszObjId) };
         CRYPT_ATTRIBUTES *attrs = pvStructInfo;
 
-        if (pvStructInfo && !(dwFlags & CRYPT_DECODE_ALLOC_FLAG))
+        if (pvStructInfo && !(dwFlags & CRYPT_DECODE_ALLOC_FLAG) &&
+         *pcbStructInfo >= sizeof(*attrs))
             attrs->rgAttr = (CRYPT_ATTRIBUTE *)(attrs + 1);
         ret = CRYPT_AsnDecodeArray(&arrayDesc, pbEncoded, cbEncoded,
          dwFlags, pDecodePara, pvStructInfo, pcbStructInfo, NULL);
@@ -3250,7 +3253,8 @@ static BOOL WINAPI CRYPT_AsnDecodeAuthorityInfoAccess(DWORD dwCertEncodingType,
          TRUE, offsetof(CERT_ACCESS_DESCRIPTION, pszAccessMethod) };
         CERT_AUTHORITY_INFO_ACCESS *info = pvStructInfo;
 
-        if (pvStructInfo && !(dwFlags & CRYPT_DECODE_ALLOC_FLAG))
+        if (pvStructInfo && !(dwFlags & CRYPT_DECODE_ALLOC_FLAG) &&
+         *pcbStructInfo >= sizeof(*info))
             info->rgAccDescr = (CERT_ACCESS_DESCRIPTION *)(info + 1);
         ret = CRYPT_AsnDecodeArray(&arrayDesc, pbEncoded, cbEncoded,
          dwFlags, pDecodePara, pvStructInfo, pcbStructInfo, NULL);
@@ -3684,7 +3688,8 @@ static BOOL WINAPI CRYPT_AsnDecodeCertPolicies(DWORD dwCertEncodingType,
          offsetof(CERT_POLICY_INFO, pszPolicyIdentifier) };
         CERT_POLICIES_INFO *info = pvStructInfo;
 
-        if (pvStructInfo && !(dwFlags & CRYPT_DECODE_ALLOC_FLAG))
+        if (pvStructInfo && !(dwFlags & CRYPT_DECODE_ALLOC_FLAG) &&
+         *pcbStructInfo >= sizeof(*info))
             info->rgPolicyInfo = (CERT_POLICY_INFO *)(info + 1);
 
         ret = CRYPT_AsnDecodeArray(&arrayDesc, pbEncoded, cbEncoded,
@@ -3741,7 +3746,8 @@ static BOOL WINAPI CRYPT_AsnDecodeCertPolicyMappings(DWORD dwCertEncodingType,
          offsetof(CERT_POLICY_MAPPING, pszIssuerDomainPolicy) };
         CERT_POLICY_MAPPINGS_INFO *info = pvStructInfo;
 
-        if (pvStructInfo && !(dwFlags & CRYPT_DECODE_ALLOC_FLAG))
+        if (pvStructInfo && !(dwFlags & CRYPT_DECODE_ALLOC_FLAG) &&
+         *pcbStructInfo >= sizeof(*info))
             info->rgPolicyMapping = (CERT_POLICY_MAPPING *)(info + 1);
         ret = CRYPT_AsnDecodeArray(&arrayDesc, pbEncoded, cbEncoded,
          dwFlags, pDecodePara, pvStructInfo, pcbStructInfo, NULL);
@@ -5395,7 +5401,8 @@ static BOOL WINAPI CRYPT_AsnDecodeCRLDistPoints(DWORD dwCertEncodingType,
          offsetof(CRL_DIST_POINT, DistPointName.FullName.rgAltEntry) };
         CRL_DIST_POINTS_INFO *info = pvStructInfo;
 
-        if (pvStructInfo && !(dwFlags & CRYPT_DECODE_ALLOC_FLAG))
+        if (pvStructInfo && !(dwFlags & CRYPT_DECODE_ALLOC_FLAG) &&
+         *pcbStructInfo >= sizeof(*info))
             info->rgDistPoint = (CRL_DIST_POINT *)(info + 1);
         ret = CRYPT_AsnDecodeArray(&arrayDesc, pbEncoded, cbEncoded,
          dwFlags, pDecodePara, pvStructInfo, pcbStructInfo, NULL);
@@ -5427,7 +5434,8 @@ static BOOL WINAPI CRYPT_AsnDecodeEnhancedKeyUsage(DWORD dwCertEncodingType,
          CRYPT_AsnDecodeOidInternal, sizeof(LPSTR), TRUE, 0 };
         CERT_ENHKEY_USAGE *usage = pvStructInfo;
 
-        if (pvStructInfo && !(dwFlags & CRYPT_DECODE_ALLOC_FLAG))
+        if (pvStructInfo && !(dwFlags & CRYPT_DECODE_ALLOC_FLAG) &&
+         *pcbStructInfo >= sizeof(*usage))
             usage->rgpszUsageIdentifier = (LPSTR *)(usage + 1);
         ret = CRYPT_AsnDecodeArray(&arrayDesc, pbEncoded, cbEncoded,
          dwFlags, pDecodePara, pvStructInfo, pcbStructInfo, NULL);
