@@ -1360,6 +1360,58 @@ static HDDEDATA CALLBACK dde_cb(UINT uType, UINT uFmt, HCONV hConv,
     return NULL;
 }
 
+typedef struct _DDE_SERVER_WINDOW
+{
+    DWORD dwProcessId;
+    HWND hWnd;
+} DDE_SERVER_WINDOW;
+
+static BOOL CALLBACK SHELL_FindDdeServerWindowProc(HWND hWnd, LPARAM lParam)
+{
+    DDE_SERVER_WINDOW *pFind = (DDE_SERVER_WINDOW *)lParam;
+    DWORD dwProcessId = 0;
+
+    GetWindowThreadProcessId(hWnd, &dwProcessId);
+    if (dwProcessId != pFind->dwProcessId || !IsWindowVisible(hWnd) || GetWindow(hWnd, GW_OWNER) ||
+        hWnd == GetShellWindow() || (GetWindowLongPtrW(hWnd, GWL_EXSTYLE) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)))
+    {
+        return TRUE;
+    }
+
+    pFind->hWnd = hWnd;
+    return FALSE;
+}
+
+/* The program that is about to open the file comes to the front, restored if it is minimised */
+static void SHELL_ActivateDdeServer(HCONV hConv)
+{
+    CONVINFO Info = { sizeof(Info) };
+    DDE_SERVER_WINDOW Find = { 0, NULL };
+    UINT i;
+
+    if (!DdeQueryConvInfo(hConv, QID_SYNC, &Info))
+        return;
+
+    GetWindowThreadProcessId(Info.hwndPartner, &Find.dwProcessId);
+    if (!Find.dwProcessId || Find.dwProcessId == GetCurrentProcessId())
+        return;
+
+    /* A window that is disabled for a dialog of its own is left as it is */
+    EnumWindows(SHELL_FindDdeServerWindowProc, (LPARAM)&Find);
+    if (!Find.hWnd || !IsWindowEnabled(Find.hWnd))
+        return;
+
+    if (IsIconic(Find.hWnd))
+        ShowWindow(Find.hWnd, SW_RESTORE);
+
+    if (!SetForegroundWindow(Find.hWnd))
+        return;
+
+    /* The other process takes the activation when it gets to it: the command must not overtake that */
+    for (i = 0; i < 50 && GetForegroundWindow() != Find.hWnd; i++)
+        Sleep(10);
+}
+
 /******************************************************************
  *        dde_connect
  *
@@ -1389,6 +1441,7 @@ static unsigned dde_connect(HKEY hkRoot, const WCHAR* key, const WCHAR* start, W
     HDDEDATA    hDdeData;
     unsigned    ret = SE_ERR_NOASSOC;
     BOOL unicode = !(GetVersion() & 0x80000000);
+    BOOL bRunning;
 
     if (strlenW(key) + 1 > ARRAY_SIZE(regkey))
     {
@@ -1489,6 +1542,7 @@ static unsigned dde_connect(HKEY hkRoot, const WCHAR* key, const WCHAR* start, W
     hszTopic = DdeCreateStringHandleW(ddeInst, topic, CP_WINUNICODE);
 
     hConv = DdeConnect(ddeInst, hszApp, hszTopic, NULL);
+    bRunning = (hConv != NULL);
     exec = ddeexec;
     if (!hConv)
     {
@@ -1561,6 +1615,10 @@ static unsigned dde_connect(HKEY hkRoot, const WCHAR* key, const WCHAR* start, W
     else
         res = static_res;
     TRACE("%s %s => %s\n", debugstr_w(exec), debugstr_w(lpFile), debugstr_w(res));
+
+    /* SW_SHOW is what our folder view passes for a double click */
+    if (bRunning && (psei->nShow == SW_SHOWNORMAL || psei->nShow == SW_SHOW))
+        SHELL_ActivateDdeServer(hConv);
 
     /* It's documented in the KB 330337 that IE has a bug and returns
      * error DMLERR_NOTPROCESSED on XTYP_EXECUTE request.
