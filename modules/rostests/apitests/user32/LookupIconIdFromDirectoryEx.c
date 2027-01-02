@@ -3,6 +3,71 @@
 
 #include <ndk/umtypes.h>
 
+#include <pshpack2.h>
+typedef struct
+{
+    BYTE Width, Height, Colors, Reserved;
+    WORD Planes, BitCount;
+    DWORD Bytes;
+    WORD Id;
+} ICON_ENTRY;
+
+typedef struct
+{
+    WORD Reserved, Type, Count;
+    ICON_ENTRY Entries[9];
+} ICON_DIR;
+#include <poppack.h>
+
+/* A size between those of the pictures: the picture with the most colours of the nearest size, whatever the order */
+static void Test_BetweenSizes(void)
+{
+    static const BYTE Sizes[] = { 16, 32, 48 }, Depths[] = { 4, 8, 32 };
+    static const struct { int Desired, Taken; } Tests[] =
+    {
+        { 16, 16 }, { 24, 32 }, { 28, 32 }, { 32, 32 }, { 40, 48 }, { 44, 48 }, { 48, 48 }, { 64, 48 }
+    };
+    ICON_DIR Dir;
+    UINT Order, i, j, n;
+    HDC hDC;
+    int Id, Bpp;
+
+    hDC = GetDC(NULL);
+    Bpp = GetDeviceCaps(hDC, BITSPIXEL);
+    ReleaseDC(NULL, hDC);
+    if (Bpp != 32)
+    {
+        skip("The display has %d bits per pixel\n", Bpp);
+        return;
+    }
+
+    for (Order = 0; Order < 4; Order++)
+    {
+        ZeroMemory(&Dir, sizeof(Dir));
+        Dir.Type = 1;
+        for (i = 0; i < 9; i++)
+        {
+            /* Few colours first or last, and all depths of a size together or all sizes of a depth */
+            n = (Order & 1) ? 8 - i : i;
+            j = (Order & 2) ? n % 3 : n / 3;
+            n = (Order & 2) ? n / 3 : n % 3;
+            Dir.Entries[i].Width = Dir.Entries[i].Height = Sizes[j];
+            Dir.Entries[i].Planes = 1;
+            Dir.Entries[i].BitCount = Depths[n];
+            Dir.Entries[i].Colors = Depths[n] == 4 ? 16 : 0;
+            Dir.Entries[i].Bytes = 40 + Sizes[j] * Sizes[j] * Depths[n] / 8;
+            Dir.Entries[i].Id = Sizes[j] * 100 + Depths[n];
+        }
+        Dir.Count = 9;
+        for (i = 0; i < _countof(Tests); i++)
+        {
+            Id = LookupIconIdFromDirectoryEx((PBYTE)&Dir, TRUE, Tests[i].Desired, Tests[i].Desired, LR_DEFAULTCOLOR);
+            ok(Id == Tests[i].Taken * 100 + 32, "Order %u, size %d: got %d pixels with %d bits, expected %d with 32\n",
+               Order, Tests[i].Desired, Id / 100, Id % 100, Tests[i].Taken);
+        }
+    }
+}
+
 START_TEST(LookupIconIdFromDirectoryEx)
 {
     HRSRC hResource;
@@ -126,6 +191,8 @@ START_TEST(LookupIconIdFromDirectoryEx)
     ok(ChangeDisplaySettingsExW(NULL, &dm, NULL, 0, NULL) == DISP_CHANGE_SUCCESSFUL, "\n");
 
     FreeResource(hMem);
+
+    Test_BetweenSizes();
 
     /* Test invalid directory */
     StartSeh()

@@ -7,6 +7,8 @@
 
 #include <windef.h>
 #include <winbase.h>
+#include <wincon.h>
+#include <wingdi.h>
 #include <shlobj.h>
 #include <shlobj_undoc.h>
 #include <shlguid_undoc.h>

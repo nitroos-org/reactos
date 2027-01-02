@@ -105,6 +105,7 @@ extern void func_DM_REPOSITION(void);
 extern void func_DpiFunctions(void);
 extern void func_DpiProcess(void);
 extern void func_DrawEdge(void);
+extern void func_DrawCaptionNoWindow(void);
 extern void func_DrawFrameControlMarks(void);
 extern void func_DrawIconEx(void);
 extern void func_DrawText(void);
@@ -267,6 +268,7 @@ extern void func_MaximizedRefitBlock(void);
 extern void func_MaximizedRefitNormal(void);
 extern void func_MenuTwoThreads(void);
 extern void func_MenuUI(void);
+extern void func_MessageBoxSize(void);
 extern void func_MessageBufferCopy(void);
 extern void func_MessageBufferCopyHooked(void);
 extern void func_MessageLargeBlock(void);
@@ -325,6 +327,7 @@ extern void func_RegisterClassEx(void);
 extern void func_RestrictedTokenStart(void);
 extern void func_SaveBits(void);
 extern void func_ScrollBarRedraw(void);
+extern void func_ScrollDesktopWindow(void);
 extern void func_ScrollBarWndExtra(void);
 extern void func_ScrollDC(void);
 extern void func_ScrollDCUnits(void);
@@ -384,6 +387,7 @@ extern void func_TaskButtonEvents(void);
 extern void func_SysCommandHidden(void);
 extern void func_SysTimerDispatch(void);
 extern void func_SystemParametersInfo(void);
+extern void func_SystemDpi(void);
 extern void func_SystemMenu(void);
 extern void func_WindowSystemMenu(void);
 extern void func_WindowSystemMenuCallback(void);
@@ -551,6 +555,7 @@ const struct test winetest_testlist[] =
     { "DpiFunctions", func_DpiFunctions },
     { "DpiProcess", func_DpiProcess },
     { "DrawEdge", func_DrawEdge },
+    { "DrawCaptionNoWindow", func_DrawCaptionNoWindow },
     { "DrawFrameControlMarks", func_DrawFrameControlMarks },
     { "DrawIconEx", func_DrawIconEx },
     { "DrawText", func_DrawText },
@@ -713,6 +718,7 @@ const struct test winetest_testlist[] =
     { "MaximizedRefitNormal", func_MaximizedRefitNormal },
     { "MenuTwoThreads", func_MenuTwoThreads },
     { "MenuUI", func_MenuUI },
+    { "MessageBoxSize", func_MessageBoxSize },
     { "MessageBufferCopy", func_MessageBufferCopy },
     { "MessageBufferCopyHooked", func_MessageBufferCopyHooked },
     { "MessageLargeBlock", func_MessageLargeBlock },
@@ -771,6 +777,7 @@ const struct test winetest_testlist[] =
     { "RestrictedTokenStart", func_RestrictedTokenStart },
     { "SaveBits", func_SaveBits },
     { "ScrollBarRedraw", func_ScrollBarRedraw },
+    { "ScrollDesktopWindow", func_ScrollDesktopWindow },
     { "ScrollBarWndExtra", func_ScrollBarWndExtra },
     { "ScrollDC", func_ScrollDC },
     { "ScrollDCUnits", func_ScrollDCUnits },
@@ -829,6 +836,7 @@ const struct test winetest_testlist[] =
     { "TaskButtonEvents", func_TaskButtonEvents },
     { "SysCommandHidden", func_SysCommandHidden },
     { "SysTimerDispatch", func_SysTimerDispatch },
+    { "SystemDpi", func_SystemDpi },
     { "SystemMenu", func_SystemMenu },
     { "WindowSystemMenu", func_WindowSystemMenu },
     { "WindowSystemMenuCallback", func_WindowSystemMenuCallback },

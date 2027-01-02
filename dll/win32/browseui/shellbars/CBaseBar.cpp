@@ -165,8 +165,12 @@ CBaseBar::CBaseBar()
     fClientWindow = NULL;
     fVertical = true;
     fVisible = false;
-    fNeededSize = 200;
     fTracking = false;
+
+    /* 200 pixels at 96 DPI; what is shown in the bar grows with the DPI */
+    HDC hDC = ::GetDC(NULL);
+    fNeededSize = MulDiv(200, GetDeviceCaps(hDC, LOGPIXELSX), USER_DEFAULT_SCREEN_DPI);
+    ::ReleaseDC(NULL, hDC);
 }
 
 CBaseBar::~CBaseBar()

@@ -167,6 +167,7 @@ typedef struct _GUI_CONSOLE_DATA
     UINT CharWidth;     /* The character width and height should be the same for */
     UINT CharHeight;    /* both normal and bold/underlined fonts...              */
     ULONG FontFamily;   /* Pitch and family of the font the window draws with */
+    INT FontDpi;        /* DPI that font was made for */
 /*****************************************************/
 
     PCONSRV_CONSOLE Console;           /* Pointer to the owned console */

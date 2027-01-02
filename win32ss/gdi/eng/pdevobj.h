@@ -166,6 +166,14 @@ NTAPI
 PDEVOBJ_bIsDisplayPrimarySurface(
     _In_ struct _SURFACE *psurf);
 
+BOOL
+NTAPI
+EngpIsSystemDpiIgnored(VOID);
+
+ULONG
+NTAPI
+EngpGetSystemDpi(VOID);
+
 PPDEVOBJ
 NTAPI
 EngpGetPDEV(

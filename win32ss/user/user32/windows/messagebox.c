@@ -50,8 +50,9 @@ WINE_DEFAULT_DEBUG_CHANNEL(user32);
 
 /* MessageBox metrics */
 
-#define BTN_CX (75)
-#define BTN_CY (23)
+/* Smallest size of a button, in dialog units of the message box font */
+#define BTN_CX_DLU (50)
+#define BTN_CY_DLU (14)
 
 #define MSGBOXEX_SPACING        (16)
 #define MSGBOXEX_BUTTONSPACING  (6)
@@ -612,6 +613,54 @@ MessageBoxTimeoutIndirectW(
     return ret;
 }
 
+/*
+ * Wraps the text for the smallest width of the box, out of 278 dialog units and 5/8, 3/4 and 7/8 of the working area,
+ * with which the box is not higher than the working area.
+ */
+static VOID
+GetTextSize(
+    _In_ HDC hDC,
+    _In_ const MSGBOXPARAMSW *lpMsgBoxParams,
+    _In_ int textlen,
+    _In_ BOOL bIcon,
+    _In_ const SIZE *units,
+    _In_ LONG cyButton,
+    _Out_ LPRECT lpRect)
+{
+    MONITORINFO mi;
+    RECT rcFrame = { 0, 0, 0, 0 };
+    LONG Widths[4], cxWork, cyWork, cxOther, cyOther;
+    UINT i;
+
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromWindow(lpMsgBoxParams->hwndOwner, MONITOR_DEFAULTTOPRIMARY), &mi))
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &mi.rcWork, 0);
+    cxWork = mi.rcWork.right - mi.rcWork.left;
+    cyWork = mi.rcWork.bottom - mi.rcWork.top;
+
+    Widths[0] = min(278 * units->cx / 4, cxWork * 5 / 8);
+    Widths[1] = cxWork * 5 / 8;
+    Widths[2] = cxWork * 3 / 4;
+    Widths[3] = cxWork * 7 / 8;
+
+    /* What is in the box besides the text */
+    AdjustWindowRectEx(&rcFrame, WS_CAPTION | WS_POPUP | WS_SYSMENU | DS_MODALFRAME, FALSE,
+                       WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE);
+    cxOther = rcFrame.right - rcFrame.left + 2 * MSGBOXEX_MARGIN;
+    cyOther = rcFrame.bottom - rcFrame.top + 2 * MSGBOXEX_MARGIN + MSGBOXEX_SPACING + cyButton;
+    if (bIcon)
+        cxOther += GetSystemMetrics(SM_CXICON) + MSGBOXEX_SPACING;
+
+    for (i = 0; i < _countof(Widths); i++)
+    {
+        SetRect(lpRect, 0, 0, max(Widths[i] - cxOther, 1), 0);
+        DrawTextW(hDC, lpMsgBoxParams->lpszText, textlen, lpRect,
+                  DT_LEFT | DT_NOPREFIX | DT_WORDBREAK | DT_EXPANDTABS | DT_EXTERNALLEADING | DT_EDITCONTROL | DT_CALCRECT);
+        if (lpRect->bottom + cyOther <= cyWork)
+            break;
+    }
+}
+
 int
 WINAPI
 SoftModalMessageBox(IN LPMSGBOXDATA lpMsgBoxData)
@@ -804,26 +853,9 @@ SoftModalMessageBox(IN LPMSGBOXDATA lpMsgBoxData)
         units.cy = HIWORD(defUnits);
     }
 
-    /* Calculate the caption rectangle */
-    txtrect.right = MulDiv(GetSystemMetrics(SM_CXSCREEN), 4, 5);
-    if (hIcon)
-        txtrect.right -= GetSystemMetrics(SM_CXICON) + MSGBOXEX_SPACING;
-    txtrect.top = txtrect.left = txtrect.bottom = 0;
-    if (textlen != 0)
-    {
-        DrawTextW(hDC, lpMsgBoxParams->lpszText, textlen, &txtrect,
-                  DT_LEFT | DT_NOPREFIX | DT_WORDBREAK | DT_EXPANDTABS | DT_EXTERNALLEADING | DT_EDITCONTROL | DT_CALCRECT);
-    }
-    else
-    {
-        txtrect.right = txtrect.left + 1;
-        txtrect.bottom = txtrect.top + 1;
-    }
-    txtrect.right++;
-
     /* Calculate the maximum buttons size */
-    btnsize.cx = BTN_CX;
-    btnsize.cy = BTN_CY;
+    btnsize.cx = BTN_CX_DLU * units.cx / 4;
+    btnsize.cy = BTN_CY_DLU * units.cy / 8;
     btnrect.left = btnrect.top = 0;
     for (i = 0; i < mbd.dwButtons; i++)
     {
@@ -833,6 +865,13 @@ SoftModalMessageBox(IN LPMSGBOXDATA lpMsgBoxData)
         btnsize.cx = max(btnsize.cx, btnrect.right);
         btnsize.cy = max(btnsize.cy, btnrect.bottom);
     }
+
+    /* Calculate the text rectangle */
+    if (textlen != 0)
+        GetTextSize(hDC, lpMsgBoxParams, textlen, hIcon != NULL, &units, btnsize.cy, &txtrect);
+    else
+        SetRect(&txtrect, 0, 0, 1, 1);
+    txtrect.right++;
 
     if (hOldFont)
         SelectObject(hDC, hOldFont);

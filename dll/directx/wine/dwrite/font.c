@@ -4749,6 +4749,104 @@ static void fontcollection_add_replacements(struct dwrite_fontcollection *collec
     RegCloseKey(hkey);
 }
 
+#ifdef __REACTOS__
+static unsigned int font_simulation_count(const struct dwrite_font_data *font)
+{
+    return !!(font->simulations & DWRITE_FONT_SIMULATIONS_BOLD) + !!(font->simulations & DWRITE_FONT_SIMULATIONS_OBLIQUE);
+}
+
+/* The family has some faces of its own: it gets those of the stand-in that it does not have, or has only simulated. */
+static void fontfamily_add_standin_faces(struct dwrite_fontfamily_data *family, const struct dwrite_fontfamily_data *standin)
+{
+    size_t i, j, own = family->count;
+
+    for (i = 0; i < standin->count; ++i)
+    {
+        struct dwrite_font_data *font = standin->fonts[i];
+
+        for (j = 0; j < own; ++j)
+        {
+            if (family->fonts[j]->weight == font->weight && family->fonts[j]->stretch == font->stretch
+                    && family->fonts[j]->style == font->style)
+                break;
+        }
+
+        if (j == own)
+        {
+            if (SUCCEEDED(fontfamily_add_font(family, font)))
+                addref_font_data(font);
+        }
+        else if (font_simulation_count(font) < font_simulation_count(family->fonts[j]))
+        {
+            release_font_data(family->fonts[j]);
+            family->fonts[j] = addref_font_data(font);
+        }
+    }
+}
+
+/* GDI draws the fonts that are not shipped with stand-ins, by the names in FontSubstitutes. Programs measure a text
+   with one of the two and draw it with the other, so the system collection has the same stand-ins under these names. */
+static void fontcollection_add_standins(struct dwrite_fontcollection *collection)
+{
+    static const WCHAR *const excluded[] =
+    {
+        /* Names of Windows itself for its own fonts, not of missing ones. */
+        L"Helv", L"Helvetica", L"MS Shell Dlg", L"MS Shell Dlg 2", L"Times", L"Tms Rmn",
+        /* Bitmap fonts, which DirectWrite does not have. */
+        L"Courier", L"Fixedsys", L"MS Sans Serif", L"System", L"Terminal",
+        /* Programs that find this family use its color tables, which the stand-in does not have. */
+        L"Segoe UI Emoji",
+        /* Programs that find these use all their icons, the stand-in has those of a window caption only. */
+        L"Segoe Fluent Icons", L"Segoe MDL2 Assets",
+    };
+    WCHAR name[LF_FACESIZE], standin[LF_FACESIZE];
+    DWORD type, namelen, datalen, index;
+    LSTATUS status;
+    HKEY hkey;
+    size_t i;
+
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows NT\\CurrentVersion\\FontSubstitutes", 0,
+            KEY_QUERY_VALUE, &hkey))
+        return;
+
+    for (index = 0;; ++index)
+    {
+        UINT32 family, source;
+
+        namelen = ARRAY_SIZE(name);
+        datalen = sizeof(standin) - sizeof(WCHAR);
+        memset(standin, 0, sizeof(standin));
+        status = RegEnumValueW(hkey, index, name, &namelen, NULL, &type, (BYTE *)standin, &datalen);
+        if (status == ERROR_MORE_DATA)
+            continue;
+        if (status)
+            break;
+
+        /* A name with a character set ("Arial CE,238") is for GDI only. */
+        if (type != REG_SZ || !*name || wcschr(name, ',') || wcschr(standin, ',') || !wcsicmp(name, standin))
+            continue;
+
+        for (i = 0; i < ARRAY_SIZE(excluded); ++i)
+        {
+            if (!wcsicmp(name, excluded[i]))
+                break;
+        }
+        if (i < ARRAY_SIZE(excluded))
+            continue;
+
+        if ((source = collection_find_family(collection, standin)) == ~0u)
+            continue;
+
+        if ((family = collection_find_family(collection, name)) == ~0u)
+            fontcollection_add_replacement(collection, name, standin);
+        else if (family != source)
+            fontfamily_add_standin_faces(collection->family_data[family], collection->family_data[source]);
+    }
+
+    RegCloseKey(hkey);
+}
+#endif
+
 HRESULT create_font_collection(IDWriteFactory7 *factory, IDWriteFontFileEnumerator *enumerator, BOOL is_system,
     IDWriteFontCollection3 **ret)
 {
@@ -4905,7 +5003,12 @@ HRESULT create_font_collection(IDWriteFactory7 *factory, IDWriteFontFileEnumerat
     }
 
     if (is_system)
+    {
         fontcollection_add_replacements(collection);
+#ifdef __REACTOS__
+        fontcollection_add_standins(collection);
+#endif
+    }
 
     return hr;
 }

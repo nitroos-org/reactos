@@ -41,6 +41,7 @@ InitMetrics(VOID)
 {
     INT *piSysMet = gpsi->aiSysMet;
     ULONG Width, Height;
+    INT Dpi = (INT)EngpGetSystemDpi();
 
     /* Note: used for the SM_CLEANBOOT metric */
     DWORD dwValue = 0;
@@ -125,14 +126,15 @@ InitMetrics(VOID)
     piSysMet[SM_CXHTHUMB] = gspv.ncm.iScrollHeight;     // 16;
     piSysMet[SM_CYVSCROLL] = gspv.ncm.iScrollHeight;    // 16
     piSysMet[SM_CXHSCROLL] = gspv.ncm.iScrollHeight;    // 16;
-    piSysMet[SM_CXICON] = 32;
-    piSysMet[SM_CYICON] = 32;
-    piSysMet[SM_CXSMICON] = 16;
-    piSysMet[SM_CYSMICON] = 16;
+    piSysMet[SM_CXICON] = EngMulDiv(32, Dpi, 96);
+    piSysMet[SM_CYICON] = piSysMet[SM_CXICON];
+    piSysMet[SM_CXSMICON] = EngMulDiv(16, Dpi, 96) & ~1;
+    piSysMet[SM_CYSMICON] = piSysMet[SM_CXSMICON];
     piSysMet[SM_CXICONSPACING] = gspv.im.iHorzSpacing;  // 64;
     piSysMet[SM_CYICONSPACING] = gspv.im.iVertSpacing;  // 64;
-    piSysMet[SM_CXCURSOR] = 32;
-    piSysMet[SM_CYCURSOR] = 32;
+    /* Whole sixteens, at least 32 and at most 128 */
+    piSysMet[SM_CXCURSOR] = min(max(EngMulDiv(32, Dpi, 96) / 16 * 16, 32), 128);
+    piSysMet[SM_CYCURSOR] = piSysMet[SM_CXCURSOR];
     piSysMet[SM_CXMINTRACK] = piSysMet[SM_CXMIN];       // 117
     piSysMet[SM_CYMINTRACK] = piSysMet[SM_CYMIN];       // 27
     piSysMet[SM_CXDRAG] = 4;
