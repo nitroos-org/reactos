@@ -834,6 +834,43 @@ LDEVOBJ_bGetClosestMode(
     return pdmBest != NULL;
 }
 
+/* Get a refresh rate that the requested size and depth is listed with: the one in the registry if there is such a
+ * mode, or else the current one, or else the one of the last such mode. 0 if that size and depth is not listed. */
+ULONG
+LDEVOBJ_ulGetListedRate(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _In_ PDEVMODEW RequestedMode,
+    _In_ ULONG ulCurrentRate)
+{
+    DEVMODEW dmStored;
+    PDEVMODEW pdm;
+    ULONG i, ulRate = 0;
+
+    RtlZeroMemory(&dmStored, sizeof(dmStored));
+    if (!NT_SUCCESS(EngpGetDisplayDriverParameters(pGraphicsDevice, &dmStored)))
+        return 0;
+
+    for (i = 0; i < pGraphicsDevice->cDevModes; i++)
+    {
+        pdm = pGraphicsDevice->pDevModeList[i].pdm;
+
+        if (pdm->dmPelsWidth != RequestedMode->dmPelsWidth ||
+            pdm->dmPelsHeight != RequestedMode->dmPelsHeight ||
+            pdm->dmBitsPerPel != RequestedMode->dmBitsPerPel)
+        {
+            continue;
+        }
+
+        if (pdm->dmDisplayFrequency == dmStored.dmDisplayFrequency)
+            return pdm->dmDisplayFrequency;
+
+        if (ulRate == 0 || ulRate != ulCurrentRate)
+            ulRate = pdm->dmDisplayFrequency;
+    }
+
+    return ulRate;
+}
+
 BOOL
 LDEVOBJ_bProbeAndCaptureDevmode(
     _Inout_ PGRAPHICS_DEVICE pGraphicsDevice,

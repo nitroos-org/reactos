@@ -836,6 +836,7 @@ UserChangeDisplaySettings(
     LONG OrigCx, OrigCy;
     //PDESKTOP pdesk;
     PDEVMODEW newDevMode = NULL;
+    BOOLEAN AnyRate;
 
     /* If no DEVMODE is given, use registry settings */
     if (!pdm)
@@ -892,23 +893,46 @@ UserChangeDisplaySettings(
         dm.dmFields |= DM_BITSPERPEL;
     }
 
+    /* A refresh rate of 0 or 1 asks for the adapter's default */
+    AnyRate = !(dm.dmFields & DM_DISPLAYFREQUENCY) || dm.dmDisplayFrequency <= 1;
+
     if ((dm.dmFields & DM_DISPLAYFREQUENCY) && (dm.dmDisplayFrequency == 0))
         dm.dmDisplayFrequency = ppdev->pdmwDev->dmDisplayFrequency;
 
     /* Look for the requested DEVMODE */
     if (!LDEVOBJ_bProbeAndCaptureDevmode(ppdev->pGraphicsDevice, &dm, &newDevMode, FALSE, TRUE))
     {
-        BOOLEAN Found = FALSE;
+        BOOLEAN Found = FALSE, EmulatedDepth;
 
         /* Windows lists 8 and 16 bit modes (every listed resolution) to a 32 bit program, which it emulates, and
          * accepts them. This display has no emulation: such a program, which got the closest mode so far, keeps
          * getting the listed resolution at the depth the display has */
-        if (pdm && (dm.dmBitsPerPel == 8 || dm.dmBitsPerPel == 16) && IntIsCallerEmulatedDepth())
+        EmulatedDepth = pdm && (dm.dmBitsPerPel == 8 || dm.dmBitsPerPel == 16) && IntIsCallerEmulatedDepth();
+        if (EmulatedDepth)
         {
             DEVMODEW dmCurrentDepth = dm;
 
             dmCurrentDepth.dmBitsPerPel = ppdev->pdmwDev->dmBitsPerPel;
             Found = LDEVOBJ_bProbeAndCaptureDevmode(ppdev->pGraphicsDevice, &dmCurrentDepth, &newDevMode, FALSE, TRUE);
+        }
+
+        /* A request that names no refresh rate is not refused because of one: take a rate the size is listed with */
+        if (!Found && AnyRate)
+        {
+            ULONG Rate = LDEVOBJ_ulGetListedRate(ppdev->pGraphicsDevice, &dm, ppdev->pdmwDev->dmDisplayFrequency);
+
+            if (Rate == 0 && EmulatedDepth)
+            {
+                dm.dmBitsPerPel = ppdev->pdmwDev->dmBitsPerPel;
+                Rate = LDEVOBJ_ulGetListedRate(ppdev->pGraphicsDevice, &dm, ppdev->pdmwDev->dmDisplayFrequency);
+            }
+
+            if (Rate != 0)
+            {
+                dm.dmFields |= DM_DISPLAYFREQUENCY;
+                dm.dmDisplayFrequency = Rate;
+                Found = LDEVOBJ_bProbeAndCaptureDevmode(ppdev->pGraphicsDevice, &dm, &newDevMode, FALSE, TRUE);
+            }
         }
 
         if (!Found)
