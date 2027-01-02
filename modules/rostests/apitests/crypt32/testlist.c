@@ -22,6 +22,7 @@ extern void func_CryptProtectMemory(void);
 extern void func_CryptTimeStamp(void);
 extern void func_CryptStringToBinaryStrict(void);
 extern void func_DecodeBufferSize(void);
+extern void func_DecodeCertArray(void);
 extern void func_DecodeLengths(void);
 extern void func_DecodeOcsp(void);
 
@@ -47,6 +48,7 @@ const struct test winetest_testlist[] =
     { "CryptTimeStamp", func_CryptTimeStamp },
     { "CryptStringToBinaryStrict", func_CryptStringToBinaryStrict },
     { "DecodeBufferSize", func_DecodeBufferSize },
+    { "DecodeCertArray", func_DecodeCertArray },
     { "DecodeLengths", func_DecodeLengths },
     { "DecodeOcsp", func_DecodeOcsp },
 
