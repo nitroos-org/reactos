@@ -4196,7 +4196,8 @@ static void t_boot_attempts(void)
     w_init(&w);
     w.iface.mkdirs(w.iface.ctx, NU_P_ENGINE);
     w.iface.write_new(w.iface.ctx, NU_P_JOURNAL, (const uint8_t *)"{\"k\":\"PLAN\",\"a\":1}\nmore", 22);
-    for (i = 1; i <= NU_BOOT_ATTEMPTS; i++)
+    NUT_CHECK(NU_BOOT_ATTEMPTS == 3, "three attempts are the limit\n");
+    for (i = 1; i <= 3; i++)
     {
         NUT_CHECK(nu_boot_attempt(&w.iface) == 0, "attempt %u of one transaction runs\n", (unsigned)i);
         NUT_CHECK(w.iface.read(w.iface.ctx, NU_BOOT_RECORD, &d, &n, 160) == NU_FS_OK && nu_boot_record_count(d, n, NULL) == i, "and is recorded\n");
@@ -4228,9 +4229,52 @@ static void t_boot_attempts(void)
     w_free(&w);
 }
 
+/* a new transaction takes the record of attempts away first, and one that cannot be removed stops it before anything is written */
+static void t_boot_forget(void)
+{
+    static const char rec[] = "started 3 0123456789abcdef\n";
+    world w;
+    trel r1, r2;
+    nu_txn_result res;
+    nu_txn_blobs b;
+    uint8_t *d = NULL, *before = NULL, *after = NULL;
+    size_t n = 0, nb = 0, na = 0;
+    int rc;
+
+    make_s1(&w, &r1);
+    build_r2(&r2);
+    b.get = blob_get; b.ctx = &r2;
+    NUT_CHECK(nu_txn_forget_boot_attempts(&w.env) == NU_OK, "no record: nothing to forget\n");
+
+    boot_record_put(&w, rec, sizeof(rec) - 1);
+    nufs_set_busy(&w.fs, NU_BOOT_RECORD, 1);
+    w.iface.read(w.iface.ctx, NU_P_JOURNAL, &before, &nb, NU_TXN_MAX_META);
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    w.iface.read(w.iface.ctx, NU_P_JOURNAL, &after, &na, NU_TXN_MAX_META);
+    NUT_CHECK(rc == NU_E_FS && before && after && nb == na && !memcmp(before, after, na), "a record that cannot be removed: no new journal (%s)\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    free(before);
+    free(after);
+    nufs_set_busy(&w.fs, NU_BOOT_RECORD, 0);
+
+    rc = nu_txn_apply(&w.env, &r2.rel, &b, &res);
+    NUT_CHECK(rc == NU_OK && w.iface.read(w.iface.ctx, NU_BOOT_RECORD, &d, &n, 160) == NU_FS_NOENT, "an update that starts takes the record away (%s)\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+
+    boot_record_put(&w, rec, sizeof(rec) - 1);
+    rc = nu_txn_rollback(&w.env, &res);
+    NUT_CHECK(rc == NU_OK && w.iface.read(w.iface.ctx, NU_BOOT_RECORD, &d, &n, 160) == NU_FS_NOENT, "so does a rollback (%s)\n", nu_code_name(rc));
+    nu_txn_result_free(&res);
+    free(d);
+    trel_free(&r1);
+    trel_free(&r2);
+    w_free(&w);
+}
+
 static void nut_run(int quick)
 {
     t_watch();
+    t_boot_forget();
     t_progress();
     t_boot_attempts();
     t_left_out();
