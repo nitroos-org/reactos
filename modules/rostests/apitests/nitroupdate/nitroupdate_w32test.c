@@ -2044,7 +2044,7 @@ static void row_net(const WCHAR *root)
     };
     static const struct { int status, want; } chain[] =
     {
-        { 404, NU_OK }, { 410, NU_OK }, { 500, NU_E_UNREACHABLE }, { 403, NU_E_UNREACHABLE }, { 302, NU_E_UNREACHABLE }, { -200, NU_E_BAD_JSON },
+        { 404, NU_OK }, { 410, NU_OK }, { 500, NU_E_UNREACHABLE }, { 403, NU_E_UNREACHABLE }, { 302, NU_E_UNREACHABLE }, { -200, NU_E_ROOT_CHAIN_SIG },
     };
     size_t plen = 0, ilen = 0, nids = 0, i;
     uint8_t *pack = testdata("nitro-update-test-vectors.nuv", &plen), *ids = testdata("nitro-update-test-key-ids.txt", &ilen);
