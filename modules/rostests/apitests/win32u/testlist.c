@@ -87,6 +87,7 @@ extern void func_NtUserGetAtomNameValid(void);
 extern void func_NtUserGetAtomNameInvalid(void);
 extern void func_NtUserGetAtomNameConcurrent(void);
 extern void func_NtUserGetClassInfo(void);
+extern void func_NtUserGetControlColor(void);
 extern void func_NtUserGetCursorInfo(void);
 //extern void func_NtUserGetIconInfo(void);
 extern void func_NtUserGetIconInfoProbe(void);
@@ -217,6 +218,7 @@ const struct test winetest_testlist[] =
     { "NtUserGetAtomNameInvalid", func_NtUserGetAtomNameInvalid },
     { "NtUserGetAtomNameConcurrent", func_NtUserGetAtomNameConcurrent },
     { "NtUserGetClassInfo", func_NtUserGetClassInfo },
+    { "NtUserGetControlColor", func_NtUserGetControlColor },
     { "NtUserGetCursorInfo", func_NtUserGetCursorInfo },
     //{ "NtUserGetIconInfo", func_NtUserGetIconInfo },
     { "NtUserGetIconInfoProbe", func_NtUserGetIconInfoProbe },

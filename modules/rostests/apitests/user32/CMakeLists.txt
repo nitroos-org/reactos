@@ -72,6 +72,7 @@ list(APPEND SOURCE
     DM_REPOSITION.c
     DpiFunctions.c
     DrawEdge.c
+    DrawCaptionNoWindow.c
     DrawFrameControlMarks.c
     DragDetect.c
     DrawIconEx.c
@@ -292,6 +293,7 @@ list(APPEND SOURCE
     RestrictedTokenStart.c
     SaveBits.c
     ScrollBarRedraw.c
+    ScrollDesktopWindow.c
     ScrollBarWndExtra.c
     ScrollDC.c
     ScrollDCUnits.c
