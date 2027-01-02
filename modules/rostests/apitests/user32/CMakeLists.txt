@@ -237,6 +237,7 @@ list(APPEND SOURCE
     MaximizedRefitNormal.c
     MenuTwoThreads.c
     MenuUI.c
+    MessageBoxSize.c
     MessageBufferCopy.c
     MessageLargeBlock.c
     MessageCopyDataQuota.c

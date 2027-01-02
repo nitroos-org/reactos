@@ -264,6 +264,7 @@ extern void func_MaximizedRefitBlock(void);
 extern void func_MaximizedRefitNormal(void);
 extern void func_MenuTwoThreads(void);
 extern void func_MenuUI(void);
+extern void func_MessageBoxSize(void);
 extern void func_MessageBufferCopy(void);
 extern void func_MessageBufferCopyHooked(void);
 extern void func_MessageLargeBlock(void);
@@ -704,6 +705,7 @@ const struct test winetest_testlist[] =
     { "MaximizedRefitNormal", func_MaximizedRefitNormal },
     { "MenuTwoThreads", func_MenuTwoThreads },
     { "MenuUI", func_MenuUI },
+    { "MessageBoxSize", func_MessageBoxSize },
     { "MessageBufferCopy", func_MessageBufferCopy },
     { "MessageBufferCopyHooked", func_MessageBufferCopyHooked },
     { "MessageLargeBlock", func_MessageLargeBlock },
