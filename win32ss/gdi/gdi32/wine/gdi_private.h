@@ -233,6 +233,8 @@ static inline int get_dib_info_size( const BITMAPINFO *info, UINT coloruse )
     if (!colors && known &&
         (info->bmiHeader.biBitCount == 1 || info->bmiHeader.biBitCount == 4 || info->bmiHeader.biBitCount == 8))
         colors = 1 << info->bmiHeader.biBitCount;
+    /* a usage that does not exist: nothing is known of a table behind the header */
+    if (coloruse > DIB_PAL_MONO) colors = 0;
     if (info->bmiHeader.biCompression == BI_BITFIELDS)
         return sizeof(BITMAPINFOHEADER) + 3 * sizeof(DWORD);
     return size + colors * get_dib_color_size( coloruse );

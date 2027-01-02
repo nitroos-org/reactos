@@ -13,6 +13,9 @@
 /* This usage means that there is no color table */
 #define DIB_PAL_INDICES 2
 
+/* There is no such usage. StretchDIBits records nothing but the header */
+#define DIB_NO_USAGE 3
+
 /* The header is a BITMAPINFOHEADER, a BITMAPV4HEADER or a BITMAPV5HEADER, the color table is behind it */
 static union
 {
@@ -22,6 +25,10 @@ static union
 static DWORD HeaderSize;
 static BYTE Bits[CX * CY * 3];
 static BYTE Metafile[16384];
+
+/* The DIB that is drawn: the one above, or a copy of it that ends with the readable memory */
+static const BITMAPINFO *DibInfo = (const BITMAPINFO *)&Dib;
+static BYTE *EndOfMemory;
 
 typedef struct
 {
@@ -40,7 +47,7 @@ static const CASE Cases[] =
 
 static DWORD GetTableSize(const CASE *Case, UINT Usage)
 {
-    if (Usage == DIB_PAL_INDICES)
+    if (Usage >= DIB_PAL_INDICES)
         return 0;
     return Case->Table * (Usage == DIB_PAL_COLORS ? sizeof(WORD) : sizeof(RGBQUAD));
 }
@@ -73,8 +80,17 @@ static DWORD FillDib(const CASE *Case, UINT Usage)
 static INT Draw(HDC hdc, BOOL Stretch, UINT Usage)
 {
     if (Stretch)
-        return StretchDIBits(hdc, 0, 0, CX, CY, 0, 0, CX, CY, Bits, (BITMAPINFO *)&Dib, Usage, SRCCOPY);
-    return SetDIBitsToDevice(hdc, 0, 0, CX, CY, 0, 0, 0, CY, Bits, (BITMAPINFO *)&Dib, Usage);
+        return StretchDIBits(hdc, 0, 0, CX, CY, 0, 0, CX, CY, Bits, DibInfo, Usage, SRCCOPY);
+    return SetDIBitsToDevice(hdc, 0, 0, CX, CY, 0, 0, 0, CY, Bits, DibInfo, Usage);
+}
+
+/* Nothing behind the header and its color table can be read while this is drawn */
+static VOID DrawAtEndOfMemory(HDC hdc, BOOL Stretch, UINT Usage, DWORD InfoSize)
+{
+    DibInfo = (const BITMAPINFO *)(EndOfMemory - InfoSize);
+    CopyMemory(EndOfMemory - InfoSize, &Dib, InfoSize);
+    Draw(hdc, Stretch, Usage);
+    DibInfo = (const BITMAPINFO *)&Dib;
 }
 
 static void TestEnhanced(const CASE *Case, BOOL Stretch, UINT Usage)
@@ -87,7 +103,7 @@ static void TestEnhanced(const CASE *Case, BOOL Stretch, UINT Usage)
     const EMR *Record = NULL;
     HENHMETAFILE hemf;
 
-    Draw(hdc, Stretch, Usage);
+    DrawAtEndOfMemory(hdc, Stretch, Usage, InfoSize);
     hemf = CloseEnhMetaFile(hdc);
     ok(hemf != NULL, "%s, %u bits, %u used, usage %u: no metafile\n", Name, Case->BitCount, Case->Used, Usage);
     Total = GetEnhMetaFileBits(hemf, sizeof(Metafile), Metafile);
@@ -139,7 +155,7 @@ static void TestWindows(const CASE *Case, BOOL Stretch, UINT Usage)
     const BYTE *Info;
     HMETAFILE hmf;
 
-    Draw(hdc, Stretch, Usage);
+    DrawAtEndOfMemory(hdc, Stretch, Usage, InfoSize);
     hmf = CloseMetaFile(hdc);
     Total = GetMetaFileBitsEx(hmf, sizeof(Metafile), Metafile);
     DeleteMetaFile(hmf);
@@ -358,8 +374,17 @@ START_TEST(MetafileColorTable)
     HDC hdcDib = CreateCompatibleDC(NULL);
     HGDIOBJ hbmOld;
     HBITMAP hbm;
-    DWORD *Pixels;
+    DWORD *Pixels, OldProtect;
     UINT i, j, Usage;
+    SYSTEM_INFO Info;
+
+    GetSystemInfo(&Info);
+    EndOfMemory = VirtualAlloc(NULL, 2 * Info.dwPageSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    ok(EndOfMemory != NULL, "no memory\n");
+    if (!EndOfMemory)
+        return;
+    EndOfMemory += Info.dwPageSize;
+    VirtualProtect(EndOfMemory, Info.dwPageSize, PAGE_NOACCESS, &OldProtect);
 
     hbm = CreateDIBSection(hdcDib, &bmi, DIB_RGB_COLORS, (void **)&Pixels, NULL, 0);
     ok(hbm != NULL, "CreateDIBSection failed\n");
@@ -384,8 +409,11 @@ START_TEST(MetafileColorTable)
         for (j = 0; j < 2 * _countof(HeaderSizes); j++)
         {
             HeaderSize = HeaderSizes[j / 2];
-            for (Usage = DIB_RGB_COLORS; Usage <= DIB_PAL_INDICES; Usage++)
+            for (Usage = DIB_RGB_COLORS; Usage <= DIB_NO_USAGE; Usage++)
             {
+                /* SetDIBitsToDevice refuses a usage that does not exist */
+                if (Usage == DIB_NO_USAGE && !(j % 2))
+                    continue;
                 TestEnhanced(&Cases[i], j % 2, Usage);
                 TestWindows(&Cases[i], j % 2, Usage);
             }
