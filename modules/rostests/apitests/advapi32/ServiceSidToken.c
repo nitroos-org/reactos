@@ -1228,7 +1228,8 @@ START_TEST(ServiceSidToken)
                 /* the name that matters comes after the 64 KB mark */
                 memcpy((PBYTE)Big + Count * sizeof(Notify), Imp, sizeof(Imp));
                 RunRawSize = Count * sizeof(Notify) + sizeof(Imp) + sizeof(WCHAR);
-                StringCbPrintfA(Name, sizeof(Name), "%sZ", Base);
+                /* service names do not differ in case only: "Z" would be the service that was just deleted */
+                StringCbPrintfA(Name, sizeof(Name), "%sz2", Base);
                 Error = RunService(hScm, Name, NULL, SERVICE_SID_TYPE_NONE, NULL, &Dump);
                 ok(Error == ERROR_SUCCESS, "big list, last name: StartService failed with %lu\n", Error);
                 if (Dump.Valid)
@@ -1248,7 +1249,7 @@ START_TEST(ServiceSidToken)
         SC_HANDLE hService;
         CHAR Exe[MAX_PATH];
 
-        StringCbPrintfA(Name, sizeof(Name), "%sj", Base);
+        StringCbPrintfA(Name, sizeof(Name), "%sj2", Base);
         GetModuleFileNameA(NULL, Exe, sizeof(Exe));
         hService = CreateServiceA(hScm, Name, Name, SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
                                   SERVICE_DEMAND_START, SERVICE_ERROR_IGNORE, Exe, NULL, NULL, NULL, NULL, NULL);

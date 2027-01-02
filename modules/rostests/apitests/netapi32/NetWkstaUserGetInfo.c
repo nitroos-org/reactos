@@ -156,7 +156,7 @@ static BOOL RunAsService(SC_HANDLE Manager, PCWSTR Account, PCWSTR Row, BOOL Ski
     WCHAR Path[MAX_PATH + 64];
     SC_HANDLE Service;
     SERVICE_STATUS_PROCESS Process;
-    DWORD Needed, i;
+    DWORD Needed, Error, i;
 
     GetModuleFileNameW(NULL, Path, MAX_PATH);
     wcscat(Path, L" NetWkstaUserGetInfo --service");
@@ -168,12 +168,20 @@ static BOOL RunAsService(SC_HANDLE Manager, PCWSTR Account, PCWSTR Row, BOOL Ski
         CloseServiceHandle(Service);
     }
 
-    Service = CreateServiceW(Manager, SERVICE_NAME, SERVICE_NAME, SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
-                             SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, Path, NULL, NULL, NULL, Account, NULL);
+    /* The service of the row before can be marked for deletion for a moment after its last handle is closed */
+    for (i = 0; ; i++)
+    {
+        Service = CreateServiceW(Manager, SERVICE_NAME, SERVICE_NAME, SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
+                                 SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, Path, NULL, NULL, NULL, Account, NULL);
+        Error = Service ? ERROR_SUCCESS : GetLastError();
+        if (Error != ERROR_SERVICE_MARKED_FOR_DELETE || i == 100)
+            break;
+        Sleep(100);
+    }
+    if (i != 0)
+        trace("%ls: the name was still marked for deletion %lu times\n", Row, i);
     if (Service == NULL)
     {
-        DWORD Error = GetLastError();
-
         if (SkipOnCreateError)
             skip("%ls: cannot create the service (error %lu)\n", Row, Error);
         else
@@ -183,7 +191,7 @@ static BOOL RunAsService(SC_HANDLE Manager, PCWSTR Account, PCWSTR Row, BOOL Ski
 
     if (!StartServiceW(Service, 0, NULL))
     {
-        DWORD Error = GetLastError();
+        Error = GetLastError();
 
         /* The service may have stopped itself already */
         ok(Error == ERROR_SERVICE_ALREADY_RUNNING || Error == ERROR_SERVICE_SPECIFIC_ERROR,
