@@ -771,6 +771,11 @@ int nu_verify_metadata(const nu_source *src, const uint8_t *pinned, size_t pinne
             rc = NU_E_ROOT_CHAIN_LONG;                      /* more roots than the chain limit: an error, never a silent stop */
             goto done;
         }
+        if (!need_sigs(src, path, b, bl, cur, &cur->root))
+        {
+            rc = NU_E_ROOT_CHAIN_SIG;                       /* signature first: bytes the current root did not sign are never parsed */
+            goto done;
+        }
         rc = root_parse(b, bl, &nr);
         if (rc)
             goto done;
@@ -781,11 +786,6 @@ int nu_verify_metadata(const nu_source *src, const uint8_t *pinned, size_t pinne
         }
         if ((rc = root_keys(nr)) != 0)
             goto done;
-        if (!need_sigs(src, path, b, bl, cur, &cur->root))
-        {
-            rc = NU_E_ROOT_CHAIN_SIG;
-            goto done;
-        }
         if (!need_sigs(src, path, b, bl, nr, &nr->root))
         {
             rc = NU_E_ROOT_SELF_SIG;

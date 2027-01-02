@@ -963,6 +963,42 @@ static void test_regops_vectors(void)
     nu_vecset_free(&set);
 }
 
+/* The next root of a chain is read only after the current root's signature over it holds: whatever else is wrong with a file that
+ * signature does not cover, the answer is the chain signature. Vector 07a walks from root 1 to root 3. */
+static void check_next_root_order(const nu_vecset *set)
+{
+    static const char junk[] = "not a root";
+    const nu_vec *chain = NULL;
+    const nu_vfile *third;
+    nu_vfile *second, keep;
+    size_t k;
+    int rc;
+
+    for (k = 0; k < set->n; k++)
+        if (!strcmp(set->v[k].name, "07a-root-chain-v1-v2-v3"))
+            chain = &set->v[k];
+    second = chain ? (nu_vfile *)nu_vec_find(chain, "origin/root/2.root.json") : NULL;
+    third = chain ? nu_vec_find(chain, "origin/root/3.root.json") : NULL;
+    ok(second && third, "no root chain vector\n");
+    if (!second || !third)
+        return;
+    keep = *second;
+
+    second->data = (uint8_t *)junk;
+    second->len = sizeof(junk) - 1;
+    rc = nu_vec_run(chain);
+    ok(rc == NU_E_ROOT_CHAIN_SIG, "an unsigned file that is not JSON as the next root: %s\n", nu_code_name(rc));
+
+    second->data = third->data;
+    second->len = third->len;
+    rc = nu_vec_run(chain);
+    ok(rc == NU_E_ROOT_CHAIN_SIG, "another version under the signature of the next root: %s\n", nu_code_name(rc));
+
+    *second = keep;
+    rc = nu_vec_run(chain);
+    ok(rc == NU_OK, "the chain as signed: %s\n", nu_code_name(rc));
+}
+
 static void test_vectors(void)
 {
     nu_vecset set;
@@ -1007,6 +1043,7 @@ static void test_vectors(void)
             if (!strcmp(set.v[k].expect, "OK") && nu_vec_find(&set.v[k], "state.json"))
                 v0 = k;
         ok(v0 != (size_t)-1, "a vector that passes\n");
+        check_next_root_order(&set);
         for (k = 0; v0 != (size_t)-1 && k < sizeof(fl) / sizeof(fl[0]); k++)
         {
             nu_vfile *sf = (nu_vfile *)nu_vec_find(&set.v[v0], "state.json");
