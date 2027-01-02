@@ -3364,15 +3364,17 @@ BOOL WINAPI SetupDiGetDeviceInterfaceDetailW(
         {
             strcpyW(DeviceInterfaceDetailData->DevicePath, devName);
             TRACE("DevicePath is %s\n", debugstr_w(DeviceInterfaceDetailData->DevicePath));
-            if (DeviceInfoData)
-            {
-                memcpy(&DeviceInfoData->ClassGuid,
-                    &deviceInterface->DeviceInfo->ClassGuid,
-                    sizeof(GUID));
-                DeviceInfoData->DevInst = deviceInterface->DeviceInfo->dnDevInst;
-                DeviceInfoData->Reserved = (ULONG_PTR)deviceInterface->DeviceInfo;
-            }
             ret = TRUE;
+        }
+
+        /* a caller without a detail buffer asks for the size and the device */
+        if (DeviceInfoData && (ret || !DeviceInterfaceDetailData))
+        {
+            memcpy(&DeviceInfoData->ClassGuid,
+                &deviceInterface->DeviceInfo->ClassGuid,
+                sizeof(GUID));
+            DeviceInfoData->DevInst = deviceInterface->DeviceInfo->dnDevInst;
+            DeviceInfoData->Reserved = (ULONG_PTR)deviceInterface->DeviceInfo;
         }
     }
     return ret;
