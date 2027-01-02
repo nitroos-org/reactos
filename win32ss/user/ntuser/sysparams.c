@@ -135,7 +135,7 @@ static
 INT
 SpiLoadDWord(PCWSTR pwszKey, PCWSTR pwszValue, INT iValue)
 {
-    DWORD Result;
+    DWORD Result = 0;
     if (!RegReadUserSetting(pwszKey, pwszValue, REG_DWORD, &Result, sizeof(Result)))
     {
         return iValue;
@@ -147,7 +147,7 @@ static
 INT
 SpiLoadInt(PCWSTR pwszKey, PCWSTR pwszValue, INT iValue)
 {
-    WCHAR awcBuffer[12];
+    WCHAR awcBuffer[12] = { 0 };
     ULONG cbSize;
 
     cbSize = sizeof(awcBuffer);
@@ -155,6 +155,9 @@ SpiLoadInt(PCWSTR pwszKey, PCWSTR pwszValue, INT iValue)
     {
         return iValue;
     }
+
+    /* At most 11 characters are a number */
+    awcBuffer[ARRAYSIZE(awcBuffer) - 1] = UNICODE_NULL;
     return _wtoi(awcBuffer);
 }
 
