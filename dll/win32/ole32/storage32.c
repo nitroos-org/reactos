@@ -1972,7 +1972,9 @@ static HRESULT WINAPI StorageBaseImpl_Stat(
       &currentEntry,
       grfStatFlag);
 
-    pstatstg->grfMode = This->openFlags;
+    /* STGM_DELETEONRELEASE is not reported: programs take this mode for the
+     * streams they create, and CreateStream refuses the flag. */
+    pstatstg->grfMode = This->openFlags & ~STGM_DELETEONRELEASE;
     pstatstg->grfStateBits = This->stateBits;
   }
 
