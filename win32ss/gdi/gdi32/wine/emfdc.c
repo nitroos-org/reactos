@@ -1791,7 +1791,7 @@ BOOL EMFDC_StretchDIBits( WINEDC *dc_attr, INT x_dst, INT y_dst, INT width_dst, 
 {
     EMRSTRETCHDIBITS *emr;
     BOOL ret;
-    UINT bmi_size, emr_size;
+    UINT bmi_size, bits_offset, emr_size;
     ULONGLONG emr_size64, bits_size;
     LONGLONG lines;
 
@@ -1801,21 +1801,24 @@ BOOL EMFDC_StretchDIBits( WINEDC *dc_attr, INT x_dst, INT y_dst, INT width_dst, 
 
     /* calculate the size of the colour table */
     bmi_size = get_dib_info_size( info, usage );
+    /* the bits start at a DWORD, also after an odd number of palette indices */
+    bits_offset = (sizeof(EMRSTRETCHDIBITS) + bmi_size + 3) & ~3;
 
     /* biSizeImage is the caller's: in 32 bits the record size wrapped and the copy of the bits
        below ran past the record */
     lines = info->bmiHeader.biHeight;
     bits_size = get_dib_bits_size( info, lines < 0 ? -lines : lines, bits );
-    emr_size64 = (ULONGLONG)sizeof (EMRSTRETCHDIBITS) + bmi_size + bits_size;
+    /* run length data can have any size, a record is made of whole DWORDs */
+    emr_size64 = (bits_offset + bits_size + 3) & ~3ULL;
     if (emr_size64 > MAXLONG) return 0;
     emr_size = (UINT)emr_size64;
-    if (!(emr = HeapAlloc(GetProcessHeap(), 0, emr_size ))) return 0;
+    if (!(emr = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, emr_size ))) return 0;
 
     /* write a bitmap info header (with colours) to the record */
     memcpy( &emr[1], info, bmi_size);
 
     /* write bitmap bits to the record */
-    memcpy ( (BYTE *)&emr[1] + bmi_size, bits, (SIZE_T)bits_size );
+    memcpy ( (BYTE *)emr + bits_offset, bits, (SIZE_T)bits_size );
 
     /* fill in the EMR header at the front of our piece of memory */
     emr->emr.iType = EMR_STRETCHDIBITS;
@@ -1832,7 +1835,7 @@ BOOL EMFDC_StretchDIBits( WINEDC *dc_attr, INT x_dst, INT y_dst, INT width_dst, 
     emr->iUsageSrc    = usage;
     emr->offBmiSrc    = sizeof (EMRSTRETCHDIBITS);
     emr->cbBmiSrc     = bmi_size;
-    emr->offBitsSrc   = emr->offBmiSrc + bmi_size;
+    emr->offBitsSrc   = bits_offset;
     emr->cbBitsSrc    = (DWORD)bits_size;
 
     emr->cxSrc = width_src;
@@ -1856,6 +1859,7 @@ BOOL EMFDC_SetDIBitsToDevice( WINEDC *dc_attr, INT x_dst, INT y_dst, DWORD width
 {
     EMRSETDIBITSTODEVICE *emr;
     DWORD bmiSize = get_dib_info_size( info, usage );
+    DWORD bits_offset = (sizeof(EMRSETDIBITSTODEVICE) + bmiSize + 3) & ~3;
     ULONGLONG size64, bits_size;
     LONGLONG height64;
     DWORD size;
@@ -1867,10 +1871,11 @@ BOOL EMFDC_SetDIBitsToDevice( WINEDC *dc_attr, INT x_dst, INT y_dst, DWORD width
     height64 = info->bmiHeader.biHeight;
     if (height64 < 0) height64 = -height64;
     bits_size = get_dib_bits_size( info, min( lines, (ULONGLONG)height64 ), bits );
-    size64 = (ULONGLONG)sizeof(EMRSETDIBITSTODEVICE) + bmiSize + bits_size;
+    /* as in EMFDC_StretchDIBits: whole DWORDs */
+    size64 = (bits_offset + bits_size + 3) & ~3ULL;
     if (size64 > MAXLONG) return FALSE;
     size = (DWORD)size64;
-    if (!(emr = HeapAlloc( GetProcessHeap(), 0, size ))) return FALSE;
+    if (!(emr = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, size ))) return FALSE;
 
     emr->emr.iType = EMR_SETDIBITSTODEVICE;
     emr->emr.nSize = size;
@@ -1886,7 +1891,7 @@ BOOL EMFDC_SetDIBitsToDevice( WINEDC *dc_attr, INT x_dst, INT y_dst, DWORD width
     emr->cySrc = height;
     emr->offBmiSrc = sizeof(EMRSETDIBITSTODEVICE);
     emr->cbBmiSrc = bmiSize;
-    emr->offBitsSrc = sizeof(EMRSETDIBITSTODEVICE) + bmiSize;
+    emr->offBitsSrc = bits_offset;
     emr->cbBitsSrc = (DWORD)bits_size;
     emr->iUsageSrc = usage;
     emr->iStartScan = startscan;

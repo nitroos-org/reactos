@@ -157,6 +157,7 @@ list(APPEND SOURCE
     MappedTextCompatible.c
     TextMappedClearType.c
     MaskBlt.c
+    MetafileColorTable.c
     MetafileFontName.c
     NextBand.c
     NaturalWidths.c
