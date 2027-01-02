@@ -380,6 +380,9 @@ SetupOpenClosedDirectory(
                             &IoStatusBlock,
                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                             FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT | FILE_OPEN_REPARSE_POINT);
+        /* To the caller these say that there is no such directory, but it was opened above */
+        if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_OBJECT_PATH_NOT_FOUND || Status == STATUS_NOT_A_DIRECTORY)
+            Status = STATUS_FILE_INVALID;
     }
     if (NT_SUCCESS(Status))
     {
@@ -992,7 +995,8 @@ SetupCreateClosedFile(
                               FILE_ATTRIBUTE_NORMAL,
                               0,
                               FILE_CREATE,
-                              FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT,
+                              FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT |
+                                  FILE_OPEN_REPARSE_POINT,
                               NULL,
                               0);
     }
@@ -1009,7 +1013,10 @@ SetupCreateClosedFile(
     return Status;
 }
 
-/* Gives a file in an open directory the name of another one there, which it replaces in one step, also when that is read-only */
+/*
+ * Gives a file in an open directory the name of another one there, which it replaces, also when that is read-only. On NTFS and
+ * btrfs this is one step. FAT removes the old entry first: a power cut then can leave the file with its first name only.
+ */
 NTSTATUS
 SetupReplaceFile(
     _In_ HANDLE Directory,

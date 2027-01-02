@@ -978,8 +978,9 @@ NextLine:
  * service and the boot loader find there describes the old system: a journal would replace files of the new one at the next
  * start, and system32\nitro\bootset would start the old kernel and drivers. They believe it because only the system and
  * administrators have access, which the directory gets here first; what it holds may be older than that. Only the hold on
- * updates stays: its presence is the setting. A new file is written before anything is removed, and replaces the old one in one
- * step at the end, so the hold is there at any time.
+ * updates stays: its presence is the setting. A new file, hold.new, is written before anything is removed and replaces the old one
+ * at the end, so a Setup that ends in between leaves a hold. On FAT a power cut during the replacement can leave only hold.new,
+ * which is no hold (see SetupReplaceFile).
  *
  * Nothing happens when the directory is not there. Returns FALSE when it cannot be closed, something keeps its name in it or the
  * hold cannot be written: then no file may be copied, and Path (MAX_PATH long) and Status say what it is.
@@ -995,6 +996,7 @@ ClearUpdateDirectory(
     static const PCWSTR Keep[] = { L"hold.json", L"hold.new" };
     static const CHAR Hold[] = "{\"v\":1,\"hold\":1}\n"; /* as nu_hold_set in base/system/nitro-update/nu_txn.c */
     PCWSTR Destination = pSetupData->DestinationPath.Buffer;
+    PCWSTR HoldName = Keep[0]; /* the file that HoldStatus is about */
     WCHAR Left[MAX_PATH], LeftPath[MAX_PATH];
     HANDLE Directory;
     NTSTATUS HoldStatus = STATUS_SUCCESS, Restore, Backup;
@@ -1016,20 +1018,26 @@ ClearUpdateDirectory(
         SetupLogFormat("%S is emptied", Path);
         HasHold = SetupHasPlainFile(Directory, Keep[0]);
         if (HasHold)
+        {
             HoldStatus = SetupCreateClosedFile(Directory, Keep[1], Hold, sizeof(Hold) - 1);
+            HoldName = Keep[1];
+        }
         if (NT_SUCCESS(HoldStatus))
         {
             *Status = SetupEmptyDirectory(Directory, First, ARRAYSIZE(First), Keep, HasHold ? ARRAYSIZE(Keep) : 0,
                                           Left, ARRAYSIZE(Left));
             if (HasHold)
+            {
                 HoldStatus = SetupReplaceFile(Directory, Keep[1], Keep[0]);
+                HoldName = Keep[0];
+            }
         }
         if (HasHold)
             SetupLogFormat("The hold on updates is written anew (0x%08lx)", HoldStatus);
         if (NT_SUCCESS(*Status) && !NT_SUCCESS(HoldStatus))
         {
             *Status = HoldStatus;
-            RtlStringCchCopyW(Left, ARRAYSIZE(Left), Keep[0]);
+            RtlStringCchCopyW(Left, ARRAYSIZE(Left), HoldName);
         }
         NtClose(Directory);
     }

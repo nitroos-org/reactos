@@ -181,6 +181,7 @@ static void Test_Links(void)
 
 static void Test_Hold(void)
 {
+    BOOLEAN (WINAPI *pCreateSymbolicLinkW)(LPCWSTR, LPCWSTR, DWORD);
     HANDLE File;
 
     /* The hold stays, as a new file */
@@ -213,11 +214,30 @@ static void Test_Hold(void)
     Write(In(L"hold.json"), "old");
     Write(In(L"hold.new"), "old");
     File = Hold(In(L"hold.new"), 0);
-    Clear(L"hold.json", STATUS_OBJECT_NAME_COLLISION);
+    Clear(L"hold.new", STATUS_OBJECT_NAME_COLLISION);
     CloseHandle(File);
     ok(Has(In(L"hold.json"), "old"), "the hold has changed\n");
     ok(Has(In(L"journal"), "journal"), "the journal is gone\n");
     ok(Has(In(L"store\\objects\\one"), "one"), "the store is gone\n");
+
+    /* The same with a link that stays: no file is made where it leads to */
+    DeleteFileW(In(L"hold.new"));
+    pCreateSymbolicLinkW = (PVOID)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "CreateSymbolicLinkW");
+    if (!pCreateSymbolicLinkW || !pCreateSymbolicLinkW(In(L"hold.new"), Full(L"outside"), 0))
+    {
+        skip("no symbolic links here, error %lu\n", GetLastError());
+    }
+    else
+    {
+        File = CreateFileW(In(L"hold.new"), GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        ok(File != INVALID_HANDLE_VALUE, "error %lu\n", GetLastError());
+        Clear(L"hold.new", STATUS_OBJECT_NAME_COLLISION);
+        CloseHandle(File);
+        ok(!IsThere(Full(L"outside")), "made a file outside\n");
+        DeleteFileW(Full(L"outside"));
+        ok(Has(In(L"hold.json"), "old"), "the hold has changed\n");
+        ok(Has(In(L"journal"), "journal"), "the journal is gone\n");
+    }
 
     /* When it cannot replace the old one, the old one is still there */
     File = Hold(In(L"hold.json"), FILE_SHARE_READ | FILE_SHARE_WRITE);
