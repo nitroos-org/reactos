@@ -870,6 +870,18 @@ NTSTATUS CMiniport::TestDataFormat
     }
 
     //
+    // The stream buffers are sized from the rate and the block alignment:
+    // a format which gives no buffer, or more than the DMA list is for, is
+    // refused.
+    //
+    ULONGLONG BufferBytes = (ULONGLONG)waveFormat->Format.nSamplesPerSec * 10 / 1000 * waveFormat->Format.nBlockAlign;
+    if (BufferBytes == 0 || BufferBytes > 0x40000)
+    {
+        DOUT (DBG_WARNING, ("[TestDataFormat] Invalid rate or block alignment!"));
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    //
     // We support WaveFormatPCMEX (=WAVEFORMATEXTENSIBLE) or WaveFormatPCM.
     //
     if ((waveFormat->Format.wFormatTag != WAVE_FORMAT_EXTENSIBLE) &&

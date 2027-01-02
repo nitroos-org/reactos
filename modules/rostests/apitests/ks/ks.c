@@ -527,6 +527,11 @@ START_TEST(concurrent)
 /* Requests which are wrong in one place. All buffers belong to this program */
 START_TEST(refused)
 {
+    static const struct
+    {
+        ULONG Rate;
+        USHORT BlockAlign;
+    } NoBuffer[] = { { 0, 4 }, { 50, 4 }, { 44100, 0 }, { 0x80000000, 4 } };
     struct
     {
         KSMULTIPLE_ITEM Item;
@@ -611,6 +616,18 @@ START_TEST(refused)
         ok_ntstatus(Property(Pin, &ConnectionSet, KSPROPERTY_CONNECTION_DATAFORMAT, KSPROPERTY_TYPE_GET, &Format, sizeof(Format), NULL), STATUS_SUCCESS);
         ok(Format.WaveFormatEx.nSamplesPerSec == 44100, "%lu Hz\n", Format.WaveFormatEx.nSamplesPerSec);
 
+        /* formats for which a stream has no buffer */
+        for (Size = 0; Size < ARRAYSIZE(NoBuffer); Size++)
+        {
+            InitFormat(&Format, NoBuffer[Size].Rate);
+            Format.WaveFormatEx.nBlockAlign = NoBuffer[Size].BlockAlign;
+            Status = Property(Pin, &ConnectionSet, KSPROPERTY_CONNECTION_DATAFORMAT, KSPROPERTY_TYPE_SET, &Format, sizeof(Format), NULL);
+            ok(!NT_SUCCESS(Status), "%lu Hz, %u bytes: status %lx\n", NoBuffer[Size].Rate, NoBuffer[Size].BlockAlign, Status);
+        }
+        ZeroMemory(&Format, sizeof(Format));
+        ok_ntstatus(Property(Pin, &ConnectionSet, KSPROPERTY_CONNECTION_DATAFORMAT, KSPROPERTY_TYPE_GET, &Format, sizeof(Format), NULL), STATUS_SUCCESS);
+        ok(Format.WaveFormatEx.nSamplesPerSec == 44100, "%lu Hz\n", Format.WaveFormatEx.nSamplesPerSec);
+
         ok_ntstatus(SetState(Pin, KSSTATE_ACQUIRE), STATUS_SUCCESS);
         ok_ntstatus(SetState(Pin, KSSTATE_PAUSE), STATUS_SUCCESS);
 
@@ -628,6 +645,18 @@ START_TEST(refused)
 
         ok_ntstatus(SetState(Pin, KSSTATE_STOP), STATUS_SUCCESS);
         NtClose(Pin);
+
+        /* a new pin with such a format is refused too */
+        for (Size = 0; Size < ARRAYSIZE(NoBuffer); Size++)
+        {
+            InitPinRequest(&PinRequest, PinId);
+            PinRequest.Format.WaveFormatEx.nSamplesPerSec = NoBuffer[Size].Rate;
+            PinRequest.Format.WaveFormatEx.nBlockAlign = NoBuffer[Size].BlockAlign;
+            Status = CreatePin(Filter, &PinRequest, sizeof(PinRequest), &Pin);
+            ok(!NT_SUCCESS(Status), "%lu Hz, %u bytes: status %lx\n", NoBuffer[Size].Rate, NoBuffer[Size].BlockAlign, Status);
+            if (NT_SUCCESS(Status))
+                NtClose(Pin);
+        }
     }
     CloseHandle(Filter);
 
