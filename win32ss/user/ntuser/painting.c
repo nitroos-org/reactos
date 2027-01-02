@@ -1138,7 +1138,8 @@ PaintSuspendedWindow(PWND pwnd, HRGN hrgnOrig)
       HRGN hrgnTemp;
       RECT Rect;
       INT type;
-      PREGION prgn;
+      PREGION prgn = NULL;
+      USER_HELD_POOL_ENTRY HeldRgn;
 
       if (pwnd->hrgnUpdate > HRGN_WINDOW)
       {
@@ -1177,12 +1178,11 @@ PaintSuspendedWindow(PWND pwnd, HRGN hrgnOrig)
 
       UserReleaseDC(pwnd, hDC, FALSE);
 
-      prgn = (hrgnTemp > HRGN_WINDOW) ? REGION_LockRgn(hrgnTemp) : NULL;
       /* Without a region the pending update region stays as it is */
-      if (prgn)
+      if (hrgnTemp > HRGN_WINDOW && NT_SUCCESS(UserCopyRegionCo(hrgnTemp, &prgn, &HeldRgn)))
       {
          IntInvalidateWindows(pwnd, prgn, RDW_INVALIDATE | RDW_FRAME | RDW_ERASE | RDW_ALLCHILDREN);
-         REGION_UnlockRgn(prgn);
+         UserFreeRegionCo(&prgn, &HeldRgn);
       }
 
       // Set updates for this window.

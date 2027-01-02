@@ -4260,8 +4260,8 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
 // SW_FORCEMINIMIZE
 void IntForceMinimizeWindow(PWND pWnd)
 {
-    HRGN hRgn;
     PREGION pRgn;
+    USER_HELD_POOL_ENTRY HeldRgn;
 
     if ((pWnd->style & (WS_MINIMIZE | WS_VISIBLE)) != WS_VISIBLE)
         return;
@@ -4274,18 +4274,15 @@ void IntForceMinimizeWindow(PWND pWnd)
     IntSetStyle(pWnd, 0, WS_VISIBLE);
 
     // Invalidate and redraw the window region
-    hRgn = GreCreateRectRgnIndirect(&pWnd->rcWindow);
-    pRgn = hRgn ? REGION_LockRgn(hRgn) : NULL;
+    pRgn = UserHoldRegionCo(IntSysCreateRectpRgnIndirect(&pWnd->rcWindow), &HeldRgn);
     if (pRgn)
     {
         /* What was under the window on its own desktop */
         PWND pwndDesktop = co_GetDesktopWindow(pWnd);
         if (pwndDesktop)
             co_UserRedrawWindow(pwndDesktop, NULL, pRgn, RDW_ALLCHILDREN | RDW_ERASE | RDW_INVALIDATE);
-        REGION_UnlockRgn(pRgn);
+        UserFreeRegionCo(&pRgn, &HeldRgn);
     }
-    if (hRgn)
-        GreDeleteObject(hRgn);
 
     // Activate the other window if necessary
     if (pWnd->spwndParent == pWnd->head.rpdesk->pDeskInfo->spwnd)
