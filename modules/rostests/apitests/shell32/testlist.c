@@ -89,6 +89,7 @@ extern void func_ShellExecuteExLnk(void);
 extern void func_ShellExecuteCommandAddress(void);
 extern void func_ShellExecuteDdeClassKey(void);
 extern void func_ShellExecuteDdeFirstTry(void);
+extern void func_ShellExecuteDdeForeground(void);
 extern void func_ShellExecuteIfExec(void);
 extern void func_ShellExecuteLongName(void);
 extern void func_ShellExecutePowerShellName(void);
@@ -217,6 +218,7 @@ const struct test winetest_testlist[] =
     { "ShellExecuteCommandAddress", func_ShellExecuteCommandAddress },
     { "ShellExecuteDdeClassKey", func_ShellExecuteDdeClassKey },
     { "ShellExecuteDdeFirstTry", func_ShellExecuteDdeFirstTry },
+    { "ShellExecuteDdeForeground", func_ShellExecuteDdeForeground },
     { "ShellExecuteIfExec", func_ShellExecuteIfExec },
     { "ShellExecuteLongName", func_ShellExecuteLongName },
     { "ShellExecutePowerShellName", func_ShellExecutePowerShellName },

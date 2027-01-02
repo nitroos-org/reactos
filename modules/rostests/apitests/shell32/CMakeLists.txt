@@ -97,6 +97,7 @@ list(APPEND SOURCE
     ShellExecuteCommandAddress.cpp
     ShellExecuteDdeClassKey.cpp
     ShellExecuteDdeFirstTry.cpp
+    ShellExecuteDdeForeground.cpp
     ShellExecuteIfExec.cpp
     ShellExecuteLongName.cpp
     ShellExecutePowerShellName.cpp
