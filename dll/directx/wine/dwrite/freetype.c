@@ -592,6 +592,38 @@ static BOOL face_may_use_strikes(FT_Face face, unsigned int mode)
     return !!(os2->ulCodePageRange1 & OS2_CODEPAGE_EAST_ASIAN);
 }
 
+#ifdef __REACTOS__
+/* A TrueType face without any instructions. FreeType fits the glyphs of such a face to the pixels itself. */
+static BOOL face_has_no_instructions(FT_Face face)
+{
+    const TT_MaxProfile *maxp = pFT_Get_Sfnt_Table(face, FT_SFNT_MAXP);
+    FT_ULong fpgm = 0, prep = 0;
+
+    if (!maxp || maxp->version != 0x10000 || maxp->maxSizeOfInstructions)
+        return FALSE;
+
+    /* With a length of zero only the length is returned. */
+    FT_Load_Sfnt_Table(face, FT_MAKE_TAG('f','p','g','m'), 0, NULL, &fpgm);
+    FT_Load_Sfnt_Table(face, FT_MAKE_TAG('p','r','e','p'), 0, NULL, &prep);
+    return !fpgm && !prep;
+}
+#endif
+
+/* The instructions of a font move the points of a smoothed glyph up and down only, so across it keeps its natural
+   shape, which is the one that the advances are made for. FreeType's own fitting moves them across too, to a width
+   that it chooses for each glyph. The gaps between the letters are then wrong by up to two pixels, so of that fitting
+   only the vertical part is used. */
+static FT_Int32 get_glyph_load_flags(FT_Face face, unsigned int mode, BOOL needs_outline)
+{
+    FT_Int32 flags = needs_outline ? FT_LOAD_NO_BITMAP : FT_LOAD_DEFAULT;
+
+#ifdef __REACTOS__
+    if (mode != DWRITE_RENDERING_MODE1_ALIASED && FT_IS_SCALABLE(face) && face_has_no_instructions(face))
+        flags |= FT_LOAD_TARGET_LIGHT;
+#endif
+    return flags;
+}
+
 static NTSTATUS get_glyph_bbox(void *args)
 {
     struct get_glyph_bbox_params *params = args;
@@ -613,7 +645,7 @@ static NTSTATUS get_glyph_bbox(void *args)
     needs_outline = FT_IS_SCALABLE(face) && (glyph_shape_needs_outline(params->simulations, &params->m) ||
             !face_may_use_strikes(face, params->mode));
 
-    if (pFT_Load_Glyph(face, params->glyph, needs_outline ? FT_LOAD_NO_BITMAP : 0))
+    if (pFT_Load_Glyph(face, params->glyph, get_glyph_load_flags(face, params->mode, needs_outline)))
     {
         WARN("Failed to load glyph %u.\n", params->glyph);
         pFT_Done_Size(size);
@@ -884,7 +916,7 @@ static NTSTATUS get_glyph_bitmap(void *args)
     needs_outline = FT_IS_SCALABLE(face) && (glyph_shape_needs_outline(params->simulations, &params->m) ||
             !face_may_use_strikes(face, params->mode));
 
-    if (!pFT_Load_Glyph(face, params->glyph, needs_outline ? FT_LOAD_NO_BITMAP : 0))
+    if (!pFT_Load_Glyph(face, params->glyph, get_glyph_load_flags(face, params->mode, needs_outline)))
     {
         pFT_Get_Glyph(face->glyph, &glyph);
 
