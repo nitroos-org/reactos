@@ -228,6 +228,12 @@ def boot_line():
     write_like(p, ob, rle4(idx), BOOT, pal_image(idx, BOOT))
 
 GREYS = [0, 1, 2, 3, 6, 8, 9, 12, 14, 15]          # indices of BOOT that are neutral greys (the antialiasing levels of text)
+def kept_original(f):
+    """The pixels of a kept text bitmap. The copyright line is a picture that ReactOS redraws each year, so the one
+    for the current year is in src; the others come from the upstream base."""
+    if f == 'copyright.bmp':
+        with open(os.path.join(SRC, f), 'rb') as fh: return fh.read()
+    return orig(INBV + f)
 def boot_repalette():
     """The kept text bitmaps use some of the indices that carry brand colours (5, 7, 10 and 13 as light-grey
     antialiasing levels). Their pixels are moved to the nearest grey by brightness, so the text stays grey and the
@@ -236,7 +242,7 @@ def boot_repalette():
     opal = bmp_info(orig(INBV + 'logo.bmp'))['pal'][:16]
     remap = np.array([min(GREYS, key=lambda g: abs(lum(BOOT[g]) - lum(opal[i]))) for i in range(16)])
     for f in BOOT_SAMEPAL:
-        p = INBV + f; ob = orig(p); H = bmp_info(ob)
+        p = INBV + f; ob = kept_original(f); H = bmp_info(ob)
         idx = remap[np.maximum(decode_rle4(ob, H['w'], H['h']), 0)]
         write_like(p, ob, rle4(idx), BOOT, pal_image(idx, BOOT))
 
@@ -267,7 +273,9 @@ def sos_band(server):
     write_like(fp, fb, rle4(fidx), pal, pal_image(fidx, pal))
 
 # ---- banners and logos ------------------------------------------------------------------------------------
-COPY = 'Copyright © 1996-2026 ReactOS Team & Contributors'
+with open(os.path.join(ROOT, 'sdk/include/reactos/version.cmake'), encoding='utf-8') as fh:
+    YEAR = re.search(r'set\(COPYRIGHT_YEAR "(\d{4})"\)', fh.read()).group(1)
+COPY = f'Copyright © 1996-{YEAR} ReactOS Team & Contributors'
 def about_banner():
     p = 'dll/branding/rosbrand/resources/bmp/brand_banner.bmp'; ob = orig(p)
     img = hgrad(413, 72, [(0, C('deep')), (1, mix(C('deep'), C('ink'), 0.85))])

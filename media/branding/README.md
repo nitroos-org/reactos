@@ -76,7 +76,7 @@ Formats are read from the upstream originals (`--orig`, default the branch's ups
 |---|---|---|
 | `ntoskrnl/inbv/resources/logo.bmp` | 190x224, 4 bpp RLE4, boot palette | boot and shutdown screen |
 | `.../progress.bmp`, `.../line.bmp` | 138x15 and 640x6, 4 bpp RLE4 | progress bar frame, rotating line |
-| `.../copyright.bmp`, `hibernate.bmp`, `shutdown.bmp`, `barwksta.bmp`, `barserver.bmp` | unchanged pixels, boot palette | boot, hibernate and shutdown screens |
+| `.../copyright.bmp`, `hibernate.bmp`, `shutdown.bmp`, `barwksta.bmp`, `barserver.bmp` | unchanged pixels, boot palette; `copyright.bmp` comes from `src/copyright.bmp`, the ReactOS picture for the current year (replace it when `COPYRIGHT_YEAR` changes, then run `boot_repalette`) | boot, hibernate and shutdown screens |
 | `.../hwksta.bmp`, `hserver.bmp`, `fwksta.bmp`, `fserver.bmp` | 640x55, 640x3, 640x2, 4 bpp RLE4, own palette | text-mode (SOS) boot header and footer line |
 | `dll/branding/rosbrand/.../brand_banner.bmp`, `brand_bannerline.bmp` | 413x72 and 413x5, 24 bpp | About, Welcome, log-off and shut-down dialogs, setup wait box |
 | `dll/cpl/sysdm/resources/rosbitmap.bmp` + `_mask.bmp`, `base/system/userinit/res/` (same) | 320x159, 24 bpp + 8 bpp mask | System Properties, LiveCD dialog |
