@@ -146,18 +146,23 @@ VOID WaitCursor(BOOL bBegin)
 
 VOID DIALOG_StatusBarAlignParts(VOID)
 {
-    static const int defaultWidths[] = {120, 120, 120};
     RECT rcStatusBar;
-    int parts[3];
+    int parts[3], partWidth;
+    HDC hDC;
+
+    /* Every part is 120 pixels wide at 96 DPI; the text grows with the DPI */
+    hDC = GetDC(Globals.hStatusBar);
+    partWidth = MulDiv(120, GetDeviceCaps(hDC, LOGPIXELSX), USER_DEFAULT_SCREEN_DPI);
+    ReleaseDC(Globals.hStatusBar, hDC);
 
     GetClientRect(Globals.hStatusBar, &rcStatusBar);
 
-    parts[0] = rcStatusBar.right - (defaultWidths[1] + defaultWidths[2]);
-    parts[1] = rcStatusBar.right - defaultWidths[2];
+    parts[0] = rcStatusBar.right - 2 * partWidth;
+    parts[1] = rcStatusBar.right - partWidth;
     parts[2] = -1; // the right edge of the status bar
 
-    parts[0] = max(parts[0], defaultWidths[0]);
-    parts[1] = max(parts[1], defaultWidths[0] + defaultWidths[1]);
+    parts[0] = max(parts[0], partWidth);
+    parts[1] = max(parts[1], 2 * partWidth);
 
     SendMessageW(Globals.hStatusBar, SB_SETPARTS, _countof(parts), (LPARAM)parts);
 }
