@@ -3175,8 +3175,6 @@ int WINAPI LookupIconIdFromDirectoryEx(
             if(!height) height = 256;
             /* Calculate the "score" (lower is better) */
             score = 2*(abs(width - cxDesired) + abs(height - cyDesired));
-            if( score > bestScore)
-                continue;
             /* Bigger than requested lowers the score */
             if(width > cxDesired)
                 score -= width - cxDesired;
