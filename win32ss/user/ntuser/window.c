@@ -695,6 +695,19 @@ UserFreeWindowInfo(PTHREADINFO ti, PWND Wnd)
 //    WindowObject->hWnd = NULL;
 }
 
+/* A program can show a window again while it is destroyed: it shows the windows an owner has when that owner is
+   activated, or it does so in WM_DESTROY. Hidden once more, what is below it is painted and the shell is told.
+   The window gets no message for it: it has already had WM_DESTROY. */
+static VOID
+IntHideDyingWindow(PWND Window)
+{
+   ASSERT_REFS_CO(Window);
+
+   co_WinPosSetWindowPosEx(Window, NULL, 0, 0, 0, 0,
+                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_DEFERERASE | SWP_HIDEWINDOW,
+                           TRUE);
+}
+
 /***********************************************************************
  *           co_UserFreeWindow
  *
@@ -4006,6 +4019,16 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
    if (!IntIsWindow(UserHMGetHandle(Window)))
    {
       return TRUE;
+   }
+
+   /* The activation of another window and WM_DESTROY went to the program, which can have shown it again */
+   if (Window->style & WS_VISIBLE)
+   {
+      IntHideDyingWindow(Window);
+      if (!IntIsWindow(hWnd))
+      {
+         return TRUE;
+      }
    }
 
    /* Destroy the window storage */

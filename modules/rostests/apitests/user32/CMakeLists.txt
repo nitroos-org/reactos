@@ -344,6 +344,7 @@ list(APPEND SOURCE
     ShowWindow.c
     SizeNoMaxTrack.c
     ShowWindowFrame.c
+    ShownWhileDestroyed.c
     StyleChangingState.c
     SwitchDesktop.c
     SuspendResumeNotification.c
