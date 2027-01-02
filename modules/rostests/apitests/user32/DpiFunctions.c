@@ -144,10 +144,8 @@ test_metrics(void)
         ok(Value == 0, "index %d: %d for the DPI 0\n", Index, Value);
         ok(GetLastError() == ERROR_INVALID_PARAMETER, "index %d: GetLastError() = %lu\n", Index, GetLastError());
 
-        /* ReactOS gives the icons a fixed size whatever the DPI of the system; the function scales them */
-        if (SystemDpi == 96 || (Index != SM_CXICON && Index != SM_CYICON && Index != SM_CXSMICON && Index != SM_CYSMICON))
-            ok(pGetSystemMetricsForDpi(Index, SystemDpi) == GetSystemMetrics(Index), "index %d: %d, GetSystemMetrics says %d\n",
-               Index, pGetSystemMetricsForDpi(Index, SystemDpi), GetSystemMetrics(Index));
+        ok(pGetSystemMetricsForDpi(Index, SystemDpi) == GetSystemMetrics(Index), "index %d: %d, GetSystemMetrics says %d\n",
+           Index, pGetSystemMetricsForDpi(Index, SystemDpi), GetSystemMetrics(Index));
 
         v96 = pGetSystemMetricsForDpi(Index, 96);
         v144 = pGetSystemMetricsForDpi(Index, 144);
@@ -210,6 +208,8 @@ test_spi(void)
     LOGFONTW Lf96, Lf192;
     UINT Value;
     BOOL Ret;
+    /* Both are computed from the values of the system: at another DPI than 96 the two may be rounded apart */
+    int Rounding = (pGetDpiForSystem() == 96) ? 0 : 1;
 
     memset(&Ncm96, 0xcc, sizeof(Ncm96));
     Ncm96.Old.cbSize = sizeof(Ncm96);
@@ -229,7 +229,7 @@ test_spi(void)
        Ncm96.iPaddedBorderWidth, pGetSystemMetricsForDpi(92, 96));
     ok(Ncm192.iPaddedBorderWidth == pGetSystemMetricsForDpi(92, 192), "padded border at 192 DPI: %d, metric %d\n",
        Ncm192.iPaddedBorderWidth, pGetSystemMetricsForDpi(92, 192));
-    ok(Ncm96.Old.iBorderWidth >= 1 && Ncm192.Old.iBorderWidth == 2 * Ncm96.Old.iBorderWidth, "border %d at 96, %d at 192 DPI\n",
+    ok(Ncm96.Old.iBorderWidth >= 1 && abs(Ncm192.Old.iBorderWidth - 2 * Ncm96.Old.iBorderWidth) <= Rounding, "border %d at 96, %d at 192 DPI\n",
        Ncm96.Old.iBorderWidth, Ncm192.Old.iBorderWidth);
     ok(abs(Ncm192.Old.iScrollWidth - 2 * Ncm96.Old.iScrollWidth) <= 1, "scroll width %d at 96, %d at 192 DPI\n",
        Ncm96.Old.iScrollWidth, Ncm192.Old.iScrollWidth);
@@ -240,9 +240,9 @@ test_spi(void)
     ok(abs(Ncm192.Old.iSmCaptionHeight - 2 * Ncm96.Old.iSmCaptionHeight) <= 1, "small caption height %d at 96, %d at 192 DPI\n",
        Ncm96.Old.iSmCaptionHeight, Ncm192.Old.iSmCaptionHeight);
     ok(Ncm96.Old.lfMessageFont.lfHeight < 0, "message font height %ld at 96 DPI\n", Ncm96.Old.lfMessageFont.lfHeight);
-    ok(Ncm192.Old.lfMessageFont.lfHeight == 2 * Ncm96.Old.lfMessageFont.lfHeight, "message font height %ld at 96, %ld at 192 DPI\n",
+    ok(abs(Ncm192.Old.lfMessageFont.lfHeight - 2 * Ncm96.Old.lfMessageFont.lfHeight) <= Rounding, "message font height %ld at 96, %ld at 192 DPI\n",
        Ncm96.Old.lfMessageFont.lfHeight, Ncm192.Old.lfMessageFont.lfHeight);
-    ok(Ncm192.Old.lfMenuFont.lfHeight == 2 * Ncm96.Old.lfMenuFont.lfHeight, "menu font height %ld at 96, %ld at 192 DPI\n",
+    ok(abs(Ncm192.Old.lfMenuFont.lfHeight - 2 * Ncm96.Old.lfMenuFont.lfHeight) <= Rounding, "menu font height %ld at 96, %ld at 192 DPI\n",
        Ncm96.Old.lfMenuFont.lfHeight, Ncm192.Old.lfMenuFont.lfHeight);
 
     /* Only the structure of Windows Vista and later, with the size in the structure and in uiParam */
@@ -267,7 +267,7 @@ test_spi(void)
     ok(Ret, "SPI_GETICONMETRICS at 192 DPI failed: %lu\n", GetLastError());
     ok(abs(Im192.iHorzSpacing - 2 * Im96.iHorzSpacing) <= 1, "icon spacing %d at 96, %d at 192 DPI\n", Im96.iHorzSpacing, Im192.iHorzSpacing);
     ok(abs(Im192.iVertSpacing - 2 * Im96.iVertSpacing) <= 1, "icon spacing %d at 96, %d at 192 DPI\n", Im96.iVertSpacing, Im192.iVertSpacing);
-    ok(Im192.lfFont.lfHeight == 2 * Im96.lfFont.lfHeight, "icon font height %ld at 96, %ld at 192 DPI\n", Im96.lfFont.lfHeight, Im192.lfFont.lfHeight);
+    ok(abs(Im192.lfFont.lfHeight - 2 * Im96.lfFont.lfHeight) <= Rounding, "icon font height %ld at 96, %ld at 192 DPI\n", Im96.lfFont.lfHeight, Im192.lfFont.lfHeight);
     ok(Im96.iTitleWrap == Im192.iTitleWrap, "title wrap %d at 96, %d at 192 DPI\n", Im96.iTitleWrap, Im192.iTitleWrap);
 
     memset(&Lf96, 0xcc, sizeof(Lf96));
@@ -276,7 +276,7 @@ test_spi(void)
     memset(&Lf192, 0xcc, sizeof(Lf192));
     Ret = pSystemParametersInfoForDpi(SPI_GETICONTITLELOGFONT, sizeof(Lf192), &Lf192, 0, 192);
     ok(Ret, "SPI_GETICONTITLELOGFONT at 192 DPI failed: %lu\n", GetLastError());
-    ok(Lf192.lfHeight == 2 * Lf96.lfHeight, "title font height %ld at 96, %ld at 192 DPI\n", Lf96.lfHeight, Lf192.lfHeight);
+    ok(abs(Lf192.lfHeight - 2 * Lf96.lfHeight) <= Rounding, "title font height %ld at 96, %ld at 192 DPI\n", Lf96.lfHeight, Lf192.lfHeight);
 
     /* Anything else does not depend on the DPI and is refused, unless there is no DPI */
     Value = 0xcccc;

@@ -293,3 +293,5 @@ AddReg = Font.CJK.Reg
 [Font Sizes]
 Small Fonts = 96
 Large Fonts = 120
+Very Large Fonts = 144
+Huge Fonts = 192

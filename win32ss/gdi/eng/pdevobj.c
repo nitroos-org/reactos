@@ -402,6 +402,69 @@ PDEVOBJ_vRelease(
     EngReleaseSemaphore(ghsemPDEV);
 }
 
+/* TRUE in Safe Mode and with base video. Both are there to get at a system whose display settings do not work, so
+ * the font size setting is not used, and not touched. */
+BOOL
+NTAPI
+EngpIsSystemDpiIgnored(VOID)
+{
+    static const PCWSTR apwszKeys[] =
+    {
+        L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\SafeBoot\\Option",
+        L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\GraphicsDrivers\\BaseVideo"
+    };
+    static LONG lIgnored = -1;
+    HKEY hKey;
+    ULONG i;
+
+    /* The keys are volatile and are there before this driver is */
+    if (lIgnored < 0)
+    {
+        LONG lFound = FALSE;
+
+        for (i = 0; i < _countof(apwszKeys) && !lFound; i++)
+        {
+            if (NT_SUCCESS(RegOpenKey(apwszKeys[i], &hKey)))
+            {
+                ZwClose(hKey);
+                lFound = TRUE;
+            }
+        }
+        lIgnored = lFound;
+    }
+
+    return lIgnored;
+}
+
+/* The DPI that the font size setting of the display asks for. It is read once: a change counts from the next start
+ * of the system, so that no program sees two values. */
+ULONG
+NTAPI
+EngpGetSystemDpi(VOID)
+{
+    static ULONG ulSystemDpi = 0;
+    ULONG ulDpi = ulSystemDpi;
+    DWORD dwValue;
+    HKEY hKey;
+
+    if (ulDpi != 0)
+        return ulDpi;
+
+    ulDpi = 96;
+    if (!EngpIsSystemDpiIgnored() &&
+        NT_SUCCESS(RegOpenKey(L"\\Registry\\Machine\\System\\CurrentControlSet\\Hardware Profiles\\Current\\Software\\Fonts",
+                              &hKey)))
+    {
+        /* A value that no screen has is not used: with it the user could not reach the setting any more */
+        if (RegReadDWORD(hKey, L"LogPixels", &dwValue) && dwValue >= 96 && dwValue <= 480)
+            ulDpi = dwValue;
+        ZwClose(hKey);
+    }
+
+    ulSystemDpi = ulDpi;
+    return ulDpi;
+}
+
 BOOL
 NTAPI
 PDEVOBJ_bEnablePDEV(
@@ -444,10 +507,10 @@ PDEVOBJ_bEnablePDEV(
 
     /* Fix up some values */
     if (ppdev->gdiinfo.ulLogPixelsX == 0)
-        ppdev->gdiinfo.ulLogPixelsX = 96;
+        ppdev->gdiinfo.ulLogPixelsX = ppdev->pGraphicsDevice ? EngpGetSystemDpi() : 96;
 
     if (ppdev->gdiinfo.ulLogPixelsY == 0)
-        ppdev->gdiinfo.ulLogPixelsY = 96;
+        ppdev->gdiinfo.ulLogPixelsY = ppdev->pGraphicsDevice ? EngpGetSystemDpi() : 96;
 
     /* Set raster caps */
     ppdev->gdiinfo.flRaster = RC_OP_DX_OUTPUT | RC_GDI20_OUTPUT | RC_BIGFONT;

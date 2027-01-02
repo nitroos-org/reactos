@@ -1131,9 +1131,7 @@ MetricsForDpi(int index, UINT dpi)
     if (index == 92)
         return ScaleToDpi(GetSystemMetrics(index), dpi, SystemDpi);
 
-    /* The icons and cursors have one size in ReactOS whatever the DPI, so they are scaled also at the DPI of the system */
-    if (dpi == SystemDpi && index != SM_CXICON && index != SM_CYICON && index != SM_CXSMICON && index != SM_CYSMICON &&
-        index != SM_CXCURSOR && index != SM_CYCURSOR)
+    if (dpi == SystemDpi)
         return GetSystemMetrics(index);
 
     switch (index)

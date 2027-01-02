@@ -249,6 +249,13 @@ LoadSchemeFromReg(OUT COLOR_SCHEME *scheme, IN PTHEME_SELECTION pSelectedTheme)
     UINT64 iSize;
     BOOL Ret = TRUE;
     LONG result;
+    HDC hdc;
+    int Dpi;
+
+    /* The sizes and fonts of the schemes are for 96 DPI */
+    hdc = GetDC(NULL);
+    Dpi = GetDeviceCaps(hdc, LOGPIXELSY);
+    ReleaseDC(NULL, hdc);
 
     wsprintf(strSchemeKey, L"%s\\%s\\Sizes\\%s",
              g_CPANewSchemes,
@@ -295,6 +302,11 @@ LoadSchemeFromReg(OUT COLOR_SCHEME *scheme, IN PTHEME_SELECTION pSelectedTheme)
             /* Failed to read registry value */
             Ret = FALSE;
         }
+        else
+        {
+            lpfFont->lfHeight = MulDiv(lpfFont->lfHeight, Dpi, USER_DEFAULT_SCREEN_DPI);
+            lpfFont->lfWidth = MulDiv(lpfFont->lfWidth, Dpi, USER_DEFAULT_SCREEN_DPI);
+        }
     }
 
     for (i = 0; i < NUM_SIZES; i++)
@@ -314,7 +326,7 @@ LoadSchemeFromReg(OUT COLOR_SCHEME *scheme, IN PTHEME_SELECTION pSelectedTheme)
         }
         else
         {
-            SchemeSetMetric(scheme, i, (int)iSize);
+            SchemeSetMetric(scheme, i, MulDiv((int)iSize, Dpi, USER_DEFAULT_SCREEN_DPI));
         }
     }
 
