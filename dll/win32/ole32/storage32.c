@@ -10281,7 +10281,7 @@ static void OLECONVERT_GetOLE20FromOLE10(LPSTORAGE pDestStorage, const BYTE *pBu
         CloseHandle(hFile);
 
         /* Open and copy temp storage to the Dest Storage */
-        hRes = StgOpenStorage(wstrTempFile, NULL, STGM_READ, NULL, 0, &pTempStorage);
+        hRes = StgOpenStorage(wstrTempFile, NULL, STGM_READ | STGM_SHARE_DENY_WRITE, NULL, 0, &pTempStorage);
         if(hRes == S_OK)
         {
             hRes = IStorage_CopyTo(pTempStorage, 0, NULL, NULL, pDestStorage);
