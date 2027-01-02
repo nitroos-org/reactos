@@ -6145,6 +6145,11 @@ static BOOL CRYPT_AsnDecodeOCSPResponseBytes(const BYTE *pbEncoded,
              pvStructInfo, pcbStructInfo, &bytesNeeded, NULL);
             if (ret) *pcbDecoded = bytesNeeded + lenBytes + 1;
          }
+         else
+         {
+            SetLastError(CRYPT_E_ASN1_EOD);
+            ret = FALSE;
+         }
     }
     return ret;
 }
@@ -6269,6 +6274,11 @@ static BOOL CRYPT_AsnDecodeOCSPHashAlgorithm(const BYTE *pbEncoded,
              pvStructInfo, pcbStructInfo, &bytesDecoded);
             if (ret) *pcbDecoded = bytesDecoded + lenBytes + 1;
          }
+         else
+         {
+            SetLastError(CRYPT_E_ASN1_EOD);
+            ret = FALSE;
+         }
     }
     return ret;
 }
@@ -6300,6 +6310,11 @@ static BOOL CRYPT_AsnDecodeOCSPNextUpdate(const BYTE *pbEncoded,
             ret = CRYPT_AsnDecodeGeneralizedTime(pbEncoded + 1 + lenBytes, cbEncoded - 1 - lenBytes, dwFlags,
              pvStructInfo, pcbStructInfo, &bytesDecoded);
             if (ret) *pcbDecoded = bytesDecoded + lenBytes + 1;
+         }
+         else
+         {
+            SetLastError(CRYPT_E_ASN1_EOD);
+            ret = FALSE;
          }
     }
     return ret;
@@ -6399,6 +6414,11 @@ static BOOL CRYPT_AsnDecodeCertStatus(const BYTE *pbEncoded,
                     *pcbDecoded = 1 + lenBytes + bytesDecoded;
                 }
             }
+            else
+            {
+                SetLastError(CRYPT_E_ASN1_EOD);
+                ret = FALSE;
+            }
         }
         break;
     }
@@ -6481,7 +6501,7 @@ static BOOL CRYPT_AsnDecodeResponderIDByName(const BYTE *pbEncoded,
     lenBytes = GET_LEN_BYTES(pbEncoded[1]);
     cbEncoded -= 1 + lenBytes;
 
-    if (dataLen > cbEncoded)
+    if (!dataLen || dataLen > cbEncoded)
     {
         SetLastError(CRYPT_E_ASN1_EOD);
         return FALSE;
@@ -6554,7 +6574,7 @@ static BOOL CRYPT_AsnDecodeResponderIDByKey(const BYTE *pbEncoded,
     cbEncoded -= 1 + lenBytes;
     decodedLen = 1 + lenBytes;
 
-    if (dataLen > cbEncoded)
+    if (!dataLen || dataLen > cbEncoded)
     {
         SetLastError(CRYPT_E_ASN1_EOD);
         return FALSE;
