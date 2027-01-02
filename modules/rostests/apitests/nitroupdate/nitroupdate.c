@@ -683,7 +683,7 @@ static void test_dir_allow_list(void)
 static void test_release_limits(void)
 {
     static const char tmpl[] =
-        "{\"type\":\"release\",\"seq\":7,\"os_version\":\"%s\",\"build_id\":\"%s\",\"registry_ops\":[%s],\"engine\":{\"version\":\"0\"},"
+        "{\"spec\":1,\"type\":\"release\",\"seq\":7,\"os_version\":\"%s\",\"build_id\":\"%s\",\"registry_ops\":[%s],\"engine\":{\"version\":\"0\"},"
         "\"files\":[{\"dest\":\"system32/a.dll\",\"sha256\":\"%064d\",\"blob_sha256\":\"%064d\",\"blob\":\"sha256/00/%064d\",\"size\":%lld,"
         "\"blob_size\":%lld,\"class\":\"user\",\"attrs\":\"\"}]}";
     static const struct { const char *os, *build, *regops; long long size, bsize; int accept; const char *what; } c[] =
@@ -963,6 +963,34 @@ static void test_regops_vectors(void)
     nu_vecset_free(&set);
 }
 
+/* The format number of the root, channel and release documents: one signed correctly whose `spec` is not the integer 1 is refused, on every root
+ * of a chain; one that nobody signed answers for its signature. */
+static void test_spec_vectors(void)
+{
+    nu_vecset set;
+    size_t len = 0, i;
+    uint8_t *pack = read_file("nitro-update-spec.nuv", &len);
+
+    ok(pack != NULL, "cannot read testdata\\nitro-update-spec.nuv\n");
+    if (!pack)
+        return;
+    ok(nu_vec_unpack(pack, len, &set), "the vector pack does not parse\n");
+    free(pack);
+    ok(set.n == 35, "%u vectors\n", (unsigned)set.n);
+    for (i = 0; i < set.n; i++)
+    {
+        int rc = nu_vec_run(&set.v[i]);
+        char got[64];
+
+        if (rc)
+            sprintf(got, "FAIL:%s", nu_code_name(rc));
+        else
+            strcpy(got, "OK");
+        ok(!strcmp(got, set.v[i].expect), "vector %s: got %s, expected %s\n", set.v[i].name, got, set.v[i].expect);
+    }
+    nu_vecset_free(&set);
+}
+
 /* The next root of a chain is read only after the current root's signature over it holds: whatever else is wrong with a file that
  * signature does not cover, the answer is the chain signature. Vector 07a walks from root 1 to root 3. */
 static void check_next_root_order(const nu_vecset *set)
@@ -1122,8 +1150,8 @@ static void test_vectors(void)
         enum { MAXID = 64 };
         char listed[MAXID][17], found[MAXID][17];
         size_t ilen = 0, nl = 0, nf = 0, k, q, j, s;
-        nu_vecset extra = { 0 }, regops = { 0 }, engine = { 0 };
-        const nu_vecset *packs[4] = { &set, &extra, &regops, &engine };
+        nu_vecset extra = { 0 }, regops = { 0 }, engine = { 0 }, spec = { 0 };
+        const nu_vecset *packs[5] = { &set, &extra, &regops, &engine, &spec };
         uint8_t *ids = read_file("nitro-update-test-key-ids.txt", &ilen);
 
         ok(ids != NULL, "cannot read testdata\\nitro-update-test-key-ids.txt\n");
@@ -1159,8 +1187,11 @@ static void test_vectors(void)
             free(x);
             x = read_file("nitro-update-engine.nuv", &xlen);
             ok(x && nu_vec_unpack(x, xlen, &engine), "cannot read testdata\\nitro-update-engine.nuv\n");
+            free(x);
+            x = read_file("nitro-update-spec.nuv", &xlen);
+            ok(x && nu_vec_unpack(x, xlen, &spec), "cannot read testdata\\nitro-update-spec.nuv\n");
         }
-        for (s = 0; s < 4; s++)                        /* every pack that has keys of its own */
+        for (s = 0; s < 5; s++)                        /* every pack that has keys of its own */
         for (i = 0; i < packs[s]->n; i++)
             for (k = 0; k < packs[s]->v[i].nfiles; k++)
             {
@@ -1201,6 +1232,7 @@ static void test_vectors(void)
         nu_vecset_free(&extra);
         nu_vecset_free(&regops);
         nu_vecset_free(&engine);
+        nu_vecset_free(&spec);
     }
     nu_vecset_free(&set);
 }
@@ -1276,6 +1308,7 @@ START_TEST(nitroupdate)
     test_state_channels();
     test_vectors();
     test_regops_vectors();
+    test_spec_vectors();
     test_large_vectors();
     test_http_policy();
     nut_run(1);

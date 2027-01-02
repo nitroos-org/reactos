@@ -308,6 +308,8 @@ static int remote_check(sess *s, const char *channel, int *exit_code)
     {
         if (rc == NU_E_BASE_TOO_OLD)
             say(cfg, "this system is older than the newest release needs: install the image of release %lld first", (long long)s->ver.need_base);
+        else if (rc == NU_E_ROOT_SPEC || rc == NU_E_CHANNEL_SPEC || rc == NU_E_RELEASE_SPEC)
+            say(cfg, "the update information was made for a newer update program: %s", nu_code_name(rc));
         else
             say(cfg, "the mirrors' metadata did not verify: %s", nu_code_name(rc));
         if (s->log[0])
