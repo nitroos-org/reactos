@@ -334,7 +334,12 @@ static void reconcile(DWORD lock_wait_ms, int asked, recon *r)
     {
         r->exit_code = EX_PENDING;
         r->pending = (DWORD)res.npending;
-        say("recovery: %u file(s) in use, will be finished by a later run%s", (unsigned)res.npending, asked ? "; restart the computer" : "");
+        char step[NU_BOOT_STEP_TEXT];
+
+        if (nu_cmd_boot_step(step, sizeof(step)) == NU_BOOT_STEP_OK)
+            say("recovery: %u file(s) in use, will be finished by a later run%s", (unsigned)res.npending, asked ? "; restart the computer" : "");
+        else
+            say("recovery: %u file(s) in use, a restart does not finish them; %s", (unsigned)res.npending, step);
     }
     else if (rc == NU_E_FORMAT)
     {
@@ -393,6 +398,11 @@ static int cmd_status(void)
     }
     else
         say("pinned root: none (this build cannot reach a mirror)");
+    char step[NU_BOOT_STEP_TEXT];
+
+    if (nu_cmd_boot_step(step, sizeof(step)) != NU_BOOT_STEP_OK)
+        say("boot step (before the logon): apply, repair and rollback are refused; %s", step);
+    else
     {
         uint8_t *d = NULL;
         size_t n = 0;

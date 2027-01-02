@@ -40,6 +40,19 @@ typedef struct nu_cmd_cfg
  * themselves. */
 int nu_cmd_need_ntfs(const nu_cmd_cfg *cfg);
 
+/* The step that runs before the logon replaces the files that are in use while the system runs. Without it in the session manager's BootExecute list
+ * they would stay as they are for good, beside the new ones: apply (and so the installation of a newer update program alone), repair and rollback
+ * refuse before they make or write anything. Read only. NU_BOOT_STEP_OK: the list of this system names the step. Else text says what to do and why,
+ * without a full stop: the list does not name it; or it does not and is not a list of strings, which an upgrade or a repair leaves as it is; or it
+ * cannot be read (no memory, no access, longer than any list of this system). */
+enum { NU_BOOT_STEP_OK = 0, NU_BOOT_STEP_NOT_LISTED, NU_BOOT_STEP_WRONG_TYPE, NU_BOOT_STEP_UNREADABLE };
+#define NU_BOOT_STEP_TEXT 320
+int nu_cmd_boot_step(char *text, size_t cap);
+#ifdef NU_TEST_HOOKS
+extern const WCHAR *nu_cmd_test_boot_list;  /* a list as BootExecute holds it (names, each ended by a zero, then one more); NULL: the registry is read */
+extern const WCHAR *nu_cmd_test_boot_key;   /* the key below HKEY_LOCAL_MACHINE that is read then; NULL: the session manager's */
+#endif
+
 /* channel NULL: the channel of the image (cfg->channel) */
 int nu_cmd_check(const nu_cmd_cfg *cfg, const char *channel);       /* verifies the mirror's metadata, says what would change, writes only the state */
 int nu_cmd_download(const nu_cmd_cfg *cfg, const char *channel);    /* check, then the blobs of the changed files into the cache */
