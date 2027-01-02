@@ -362,6 +362,9 @@ Move or remove it, then run the update again."
 Start it once, shut it down, then run the update again.\n\
 No system file and nothing in the registry was changed."
     IDS_ERROR_UPDATE_BLOCKED "Setup cannot replace this file (error 0x%08lx):\n%s\n\nThe installation was not updated."
+    IDS_ERROR_UPDATE_SERVICE "Setup cannot remove or replace this file or directory of the update service (error 0x%08lx):\n%s\n\n\
+No system file was changed.\n\
+Start the installed system, check its disk and delete this as an administrator, then run the update again."
     IDS_ERROR_UPDATE_SOURCE "Setup cannot read this file of the installation medium (error 0x%08lx):\n%s\n\nThe installation was not updated."
     IDS_ERROR_UPDATE_ROOM_UNKNOWN "Setup cannot tell how much room the update needs.\n\nThe installation was not updated."
     IDS_ABORTUPDATE "The update is not complete: the installed NitroOS will not work until you run the update again. Really quit?"
