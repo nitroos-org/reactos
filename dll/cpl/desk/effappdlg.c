@@ -8,8 +8,9 @@
 
 #include "desk.h"
 
-#define NORMAL_ICON_SIZE  32
-#define LARGE_ICON_SIZE   48
+/* 32 and 48 pixels at 96 DPI */
+#define NORMAL_ICON_SIZE  GetSystemMetrics(SM_CXICON)
+#define LARGE_ICON_SIZE   (GetSystemMetrics(SM_CXICON) * 3 / 2)
 
 INT g_CustomIconSize;
 

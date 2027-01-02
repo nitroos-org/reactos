@@ -26,11 +26,15 @@ BOOL gbSpiInitialized = FALSE;
 BOOL g_PaintDesktopVersion = FALSE;
 BOOL g_bWindowSnapEnabled = TRUE;
 
-// HACK! We initialize SPI before we have a proper surface to get this from.
-#define dpi 96
-//(pPrimarySurface->GDIInfo.ulLogPixelsY)
-#define REG2METRIC(reg) (reg > 0 ? reg : ((-(reg) * dpi + 720) / 1440))
-#define METRIC2REG(met) (-((((met) * 1440)- 0) / dpi))
+/* The size of the metrics is the one of the DPI of the system; this is asked before there is a surface */
+#define SPI_DPI ((INT)EngpGetSystemDpi())
+/* A stored metric that is not negative is in pixels, a negative one in twips (1440 to the inch) */
+#define REG2METRIC(reg) (reg > 0 ? reg : ((-(reg) * SPI_DPI + 720) / 1440))
+#define METRIC2REG(met) (-((((met) * 1440)- 0) / SPI_DPI))
+
+/* The DPI that the stored pixels and fonts of the user are for. It is the one of the system, but for a start that
+ * ignores the setting: that one leaves the stored values as they are. */
+static INT giAppliedDpi = 96;
 
 #define REQ_INTERACTIVE_WINSTA(err) \
 do { \
@@ -102,6 +106,8 @@ static const WCHAR* VAL_BORDER = L"BorderWidth";
 static const WCHAR* VAL_ICONSPC = L"IconSpacing";
 static const WCHAR* VAL_ICONVSPC = L"IconVerticalspacing";
 static const WCHAR* VAL_ITWRAP = L"IconTitleWrap";
+static const WCHAR* VAL_APPLIEDDPI = L"AppliedDPI";
+static const WCHAR* VAL_SHELLICONSIZE = L"Shell Icon Size";
 
 static const WCHAR* KEY_SOUND = L"Control Panel\\Sound";
 static const WCHAR* VAL_BEEP = L"Beep";
@@ -207,10 +213,24 @@ SpiLoadMetric(PCWSTR pwszValue, INT iValue)
 {
     INT iRegVal;
 
-    iRegVal = SpiLoadInt(KEY_METRIC, pwszValue, METRIC2REG(iValue));
+    /* The default is for 96 DPI, which is 15 twips for a pixel */
+    iRegVal = SpiLoadInt(KEY_METRIC, pwszValue, -iValue * 15);
     TRACE("Loaded metric setting '%S', iValue=%d(reg:%d), ret=%d(reg:%d)\n",
-           pwszValue, iValue, METRIC2REG(iValue), REG2METRIC(iRegVal), iRegVal);
+           pwszValue, iValue, -iValue * 15, REG2METRIC(iRegVal), iRegVal);
+    if (iRegVal > 0 && giAppliedDpi != SPI_DPI)
+        return EngMulDiv(iRegVal, SPI_DPI, giAppliedDpi);
     return REG2METRIC(iRegVal);
+}
+
+static
+VOID
+SpiScaleFont(PLOGFONTW plf, INT iFromDpi)
+{
+    if (iFromDpi != SPI_DPI)
+    {
+        plf->lfHeight = EngMulDiv(plf->lfHeight, SPI_DPI, iFromDpi);
+        plf->lfWidth = EngMulDiv(plf->lfWidth, SPI_DPI, iFromDpi);
+    }
 }
 
 static
@@ -226,6 +246,37 @@ SpiLoadFont(PLOGFONTW plfOut, LPWSTR pwszValueName, PLOGFONTW plfDefault)
                                  sizeof(LOGFONTW));
     if (!bResult)
         *plfOut = *plfDefault;
+
+    /* The default is for 96 DPI */
+    SpiScaleFont(plfOut, bResult ? giAppliedDpi : 96);
+}
+
+static VOID SpiStoreMetric(LPCWSTR pwszValue, INT iValue);
+static VOID SpiStoreSzInt(PCWSTR pwszKey, PCWSTR pwszValue, INT iValue);
+static VOID SpiStoreFont(PCWSTR pwszValue, LOGFONTW* plogfont);
+static VOID SpiStoreDWord(PCWSTR pwszKey, PCWSTR pwszValue, DWORD Value);
+
+static
+VOID
+SpiStoreNonClientMetrics(VOID)
+{
+    SpiStoreMetric(VAL_BORDER, gspv.ncm.iBorderWidth);
+    SpiStoreMetric(L"ScrollWidth", gspv.ncm.iScrollWidth);
+    SpiStoreMetric(L"ScrollHeight", gspv.ncm.iScrollHeight);
+    SpiStoreMetric(L"CaptionWidth", gspv.ncm.iCaptionWidth);
+    SpiStoreMetric(L"CaptionHeight", gspv.ncm.iCaptionHeight);
+    SpiStoreMetric(L"SmCaptionWidth", gspv.ncm.iSmCaptionWidth);
+    SpiStoreMetric(L"SmCaptionHeight", gspv.ncm.iSmCaptionHeight);
+    SpiStoreMetric(L"MenuWidth", gspv.ncm.iMenuWidth);
+    SpiStoreMetric(L"MenuHeight", gspv.ncm.iMenuHeight);
+#if (WINVER >= 0x0600)
+    SpiStoreMetric(L"PaddedBorderWidth", gspv.ncm.iPaddedBorderWidth);
+#endif
+    SpiStoreFont(L"CaptionFont", &gspv.ncm.lfCaptionFont);
+    SpiStoreFont(L"SmCaptionFont", &gspv.ncm.lfSmCaptionFont);
+    SpiStoreFont(L"MenuFont", &gspv.ncm.lfMenuFont);
+    SpiStoreFont(L"StatusFont", &gspv.ncm.lfStatusFont);
+    SpiStoreFont(L"MessageFont", &gspv.ncm.lfMessageFont);
 }
 
 static
@@ -244,11 +295,11 @@ SpiFixupValues(VOID)
     if (gspv.iDblClickTime == 0) gspv.iDblClickTime = 500;
 
     // FIXME: Hack!!!
-    gspv.tmMenuFont.tmHeight = 11;
-    gspv.tmMenuFont.tmExternalLeading = 2;
+    gspv.tmMenuFont.tmHeight = EngMulDiv(11, SPI_DPI, 96);
+    gspv.tmMenuFont.tmExternalLeading = EngMulDiv(2, SPI_DPI, 96);
 
-    gspv.tmCaptionFont.tmHeight = 11;
-    gspv.tmCaptionFont.tmExternalLeading = 2;
+    gspv.tmCaptionFont.tmHeight = EngMulDiv(11, SPI_DPI, 96);
+    gspv.tmCaptionFont.tmExternalLeading = EngMulDiv(2, SPI_DPI, 96);
 
 }
 
@@ -262,6 +313,7 @@ SpiUpdatePerUserSystemParameters(VOID)
     static LOGFONTW lf2 = {-11, 0, 0, 0, FW_BOLD, FALSE, FALSE,
                            FALSE, ANSI_CHARSET, 0, 0, DEFAULT_QUALITY,
                            VARIABLE_PITCH | FF_SWISS, L"MS Sans Serif"};
+    INT iIconSize;
 
     TRACE("Enter SpiUpdatePerUserSystemParameters\n");
 
@@ -292,6 +344,11 @@ SpiUpdatePerUserSystemParameters(VOID)
     /* Load keyboard settings */
     gspv.dwKbdSpeed = SpiLoadInt(KEY_KBD, VAL_KBDSPD, 31);
     gspv.iKbdDelay = SpiLoadInt(KEY_KBD, VAL_KBDDELAY, 1);
+
+    /* The DPI that the metrics and fonts of the user were stored for */
+    giAppliedDpi = SpiLoadDWord(KEY_METRIC, VAL_APPLIEDDPI, 96);
+    if (giAppliedDpi < 96 || giAppliedDpi > 480)
+        giAppliedDpi = 96;
 
     /* Load NONCLIENTMETRICS */
     gspv.ncm.cbSize = sizeof(NONCLIENTMETRICSW);
@@ -324,8 +381,28 @@ SpiUpdatePerUserSystemParameters(VOID)
     gspv.im.cbSize = sizeof(ICONMETRICSW);
     gspv.im.iHorzSpacing = SpiLoadMetric(VAL_ICONSPC, 64);
     gspv.im.iVertSpacing = SpiLoadMetric(VAL_ICONVSPC, 64);
-    gspv.im.iTitleWrap = SpiLoadMetric(VAL_ITWRAP, 1);
+    gspv.im.iTitleWrap = SpiLoadInt(KEY_METRIC, VAL_ITWRAP, 1) != 0;
     SpiLoadFont(&gspv.im.lfFont, L"IconFont", &lf1);
+
+    /* The DPI has changed since they were stored: store them for the new one, or the next change scales them from
+     * the wrong one */
+    if (giAppliedDpi != SPI_DPI && !EngpIsSystemDpiIgnored())
+    {
+        /* Only the shell reads this one, in pixels */
+        iIconSize = SpiLoadInt(KEY_METRIC, VAL_SHELLICONSIZE, 0);
+        if (iIconSize > 0 && iIconSize <= 256)
+            SpiStoreSzInt(KEY_METRIC, VAL_SHELLICONSIZE, EngMulDiv(iIconSize, SPI_DPI, giAppliedDpi));
+
+        giAppliedDpi = SPI_DPI;
+        SpiStoreNonClientMetrics();
+        SpiStoreMetric(L"MinWidth", gspv.mm.iWidth);
+        SpiStoreMetric(L"MinHorzGap", gspv.mm.iHorzGap);
+        SpiStoreMetric(L"MinVertGap", gspv.mm.iVertGap);
+        SpiStoreMetric(VAL_ICONSPC, gspv.im.iHorzSpacing);
+        SpiStoreMetric(VAL_ICONVSPC, gspv.im.iVertSpacing);
+        SpiStoreFont(L"IconFont", &gspv.im.lfFont);
+        SpiStoreDWord(KEY_METRIC, VAL_APPLIEDDPI, SPI_DPI);
+    }
 
     /* Load desktop settings */
     gspv.bDragFullWindows = SpiLoadInt(KEY_DESKTOP, VAL_DRAG, 0);
@@ -349,7 +426,7 @@ SpiUpdatePerUserSystemParameters(VOID)
 
     /* Some hardcoded values for now */
 
-    gspv.tmCaptionFont.tmAveCharWidth = 6;
+    gspv.tmCaptionFont.tmAveCharWidth = EngMulDiv(6, SPI_DPI, 96);
     gspv.bBeep = TRUE;
     gspv.uiFocusBorderWidth = 1;
     gspv.uiFocusBorderHeight = 1;
@@ -487,11 +564,20 @@ static
 VOID
 SpiStoreFont(PCWSTR pwszValue, LOGFONTW* plogfont)
 {
+    LOGFONTW lf = *plogfont;
+
+    /* A font is stored in pixels (a metric is stored in twips, which are the same at every DPI) */
+    if (giAppliedDpi != SPI_DPI)
+    {
+        lf.lfHeight = EngMulDiv(lf.lfHeight, giAppliedDpi, SPI_DPI);
+        lf.lfWidth = EngMulDiv(lf.lfWidth, giAppliedDpi, SPI_DPI);
+    }
+
     RegWriteUserSetting(KEY_METRIC,
                         pwszValue,
                         REG_BINARY,
-                        plogfont,
-                        sizeof(LOGFONTW));
+                        &lf,
+                        sizeof(lf));
 }
 
 
@@ -1245,23 +1331,7 @@ SpiGetSet(UINT uiAction, UINT uiParam, PVOID pvParam, FLONG fl)
 
             if (fl & SPIF_UPDATEINIFILE)
             {
-                SpiStoreMetric(VAL_BORDER, gspv.ncm.iBorderWidth);
-                SpiStoreMetric(L"ScrollWidth", gspv.ncm.iScrollWidth);
-                SpiStoreMetric(L"ScrollHeight", gspv.ncm.iScrollHeight);
-                SpiStoreMetric(L"CaptionWidth", gspv.ncm.iCaptionWidth);
-                SpiStoreMetric(L"CaptionHeight", gspv.ncm.iCaptionHeight);
-                SpiStoreMetric(L"SmCaptionWidth", gspv.ncm.iSmCaptionWidth);
-                SpiStoreMetric(L"SmCaptionHeight", gspv.ncm.iSmCaptionHeight);
-                SpiStoreMetric(L"MenuWidth", gspv.ncm.iMenuWidth);
-                SpiStoreMetric(L"MenuHeight", gspv.ncm.iMenuHeight);
-#if (WINVER >= 0x0600)
-                SpiStoreMetric(L"PaddedBorderWidth", gspv.ncm.iPaddedBorderWidth);
-#endif
-                SpiStoreFont(L"CaptionFont", &gspv.ncm.lfCaptionFont);
-                SpiStoreFont(L"SmCaptionFont", &gspv.ncm.lfSmCaptionFont);
-                SpiStoreFont(L"MenuFont", &gspv.ncm.lfMenuFont);
-                SpiStoreFont(L"StatusFont", &gspv.ncm.lfStatusFont);
-                SpiStoreFont(L"MessageFont", &gspv.ncm.lfMessageFont);
+                SpiStoreNonClientMetrics();
             }
 
             /* The windows get their new client area from the new system metrics */

@@ -352,6 +352,7 @@ list(APPEND SOURCE
     TaskButtonEvents.c
     SysCommandHidden.c
     SysTimerDispatch.c
+    SystemDpi.c
     SystemMenu.c
     WindowSystemMenu.c
     SystemParametersDesktop.c
