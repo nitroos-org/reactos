@@ -608,6 +608,7 @@ struct AsnArrayDescriptor
 
 struct AsnArrayItemSize
 {
+    const BYTE *encoded;
     DWORD encodedLen;
     DWORD size;
 };
@@ -691,6 +692,7 @@ static BOOL CRYPT_AsnDecodeArray(const struct AsnArrayDescriptor *arrayDesc,
                             /* Ignore an item that failed to decode but the decoder doesn't want to fail the whole process */
                             if (!size)
                             {
+                                decoded += itemEncoded;
                                 ptr += itemEncoded;
                                 continue;
                             }
@@ -711,6 +713,7 @@ static BOOL CRYPT_AsnDecodeArray(const struct AsnArrayDescriptor *arrayDesc,
                             if (itemSizes)
                             {
                                 decoded += itemDecoded;
+                                itemSizes[cItems - 1].encoded = ptr;
                                 itemSizes[cItems - 1].encodedLen = itemEncoded;
                                 itemSizes[cItems - 1].size = size;
                                 bytesNeeded += size;
@@ -733,7 +736,6 @@ static BOOL CRYPT_AsnDecodeArray(const struct AsnArrayDescriptor *arrayDesc,
                 {
                     DWORD i, *pcItems;
                     BYTE *nextData;
-                    const BYTE *ptr;
                     void *rgItems;
 
                     if (dwFlags & CRYPT_DECODE_ALLOC_FLAG)
@@ -752,25 +754,20 @@ static BOOL CRYPT_AsnDecodeArray(const struct AsnArrayDescriptor *arrayDesc,
                         rgItems = *(void **)((BYTE *)pcItems -
                          arrayDesc->countOffset + arrayDesc->arrayOffset);
                     nextData = (BYTE *)rgItems + cItems * arrayDesc->itemSize;
-                    for (i = 0, ptr = pbEncoded + 1 + lenBytes; ret &&
-                     i < cItems && ptr - pbEncoded - 1 - lenBytes <
-                     dataLen; i++)
+                    for (i = 0; ret && i < cItems; i++)
                     {
                         DWORD itemDecoded;
 
                         if (arrayDesc->hasPointer)
                             *(BYTE **)((BYTE *)rgItems + i * arrayDesc->itemSize
                              + arrayDesc->pointerOffset) = nextData;
-                        ret = arrayDesc->decodeFunc(ptr,
+                        ret = arrayDesc->decodeFunc(itemSizes[i].encoded,
                          itemSizes[i].encodedLen,
                          dwFlags & ~CRYPT_DECODE_ALLOC_FLAG,
                          (BYTE *)rgItems + i * arrayDesc->itemSize,
                          &itemSizes[i].size, &itemDecoded);
                         if (ret)
-                        {
                             nextData += itemSizes[i].size - arrayDesc->itemSize;
-                            ptr += itemDecoded;
-                        }
                     }
                     if (!ret && (dwFlags & CRYPT_DECODE_ALLOC_FLAG))
                         CRYPT_FreeSpace(pDecodePara, pvStructInfo);
@@ -5778,18 +5775,22 @@ static BOOL WINAPI CRYPT_AsnDecodePKCSSignerInfo(DWORD dwCertEncodingType,
 static BOOL verify_and_copy_certificate(const BYTE *pbEncoded, DWORD cbEncoded, DWORD dwFlags,
                                         void *pvStructInfo, DWORD *pcbStructInfo, DWORD *pcbDecoded)
 {
-    PCCERT_CONTEXT cert;
-
-    cert = CertCreateCertificateContext(X509_ASN_ENCODING, pbEncoded, cbEncoded);
-    if (!cert)
+    /* Only the certificates that were counted while sizing are copied */
+    if (!pvStructInfo)
     {
-        WARN("CertCreateCertificateContext error %#lx\n", GetLastError());
-        *pcbStructInfo = 0;
-        *pcbDecoded = 0;
-        return TRUE;
-    }
+        PCCERT_CONTEXT cert;
 
-    CertFreeCertificateContext(cert);
+        cert = CertCreateCertificateContext(X509_ASN_ENCODING, pbEncoded, cbEncoded);
+        if (!cert)
+        {
+            WARN("CertCreateCertificateContext error %#lx\n", GetLastError());
+            *pcbStructInfo = 0;
+            *pcbDecoded = 0;
+            return TRUE;
+        }
+
+        CertFreeCertificateContext(cert);
+    }
 
     return CRYPT_AsnDecodeCopyBytes(pbEncoded, cbEncoded, dwFlags, pvStructInfo, pcbStructInfo, pcbDecoded);
 }
