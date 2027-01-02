@@ -157,6 +157,7 @@ extern void func_LineToMetafileDC(void);
 extern void func_MappedTextCompatible(void);
 extern void func_TextMappedClearType(void);
 extern void func_MaskBlt(void);
+extern void func_MetafileColorTable(void);
 extern void func_MetafileFontName(void);
 extern void func_NaturalWidths(void);
 extern void func_NtGdiAddFontResource(void);
@@ -193,6 +194,7 @@ extern void func_RoundRectRgnCorners(void);
 extern void func_RealizePalette(void);
 extern void func_RemoveFontResourceEx(void);
 extern void func_ScaleExtents(void);
+extern void func_ScreenCopyFormats(void);
 extern void func_SelectBitmapOwner(void);
 extern void func_SelectClipRgnWindow(void);
 extern void func_SelectObject(void);
@@ -390,6 +392,7 @@ const struct test winetest_testlist[] =
     { "MappedTextCompatible", func_MappedTextCompatible },
     { "TextMappedClearType", func_TextMappedClearType },
     { "MaskBlt", func_MaskBlt },
+    { "MetafileColorTable", func_MetafileColorTable },
     { "MetafileFontName", func_MetafileFontName },
     { "NaturalWidths", func_NaturalWidths },
     { "NtGdiAddFontResource", func_NtGdiAddFontResource},
@@ -426,6 +429,7 @@ const struct test winetest_testlist[] =
     { "RealizePalette", func_RealizePalette },
     { "RemoveFontResourceEx", func_RemoveFontResourceEx },
     { "ScaleExtents", func_ScaleExtents },
+    { "ScreenCopyFormats", func_ScreenCopyFormats },
     { "SelectBitmapOwner", func_SelectBitmapOwner },
     { "SelectClipRgnWindow", func_SelectClipRgnWindow },
     { "SelectObject", func_SelectObject },

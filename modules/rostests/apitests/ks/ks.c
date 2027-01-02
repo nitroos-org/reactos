@@ -175,8 +175,8 @@ static void InitIntersection(INTERSECTION_REQUEST *In, ULONG PinId)
     In->Range.MaximumSampleFrequency = 44100;
 }
 
-/* The filter which has a pin that takes audio data from a program */
-static HANDLE OpenRenderFilter(ULONG *PinId)
+/* The filter which has a pin that takes audio data from a program, or gives it */
+static HANDLE OpenStreamFilter(KSPIN_DATAFLOW Wanted, ULONG *PinId)
 {
     KSPIN_COMMUNICATION Communication;
     KSPIN_DATAFLOW DataFlow;
@@ -197,7 +197,7 @@ static HANDLE OpenRenderFilter(ULONG *PinId)
                 PinProperty(Filter, &PinSet, KSPROPERTY_PIN_DATAFLOW, Pin, &DataFlow, sizeof(DataFlow), NULL) == STATUS_SUCCESS &&
                 PinProperty(Filter, &PinSet, KSPROPERTY_PIN_CINSTANCES, Pin, &Instances, sizeof(Instances), NULL) == STATUS_SUCCESS &&
                 (Communication == KSPIN_COMMUNICATION_SINK || Communication == KSPIN_COMMUNICATION_BOTH) &&
-                DataFlow == KSPIN_DATAFLOW_IN && Instances.PossibleCount != 0)
+                DataFlow == Wanted && Instances.PossibleCount != 0)
             {
                 *PinId = Pin;
                 return Filter;
@@ -206,6 +206,11 @@ static HANDLE OpenRenderFilter(ULONG *PinId)
         CloseHandle(Filter);
     }
     return NULL;
+}
+
+static HANDLE OpenRenderFilter(ULONG *PinId)
+{
+    return OpenStreamFilter(KSPIN_DATAFLOW_IN, PinId);
 }
 
 static NTSTATUS SetState(HANDLE Pin, KSSTATE State)
@@ -527,6 +532,11 @@ START_TEST(concurrent)
 /* Requests which are wrong in one place. All buffers belong to this program */
 START_TEST(refused)
 {
+    static const struct
+    {
+        ULONG Rate;
+        USHORT BlockAlign;
+    } NoBuffer[] = { { 0, 4 }, { 50, 4 }, { 44100, 0 }, { 0x80000000, 4 } };
     struct
     {
         KSMULTIPLE_ITEM Item;
@@ -611,6 +621,18 @@ START_TEST(refused)
         ok_ntstatus(Property(Pin, &ConnectionSet, KSPROPERTY_CONNECTION_DATAFORMAT, KSPROPERTY_TYPE_GET, &Format, sizeof(Format), NULL), STATUS_SUCCESS);
         ok(Format.WaveFormatEx.nSamplesPerSec == 44100, "%lu Hz\n", Format.WaveFormatEx.nSamplesPerSec);
 
+        /* formats for which a stream has no buffer */
+        for (Size = 0; Size < ARRAYSIZE(NoBuffer); Size++)
+        {
+            InitFormat(&Format, NoBuffer[Size].Rate);
+            Format.WaveFormatEx.nBlockAlign = NoBuffer[Size].BlockAlign;
+            Status = Property(Pin, &ConnectionSet, KSPROPERTY_CONNECTION_DATAFORMAT, KSPROPERTY_TYPE_SET, &Format, sizeof(Format), NULL);
+            ok(!NT_SUCCESS(Status), "%lu Hz, %u bytes: status %lx\n", NoBuffer[Size].Rate, NoBuffer[Size].BlockAlign, Status);
+        }
+        ZeroMemory(&Format, sizeof(Format));
+        ok_ntstatus(Property(Pin, &ConnectionSet, KSPROPERTY_CONNECTION_DATAFORMAT, KSPROPERTY_TYPE_GET, &Format, sizeof(Format), NULL), STATUS_SUCCESS);
+        ok(Format.WaveFormatEx.nSamplesPerSec == 44100, "%lu Hz\n", Format.WaveFormatEx.nSamplesPerSec);
+
         ok_ntstatus(SetState(Pin, KSSTATE_ACQUIRE), STATUS_SUCCESS);
         ok_ntstatus(SetState(Pin, KSSTATE_PAUSE), STATUS_SUCCESS);
 
@@ -628,6 +650,18 @@ START_TEST(refused)
 
         ok_ntstatus(SetState(Pin, KSSTATE_STOP), STATUS_SUCCESS);
         NtClose(Pin);
+
+        /* a new pin with such a format is refused too */
+        for (Size = 0; Size < ARRAYSIZE(NoBuffer); Size++)
+        {
+            InitPinRequest(&PinRequest, PinId);
+            PinRequest.Format.WaveFormatEx.nSamplesPerSec = NoBuffer[Size].Rate;
+            PinRequest.Format.WaveFormatEx.nBlockAlign = NoBuffer[Size].BlockAlign;
+            Status = CreatePin(Filter, &PinRequest, sizeof(PinRequest), &Pin);
+            ok(!NT_SUCCESS(Status), "%lu Hz, %u bytes: status %lx\n", NoBuffer[Size].Rate, NoBuffer[Size].BlockAlign, Status);
+            if (NT_SUCCESS(Status))
+                NtClose(Pin);
+        }
     }
     CloseHandle(Filter);
 
@@ -650,4 +684,338 @@ START_TEST(refused)
     }
 
     VirtualFree(Reserved, 0, MEM_RELEASE);
+}
+
+/* two seconds of 44100 Hz stereo: far from done when it is cancelled */
+#define LONG_PACKET (44100 * 4 * 2)
+
+typedef struct
+{
+    HANDLE Pin, Event;
+    ULONG Code;
+    KSSTREAM_HEADER Header;
+    IO_STATUS_BLOCK Iosb;
+} PACKET;
+
+static NTSTATUS SendPacket(PACKET *Packet, PVOID Data, ULONG Length)
+{
+    InitHeader(&Packet->Header, Data, Length);
+    if (Packet->Code == IOCTL_KS_READ_STREAM)
+        Packet->Header.DataUsed = 0;
+    Packet->Iosb.Status = STATUS_PENDING;
+    ResetEvent(Packet->Event);
+    return NtDeviceIoControlFile(Packet->Pin, Packet->Event, NULL, NULL, &Packet->Iosb, Packet->Code, NULL, 0,
+                                 &Packet->Header, sizeof(Packet->Header));
+}
+
+/* The status of a packet which has to end now; a pin that keeps it is stopped, to get the memory back. A packet
+ * which STOP does not bring back either ends this process: its memory is still the driver's. The parent has a time
+ * limit of its own. */
+static NTSTATUS EndOfPacket(PACKET *Packet)
+{
+    if (WaitForSingleObject(Packet->Event, 5000) == WAIT_OBJECT_0)
+        return Packet->Iosb.Status;
+    SetState(Packet->Pin, KSSTATE_STOP);
+    if (WaitForSingleObject(Packet->Event, 5000) != WAIT_OBJECT_0)
+    {
+        ok(0, "A packet does not end\n");
+        ExitProcess(winetest_get_failures());
+    }
+    return STATUS_IO_TIMEOUT;
+}
+
+/* The packet is the one being worked on: the pin ran for part of its length */
+static void BeginPacket(PACKET *Packet, PVOID Data, KSSTATE Left)
+{
+    ok_ntstatus(SetState(Packet->Pin, KSSTATE_ACQUIRE), STATUS_SUCCESS);
+    ok_ntstatus(SetState(Packet->Pin, KSSTATE_PAUSE), STATUS_SUCCESS);
+    ok_ntstatus(SendPacket(Packet, Data, LONG_PACKET), STATUS_PENDING);
+    ok_ntstatus(SetState(Packet->Pin, KSSTATE_RUN), STATUS_SUCCESS);
+    Sleep(200);
+    if (Left != KSSTATE_RUN)
+        ok_ntstatus(SetState(Packet->Pin, Left), STATUS_SUCCESS);
+    ok(WaitForSingleObject(Packet->Event, 0) == WAIT_TIMEOUT, "The packet is done already\n");
+}
+
+typedef struct
+{
+    PACKET *Packet;
+    PVOID Data;
+} THREAD_PACKET;
+
+static DWORD WINAPI PacketThread(PVOID Parameter)
+{
+    THREAD_PACKET *Context = Parameter;
+
+    BeginPacket(Context->Packet, Context->Data, KSSTATE_PAUSE);
+    return 0;
+}
+
+static void CheckCancel(KSPIN_DATAFLOW Flow, const char *Name)
+{
+    PIN_REQUEST PinRequest;
+    THREAD_PACKET Context;
+    PACKET Packet, Second;
+    IO_STATUS_BLOCK Iosb;
+    HANDLE Filter, Thread;
+    ULONG PinId, Index;
+    NTSTATUS Status;
+    PVOID Data;
+
+    Filter = OpenStreamFilter(Flow, &PinId);
+    if (!Filter)
+    {
+        skip("No filter with a %s pin\n", Name);
+        return;
+    }
+
+    ZeroMemory(&Packet, sizeof(Packet));
+    Packet.Code = Flow == KSPIN_DATAFLOW_IN ? IOCTL_KS_WRITE_STREAM : IOCTL_KS_READ_STREAM;
+    Packet.Event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Second = Packet;
+    Second.Event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    Data = VirtualAlloc(NULL, LONG_PACKET, MEM_COMMIT, PAGE_READWRITE);
+
+    InitPinRequest(&PinRequest, PinId);
+    Status = CreatePin(Filter, &PinRequest, sizeof(PinRequest), &Packet.Pin);
+    ok(Status == STATUS_SUCCESS, "%s: CreatePin %lx\n", Name, Status);
+    if (!NT_SUCCESS(Status) || !Data)
+        goto Done;
+    Second.Pin = Packet.Pin;
+
+    /* cancelled on a paused pin and on a running one */
+    for (Index = 0; Index < 2; Index++)
+    {
+        BeginPacket(&Packet, Data, Index ? KSSTATE_RUN : KSSTATE_PAUSE);
+        NtCancelIoFile(Packet.Pin, &Iosb);
+        Status = EndOfPacket(&Packet);
+        ok(Status == STATUS_CANCELLED, "%s %lu: packet %lx\n", Name, Index, Status);
+        ok_ntstatus(SetState(Packet.Pin, KSSTATE_STOP), STATUS_SUCCESS);
+    }
+
+    /* the one being worked on and one that waits */
+    BeginPacket(&Packet, Data, KSSTATE_PAUSE);
+    ok_ntstatus(SendPacket(&Second, Data, 4096), STATUS_PENDING);
+    NtCancelIoFile(Packet.Pin, &Iosb);
+    Status = EndOfPacket(&Packet);
+    ok(Status == STATUS_CANCELLED, "%s: first packet %lx\n", Name, Status);
+    Status = EndOfPacket(&Second);
+    ok(Status == STATUS_CANCELLED, "%s: second packet %lx\n", Name, Status);
+
+    /* the pin takes packets as before */
+    ok_ntstatus(SendPacket(&Packet, Data, 4096), STATUS_PENDING);
+    ok_ntstatus(SetState(Packet.Pin, KSSTATE_RUN), STATUS_SUCCESS);
+    Status = EndOfPacket(&Packet);
+    ok(Status == STATUS_SUCCESS, "%s: packet after a cancel %lx\n", Name, Status);
+    ok_ntstatus(SetState(Packet.Pin, KSSTATE_STOP), STATUS_SUCCESS);
+
+    /* STOP on a running pin gets every packet back */
+    for (Index = 0; Index < 20; Index++)
+    {
+        BeginPacket(&Packet, Data, KSSTATE_RUN);
+        ok_ntstatus(SendPacket(&Second, Data, 4096), STATUS_PENDING);
+        ok_ntstatus(SetState(Packet.Pin, KSSTATE_STOP), STATUS_SUCCESS);
+        ok(WaitForSingleObject(Packet.Event, 5000) == WAIT_OBJECT_0, "%s %lu: first packet stays\n", Name, Index);
+        ok(WaitForSingleObject(Second.Event, 5000) == WAIT_OBJECT_0, "%s %lu: second packet stays\n", Name, Index);
+        EndOfPacket(&Packet);
+        EndOfPacket(&Second);
+    }
+
+    /* a thread ends with its packet on a paused pin */
+    Context.Packet = &Packet;
+    Context.Data = Data;
+    Thread = CreateThread(NULL, 0, PacketThread, &Context, 0, NULL);
+    if (WaitForSingleObject(Thread, 10000) != WAIT_OBJECT_0)
+    {
+        ok(0, "%s: the thread does not end\n", Name);
+        SetState(Packet.Pin, KSSTATE_STOP);
+        if (WaitForSingleObject(Thread, 5000) != WAIT_OBJECT_0)
+            ExitProcess(winetest_get_failures());
+    }
+    CloseHandle(Thread);
+    Status = EndOfPacket(&Packet);
+    ok(Status == STATUS_CANCELLED, "%s: packet of the ended thread %lx\n", Name, Status);
+    ok_ntstatus(SetState(Packet.Pin, KSSTATE_STOP), STATUS_SUCCESS);
+
+    CloseHandle(Packet.Pin);
+Done:
+    if (Data)
+        VirtualFree(Data, 0, MEM_RELEASE);
+    CloseHandle(Packet.Event);
+    CloseHandle(Second.Event);
+    CloseHandle(Filter);
+}
+
+/* Runs a test of this program in a process of its own, with a time limit: a process which a driver holds stops
+ * neither the test nor what runs after it */
+static void RunChild(const char *Arguments)
+{
+    STARTUPINFOA Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Process;
+    char Command[MAX_PATH + 64], Path[MAX_PATH];
+    DWORD Code = ~0u, Wait;
+
+    GetModuleFileNameA(NULL, Path, ARRAYSIZE(Path));
+    sprintf(Command, "\"%s\" %s", Path, Arguments);
+    if (!CreateProcessA(NULL, Command, NULL, NULL, TRUE, 0, NULL, NULL, &Startup, &Process))
+    {
+        ok(0, "CreateProcessA failed %lu\n", GetLastError());
+        return;
+    }
+    Wait = WaitForSingleObject(Process.hProcess, 45000);
+    ok(Wait == WAIT_OBJECT_0, "%s: the process does not end\n", Arguments);
+    if (Wait != WAIT_OBJECT_0)
+        TerminateProcess(Process.hProcess, 1);
+    GetExitCodeProcess(Process.hProcess, &Code);
+    ok(!Code, "%s: exit code %lu\n", Arguments, Code);
+    CloseHandle(Process.hThread);
+    CloseHandle(Process.hProcess);
+}
+
+#define ROUNDS 20
+#define QUEUED 4
+#define SHORT_PACKET (44100 * 4 / 100)
+
+/* Keeps packets going on a running pin until the parent ends this process, or closes the pin under them */
+static void PlayUntilKilled(KSPIN_DATAFLOW Flow, const char *What)
+{
+    PIN_REQUEST PinRequest;
+    PACKET Packets[QUEUED];
+    HANDLE Filter, Pin, Ready;
+    ULONG PinId, Index, Next = 0;
+    PVOID Data;
+
+    Ready = OpenEventA(EVENT_MODIFY_STATE, FALSE, "ks_apitest_running");
+    Filter = OpenStreamFilter(Flow, &PinId);
+    Data = VirtualAlloc(NULL, SHORT_PACKET, MEM_COMMIT, PAGE_READWRITE);
+    InitPinRequest(&PinRequest, PinId);
+    if (!Ready || !Filter || !Data || !NT_SUCCESS(CreatePin(Filter, &PinRequest, sizeof(PinRequest), &Pin)))
+    {
+        ok(0, "No pin to play on\n");
+        return;
+    }
+    ok_ntstatus(SetState(Pin, KSSTATE_ACQUIRE), STATUS_SUCCESS);
+    ok_ntstatus(SetState(Pin, KSSTATE_PAUSE), STATUS_SUCCESS);
+    for (Index = 0; Index < QUEUED; Index++)
+    {
+        ZeroMemory(&Packets[Index], sizeof(Packets[Index]));
+        Packets[Index].Pin = Pin;
+        Packets[Index].Code = Flow == KSPIN_DATAFLOW_IN ? IOCTL_KS_WRITE_STREAM : IOCTL_KS_READ_STREAM;
+        Packets[Index].Event = CreateEventW(NULL, TRUE, FALSE, NULL);
+        SendPacket(&Packets[Index], Data, SHORT_PACKET);
+    }
+    ok_ntstatus(SetState(Pin, KSSTATE_RUN), STATUS_SUCCESS);
+    if (!strcmp(What, "paused"))
+    {
+        Sleep(30);
+        ok_ntstatus(SetState(Pin, KSSTATE_PAUSE), STATUS_SUCCESS);
+    }
+    if (!strcmp(What, "close"))
+    {
+        /* the packets stay with the driver until the close has dealt with them, so the memory is not touched */
+        Sleep(30);
+        NtClose(Pin);
+        for (Index = 0; Index < QUEUED; Index++)
+            ok(WaitForSingleObject(Packets[Index].Event, 5000) == WAIT_OBJECT_0, "A packet outlives its pin\n");
+        return;
+    }
+    SetEvent(Ready);
+    for (;;)
+    {
+        if (WaitForSingleObject(Packets[Next].Event, 100) == WAIT_OBJECT_0)
+        {
+            SendPacket(&Packets[Next], Data, SHORT_PACKET);
+            Next = (Next + 1) % QUEUED;
+        }
+    }
+}
+
+/* Ends a player at various points of its stream */
+static void KillPlayer(const char *Flow, const char *What, ULONG Round)
+{
+    STARTUPINFOA Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Process;
+    char Command[MAX_PATH + 64], Path[MAX_PATH];
+    HANDLE Ready, Handles[2];
+    DWORD Wait, Code = ~0u;
+
+    Ready = CreateEventA(NULL, TRUE, FALSE, "ks_apitest_running");
+    ResetEvent(Ready);
+    GetModuleFileNameA(NULL, Path, ARRAYSIZE(Path));
+    sprintf(Command, "\"%s\" killed %s %s", Path, Flow, What);
+    if (!CreateProcessA(NULL, Command, NULL, NULL, TRUE, 0, NULL, NULL, &Startup, &Process))
+    {
+        ok(0, "CreateProcessA failed %lu\n", GetLastError());
+        return;
+    }
+    Handles[0] = Ready;
+    Handles[1] = Process.hProcess;
+    Wait = WaitForMultipleObjects(2, Handles, FALSE, 10000);
+    if (strcmp(What, "close"))
+    {
+        ok(Wait == WAIT_OBJECT_0, "%s %s %lu: the player does not run\n", Flow, What, Round);
+        Sleep(Round * 7 % 45);
+        TerminateProcess(Process.hProcess, 0);
+    }
+    ok(WaitForSingleObject(Process.hProcess, 10000) == WAIT_OBJECT_0, "%s %s %lu: the process does not end\n", Flow, What, Round);
+    if (!strcmp(What, "close"))
+    {
+        GetExitCodeProcess(Process.hProcess, &Code);
+        ok(!Code, "%s %s %lu: exit code %lu\n", Flow, What, Round, Code);
+    }
+    CloseHandle(Process.hThread);
+    CloseHandle(Process.hProcess);
+    CloseHandle(Ready);
+}
+
+/* A program may be ended while its stream runs or is paused, and may close a running pin */
+START_TEST(killed)
+{
+    static const char *const Ways[] = { "running", "paused", "close" };
+    char **Argv;
+    ULONG Round, Way, PinId;
+    HANDLE Render, Capture;
+    int Argc = winetest_get_mainargs(&Argv);
+
+    if (Argc >= 4)
+    {
+        PlayUntilKilled(strcmp(Argv[2], "capture") ? KSPIN_DATAFLOW_IN : KSPIN_DATAFLOW_OUT, Argv[3]);
+        return;
+    }
+    Render = OpenStreamFilter(KSPIN_DATAFLOW_IN, &PinId);
+    Capture = OpenStreamFilter(KSPIN_DATAFLOW_OUT, &PinId);
+    if (Render)
+        CloseHandle(Render);
+    if (Capture)
+        CloseHandle(Capture);
+    if (!Render || !Capture)
+    {
+        skip("No filter with pins for both directions\n");
+        return;
+    }
+    for (Way = 0; Way < ARRAYSIZE(Ways); Way++)
+    {
+        /* one failed round ends the test: a driver which holds a process holds the next one too */
+        for (Round = 0; Round < ROUNDS && !winetest_get_failures(); Round++)
+        {
+            KillPlayer("render", Ways[Way], Round);
+            KillPlayer("capture", Ways[Way], Round);
+        }
+    }
+    /* the pins are free again and stream as before */
+    RunChild("cancel child");
+}
+
+/* A packet can be cancelled, whatever the state of its pin and however much of it has been transferred */
+START_TEST(cancel)
+{
+    char **Argv;
+
+    if (winetest_get_mainargs(&Argv) < 3)
+    {
+        RunChild("cancel child");
+        return;
+    }
+    CheckCancel(KSPIN_DATAFLOW_IN, "render");
+    CheckCancel(KSPIN_DATAFLOW_OUT, "capture");
 }

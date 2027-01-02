@@ -443,93 +443,6 @@ void DIB_BltFromVGA(int x, int y, int w, int h, void *b, int Dest_lDelta)
 #endif /* VGA_VERIFY */
 }
 
-/* DIB blt to the VGA. */
-void DIB_BltToVGA(int x, int y, int w, int h, void *b, int Source_lDelta, int StartMod)
-{
-    PUCHAR pb, opb = b;
-    LONG i, j;
-    LONG x2 = x + w;
-    LONG y2 = y + h;
-    ULONG offset;
-
-    for (i = x; i < x2; i++)
-    {
-        pb = opb;
-        offset = xconv[i] + y80[y];
-
-        WRITE_PORT_UCHAR((PUCHAR)GRA_I, 0x08);       // set the mask
-        WRITE_PORT_UCHAR((PUCHAR)GRA_D, maskbit[i]);
-
-        if (StartMod == ((i - x) % 2))
-        {
-            for (j = y; j < y2; j++)
-            {
-                READ_REGISTER_UCHAR(vidmem + offset);
-                WRITE_REGISTER_UCHAR(vidmem + offset, (*pb & 0xf0) >> 4);
-                offset += 80;
-                pb += Source_lDelta;
-            }
-        }
-        else
-        {
-            for (j = y; j < y2; j++)
-            {
-                READ_REGISTER_UCHAR(vidmem + offset);
-                WRITE_REGISTER_UCHAR(vidmem + offset, *pb & 0x0f);
-                offset += 80;
-                pb += Source_lDelta;
-            }
-        }
-
-        if (StartMod != ((i - x) % 2))
-            opb++;
-    }
-}
-
-
-/* DIB blt to the VGA. */
-void DIB_BltToVGAWithXlate(int x, int y, int w, int h, void *b, int Source_lDelta, XLATEOBJ* Xlate)
-{
-    PUCHAR pb, opb = b;
-    ULONG i, j;
-    ULONG x2 = x + w;
-    ULONG y2 = y + h;
-    ULONG offset;
-
-    for (i = x; i < x2; i++)
-    {
-        pb = opb;
-        offset = xconv[i] + y80[y];
-
-        WRITE_PORT_UCHAR((PUCHAR)GRA_I, 0x08);       // set the mask
-        WRITE_PORT_UCHAR((PUCHAR)GRA_D, maskbit[i]);
-
-        if (0 == ((i - x) % 2))
-        {
-            for (j = y; j < y2; j++)
-            {
-                READ_REGISTER_UCHAR(vidmem + offset);
-                WRITE_REGISTER_UCHAR(vidmem + offset, XLATEOBJ_iXlate(Xlate, (*pb & 0xf0) >> 4));
-                offset += 80;
-                pb += Source_lDelta;
-            }
-        }
-        else
-        {
-            for (j = y; j < y2; j++)
-            {
-                READ_REGISTER_UCHAR(vidmem + offset);
-                WRITE_REGISTER_UCHAR(vidmem + offset, XLATEOBJ_iXlate(Xlate, *pb & 0x0f));
-                offset += 80;
-                pb += Source_lDelta;
-            }
-        }
-
-        if (0 != ((i - x) % 2))
-            opb++;
-    }
-}
-
 /* DIB blt to the VGA.
  * For now we just do slow writes -- pixel by pixel,
  * packing each one into the correct 4BPP format. */
@@ -647,61 +560,90 @@ vgaReadScan( int x, int y, int w, void *b )
             } while (mask & rightMask);
         }
     }
+
+    WRITE_PORT_USHORT((PUSHORT)GRA_I, 0x0205);  // write mode 2, as the other functions expect it
+}
+
+/* Write bytes of one scan line, a run for each memory plane. Only the bits of Mask are changed. */
+static void
+vgaWritePlanes(unsigned char *vp, unsigned char Planes[4][SCREEN_STRIDE], int First, int Count, unsigned char Mask)
+{
+    int plane, i;
+
+    WRITE_PORT_USHORT((PUSHORT)GRA_I, (USHORT)((Mask << 8) | 0x08));            // bit mask
+
+    /* The bits that are not in the mask come from the latches: one read fills those of all four planes */
+    if (Mask != 0xFF)
+        (VOID)READ_REGISTER_UCHAR(vp + First);
+
+    for (plane = 0; plane < 4; plane++)
+    {
+        WRITE_PORT_USHORT((PUSHORT)SEQ_I, (USHORT)((1 << (plane + 8)) | 0x02)); // map mask
+        for (i = First; i < First + Count; i++)
+            WRITE_REGISTER_UCHAR(vp + i, Planes[plane][i]);
+    }
 }
 
 /* This algorithm goes from left to right
- * It stores each 4BPP pixel in an entire byte. */
+ * It stores each 4BPP pixel in an entire byte.
+ * Video memory is slow: it is written in whole bytes, and read only for the two ends. */
 void FASTCALL
 vgaWriteScan ( int x, int y, int w, void *b )
 {
-    unsigned char *bp;
+    unsigned char Planes[4][SCREEN_STRIDE];
+    unsigned char *bp = b;
     unsigned char *vp;
-    //unsigned char init_mask;
-    volatile unsigned char dummy;
-    //int byte_per_line;
-    int i, j, off, init_off = x&7;
+    unsigned char First, Last, mask;
+    int i, off, Count;
 
-    bp = b;
+    if (w <= 0)
+        return;
+
     ASSIGNVP4(x, y, vp)
-    //ASSIGNMK4(x, y, init_mask)
-    //byte_per_line = SCREEN_X >> 3;
+    Count = ((x + w - 1) >> 3) - (x >> 3) + 1;
+    First = 0xFF >> (x & 7);
+    Last = (unsigned char)(0xFF << (7 - ((x + w - 1) & 7)));
 
-    WRITE_PORT_UCHAR((PUCHAR)GRA_I, 0x05);      // write mode 2
-    WRITE_PORT_UCHAR((PUCHAR)GRA_D, 0x02);
-    WRITE_PORT_UCHAR((PUCHAR)GRA_I, 0x03);      // replace
-    WRITE_PORT_UCHAR((PUCHAR)GRA_D, 0x00);
-    WRITE_PORT_UCHAR((PUCHAR)GRA_I, 0x08);      // bit mask
-
-    for ( j = 0; j < 8; j++)
+    memset(Planes, 0, sizeof(Planes));
+    mask = 0x80 >> (x & 7);
+    off = 0;
+    for (i = 0; i < w; i++)
     {
-        unsigned int mask = 0x80 >> j;
-        WRITE_PORT_UCHAR ( (PUCHAR)GRA_D, (unsigned char)mask );
-        i = j - init_off;
-        off = 0;
-        if (j < init_off)
-            i += 8, off++;
-        while (i < w)
+        if (bp[i] & 1) Planes[0][off] |= mask;
+        if (bp[i] & 2) Planes[1][off] |= mask;
+        if (bp[i] & 4) Planes[2][off] |= mask;
+        if (bp[i] & 8) Planes[3][off] |= mask;
+        mask >>= 1;
+        if (!mask)
         {
-            /*
-             * In write mode 2, the incoming data is 4-bit and represents the
-             * value of entire bytes on each of the 4 memory planes. First, VGA
-             * performs a logical operation on these bytes and the value of the
-             * latch register, but in this case there is none. Then, only the
-             * bits that are set in the bit mask are used from the resulting
-             * bytes, and the other bits are taken from the latch register.
-             *
-             * The latch register always contains the value previously read from
-             * VGA memory, and therefore, we must first read from vp[off] to
-             * load the latch register, and then write bp[i] to vp[off], which
-             * will be converted to 4 bytes of VGA memory as described.
-             */
-            dummy = vp[off];
-            dummy = bp[i];
-            vp[off] = dummy;
-            i += 8;
+            mask = 0x80;
             off++;
         }
     }
+
+    WRITE_PORT_USHORT((PUSHORT)GRA_I, 0x0005);      // write mode 0
+    WRITE_PORT_USHORT((PUSHORT)GRA_I, 0x0001);      // no set/reset
+    WRITE_PORT_USHORT((PUSHORT)GRA_I, 0x0003);      // replace
+
+    if (Count == 1)
+    {
+        vgaWritePlanes(vp, Planes, 0, 1, First & Last);
+    }
+    else
+    {
+        off = 0;
+        if (First != 0xFF)
+            vgaWritePlanes(vp, Planes, off++, 1, First);
+        if (Last != 0xFF)
+            Count--;
+        if (Count > off)
+            vgaWritePlanes(vp, Planes, off, Count - off, 0xFF);
+        if (Last != 0xFF)
+            vgaWritePlanes(vp, Planes, Count, 1, Last);
+    }
+
+    WRITE_PORT_USHORT((PUSHORT)SEQ_I, 0x0F02);      // all planes
+    WRITE_PORT_USHORT((PUSHORT)GRA_I, 0x0205);      // write mode 2, as the other functions expect it
 }
 
 /* This algorithm goes from left to right, and inside that loop, top to bottom.

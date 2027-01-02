@@ -14,6 +14,10 @@
 #define WM_MAKETOP    (WM_APP + 5)  /* makes a top-level window, returns it */
 #define WM_FOCUSOWN   (WM_APP + 6)  /* the top-level window of the thread takes the focus */
 #define WM_GETFOCUSX  (WM_APP + 7)  /* GetFocus() of the thread */
+#define WM_MAKEOWNED  (WM_APP + 8)  /* wParam: owner, makes a hidden popup window */
+#define WM_SETOWNER   (WM_APP + 9)  /* wParam: new owner of the popup window */
+#define WM_KILLOWNED  (WM_APP + 10) /* destroys the popup window */
+#define WM_KILLMADE   (WM_APP + 11) /* destroys the window made by WM_MAKE */
 
 #define ORDER_TIMEOUT 5000
 
@@ -23,6 +27,7 @@ typedef struct
     HWND control;   /* a window of the thread that takes the orders */
     HWND own;       /* a top-level window of the thread */
     HWND made;      /* the window the thread made for the chain */
+    HWND owned;     /* the window the thread made with WM_MAKEOWNED */
     LONG moves, downs, keys;
     int x, y, cx, cy;
 } WORKER;
@@ -67,6 +72,17 @@ static LRESULT CALLBACK GroupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPa
             return (LRESULT)GetFocus();
         case WM_GETFOCUSX:
             return (LRESULT)GetFocus();
+        case WM_MAKEOWNED:
+            w->owned = CreateWindowExW(0, L"AttachGroupClass", L"owned", WS_POPUP, 60, 60, 100, 50, (HWND)wParam, NULL,
+                                       GetModuleHandleW(NULL), w);
+            return (LRESULT)w->owned;
+        case WM_SETOWNER:
+            SetWindowLongPtrW(w->owned, GWLP_HWNDPARENT, (LONG_PTR)wParam);
+            return (LRESULT)GetWindow(w->owned, GW_OWNER);
+        case WM_KILLOWNED:
+            return DestroyWindow(w->owned);
+        case WM_KILLMADE:
+            return DestroyWindow(w->made);
         case WM_MAKETOP:
             return (LRESULT)CreateWindowExW(0, L"AttachGroupClass", L"top", WS_POPUP | WS_VISIBLE,
                                             (int)wParam, (int)lParam, 200, 150, NULL, NULL,
@@ -508,6 +524,64 @@ static void run_counted(void)
     StopWorker(&g_mid, thMid);
 }
 
+/* This thread and the leaf thread have one queue: the focus that the leaf takes is seen here */
+static BOOL Joined(HWND a)
+{
+    if (!TakeForeground(a))
+    {
+        skip("the host window is not the foreground window\n");
+        return TRUE;
+    }
+    SetFocus(a);
+    Order(g_leaf.control, WM_FOCUSMADE, 0, 0);
+    return GetFocus() == g_leaf.made;
+}
+
+/* A window of the leaf thread that is owned by a window of this thread goes: what else joins the two threads stays.
+   Here that is a child of a window of this thread */
+static void run_owned(void)
+{
+    static const char *names[] = { "owned from the start", "owner set later", "owner set and taken away" };
+    HANDLE thLeaf;
+    HWND a, c;
+    int i;
+
+    a = NewHost();
+    thLeaf = StartWorker(&g_leaf, 10, 10, 200, 150);
+    if (!thLeaf)
+    {
+        skip("leaf thread did not start\n");
+        DestroyWindow(a);
+        return;
+    }
+    for (i = 0; i < 3; i++)
+    {
+        c = (HWND)Order(g_leaf.control, WM_MAKE, (WPARAM)a, 0);
+        ok(c != NULL, "%s: no child window\n", names[i]);
+        ok(Joined(a), "%s: the child window does not join the threads\n", names[i]);
+
+        ok(Order(g_leaf.control, WM_MAKEOWNED, i == 0 ? (WPARAM)a : 0, 0) != 0, "%s: no popup window\n", names[i]);
+        if (i > 0)
+            ok(Order(g_leaf.control, WM_SETOWNER, (WPARAM)a, 0) == (LRESULT)a, "%s: wrong owner\n", names[i]);
+        ok(Joined(a), "%s: the threads are not joined with the popup window\n", names[i]);
+        if (i == 2)
+        {
+            ok(Order(g_leaf.control, WM_SETOWNER, 0, 0) == 0, "%s: there is an owner\n", names[i]);
+            ok(Joined(a), "%s: the threads are not joined without the owner\n", names[i]);
+        }
+        ok(Order(g_leaf.control, WM_KILLOWNED, 0, 0), "%s: the popup window was not destroyed\n", names[i]);
+        ok(Joined(a), "%s: the popup window is gone, and the child window does not join the threads any more\n", names[i]);
+
+        Order(g_leaf.control, WM_KILLMADE, 0, 0);
+        SetFocus(a);
+        Order(g_leaf.control, WM_FOCUSOWN, 0, 0);
+        ok(GetFocus() != g_leaf.own, "%s: both windows are gone, and the threads are still joined\n", names[i]);
+    }
+    StopWorker(&g_leaf, thLeaf);
+    DestroyWindow(a);
+    Pump(200);
+}
+
 START_TEST(AttachThreadInputGroup)
 {
     WNDCLASSW wc;
@@ -528,6 +602,7 @@ START_TEST(AttachThreadInputGroup)
         for (i = 0; i < 3; i++)
             run_case(i);
         run_counted();
+        run_owned();
     }
     run_scale();
 }

@@ -824,6 +824,7 @@ typedef struct _WND
     UINT InNcPaint:1; /* win32k: WM_NCPAINT was sent to this window and is not answered yet */
     UINT SystemFrame:1; /* win32k: DefWindowProc drew the frame for the last WM_NCPAINT, see UserNoteSystemFrame */
     UINT NcPaintRgnSum:16; /* win32k: with InNcPaint, a checksum of the region sent with WM_NCPAINT */
+    UINT OwnerAttached:1; /* win32k: the input of the thread was attached to the thread of the owner for this window */
     UINT NcPaintDefault:1; /* win32k: DefWindowProc drew in the last WM_NCPAINT (not with WS_VISIBLE off), also for a window with a region */
 
     /* Scrollbar info */

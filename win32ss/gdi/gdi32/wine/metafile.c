@@ -574,6 +574,7 @@ static BOOL MF_dib_in_record( const METARECORD *mr, const void *info, WORD color
     if (offInfo + cbInfo > cbRecord) return FALSE;
     /* More than 8 bits: win32k takes all the colors that are counted, up to this size */
     if (bih->biSize != sizeof(BITMAPCOREHEADER) && bih->biBitCount > 8 && bih->biClrUsed > 256 &&
+        coloruse != DIB_PAL_MONO &&
         offInfo + min((ULONGLONG)bih->biSize + (ULONGLONG)bih->biClrUsed * sizeof(RGBQUAD),
                       sizeof(BITMAPV5HEADER) + 256 * sizeof(RGBQUAD)) > cbRecord)
         return FALSE;

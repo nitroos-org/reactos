@@ -695,6 +695,19 @@ UserFreeWindowInfo(PTHREADINFO ti, PWND Wnd)
 //    WindowObject->hWnd = NULL;
 }
 
+/* A program can show a window again while it is destroyed: it shows the windows an owner has when that owner is
+   activated, or it does so in WM_DESTROY. Hidden once more, what is below it is painted and the shell is told.
+   The window gets no message for it: it has already had WM_DESTROY. */
+static VOID
+IntHideDyingWindow(PWND Window)
+{
+   ASSERT_REFS_CO(Window);
+
+   co_WinPosSetWindowPosEx(Window, NULL, 0, 0, 0, 0,
+                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_DEFERERASE | SWP_HIDEWINDOW,
+                           TRUE);
+}
+
 /***********************************************************************
  *           co_UserFreeWindow
  *
@@ -867,7 +880,11 @@ ResumeFree:
             continue;
          pwndNode = Entry->ptr;
          if (pwndNode && pwndNode != Window && pwndNode->spwndOwner == Window)
+         {
             WndSetOwner(pwndNode, NULL);
+            /* An attachment to this owner lasts until one of the threads ends: a later owner gets its own */
+            pwndNode->OwnerAttached = FALSE;
+         }
       }
    }
 
@@ -1366,6 +1383,18 @@ VOID FASTCALL IntLinkHwnd(PWND Wnd, HWND hWndPrev)
     Wnd->ExStyle2 |= WS_EX2_LINKED;
 }
 
+/* The input queues of the thread of Wnd and of the thread of its owner. An attachment is counted for each window that
+   makes one: a window ends only the one it made itself, another window of the thread can still need the queue (a child
+   of a window of the owner's thread, for one) */
+static VOID
+IntAttachToOwner(_In_ PWND Wnd, _In_ PWND WndOwner, _In_ BOOL fAttach)
+{
+   if (!fAttach == !Wnd->OwnerAttached)
+      return;
+   if (NT_SUCCESS(UserAttachThreadInput(Wnd->head.pti, WndOwner->head.pti, fAttach)) || !fAttach)
+      Wnd->OwnerAttached = !!fAttach;
+}
+
 VOID FASTCALL
 IntProcessOwnerSwap(PWND Wnd, PWND WndNewOwner, PWND WndOldOwner)
 {
@@ -1378,7 +1407,7 @@ IntProcessOwnerSwap(PWND Wnd, PWND WndNewOwner, PWND WndOldOwner)
               WndOldOwner->head.pti != WndNewOwner->head.pti )
          {
             //ERR("ProcessOwnerSwap Old out.\n");
-            UserAttachThreadInput(Wnd->head.pti, WndOldOwner->head.pti, FALSE);
+            IntAttachToOwner(Wnd, WndOldOwner, FALSE);
          }
       }
    }
@@ -1390,7 +1419,7 @@ IntProcessOwnerSwap(PWND Wnd, PWND WndNewOwner, PWND WndOldOwner)
               WndOldOwner->head.pti != WndNewOwner->head.pti )
          {
             //ERR("ProcessOwnerSwap New in.\n");
-            UserAttachThreadInput(Wnd->head.pti, WndNewOwner->head.pti, TRUE);
+            IntAttachToOwner(Wnd, WndNewOwner, TRUE);
          }
       }
    }
@@ -2605,7 +2634,7 @@ PWND FASTCALL IntCreateWindow(CREATESTRUCTW* Cs,
             pti != pWnd->spwndOwner->head.pti)
        {
           //ERR("CreateWindow Owner in.\n");
-          UserAttachThreadInput(pti, pWnd->spwndOwner->head.pti, TRUE);
+          IntAttachToOwner(pWnd, pWnd->spwndOwner, TRUE);
        }
    }
 
@@ -3882,7 +3911,7 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
          if (Window->spwndOwner)
          {
             //ERR("DestroyWindow Owner out.\n");
-            UserAttachThreadInput(Window->head.pti, Window->spwndOwner->head.pti, FALSE);
+            IntAttachToOwner(Window, Window->spwndOwner, FALSE);
          }
       }
    }
@@ -4006,6 +4035,16 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
    if (!IntIsWindow(UserHMGetHandle(Window)))
    {
       return TRUE;
+   }
+
+   /* The activation of another window and WM_DESTROY went to the program, which can have shown it again */
+   if (Window->style & WS_VISIBLE)
+   {
+      IntHideDyingWindow(Window);
+      if (!IntIsWindow(hWnd))
+      {
+         return TRUE;
+      }
    }
 
    /* Destroy the window storage */

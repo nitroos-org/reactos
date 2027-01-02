@@ -157,6 +157,7 @@ list(APPEND SOURCE
     MappedTextCompatible.c
     TextMappedClearType.c
     MaskBlt.c
+    MetafileColorTable.c
     MetafileFontName.c
     NextBand.c
     NaturalWidths.c
@@ -193,6 +194,7 @@ list(APPEND SOURCE
     RealizePalette.c
     RemoveFontResourceEx.c
     ScaleExtents.c
+    ScreenCopyFormats.c
     SelectBitmapOwner.c
     SelectClipRgnWindow.c
     SelectObject.c

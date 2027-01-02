@@ -45,8 +45,100 @@ static BOOL FASTCALL VGADDI_IntersectRect(
     return FALSE;
 }
 
-void DIB_BltToVGA_Fixed(int x, int y, int w, int h, void *b, int Source_lDelta, int mod);
+/* A bitmap whose pixels can be read and written one by one */
+static BOOL
+VGADDI_IsPlainFormat(
+    IN ULONG Format)
+{
+    return Format == BMF_1BPP || Format == BMF_4BPP || Format == BMF_8BPP ||
+           Format == BMF_16BPP || Format == BMF_24BPP || Format == BMF_32BPP;
+}
 
+static ULONG
+VGADDI_GetPixel(
+    IN const UCHAR *Line,
+    IN ULONG Format,
+    IN LONG x)
+{
+    switch (Format)
+    {
+        case BMF_1BPP:
+            return (Line[x >> 3] >> (7 - (x & 7))) & 1;
+        case BMF_4BPP:
+            return (x & 1) ? (Line[x >> 1] & 0x0F) : (Line[x >> 1] >> 4);
+        case BMF_8BPP:
+            return Line[x];
+        case BMF_16BPP:
+            return ((const USHORT*)Line)[x];
+        case BMF_24BPP:
+            Line += x * 3;
+            return Line[0] | (Line[1] << 8) | (Line[2] << 16);
+        default:
+            return ((const ULONG*)Line)[x];
+    }
+}
+
+static VOID
+VGADDI_PutPixel(
+    IN UCHAR *Line,
+    IN ULONG Format,
+    IN LONG x,
+    IN ULONG Color)
+{
+    switch (Format)
+    {
+        case BMF_1BPP:
+            Line += x >> 3;
+            if (Color & 1)
+                *Line |= 0x80 >> (x & 7);
+            else
+                *Line &= ~(0x80 >> (x & 7));
+            break;
+        case BMF_4BPP:
+            Line += x >> 1;
+            *Line = (x & 1) ? ((*Line & 0xF0) | (Color & 0x0F)) : ((*Line & 0x0F) | ((Color & 0x0F) << 4));
+            break;
+        case BMF_8BPP:
+            Line[x] = (UCHAR)Color;
+            break;
+        case BMF_16BPP:
+            ((USHORT*)Line)[x] = (USHORT)Color;
+            break;
+        case BMF_24BPP:
+            Line += x * 3;
+            Line[0] = (UCHAR)Color;
+            Line[1] = (UCHAR)(Color >> 8);
+            Line[2] = (UCHAR)(Color >> 16);
+            break;
+        default:
+            ((ULONG*)Line)[x] = Color;
+            break;
+    }
+}
+
+/* The part of a copy that is on both surfaces */
+static BOOL
+VGADDI_ClipCopy(
+    IN SURFOBJ *Dest,
+    IN SURFOBJ *Source,
+    IN RECTL *DestRect,
+    IN POINTL *SourcePoint,
+    OUT RECTL *Rect,
+    OUT POINTL *Point)
+{
+    LONG Left = max(0, max(-DestRect->left, -SourcePoint->x));
+    LONG Top = max(0, max(-DestRect->top, -SourcePoint->y));
+
+    Rect->left = DestRect->left + Left;
+    Rect->top = DestRect->top + Top;
+    Point->x = SourcePoint->x + Left;
+    Point->y = SourcePoint->y + Top;
+    Rect->right = min(min(DestRect->right, Dest->sizlBitmap.cx), Rect->left + Source->sizlBitmap.cx - Point->x);
+    Rect->bottom = min(min(DestRect->bottom, Dest->sizlBitmap.cy), Rect->top + Source->sizlBitmap.cy - Point->y);
+    return Rect->left < Rect->right && Rect->top < Rect->bottom;
+}
+
+/* A bitmap of any plain format to the screen */
 BOOL
 DIBtoVGA(
     IN SURFOBJ *Dest,
@@ -55,27 +147,43 @@ DIBtoVGA(
     IN RECTL *DestRect,
     IN POINTL *SourcePoint)
 {
-    LONG dx, dy;
+    BOOL Translate = ColorTranslation && !(ColorTranslation->flXlate & XO_TRIVIAL);
+    UCHAR Scan[SCREEN_X];
+    ULONG Color, LastColor = 0;
+    UCHAR LastIndex = 0;
+    BOOL HaveLast = FALSE;
+    const UCHAR *Line;
+    RECTL Rect;
+    POINTL Point;
+    LONG x, y, Width;
 
-    dx = DestRect->right  - DestRect->left;
-    dy = DestRect->bottom - DestRect->top;
+    if (!VGADDI_IsPlainFormat(Source->iBitmapFormat))
+        return FALSE;
+    if (!VGADDI_ClipCopy(Dest, Source, DestRect, SourcePoint, &Rect, &Point))
+        return TRUE;
 
-    if (NULL == ColorTranslation || 0 != (ColorTranslation->flXlate & XO_TRIVIAL))
+    Width = Rect.right - Rect.left;
+    for (y = Rect.top; y < Rect.bottom; y++)
     {
-        DIB_BltToVGA(DestRect->left, DestRect->top, dx, dy,
-                     (PVOID)((ULONG_PTR)Source->pvScan0 + SourcePoint->y * Source->lDelta + (SourcePoint->x >> 1)),
-                     Source->lDelta, SourcePoint->x % 2);
+        Line = (const UCHAR*)Source->pvScan0 + (LONG_PTR)(Point.y + y - Rect.top) * Source->lDelta;
+        for (x = 0; x < Width; x++)
+        {
+            Color = VGADDI_GetPixel(Line, Source->iBitmapFormat, Point.x + x);
+            /* Most pixels have the color of the one before: the nearest of the 16 colors is not looked for again */
+            if (!HaveLast || Color != LastColor)
+            {
+                LastColor = Color;
+                LastIndex = (UCHAR)(Translate ? XLATEOBJ_iXlate(ColorTranslation, Color) : Color);
+                HaveLast = TRUE;
+            }
+            Scan[x] = LastIndex;
+        }
+        vgaWriteScan(Rect.left, y, Width, Scan);
     }
-    else
-    {
-        /* Perform color translation */
-        DIB_BltToVGAWithXlate(DestRect->left, DestRect->top, dx, dy,
-                              (PVOID)((ULONG_PTR)Source->pvScan0 + SourcePoint->y * Source->lDelta + (SourcePoint->x >> 1)),
-                              Source->lDelta, ColorTranslation);
-    }
-    return FALSE;
+    return TRUE;
 }
 
+/* The screen to a bitmap of any plain format */
 BOOL
 VGAtoDIB(
     IN SURFOBJ *Dest,
@@ -84,41 +192,31 @@ VGAtoDIB(
     IN RECTL *DestRect,
     IN POINTL *SourcePoint)
 {
-    LONG i, j, dx, dy;
-    UCHAR *GDIpos, *initial;
+    BOOL Translate = ColorTranslation && !(ColorTranslation->flXlate & XO_TRIVIAL);
+    UCHAR Scan[SCREEN_X];
+    ULONG Colors[16];
+    UCHAR *Line;
+    RECTL Rect;
+    POINTL Point;
+    LONG x, y, Width;
 
-    /* Used by the temporary DFB */
-    //DEVSURF DestDevSurf;
+    if (!VGADDI_IsPlainFormat(Dest->iBitmapFormat))
+        return FALSE;
+    if (!VGADDI_ClipCopy(Dest, Source, DestRect, SourcePoint, &Rect, &Point))
+        return TRUE;
 
-    /* FIXME: Optimize to retrieve entire bytes at a time (see ../vgavideo/vgavideo.c:vgaGetByte) */
+    for (x = 0; x < 16; x++)
+        Colors[x] = Translate ? XLATEOBJ_iXlate(ColorTranslation, x) : x;
 
-    GDIpos = Dest->pvScan0 /* + (DestRect->top * Dest->lDelta) + (DestRect->left >> 1) */ ;
-    dx = DestRect->right  - DestRect->left;
-    dy = DestRect->bottom - DestRect->top;
-
-    if (ColorTranslation == NULL)
+    Width = Rect.right - Rect.left;
+    for (y = Rect.top; y < Rect.bottom; y++)
     {
-        /* Prepare a Dest Dev Target and copy from the DFB to the DIB */
-        //DestDevSurf.NextScan = Dest->lDelta;
-        //DestDevSurf.StartBmp = Dest->pvScan0;
-
-        DIB_BltFromVGA(SourcePoint->x, SourcePoint->y, dx, dy, Dest->pvScan0, Dest->lDelta);
+        Line = (UCHAR*)Dest->pvScan0 + (LONG_PTR)y * Dest->lDelta;
+        vgaReadScan(Point.x, Point.y + y - Rect.top, Width, Scan);
+        for (x = 0; x < Width; x++)
+            VGADDI_PutPixel(Line, Dest->iBitmapFormat, Rect.left + x, Colors[Scan[x] & 0x0F]);
     }
-    else
-    {
-        /* Color translation */
-        for (j = SourcePoint->y; j < SourcePoint->y + dy; j++)
-        {
-            initial = GDIpos;
-            for (i = SourcePoint->x; i < SourcePoint->x + dx; i++)
-            {
-                *GDIpos = XLATEOBJ_iXlate(ColorTranslation, vgaGetPixel(i, j));
-                GDIpos++;
-            }
-            GDIpos = initial + Dest->lDelta;
-        }
-    }
-    return FALSE;
+    return TRUE;
 }
 
 BOOL
@@ -153,35 +251,32 @@ VGAtoVGA(
     IN RECTL *DestRect,
     IN POINTL *SourcePoint)
 {
-    LONG i, i2, j, dx, dy, alterx, altery;
-    static char buf[SCREEN_X];
+    UCHAR Scan[SCREEN_X];
+    RECTL Rect;
+    POINTL Point;
+    LONG y, Width, Height;
 
-    /* Calculate deltas */
-    dx = DestRect->right  - DestRect->left;
-    dy = DestRect->bottom - DestRect->top;
+    if (!VGADDI_ClipCopy(Dest, Source, DestRect, SourcePoint, &Rect, &Point))
+        return TRUE;
 
-    alterx = DestRect->left - SourcePoint->x;
-    altery = DestRect->top - SourcePoint->y;
+    Width = Rect.right - Rect.left;
+    Height = Rect.bottom - Rect.top;
 
-    i = SourcePoint->x;
-    i2 = i + alterx;
-
-    if (SourcePoint->y >= DestRect->top)
+    /* The two parts may overlap: no line is written before it is read */
+    if (Point.y >= Rect.top)
     {
-        for (j = SourcePoint->y; j < SourcePoint->y + dy; j++)
+        for (y = 0; y < Height; y++)
         {
-            LONG j2 = j + altery;
-            vgaReadScan  ( i,  j,  dx, buf );
-            vgaWriteScan ( i2, j2, dx, buf );
+            vgaReadScan(Point.x, Point.y + y, Width, Scan);
+            vgaWriteScan(Rect.left, Rect.top + y, Width, Scan);
         }
     }
     else
     {
-        for(j = (SourcePoint->y + dy - 1); j >= SourcePoint->y; j--)
+        for (y = Height - 1; y >= 0; y--)
         {
-            LONG j2 = j + altery;
-            vgaReadScan  ( i,  j,  dx, buf );
-            vgaWriteScan ( i2, j2, dx, buf );
+            vgaReadScan(Point.x, Point.y + y, Width, Scan);
+            vgaWriteScan(Rect.left, Rect.top + y, Width, Scan);
         }
     }
 
@@ -356,8 +451,7 @@ VGADDI_BltSrc(
         return FALSE;
     }
 
-    BltOperation(Dest, Source, ColorTranslation, DestRect, SourcePoint);
-    return TRUE;
+    return BltOperation(Dest, Source, ColorTranslation, DestRect, SourcePoint);
 }
 
 BOOL APIENTRY
@@ -452,10 +546,10 @@ DrvBitBlt(
             break;
 
         case ROP3_TO_ROP4(SRCCOPY):
-            if (BMF_4BPP == Source->iBitmapFormat && BMF_4BPP == Dest->iBitmapFormat)
-                BltRectFunc = VGADDI_BltSrc;
-            else
+            /* Mirrored copies are not supported */
+            if (DestRect->left > DestRect->right || DestRect->top > DestRect->bottom)
                 return FALSE;
+            BltRectFunc = VGADDI_BltSrc;
             break;
 
         case R4_MASK:
@@ -470,7 +564,7 @@ DrvBitBlt(
     {
         case DC_TRIVIAL:
             Ret = (*BltRectFunc)(Dest, Source, Mask, ColorTranslation, DestRect,
-                                 SourcePoint, MaskPoint, Brush, BrushPoint,
+                                 &FinalSourcePoint, MaskPoint, Brush, BrushPoint,
                                  rop4);
             break;
         case DC_RECT:
@@ -487,7 +581,7 @@ DrvBitBlt(
             if (Dest == Source)
             {
                 if (DestRect->top <= FinalSourcePoint.y)
-                    Direction = DestRect->left < FinalSourcePoint.y ? CD_RIGHTDOWN : CD_LEFTDOWN;
+                    Direction = DestRect->left < FinalSourcePoint.x ? CD_RIGHTDOWN : CD_LEFTDOWN;
                 else
                     Direction = DestRect->left < FinalSourcePoint.x ? CD_RIGHTUP : CD_LEFTUP;
             }
