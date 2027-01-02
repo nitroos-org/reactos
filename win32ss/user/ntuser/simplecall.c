@@ -1187,9 +1187,18 @@ NtUserCallHwndParamLock(
 
         case TWOPARAM_ROUTINE_VALIDATERGN:
         {
-            PREGION Rgn = REGION_LockRgn((HRGN)Param);
+            PREGION Rgn = NULL;
+            USER_HELD_POOL_ENTRY HeldRgn;
+
+            /* Without a region, and with a handle that is not one of a region, the whole client area is validated */
+            if (Param && UserCopyRegionCo((HRGN)Param, &Rgn, &HeldRgn) == STATUS_NO_MEMORY)
+            {
+                EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+                Ret = FALSE;
+                break;
+            }
             Ret = (DWORD)co_UserRedrawWindow(Window, NULL, Rgn, RDW_VALIDATE);
-            if (Rgn) REGION_UnlockRgn(Rgn);
+            UserFreeRegionCo(&Rgn, &HeldRgn);
             break;
         }
     }
