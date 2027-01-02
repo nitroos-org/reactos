@@ -1066,6 +1066,16 @@ CPortPinWaveCyclic::Close(
         m_Format = NULL;
     }
 
+    // the DPC uses the queue: it must be done with this pin first, which RemoveMember sees to
+    if (m_ServiceGroup)
+    {
+        // remove member from service group
+        m_ServiceGroup->RemoveMember(PSERVICESINK(this));
+
+        // do not release service group, it is released by the miniport object
+        m_ServiceGroup = NULL;
+    }
+
     if (m_IrpQueue)
     {
         // cancel remaining irps
@@ -1076,15 +1086,6 @@ CPortPinWaveCyclic::Close(
 
         // queue is freed
         m_IrpQueue = NULL;
-    }
-
-    if (m_ServiceGroup)
-    {
-        // remove member from service group
-        m_ServiceGroup->RemoveMember(PSERVICESINK(this));
-
-        // do not release service group, it is released by the miniport object
-        m_ServiceGroup = NULL;
     }
 
     if (m_Stream)

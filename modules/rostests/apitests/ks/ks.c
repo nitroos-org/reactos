@@ -843,6 +843,140 @@ static void RunChild(const char *Arguments)
     CloseHandle(Process.hProcess);
 }
 
+#define ROUNDS 20
+#define QUEUED 4
+#define SHORT_PACKET (44100 * 4 / 100)
+
+/* Keeps packets going on a running pin until the parent ends this process, or closes the pin under them */
+static void PlayUntilKilled(KSPIN_DATAFLOW Flow, const char *What)
+{
+    PIN_REQUEST PinRequest;
+    PACKET Packets[QUEUED];
+    HANDLE Filter, Pin, Ready;
+    ULONG PinId, Index, Next = 0;
+    PVOID Data;
+
+    Ready = OpenEventA(EVENT_MODIFY_STATE, FALSE, "ks_apitest_running");
+    Filter = OpenStreamFilter(Flow, &PinId);
+    Data = VirtualAlloc(NULL, SHORT_PACKET, MEM_COMMIT, PAGE_READWRITE);
+    InitPinRequest(&PinRequest, PinId);
+    if (!Ready || !Filter || !Data || !NT_SUCCESS(CreatePin(Filter, &PinRequest, sizeof(PinRequest), &Pin)))
+    {
+        ok(0, "No pin to play on\n");
+        return;
+    }
+    ok_ntstatus(SetState(Pin, KSSTATE_ACQUIRE), STATUS_SUCCESS);
+    ok_ntstatus(SetState(Pin, KSSTATE_PAUSE), STATUS_SUCCESS);
+    for (Index = 0; Index < QUEUED; Index++)
+    {
+        ZeroMemory(&Packets[Index], sizeof(Packets[Index]));
+        Packets[Index].Pin = Pin;
+        Packets[Index].Code = Flow == KSPIN_DATAFLOW_IN ? IOCTL_KS_WRITE_STREAM : IOCTL_KS_READ_STREAM;
+        Packets[Index].Event = CreateEventW(NULL, TRUE, FALSE, NULL);
+        SendPacket(&Packets[Index], Data, SHORT_PACKET);
+    }
+    ok_ntstatus(SetState(Pin, KSSTATE_RUN), STATUS_SUCCESS);
+    if (!strcmp(What, "paused"))
+    {
+        Sleep(30);
+        ok_ntstatus(SetState(Pin, KSSTATE_PAUSE), STATUS_SUCCESS);
+    }
+    if (!strcmp(What, "close"))
+    {
+        /* the packets stay with the driver until the close has dealt with them, so the memory is not touched */
+        Sleep(30);
+        NtClose(Pin);
+        for (Index = 0; Index < QUEUED; Index++)
+            ok(WaitForSingleObject(Packets[Index].Event, 5000) == WAIT_OBJECT_0, "A packet outlives its pin\n");
+        return;
+    }
+    SetEvent(Ready);
+    for (;;)
+    {
+        if (WaitForSingleObject(Packets[Next].Event, 100) == WAIT_OBJECT_0)
+        {
+            SendPacket(&Packets[Next], Data, SHORT_PACKET);
+            Next = (Next + 1) % QUEUED;
+        }
+    }
+}
+
+/* Ends a player at various points of its stream */
+static void KillPlayer(const char *Flow, const char *What, ULONG Round)
+{
+    STARTUPINFOA Startup = { sizeof(Startup) };
+    PROCESS_INFORMATION Process;
+    char Command[MAX_PATH + 64], Path[MAX_PATH];
+    HANDLE Ready, Handles[2];
+    DWORD Wait, Code = ~0u;
+
+    Ready = CreateEventA(NULL, TRUE, FALSE, "ks_apitest_running");
+    ResetEvent(Ready);
+    GetModuleFileNameA(NULL, Path, ARRAYSIZE(Path));
+    sprintf(Command, "\"%s\" killed %s %s", Path, Flow, What);
+    if (!CreateProcessA(NULL, Command, NULL, NULL, TRUE, 0, NULL, NULL, &Startup, &Process))
+    {
+        ok(0, "CreateProcessA failed %lu\n", GetLastError());
+        return;
+    }
+    Handles[0] = Ready;
+    Handles[1] = Process.hProcess;
+    Wait = WaitForMultipleObjects(2, Handles, FALSE, 10000);
+    if (strcmp(What, "close"))
+    {
+        ok(Wait == WAIT_OBJECT_0, "%s %s %lu: the player does not run\n", Flow, What, Round);
+        Sleep(Round * 7 % 45);
+        TerminateProcess(Process.hProcess, 0);
+    }
+    ok(WaitForSingleObject(Process.hProcess, 10000) == WAIT_OBJECT_0, "%s %s %lu: the process does not end\n", Flow, What, Round);
+    if (!strcmp(What, "close"))
+    {
+        GetExitCodeProcess(Process.hProcess, &Code);
+        ok(!Code, "%s %s %lu: exit code %lu\n", Flow, What, Round, Code);
+    }
+    CloseHandle(Process.hThread);
+    CloseHandle(Process.hProcess);
+    CloseHandle(Ready);
+}
+
+/* A program may be ended while its stream runs or is paused, and may close a running pin */
+START_TEST(killed)
+{
+    static const char *const Ways[] = { "running", "paused", "close" };
+    char **Argv;
+    ULONG Round, Way, PinId;
+    HANDLE Render, Capture;
+    int Argc = winetest_get_mainargs(&Argv);
+
+    if (Argc >= 4)
+    {
+        PlayUntilKilled(strcmp(Argv[2], "capture") ? KSPIN_DATAFLOW_IN : KSPIN_DATAFLOW_OUT, Argv[3]);
+        return;
+    }
+    Render = OpenStreamFilter(KSPIN_DATAFLOW_IN, &PinId);
+    Capture = OpenStreamFilter(KSPIN_DATAFLOW_OUT, &PinId);
+    if (Render)
+        CloseHandle(Render);
+    if (Capture)
+        CloseHandle(Capture);
+    if (!Render || !Capture)
+    {
+        skip("No filter with pins for both directions\n");
+        return;
+    }
+    for (Way = 0; Way < ARRAYSIZE(Ways); Way++)
+    {
+        /* one failed round ends the test: a driver which holds a process holds the next one too */
+        for (Round = 0; Round < ROUNDS && !winetest_get_failures(); Round++)
+        {
+            KillPlayer("render", Ways[Way], Round);
+            KillPlayer("capture", Ways[Way], Round);
+        }
+    }
+    /* the pins are free again and stream as before */
+    RunChild("cancel child");
+}
+
 /* A packet can be cancelled, whatever the state of its pin and however much of it has been transferred */
 START_TEST(cancel)
 {
