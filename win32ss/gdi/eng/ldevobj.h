@@ -84,6 +84,12 @@ LDEVOBJ_bProbeAndCaptureDevmode(
     _In_ BOOL bSearchClosestMode,
     _In_ BOOL bRequireListedMode);
 
+ULONG
+LDEVOBJ_ulGetListedRate(
+    _In_ PGRAPHICS_DEVICE pGraphicsDevice,
+    _In_ PDEVMODEW RequestedMode,
+    _In_ ULONG ulCurrentRate);
+
 CODE_SEG("INIT")
 NTSTATUS
 APIENTRY

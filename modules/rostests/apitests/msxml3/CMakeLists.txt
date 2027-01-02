@@ -2,10 +2,12 @@
 list(APPEND SOURCE
     AppendChild.c
     AttributeEntities.c
+    AttributeTypedValue.c
     BoundsCheck.c
     DOMDocument.c
     DOMSelection.c
     ExternalEntity.c
+    LoadDocumentObject.c
     NamespaceManager.c
     NodeInterface.c
     NodeOfCaller.c

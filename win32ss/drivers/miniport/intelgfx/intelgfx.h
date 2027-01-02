@@ -59,7 +59,7 @@ typedef struct _IGFX_SINK
     BOOLEAN SelectableRange;    /* Honours the RGB range of the AVI infoframe */
     ULONG MaxClock;             /* kHz */
     ULONG ModeCount;
-    IGFX_MODE Modes[IGFX_MAX_MODES];    /* Preferred mode first if it is usable */
+    IGFX_MODE Modes[IGFX_MAX_MODES];    /* The last one of a size has the rate to use by default */
 } IGFX_SINK, *PIGFX_SINK;
 
 /* Register values of one running mode, the firmware's or ours */
@@ -122,6 +122,7 @@ typedef enum _IGFX_STATUS
     IgfxNotProven,
     IgfxDviNotProven,
     IgfxOtherFrameBuffer,
+    IgfxModeSetsGivenUp,
 } IGFX_STATUS;
 
 typedef struct _IGFX_HW

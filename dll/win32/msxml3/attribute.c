@@ -385,9 +385,40 @@ static HRESULT WINAPI domattr_get_nodeTypedValue(IXMLDOMAttribute *iface, VARIAN
 
 static HRESULT WINAPI domattr_put_nodeTypedValue(IXMLDOMAttribute *iface, VARIANT v)
 {
-    FIXME("%p, %s\n", iface, debugstr_variant(&v));
+    IXMLDOMDocument2 *doc2 = NULL;
+    IXMLDOMDocument *doc;
+    VARIANT schemas;
+    HRESULT hr;
 
-    return E_NOTIMPL;
+    TRACE("%p, %s\n", iface, debugstr_variant(&v));
+
+    if (V_VT(&v) != VT_BSTR)
+    {
+        FIXME("type %d is not supported\n", V_VT(&v));
+        return E_NOTIMPL;
+    }
+
+    /* Only a schema gives an attribute a type. Without one a string is the value. */
+    hr = IXMLDOMAttribute_get_ownerDocument(iface, &doc);
+    if (hr == S_OK)
+    {
+        hr = IXMLDOMDocument_QueryInterface(doc, &IID_IXMLDOMDocument2, (void **)&doc2);
+        IXMLDOMDocument_Release(doc);
+    }
+    if (hr != S_OK)
+        return E_NOTIMPL;
+
+    VariantInit(&schemas);
+    hr = IXMLDOMDocument2_get_schemas(doc2, &schemas);
+    IXMLDOMDocument2_Release(doc2);
+    if (hr == S_OK)
+    {
+        FIXME("need to query schema for attribute type\n");
+        VariantClear(&schemas);
+        return E_NOTIMPL;
+    }
+
+    return IXMLDOMAttribute_put_value(iface, v);
 }
 
 static HRESULT WINAPI domattr_get_dataType(IXMLDOMAttribute *iface, VARIANT *v)

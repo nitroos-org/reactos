@@ -52,7 +52,9 @@ list(APPEND SOURCE
     CallbackStateCallNextUnhooked.c
     CalculatePopupWindowPosition.c
     ChangeDisplaySettings.c
+    ChangeDisplaySettingsNoName.c
     ChangeDisplaySettingsPanning.c
+    ChangeDisplaySettingsSize.c
     CreateDialog.c
     CreateIconFromResourceEx.c
     CreateWindowEx.c
@@ -131,6 +133,7 @@ list(APPEND SOURCE
     ProbeFollowups.c
     ProbeFollowupsB.c
     GetUpdatedClipboardFormats.c
+    GetUpdateRgnDestroy.c
     GetUserObjectInformation.c
     GetWindowPlacement.c
     GuiThreadStart.c
@@ -257,6 +260,7 @@ list(APPEND SOURCE
     NcPaintActive.c
     NcPaintClient.c
     NcPaintRgn.c
+    NcPaintSized.c
     NextDlgItem.c
     NextForeground.c
     OwnDcDestroy.c
@@ -284,6 +288,7 @@ list(APPEND SOURCE
     RedirSeeThrough.c
     RedirScroll.c
     RedrawWindow.c
+    RedrawWindowRgn.c
     RedrawWindowThreadEnd.c
     RegisterClassEx.c
     RegisterHotKey.c

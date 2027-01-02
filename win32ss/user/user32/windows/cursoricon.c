@@ -402,7 +402,8 @@ static BOOL is_dib_monochrome( const BITMAPINFO* info )
     {
         const RGBQUAD *rgb = info->bmiColors;
 
-        if (info->bmiHeader.biBitCount != 1) return FALSE;
+        /* A table of one color has no second one to look at */
+        if (info->bmiHeader.biBitCount != 1 || info->bmiHeader.biClrUsed == 1) return FALSE;
 
         /* Check if the first color is black */
         if (RGBA(rgb[0].rgbRed, rgb[0].rgbGreen, rgb[0].rgbBlue,
@@ -1538,8 +1539,7 @@ BITMAP_IsBlackAndWhite(const BITMAPINFO *info)
         return is_dib_monochrome(info);
     }
 
-    /* FIXME: LoadImage does not draw a bitmap whose first row is the top one */
-    if (info->bmiHeader.biCompression != BI_RGB || info->bmiHeader.biClrUsed != 2 || info->bmiHeader.biHeight < 0)
+    if (info->bmiHeader.biCompression != BI_RGB || info->bmiHeader.biClrUsed != 2)
         return FALSE;
 
     return (colors[0] == RGB(0, 0, 0) && colors[1] == RGB(255, 255, 255)) ||
@@ -1570,7 +1570,7 @@ BITMAP_LoadImageW(
     LONG width, height;
     WORD bpp;
     DWORD compr, ResSize = 0;
-    BOOL bBlackAndWhite;
+    BOOL bBlackAndWhite, bTopDown, bScaled, bFlip;
 
     /* Map the bitmap info */
     if(fuLoad & LR_LOADFROMFILE)
@@ -1631,6 +1631,19 @@ BITMAP_LoadImageW(
     else if(height < 0)
         cyDesired = -cyDesired;
 
+    /* A bitmap whose first row is the top one.
+     * FIXME: with 16 bits per pixel, with masks or compressed it is black, the answer to these is not known */
+    bTopDown = (height < 0) && (compr == BI_RGB) && (bpp != 16);
+    if (bTopDown && (fuLoad & LR_LOADFROMFILE))
+    {
+        SetLastError(ERROR_SUCCESS);
+        goto end;
+    }
+    bScaled = (cxDesired != width) || (cyDesired != height);
+    /* FIXME: with 32 bits per pixel it is scaled */
+    if (bTopDown && bScaled && (bpp != 32) && !(fuLoad & LR_MONOCHROME))
+        goto end;
+
     iBMISize = bitmap_info_size(pbmi, DIB_RGB_COLORS);
 
     /* Get a pointer to the image data */
@@ -1642,6 +1655,12 @@ BITMAP_LoadImageW(
         goto end;
     CopyMemory(pbmiCopy, pbmi, iBMISize);
     bBlackAndWhite = BITMAP_IsBlackAndWhite(pbmiCopy);
+
+    /* Without a section only a black and white bitmap can have its top row first */
+    if (bTopDown && !bScaled && !bBlackAndWhite && !(fuLoad & (LR_CREATEDIBSECTION | LR_MONOCHROME)))
+        goto end;
+    /* FIXME: LR_MONOCHROME takes black or white for each color of the table. Such a table stays black here. */
+    bFlip = bTopDown && !bScaled && (bpp > 8 || bBlackAndWhite || !(fuLoad & LR_MONOCHROME));
 
     TRACE("Size Image %d, Size Header %d, ResSize %d\n",
         pbmiCopy->bmiHeader.biSizeImage, pbmiCopy->bmiHeader.biSize, ResSize);
@@ -1809,7 +1828,7 @@ create_bitmap:
     if(!hbmpOld)
         goto end;
     if(!StretchDIBits(hdc, 0, 0, cxDesired, cyDesired,
-                           0, 0, width, height,
+                           0, 0, width, bFlip ? -height : height,
                            pvBits, pbmiCopy, DIB_RGB_COLORS, SRCCOPY))
     {
         ERR("StretchDIBits failed!.\n");

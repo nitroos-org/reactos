@@ -1369,11 +1369,15 @@ IntDefWindowProc(
          {
              if (co_UserGetUpdateRgn(Wnd, hRgn, FALSE) != NULLREGION)
              {
-                PREGION pRgn = REGION_LockRgn(hRgn);
-                if (pRgn) REGION_UnlockRgn(pRgn);
+                PREGION pRgn;
+                USER_HELD_POOL_ENTRY HeldRgn;
+
+                /* Without the copy (pRgn is NULL) it is the whole client area */
+                UserCopyRegionCo(hRgn, &pRgn, &HeldRgn);
                 if (!wParam)
                     wParam = (RDW_ERASENOW | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
                 co_UserRedrawWindow(Wnd, NULL, pRgn, wParam);
+                UserFreeRegionCo(&pRgn, &HeldRgn);
              }
              GreDeleteObject(hRgn);
          }
@@ -1433,6 +1437,8 @@ IntDefWindowProc(
           /* (uxtheme draws the frame of a window without a region of the program, and gives it one) */
           if (!Wnd->hrgnClip)
               UserNoteSystemFrame(Wnd, (HRGN)wParam);
+          else if (Wnd->InNcPaint && (Wnd->style & WS_VISIBLE))
+              Wnd->NcPaintDefault = TRUE;
           Wnd->state |= WNDS_FORCEMENUDRAW;
           NC_DoNCPaint(Wnd, hDC, -1);
           Wnd->state &= ~WNDS_FORCEMENUDRAW;

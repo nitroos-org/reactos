@@ -17,6 +17,7 @@ extern void func_RootDeviceRemove(void);
 extern void func_ScsiDiskRequests(void);
 extern void func_SetupDiClassInstallParams(void);
 extern void func_SetupDiGetActualModelsSection(void);
+extern void func_SetupDiGetDeviceInterfaceDetail(void);
 extern void func_SetupDiGetDeviceProperty(void);
 extern void func_SetupDiGetDeviceRegistryProperty(void);
 extern void func_SetupDiInstallClassExA(void);
@@ -51,6 +52,7 @@ const struct test winetest_testlist[] =
     { "ScsiDiskRequests", func_ScsiDiskRequests },
     { "SetupDiClassInstallParams", func_SetupDiClassInstallParams },
     { "SetupDiGetActualModelsSection", func_SetupDiGetActualModelsSection },
+    { "SetupDiGetDeviceInterfaceDetail", func_SetupDiGetDeviceInterfaceDetail },
     { "SetupDiGetDeviceProperty", func_SetupDiGetDeviceProperty },
     { "SetupDiGetDeviceRegistryProperty", func_SetupDiGetDeviceRegistryProperty },
     { "SetupDiInstallClassExA", func_SetupDiInstallClassExA },

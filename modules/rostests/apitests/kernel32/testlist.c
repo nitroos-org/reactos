@@ -215,6 +215,7 @@ extern void func_FindFirstStream(void);
 extern void func_FindNextBoundary(void);
 extern void func_FindNLSString(void);
 extern void func_FindNLSStringEx(void);
+extern void func_FindResourceNumberName(void);
 extern void func_FindStringOrdinal(void);
 extern void func_RegCurrentVersion(void);
 extern void func_FlushProcessWriteBuffers(void);
@@ -646,6 +647,7 @@ const struct test winetest_testlist[] =
     { "FindNextBoundary",            func_FindNextBoundary },
     { "FindNLSString",               func_FindNLSString },
     { "FindNLSStringEx",             func_FindNLSStringEx },
+    { "FindResourceNumberName",      func_FindResourceNumberName },
     { "FindStringOrdinal",           func_FindStringOrdinal },
     { "RegCurrentVersion",           func_RegCurrentVersion },
     { "FlushProcessWriteBuffers",     func_FlushProcessWriteBuffers },

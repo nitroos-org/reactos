@@ -80,7 +80,9 @@ extern void func_CopyImage(void);
 extern void func_CallbackStateCallNextUnhooked(void);
 extern void func_CalculatePopupWindowPosition(void);
 extern void func_ChangeDisplaySettings(void);
+extern void func_ChangeDisplaySettingsNoName(void);
 extern void func_ChangeDisplaySettingsPanning(void);
+extern void func_ChangeDisplaySettingsSize(void);
 extern void func_CreateDialog(void);
 extern void func_CreateIconFromResourceEx(void);
 extern void func_CreateWindowAnsiName(void);
@@ -161,6 +163,7 @@ extern void func_UserMemoryMisc(void);
 extern void func_ProbeFollowups(void);
 extern void func_ProbeFollowupsB(void);
 extern void func_GetUpdatedClipboardFormats(void);
+extern void func_GetUpdateRgnDestroy(void);
 extern void func_GetUserObjectInformation(void);
 extern void func_GetWindowPlacement(void);
 extern void func_GuiThreadStart(void);
@@ -286,6 +289,7 @@ extern void func_NCRButtonDown(void);
 extern void func_NcPaintActive(void);
 extern void func_NcPaintClient(void);
 extern void func_NcPaintRgn(void);
+extern void func_NcPaintSized(void);
 extern void func_NextDlgItem(void);
 extern void func_NextForeground(void);
 extern void func_OwnDcDestroy(void);
@@ -314,6 +318,7 @@ extern void func_RedirPresent(void);
 extern void func_RedirSeeThrough(void);
 extern void func_RedirScroll(void);
 extern void func_RedrawWindow(void);
+extern void func_RedrawWindowRgn(void);
 extern void func_RedrawWindowThreadEnd(void);
 extern void func_RegisterHotKey(void);
 extern void func_RegisterClassEx(void);
@@ -520,7 +525,9 @@ const struct test winetest_testlist[] =
     { "CallbackStateCallNextUnhooked", func_CallbackStateCallNextUnhooked },
     { "CalculatePopupWindowPosition", func_CalculatePopupWindowPosition },
     { "ChangeDisplaySettings", func_ChangeDisplaySettings },
+    { "ChangeDisplaySettingsNoName", func_ChangeDisplaySettingsNoName },
     { "ChangeDisplaySettingsPanning", func_ChangeDisplaySettingsPanning },
+    { "ChangeDisplaySettingsSize", func_ChangeDisplaySettingsSize },
     { "CreateDialog", func_CreateDialog },
     { "CreateIconFromResourceEx", func_CreateIconFromResourceEx },
     { "CreateWindowAnsiName", func_CreateWindowAnsiName },
@@ -601,6 +608,7 @@ const struct test winetest_testlist[] =
     { "ProbeFollowups", func_ProbeFollowups },
     { "ProbeFollowupsB", func_ProbeFollowupsB },
     { "GetUpdatedClipboardFormats", func_GetUpdatedClipboardFormats },
+    { "GetUpdateRgnDestroy", func_GetUpdateRgnDestroy },
     { "GetUserObjectInformation", func_GetUserObjectInformation },
     { "GetWindowPlacement", func_GetWindowPlacement },
     { "GuiThreadStart", func_GuiThreadStart },
@@ -726,6 +734,7 @@ const struct test winetest_testlist[] =
     { "NcPaintActive", func_NcPaintActive },
     { "NcPaintClient", func_NcPaintClient },
     { "NcPaintRgn", func_NcPaintRgn },
+    { "NcPaintSized", func_NcPaintSized },
     { "NextDlgItem", func_NextDlgItem },
     { "NextForeground", func_NextForeground },
     { "OwnDcDestroy", func_OwnDcDestroy },
@@ -754,6 +763,7 @@ const struct test winetest_testlist[] =
     { "RedirSeeThrough", func_RedirSeeThrough },
     { "RedirScroll", func_RedirScroll },
     { "RedrawWindow", func_RedrawWindow },
+    { "RedrawWindowRgn", func_RedrawWindowRgn },
     { "RedrawWindowThreadEnd", func_RedrawWindowThreadEnd },
     { "RegisterHotKey", func_RegisterHotKey },
     { "RegisterClassEx", func_RegisterClassEx },

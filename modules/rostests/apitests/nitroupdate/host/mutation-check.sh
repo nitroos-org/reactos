@@ -6,7 +6,7 @@ N=$T/base/system/nitro-update; A=$T/modules/rostests/apitests/nitroupdate
 mut() { # name file sed-expr   (file is looked up in the core directory, then in the test directory)
   local f
   rm -rf "$W/t"; mkdir -p "$W/t/base/system" "$W/t/modules/rostests/apitests"
-  ln -s "$T/dll" "$W/t/dll"; ln -s "$T/sdk" "$W/t/sdk"
+  ln -s "$T/dll" "$W/t/dll"; ln -s "$T/sdk" "$W/t/sdk"; ln -s "$T/boot" "$W/t/boot"      # the build checks components.inf
   cp -r "$N" "$W/t/base/system/nitro-update"; cp -r "$A" "$W/t/modules/rostests/apitests/nitroupdate"
   f=$W/t/base/system/nitro-update/$2; [ -f "$f" ] || f=$W/t/modules/rostests/apitests/nitroupdate/$2
   cp "$f" "$W/orig.c"; sed -i "$3" "$f"

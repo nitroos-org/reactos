@@ -1972,7 +1972,9 @@ static HRESULT WINAPI StorageBaseImpl_Stat(
       &currentEntry,
       grfStatFlag);
 
-    pstatstg->grfMode = This->openFlags;
+    /* STGM_DELETEONRELEASE is not reported: programs take this mode for the
+     * streams they create, and CreateStream refuses the flag. */
+    pstatstg->grfMode = This->openFlags & ~STGM_DELETEONRELEASE;
     pstatstg->grfStateBits = This->stateBits;
   }
 
@@ -10281,7 +10283,7 @@ static void OLECONVERT_GetOLE20FromOLE10(LPSTORAGE pDestStorage, const BYTE *pBu
         CloseHandle(hFile);
 
         /* Open and copy temp storage to the Dest Storage */
-        hRes = StgOpenStorage(wstrTempFile, NULL, STGM_READ, NULL, 0, &pTempStorage);
+        hRes = StgOpenStorage(wstrTempFile, NULL, STGM_READ | STGM_SHARE_DENY_WRITE, NULL, 0, &pTempStorage);
         if(hRes == S_OK)
         {
             hRes = IStorage_CopyTo(pTempStorage, 0, NULL, NULL, pDestStorage);
