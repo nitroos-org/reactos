@@ -21,10 +21,37 @@ SetupOpenClosedDirectory(
     _In_ PCWSTR PathName,
     _Out_ PHANDLE Directory);
 
+/* The name that SetupEmptyDirectory gives to what it cannot delete, with a number after it. Nothing reads files of this name */
+#define SETUP_REMOVED_TEXT  "setup.removed."
+#define SETUP_REMOVED_NAME  L"setup.removed."
+
 NTSTATUS
-SetupDeleteTree(
+SetupEmptyDirectory(
+    _In_ HANDLE Directory,
+    _In_reads_(FirstCount) const PCWSTR *FirstNames,
+    _In_ ULONG FirstCount,
+    _In_reads_(KeepCount) const PCWSTR *KeepNames,
+    _In_ ULONG KeepCount,
+    _Out_writes_(LeftSize) PWSTR Left,
+    _In_ SIZE_T LeftSize);
+
+BOOLEAN
+SetupHasPlainFile(
     _In_ HANDLE Directory,
     _In_ PCWSTR FileName);
+
+NTSTATUS
+SetupCreateClosedFile(
+    _In_ HANDLE Directory,
+    _In_ PCWSTR FileName,
+    _In_reads_bytes_(Length) const VOID *Data,
+    _In_ ULONG Length);
+
+NTSTATUS
+SetupReplaceFile(
+    _In_ HANDLE Directory,
+    _In_ PCWSTR FileName,
+    _In_ PCWSTR ReplacedName);
 
 NTSTATUS
 SetupSecureSystemVolumeRoot(

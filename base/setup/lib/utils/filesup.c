@@ -10,6 +10,7 @@
 
 #include "precomp.h"
 #include "filesup.h"
+#include "setuplib.h" // SetupLogFormat
 #include <pseh/pseh2.h>
 #include <ndk/umfuncs.h> // Ldr* functions
 
@@ -316,8 +317,8 @@ SetupCreateSystemDirectory(
 
 /*
  * Opens a directory that is there already, not one that a junction or link of this name points to. It then belongs to the
- * administrators, and only they and the system have access to it. On a volume without access control lists nothing changes;
- * a failure to set the descriptor is only reported.
+ * administrators, and only they and the system have access to it: when that cannot be set, it is not opened. On a volume
+ * without access control lists it is only opened.
  */
 NTSTATUS
 SetupOpenClosedDirectory(
@@ -331,6 +332,11 @@ SetupOpenClosedDirectory(
     OBJECT_ATTRIBUTES ObjectAttributes;
     IO_STATUS_BLOCK IoStatusBlock;
     FILE_BASIC_INFORMATION Basic;
+    union
+    {
+        FILE_FS_ATTRIBUTE_INFORMATION Info;
+        UCHAR Space[FIELD_OFFSET(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName) + 32 * sizeof(WCHAR)];
+    } Volume;
     HANDLE SecurityHandle;
     NTSTATUS Status;
 
@@ -348,12 +354,20 @@ SetupOpenClosedDirectory(
     Status = NtQueryInformationFile(*Directory, &IoStatusBlock, &Basic, sizeof(Basic), FileBasicInformation);
     if (NT_SUCCESS(Status) && (Basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
         Status = STATUS_NOT_A_DIRECTORY;
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtQueryVolumeInformationFile(*Directory, &IoStatusBlock, &Volume, sizeof(Volume), FileFsAttributeInformation);
+        if (Status == STATUS_BUFFER_OVERFLOW)
+            Status = STATUS_SUCCESS; /* the name of the file system is cut */
+    }
     if (!NT_SUCCESS(Status))
     {
         NtClose(*Directory);
         *Directory = NULL;
         return Status;
     }
+    if (!(Volume.Info.FileSystemAttributes & FILE_PERSISTENT_ACLS))
+        return STATUS_SUCCESS;
 
     Status = SetupBuildSd(SetupClosedDirAces, ARRAYSIZE(SetupClosedDirAces), SE_DACL_PROTECTED, &Sd, &Dacl, Sids);
     if (NT_SUCCESS(Status))
@@ -374,10 +388,13 @@ SetupOpenClosedDirectory(
                                      &Sd);
         NtClose(SecurityHandle);
     }
-    if (!NT_SUCCESS(Status))
-        DPRINT1("The descriptor of '%S' was not set: Status = 0x%08lx\n", PathName, Status);
     SetupFreeSd(Dacl, ARRAYSIZE(Sids), Sids);
-    return STATUS_SUCCESS;
+    if (!NT_SUCCESS(Status))
+    {
+        NtClose(*Directory);
+        *Directory = NULL;
+    }
+    return Status;
 }
 
 /*
@@ -515,31 +532,57 @@ Retry: // We go back there once if RetryOnce == TRUE
     return Status;
 }
 
-static NTSTATUS
-SetupDeleteTreeAt(
-    _In_opt_ HANDLE Parent,
-    _In_ PUNICODE_STRING Name,
-    _In_ ULONG Depth)
+/* An entry of a directory as NtQueryDirectoryFile gives it */
+typedef union _SETUP_DIRECTORY_ENTRY
 {
-    union
+    FILE_DIRECTORY_INFORMATION Info;
+    UCHAR Space[FIELD_OFFSET(FILE_DIRECTORY_INFORMATION, FileName) + 256 * sizeof(WCHAR)];
+} SETUP_DIRECTORY_ENTRY, *PSETUP_DIRECTORY_ENTRY;
+
+/* The next entry of a directory but . and .., with its name in Entry */
+static NTSTATUS
+SetupNextEntry(
+    _In_ HANDLE Directory,
+    _In_ BOOLEAN First,
+    _Out_ PSETUP_DIRECTORY_ENTRY Entry,
+    _Out_ PUNICODE_STRING Name)
+{
+    IO_STATUS_BLOCK IoStatusBlock;
+    NTSTATUS Status;
+
+    for (;; First = FALSE)
     {
-        FILE_DIRECTORY_INFORMATION Info;
-        UCHAR Space[FIELD_OFFSET(FILE_DIRECTORY_INFORMATION, FileName) + 256 * sizeof(WCHAR)];
-    } Entry;
+        Status = NtQueryDirectoryFile(Directory, NULL, NULL, NULL, &IoStatusBlock, Entry, sizeof(*Entry),
+                                      FileDirectoryInformation, TRUE, NULL, First);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        Name->Buffer = Entry->Info.FileName;
+        Name->Length = Name->MaximumLength = (USHORT)Entry->Info.FileNameLength;
+        if (Name->Buffer[0] != L'.' ||
+            (Name->Length != sizeof(WCHAR) && (Name->Length != 2 * sizeof(WCHAR) || Name->Buffer[1] != L'.')))
+        {
+            return Status;
+        }
+    }
+}
+
+/* Opens an entry of a directory itself, never what a junction or symbolic link points to, and reads what it is */
+static NTSTATUS
+SetupOpenEntry(
+    _In_ HANDLE Directory,
+    _In_ PUNICODE_STRING Name,
+    _In_ ACCESS_MASK Access,
+    _Out_ PHANDLE Handle,
+    _Out_ PFILE_BASIC_INFORMATION Basic,
+    _Out_ PFILE_STANDARD_INFORMATION Standard)
+{
     OBJECT_ATTRIBUTES ObjectAttributes;
     IO_STATUS_BLOCK IoStatusBlock;
-    FILE_BASIC_INFORMATION Basic;
-    FILE_DISPOSITION_INFORMATION Disposition;
-    UNICODE_STRING Child;
-    HANDLE Handle;
     NTSTATUS Status;
-    BOOLEAN Deleted, First;
-    ULONG Scan;
 
-    /* A junction or link is deleted itself, not what it points to */
-    InitializeObjectAttributes(&ObjectAttributes, Name, OBJ_CASE_INSENSITIVE, Parent, NULL);
-    Status = NtOpenFile(&Handle,
-                        DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+    InitializeObjectAttributes(&ObjectAttributes, Name, OBJ_CASE_INSENSITIVE, Directory, NULL);
+    Status = NtOpenFile(Handle,
+                        Access | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
                         &ObjectAttributes,
                         &IoStatusBlock,
                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -547,38 +590,159 @@ SetupDeleteTreeAt(
     if (!NT_SUCCESS(Status))
         return Status;
 
-    Status = NtQueryInformationFile(Handle, &IoStatusBlock, &Basic, sizeof(Basic), FileBasicInformation);
-    if (NT_SUCCESS(Status) && (Basic.FileAttributes & FILE_ATTRIBUTE_READONLY))
-    {
-        ULONG Attributes = Basic.FileAttributes & ~FILE_ATTRIBUTE_READONLY;
-        FILE_BASIC_INFORMATION NewBasic = {{{0}}};
+    Status = NtQueryInformationFile(*Handle, &IoStatusBlock, Basic, sizeof(*Basic), FileBasicInformation);
+    if (NT_SUCCESS(Status))
+        Status = NtQueryInformationFile(*Handle, &IoStatusBlock, Standard, sizeof(*Standard), FileStandardInformation);
+    if (!NT_SUCCESS(Status))
+        NtClose(*Handle);
+    return Status;
+}
 
-        NewBasic.FileAttributes = Attributes ? Attributes : FILE_ATTRIBUTE_NORMAL;
+/*
+ * What is nested deeper than this moves to the top of the directory that is emptied and goes from there, so that neither the
+ * open handles nor the stack depend on the depth of a tree. The second limit is for a damaged volume with a directory in itself.
+ */
+#define SETUP_EMPTY_LEVELS  16
+#define SETUP_EMPTY_MOVES   100000
+
+/* Failures that go into the log one by one; it has no room for the entries of a large tree */
+#define SETUP_EMPTY_LINES   20
+
+typedef struct _SETUP_EMPTY_CONTEXT
+{
+    HANDLE Directory;
+    const PCWSTR *KeepNames;    /* entries at the top that stay */
+    ULONG KeepCount;
+    ULONG NextName;     /* for SetupMoveAside */
+    ULONG Deleted;
+    ULONG Links;        /* of them: reparse points and files with another name */
+    ULONG Moved;
+    ULONG Failures;
+} SETUP_EMPTY_CONTEXT, *PSETUP_EMPTY_CONTEXT;
+
+static VOID
+SetupEmptyFailure(
+    _Inout_ PSETUP_EMPTY_CONTEXT Context,
+    _In_ PUNICODE_STRING Name,
+    _In_ NTSTATUS Status)
+{
+    if (++Context->Failures <= SETUP_EMPTY_LINES)
+        SetupLogFormat("%.*S cannot be removed (0x%08lx)", (int)(Name->Length / sizeof(WCHAR)), Name->Buffer, Status);
+}
+
+/* Gives an open entry a new name (at most 31 characters) at the top of a directory */
+static NTSTATUS
+SetupRenameEntry(
+    _In_ HANDLE Handle,
+    _In_ HANDLE Directory,
+    _In_ PCWSTR NewName,
+    _In_ BOOLEAN Replace)
+{
+    union
+    {
+        FILE_RENAME_INFORMATION Info;
+        UCHAR Space[FIELD_OFFSET(FILE_RENAME_INFORMATION, FileName) + 32 * sizeof(WCHAR)];
+    } Rename;
+    IO_STATUS_BLOCK IoStatusBlock;
+    NTSTATUS Status;
+
+    RtlZeroMemory(&Rename, sizeof(Rename));
+    Status = RtlStringCchCopyW(Rename.Info.FileName, 32, NewName);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Rename.Info.ReplaceIfExists = Replace;
+    Rename.Info.RootDirectory = Directory;
+    Rename.Info.FileNameLength = (ULONG)(wcslen(NewName) * sizeof(WCHAR));
+    return NtSetInformationFile(Handle, &IoStatusBlock, &Rename, sizeof(Rename), FileRenameInformation);
+}
+
+/* Gives an open entry a new name at the top of the directory that is emptied: SETUP_REMOVED_NAME and a number */
+static NTSTATUS
+SetupMoveAside(
+    _Inout_ PSETUP_EMPTY_CONTEXT Context,
+    _In_ HANDLE Handle)
+{
+    WCHAR Name[32];
+    NTSTATUS Status;
+
+    do
+    {
+        Status = RtlStringCchPrintfW(Name, ARRAYSIZE(Name), SETUP_REMOVED_NAME L"%lu", Context->NextName++);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        Status = SetupRenameEntry(Handle, Context->Directory, Name, FALSE);
+    } while (Status == STATUS_OBJECT_NAME_COLLISION && Context->NextName != 0);
+    return Status;
+}
+
+/*
+ * Deletes an entry of a directory with everything in it, also when it is read-only. A junction or link is deleted itself, and a
+ * file that has other names loses this one: it keeps the others, its data and its attributes.
+ */
+static NTSTATUS
+SetupDeleteEntry(
+    _Inout_ PSETUP_EMPTY_CONTEXT Context,
+    _In_ HANDLE Parent,
+    _In_ PUNICODE_STRING Name,
+    _In_ ULONG Levels)
+{
+    SETUP_DIRECTORY_ENTRY Entry;
+    IO_STATUS_BLOCK IoStatusBlock;
+    FILE_BASIC_INFORMATION Basic, NewBasic = {{{0}}};
+    FILE_STANDARD_INFORMATION Standard;
+    FILE_DISPOSITION_INFORMATION Disposition;
+    UNICODE_STRING Child;
+    HANDLE Handle;
+    NTSTATUS Status;
+    BOOLEAN IsDirectory, IsLink, Deleted, First;
+    ULONG Scan;
+
+    Status = SetupOpenEntry(Parent, Name, DELETE | FILE_LIST_DIRECTORY | FILE_WRITE_ATTRIBUTES, &Handle, &Basic, &Standard);
+    if (!NT_SUCCESS(Status))
+    {
+        /* To list a directory is to read a file, which an encrypted one refuses */
+        Status = SetupOpenEntry(Parent, Name, DELETE | FILE_WRITE_ATTRIBUTES, &Handle, &Basic, &Standard);
+    }
+    if (!NT_SUCCESS(Status))
+    {
+        SetupEmptyFailure(Context, Name, Status);
+        return Status;
+    }
+
+    IsDirectory = (Basic.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_DIRECTORY;
+    IsLink = !IsDirectory && ((Basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || Standard.NumberOfLinks > 1);
+
+    if (Basic.FileAttributes & FILE_ATTRIBUTE_READONLY)
+    {
+        NewBasic.FileAttributes = Basic.FileAttributes & ~FILE_ATTRIBUTE_READONLY;
+        if (!NewBasic.FileAttributes)
+            NewBasic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
         NtSetInformationFile(Handle, &IoStatusBlock, &NewBasic, sizeof(NewBasic), FileBasicInformation);
     }
 
-    if (NT_SUCCESS(Status) && Depth != 0 &&
-        (Basic.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_DIRECTORY)
+    if (IsDirectory && Levels == 0)
+    {
+        Status = STATUS_DIRECTORY_NOT_EMPTY;
+        if (Context->Moved < SETUP_EMPTY_MOVES)
+            Status = SetupMoveAside(Context, Handle);
+        if (NT_SUCCESS(Status))
+            ++Context->Moved;
+        else
+            SetupEmptyFailure(Context, Name, Status);
+        NtClose(Handle);
+        return Status;
+    }
+
+    if (IsDirectory)
     {
         /* A scan can miss entries when others are deleted meanwhile: scan until nothing more is deleted. The limit is for a
            file system that reports a deletion and keeps the entry */
         for (Deleted = TRUE, Scan = 0; Deleted && Scan < 32; ++Scan)
         {
             Deleted = FALSE;
-            for (First = TRUE; ; First = FALSE)
+            for (First = TRUE; NT_SUCCESS(SetupNextEntry(Handle, First, &Entry, &Child)); First = FALSE)
             {
-                Status = NtQueryDirectoryFile(Handle, NULL, NULL, NULL, &IoStatusBlock, &Entry, sizeof(Entry),
-                                              FileDirectoryInformation, TRUE, NULL, First);
-                if (!NT_SUCCESS(Status))
-                    break;
-                Child.Buffer = Entry.Info.FileName;
-                Child.Length = Child.MaximumLength = (USHORT)Entry.Info.FileNameLength;
-                if (Child.Buffer[0] == L'.' &&
-                    (Child.Length == sizeof(WCHAR) || (Child.Length == 2 * sizeof(WCHAR) && Child.Buffer[1] == L'.')))
-                {
-                    continue;
-                }
-                if (NT_SUCCESS(SetupDeleteTreeAt(Handle, &Child, Depth - 1)))
+                if (NT_SUCCESS(SetupDeleteEntry(Context, Handle, &Child, Levels - 1)))
                     Deleted = TRUE;
             }
         }
@@ -586,20 +750,297 @@ SetupDeleteTreeAt(
 
     Disposition.DeleteFile = TRUE;
     Status = NtSetInformationFile(Handle, &IoStatusBlock, &Disposition, sizeof(Disposition), FileDispositionInformation);
+    if (IsLink && (Basic.FileAttributes & FILE_ATTRIBUTE_READONLY))
+    {
+        /* The attribute belongs to the file, which the other names still have */
+        NewBasic.FileAttributes = Basic.FileAttributes;
+        NtSetInformationFile(Handle, &IoStatusBlock, &NewBasic, sizeof(NewBasic), FileBasicInformation);
+    }
     NtClose(Handle);
+
+    /* Name is not in use below this entry: it is still the one of the caller's scan */
+    if (!NT_SUCCESS(Status))
+    {
+        SetupEmptyFailure(Context, Name, Status);
+        return Status;
+    }
+    ++Context->Deleted;
+    if (IsLink)
+        ++Context->Links;
     return Status;
 }
 
-/* Deletes a file in an open directory, or a directory there with everything in it (at most 16 levels), also when it is read-only */
+static BOOLEAN
+SetupIsKept(
+    _In_ PSETUP_EMPTY_CONTEXT Context,
+    _In_ PUNICODE_STRING Name)
+{
+    UNICODE_STRING KeepName;
+    ULONG i;
+
+    for (i = 0; i < Context->KeepCount; ++i)
+    {
+        RtlInitUnicodeString(&KeepName, Context->KeepNames[i]);
+        if (RtlEqualUnicodeString(&KeepName, Name, TRUE))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* One pass over the top of the directory that is emptied. Returns whether an entry was deleted */
+static BOOLEAN
+SetupEmptyPass(
+    _Inout_ PSETUP_EMPTY_CONTEXT Context)
+{
+    SETUP_DIRECTORY_ENTRY Entry;
+    UNICODE_STRING Name;
+    BOOLEAN First, Deleted = FALSE;
+
+    for (First = TRUE; NT_SUCCESS(SetupNextEntry(Context->Directory, First, &Entry, &Name)); First = FALSE)
+    {
+        if (!SetupIsKept(Context, &Name) &&
+            NT_SUCCESS(SetupDeleteEntry(Context, Context->Directory, &Name, SETUP_EMPTY_LEVELS)))
+        {
+            Deleted = TRUE;
+        }
+    }
+    return Deleted;
+}
+
+static BOOLEAN
+SetupIsMovedAside(
+    _In_ PUNICODE_STRING Name)
+{
+    static const UNICODE_STRING Removed = RTL_CONSTANT_STRING(SETUP_REMOVED_NAME);
+
+    return RtlPrefixUnicodeString(&Removed, Name, TRUE);
+}
+
+/* Gives an entry at the top of the directory that is emptied another name, when it cannot be deleted */
+static NTSTATUS
+SetupMoveEntryAside(
+    _Inout_ PSETUP_EMPTY_CONTEXT Context,
+    _In_ PUNICODE_STRING Name)
+{
+    FILE_BASIC_INFORMATION Basic;
+    FILE_STANDARD_INFORMATION Standard;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    Status = SetupOpenEntry(Context->Directory, Name, DELETE, &Handle, &Basic, &Standard);
+    if (NT_SUCCESS(Status))
+    {
+        Status = SetupMoveAside(Context, Handle);
+        NtClose(Handle);
+    }
+    return Status;
+}
+
+/*
+ * Deletes everything in a directory that SetupOpenClosedDirectory has opened, but the entries of KeepNames. Nothing outside it is
+ * deleted or changed. An entry that cannot be deleted gets another name, SETUP_REMOVED_NAME and a number. What the directory holds
+ * afterwards is read from it again: the result is a failure when an entry still has a name of its own, with this name in Left, or
+ * when the directory cannot be read to its end.
+ */
 NTSTATUS
-SetupDeleteTree(
+SetupEmptyDirectory(
+    _In_ HANDLE Directory,
+    _In_reads_(FirstCount) const PCWSTR *FirstNames,
+    _In_ ULONG FirstCount,
+    _In_reads_(KeepCount) const PCWSTR *KeepNames,
+    _In_ ULONG KeepCount,
+    _Out_writes_(LeftSize) PWSTR Left,
+    _In_ SIZE_T LeftSize)
+{
+    SETUP_EMPTY_CONTEXT Context;
+    SETUP_DIRECTORY_ENTRY Entry;
+    FILE_BASIC_INFORMATION Basic;
+    FILE_STANDARD_INFORMATION Standard;
+    UNICODE_STRING Name;
+    HANDLE Handle;
+    NTSTATUS Status;
+    BOOLEAN Deleted, First;
+    ULONG i, Scan, Moved, Aside = 0;
+
+    *Left = UNICODE_NULL;
+    RtlZeroMemory(&Context, sizeof(Context));
+    Context.Directory = Directory;
+    Context.KeepNames = KeepNames;
+    Context.KeepCount = KeepCount;
+
+    /* These go before the others */
+    for (i = 0; i < FirstCount; ++i)
+    {
+        RtlInitUnicodeString(&Name, FirstNames[i]);
+        Status = SetupOpenEntry(Directory, &Name, 0, &Handle, &Basic, &Standard);
+        if (!NT_SUCCESS(Status))
+            continue;
+        NtClose(Handle);
+        SetupDeleteEntry(&Context, Directory, &Name, SETUP_EMPTY_LEVELS);
+    }
+
+    /* As in SetupDeleteEntry; what was moved here begins the count again */
+    for (Deleted = TRUE, Scan = 0; Deleted && Scan < 32; ++Scan)
+    {
+        Moved = Context.Moved;
+        Deleted = SetupEmptyPass(&Context);
+        if (Context.Moved != Moved)
+        {
+            Deleted = TRUE;
+            Scan = 0;
+        }
+    }
+
+    for (First = TRUE; NT_SUCCESS(SetupNextEntry(Directory, First, &Entry, &Name)); First = FALSE)
+    {
+        if (!SetupIsMovedAside(&Name) && !SetupIsKept(&Context, &Name))
+            SetupMoveEntryAside(&Context, &Name);
+    }
+
+    for (First = TRUE; NT_SUCCESS(Status = SetupNextEntry(Directory, First, &Entry, &Name)); First = FALSE)
+    {
+        if (SetupIsKept(&Context, &Name))
+            continue;
+        if (!SetupIsMovedAside(&Name))
+        {
+            /* Once more, for the reason of this entry */
+            RtlStringCchCopyNW(Left, LeftSize, Name.Buffer, Name.Length / sizeof(WCHAR));
+            Status = SetupMoveEntryAside(&Context, &Name);
+            if (NT_SUCCESS(Status))
+                Status = STATUS_CANNOT_DELETE;
+            break;
+        }
+        ++Aside;
+    }
+    if (Status == STATUS_NO_MORE_FILES || Status == STATUS_NO_SUCH_FILE)
+        Status = STATUS_SUCCESS;
+
+    if (Context.Deleted || Context.Moved || Context.Failures || Aside)
+    {
+        SetupLogFormat("%lu entries removed (%lu of them links), %lu attempts failed, %lu entries left as " SETUP_REMOVED_TEXT "*",
+                       Context.Deleted, Context.Links, Context.Failures, Aside);
+    }
+    return Status;
+}
+
+/* Whether a directory has a file of this name: no junction or link, and no second name of a file */
+BOOLEAN
+SetupHasPlainFile(
     _In_ HANDLE Directory,
     _In_ PCWSTR FileName)
 {
+    FILE_BASIC_INFORMATION Basic;
+    FILE_STANDARD_INFORMATION Standard;
     UNICODE_STRING Name;
+    HANDLE Handle;
 
     RtlInitUnicodeString(&Name, FileName);
-    return SetupDeleteTreeAt(Directory, &Name, 16);
+    if (!NT_SUCCESS(SetupOpenEntry(Directory, &Name, 0, &Handle, &Basic, &Standard)))
+        return FALSE;
+    NtClose(Handle);
+    return !(Basic.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) && Standard.NumberOfLinks == 1;
+}
+
+/*
+ * Makes a file in an open directory. It belongs to the administrators and has the entries it inherits. What has this name already
+ * is deleted, or gets another name as in SetupEmptyDirectory. Without success there is no file of this name, or it is not whole.
+ */
+NTSTATUS
+SetupCreateClosedFile(
+    _In_ HANDLE Directory,
+    _In_ PCWSTR FileName,
+    _In_reads_bytes_(Length) const VOID *Data,
+    _In_ ULONG Length)
+{
+    SECURITY_DESCRIPTOR Sd;
+    PACL Dacl;
+    PSID Sids[ARRAYSIZE(SetupClosedDirAces)];
+    SETUP_EMPTY_CONTEXT Context;
+    FILE_BASIC_INFORMATION Basic;
+    FILE_STANDARD_INFORMATION Standard;
+    UNICODE_STRING Name;
+    OBJECT_ATTRIBUTES ObjectAttributes;
+    IO_STATUS_BLOCK IoStatusBlock;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    RtlInitUnicodeString(&Name, FileName);
+    Status = SetupOpenEntry(Directory, &Name, 0, &Handle, &Basic, &Standard);
+    if (NT_SUCCESS(Status))
+    {
+        NtClose(Handle);
+        RtlZeroMemory(&Context, sizeof(Context));
+        Context.Directory = Directory;
+        if (!NT_SUCCESS(SetupDeleteEntry(&Context, Directory, &Name, SETUP_EMPTY_LEVELS)))
+            SetupMoveEntryAside(&Context, &Name);
+    }
+
+    /* Only for the SIDs: a descriptor without a DACL takes the one of the directory */
+    Status = SetupBuildSd(SetupClosedDirAces, ARRAYSIZE(SetupClosedDirAces), SE_DACL_PROTECTED, &Sd, &Dacl, Sids);
+    if (NT_SUCCESS(Status))
+        Status = RtlCreateSecurityDescriptor(&Sd, SECURITY_DESCRIPTOR_REVISION);
+    if (NT_SUCCESS(Status))
+        Status = RtlSetOwnerSecurityDescriptor(&Sd, Sids[1], FALSE); /* SETUP_SID_BA of the list */
+    if (NT_SUCCESS(Status))
+    {
+        InitializeObjectAttributes(&ObjectAttributes, &Name, OBJ_CASE_INSENSITIVE, Directory, &Sd);
+        Status = NtCreateFile(&Handle,
+                              FILE_WRITE_DATA | SYNCHRONIZE,
+                              &ObjectAttributes,
+                              &IoStatusBlock,
+                              NULL,
+                              FILE_ATTRIBUTE_NORMAL,
+                              0,
+                              FILE_CREATE,
+                              FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_FOR_BACKUP_INTENT,
+                              NULL,
+                              0);
+    }
+    if (NT_SUCCESS(Status))
+    {
+        Status = NtWriteFile(Handle, NULL, NULL, NULL, &IoStatusBlock, (PVOID)Data, Length, NULL, NULL);
+        if (NT_SUCCESS(Status) && IoStatusBlock.Information != Length)
+            Status = STATUS_DISK_FULL;
+        if (NT_SUCCESS(Status))
+            Status = NtFlushBuffersFile(Handle, &IoStatusBlock);
+        NtClose(Handle);
+    }
+    SetupFreeSd(Dacl, ARRAYSIZE(Sids), Sids);
+    return Status;
+}
+
+/* Gives a file in an open directory the name of another one there, which it replaces in one step, also when that is read-only */
+NTSTATUS
+SetupReplaceFile(
+    _In_ HANDLE Directory,
+    _In_ PCWSTR FileName,
+    _In_ PCWSTR ReplacedName)
+{
+    FILE_BASIC_INFORMATION Basic, NewBasic = {{{0}}};
+    FILE_STANDARD_INFORMATION Standard;
+    IO_STATUS_BLOCK IoStatusBlock;
+    UNICODE_STRING Name;
+    HANDLE Handle;
+    NTSTATUS Status;
+
+    RtlInitUnicodeString(&Name, ReplacedName);
+    if (NT_SUCCESS(SetupOpenEntry(Directory, &Name, FILE_WRITE_ATTRIBUTES, &Handle, &Basic, &Standard)))
+    {
+        if ((Basic.FileAttributes & FILE_ATTRIBUTE_READONLY) && Standard.NumberOfLinks == 1)
+        {
+            NewBasic.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+            NtSetInformationFile(Handle, &IoStatusBlock, &NewBasic, sizeof(NewBasic), FileBasicInformation);
+        }
+        NtClose(Handle);
+    }
+
+    RtlInitUnicodeString(&Name, FileName);
+    Status = SetupOpenEntry(Directory, &Name, DELETE, &Handle, &Basic, &Standard);
+    if (!NT_SUCCESS(Status))
+        return Status;
+    Status = SetupRenameEntry(Handle, Directory, ReplacedName, TRUE);
+    NtClose(Handle);
+    return Status;
 }
 
 NTSTATUS

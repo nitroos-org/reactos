@@ -32,6 +32,14 @@ PrepareFileCopy(
     IN OUT PUSETUP_DATA pSetupData,
     IN PFILE_COPY_STATUS_ROUTINE StatusRoutine OPTIONAL);
 
+/* For an update or repair, as the last step before DoFileCopy */
+BOOLEAN
+NTAPI
+ClearUpdateDirectory(
+    IN PUSETUP_DATA pSetupData,
+    OUT PWSTR Path, // MAX_PATH long
+    OUT PNTSTATUS Status);
+
 /* Sizes of the files that belong to optional components (pSetupData->Components is the state to fill) */
 BOOLEAN
 NTAPI

@@ -4432,6 +4432,30 @@ PrepareCopyPage(PINPUT_RECORD Ir)
         }
     }
 
+    /* The last step before the copy: the update service of the old system has nothing more to finish or undo */
+    if (RepairUpdateFlag)
+    {
+        WCHAR Path[MAX_PATH];
+        NTSTATUS Status;
+
+        if (!ClearUpdateDirectory(&USetupData, Path, &Status))
+        {
+            CHAR Message[MAX_PATH + 300];
+            SIZE_T Length = wcslen(Path);
+
+            /* The popup has the width of the screen: show the end of a long path */
+            RtlStringCbPrintfA(Message, sizeof(Message),
+                               "Setup cannot remove or replace this file or directory of the update\n"
+                               "service (error 0x%08lx):\n%s%S\n\n"
+                               "No system file was changed.\n"
+                               "Start the installed system, check its disk and delete this as an\n"
+                               "administrator, then run the update again.",
+                               Status, Length > 70 ? "..." : "", Length > 70 ? Path + Length - 67 : Path);
+            PopupError(Message, MUIGetString(STRING_REBOOTCOMPUTER), Ir, POPUP_WAIT_ENTER);
+            return QUIT_PAGE;
+        }
+    }
+
     return FILE_COPY_PAGE;
 }
 

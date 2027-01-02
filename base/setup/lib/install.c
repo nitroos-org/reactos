@@ -974,50 +974,91 @@ NextLine:
 
 
 /*
- * An installation over an existing system: its boot loader may start the system from a second set of files
- * (system32\nitro\boot, chosen by system32\nitro\bootset), which would be the old kernel and drivers with the new system.
- * The file that chooses goes first, then the sets. Everything else in system32\nitro belongs to the update service and stays:
- * its journal, what is installed, the hold on updates, its store. When the directory is there, it gets the descriptor that
- * the update service gives it: only the system and administrators have access, because whoever can write in it chooses the
- * kernel of the next start. When it is not there, nothing is created. The installation stops only when the file that chooses
- * is still there afterwards.
+ * An update or repair empties the directory of the update service, system32\nitro, before its first file is copied. What the
+ * service and the boot loader find there describes the old system: a journal would replace files of the new one at the next
+ * start, and system32\nitro\bootset would start the old kernel and drivers. They believe it because only the system and
+ * administrators have access, which the directory gets here first; what it holds may be older than that. Only the hold on
+ * updates stays: its presence is the setting. A new file is written before anything is removed, and replaces the old one in one
+ * step at the end, so the hold is there at any time.
+ *
+ * Nothing happens when the directory is not there. Returns FALSE when it cannot be closed, something keeps its name in it or the
+ * hold cannot be written: then no file may be copied, and Path (MAX_PATH long) and Status say what it is.
  */
-static BOOLEAN
-RemoveBootSets(
-    IN PCWSTR DestinationPath)
+BOOLEAN
+NTAPI
+ClearUpdateDirectory(
+    IN PUSETUP_DATA pSetupData,
+    OUT PWSTR Path,
+    OUT PNTSTATUS Status)
 {
-    WCHAR Path[MAX_PATH];
+    static const PCWSTR First[] = { L"bootset", L"journal" }; /* what something acts on at the next start */
+    static const PCWSTR Keep[] = { L"hold.json", L"hold.new" };
+    static const CHAR Hold[] = "{\"v\":1,\"hold\":1}\n"; /* as nu_hold_set in base/system/nitro-update/nu_txn.c */
+    PCWSTR Destination = pSetupData->DestinationPath.Buffer;
+    WCHAR Left[MAX_PATH], LeftPath[MAX_PATH];
     HANDLE Directory;
-    NTSTATUS Status, TreeStatus = STATUS_SUCCESS;
+    NTSTATUS HoldStatus = STATUS_SUCCESS, Restore, Backup;
+    BOOLEAN HadRestore, HadBackup, HasHold, Opened = FALSE;
 
-    Status = CombinePaths(Path, ARRAYSIZE(Path), 2, DestinationPath, L"system32\\nitro");
-    if (!NT_SUCCESS(Status))
-        return TRUE;
+    *Status = CombinePaths(Path, MAX_PATH, 2, Destination, L"system32\\nitro");
+    if (!NT_SUCCESS(*Status))
+        return FALSE;
 
-    Status = SetupOpenClosedDirectory(Path, &Directory);
-    if (NT_SUCCESS(Status))
+    /* For files whose descriptor keeps administrators and the system out */
+    Restore = RtlAdjustPrivilege(SE_RESTORE_PRIVILEGE, TRUE, FALSE, &HadRestore);
+    Backup = RtlAdjustPrivilege(SE_BACKUP_PRIVILEGE, TRUE, FALSE, &HadBackup);
+
+    Left[0] = UNICODE_NULL;
+    *Status = SetupOpenClosedDirectory(Path, &Directory);
+    if (NT_SUCCESS(*Status))
     {
-        Status = SetupDeleteTree(Directory, L"bootset");
-        TreeStatus = SetupDeleteTree(Directory, L"boot");
+        Opened = TRUE;
+        SetupLogFormat("%S is emptied", Path);
+        HasHold = SetupHasPlainFile(Directory, Keep[0]);
+        if (HasHold)
+            HoldStatus = SetupCreateClosedFile(Directory, Keep[1], Hold, sizeof(Hold) - 1);
+        if (NT_SUCCESS(HoldStatus))
+        {
+            *Status = SetupEmptyDirectory(Directory, First, ARRAYSIZE(First), Keep, HasHold ? ARRAYSIZE(Keep) : 0,
+                                          Left, ARRAYSIZE(Left));
+            if (HasHold)
+                HoldStatus = SetupReplaceFile(Directory, Keep[1], Keep[0]);
+        }
+        if (HasHold)
+            SetupLogFormat("The hold on updates is written anew (0x%08lx)", HoldStatus);
+        if (NT_SUCCESS(*Status) && !NT_SUCCESS(HoldStatus))
+        {
+            *Status = HoldStatus;
+            RtlStringCchCopyW(Left, ARRAYSIZE(Left), Keep[0]);
+        }
         NtClose(Directory);
     }
 
-    if (!NT_SUCCESS(TreeStatus) &&
-        NT_SUCCESS(CombinePaths(Path, ARRAYSIZE(Path), 2, DestinationPath, L"system32\\nitro\\boot")) &&
-        DoesDirExist(NULL, Path))
+    if (NT_SUCCESS(Backup))
+        RtlAdjustPrivilege(SE_BACKUP_PRIVILEGE, HadBackup, FALSE, &HadBackup);
+    if (NT_SUCCESS(Restore))
+        RtlAdjustPrivilege(SE_RESTORE_PRIVILEGE, HadRestore, FALSE, &HadRestore);
+
+    /* These say something about the directory only when it was not opened: afterwards they are about an entry that is still in it */
+    if (NT_SUCCESS(*Status) ||
+        (!Opened && (*Status == STATUS_OBJECT_NAME_NOT_FOUND || *Status == STATUS_OBJECT_PATH_NOT_FOUND)))
     {
-        SetupLogFormat("%S cannot be removed (0x%08lx)", Path, TreeStatus);
+        return TRUE;
     }
 
-    /* This finds the file behind a junction as well: a boot loader may follow it */
-    if (!NT_SUCCESS(Status) &&
-        NT_SUCCESS(CombinePaths(Path, ARRAYSIZE(Path), 2, DestinationPath, L"system32\\nitro\\bootset")) &&
-        DoesFileExist(NULL, Path))
+    if (!Opened && *Status == STATUS_NOT_A_DIRECTORY)
     {
-        SetupLogFormat("%S cannot be removed (0x%08lx): no file is copied", Path, Status);
-        return FALSE;
+        /* A file, or a junction or link, which the update service does not follow. A boot loader may */
+        SetupLogFormat("%S is not a directory of its own: nothing is changed in it", Path);
+        if (!NT_SUCCESS(CombinePaths(LeftPath, ARRAYSIZE(LeftPath), 2, Path, First[0])) || !DoesFileExist(NULL, LeftPath))
+            return TRUE;
     }
-    return TRUE;
+    else if (Left[0] && NT_SUCCESS(CombinePaths(LeftPath, ARRAYSIZE(LeftPath), 2, Path, Left)))
+    {
+        RtlStringCchCopyW(Path, MAX_PATH, LeftPath);
+    }
+    SetupLogFormat("%S cannot be removed or replaced (0x%08lx): no file is copied", Path, *Status);
+    return FALSE;
 }
 
 // #define USE_CABINET_INF
@@ -1038,14 +1079,6 @@ PrepareFileCopy(
     CABINET_CONTEXT CabinetContext;
 #endif
     WCHAR PathBuffer[MAX_PATH];
-
-    if (!RemoveBootSets(pSetupData->DestinationPath.Buffer))
-    {
-        pSetupData->LastErrorNumber = ERROR_COPY_QUEUE;
-        if (pSetupData->ErrorRoutine)
-            pSetupData->ErrorRoutine(pSetupData);
-        return FALSE;
-    }
 
     /* Create the file queue */
     pSetupData->SetupFileQueue = (PVOID)SpFileQueueOpen();

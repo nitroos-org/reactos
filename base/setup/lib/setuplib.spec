@@ -91,6 +91,7 @@
 
 ;; install
 @ stdcall PrepareFileCopy(ptr ptr)
+@ stdcall ClearUpdateDirectory(ptr ptr ptr)
 @ stdcall DoFileCopy(ptr ptr ptr)
 @ stdcall ComponentsMeasure(ptr)
 
