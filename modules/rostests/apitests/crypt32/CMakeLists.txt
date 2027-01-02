@@ -19,6 +19,7 @@ list(APPEND SOURCE
     CryptTimeStamp.c
     CryptStringToBinaryStrict.c
     DecodeBufferSize.c
+    DecodeCertArray.c
     DecodeLengths.c
     DecodeOcsp.c
     testlist.c)

@@ -1,7 +1,7 @@
 /*
  * PROJECT:     ReactOS API tests
  * LICENSE:     LGPL-2.1-or-later (https://spdx.org/licenses/LGPL-2.1-or-later)
- * PURPOSE:     Decoded OCSP responses: several entries, and items without content
+ * PURPOSE:     Decoded OCSP responses: several entries, their extensions, and items without content
  * COPYRIGHT:   Copyright 2027 Tomas Srnka <tomas.srnka@gmail.com>
  */
 
@@ -52,6 +52,10 @@ typedef enum { Whole, EmptyCertId, EmptyRevoked, EmptyNextUpdate, EmptyResponder
 static const BYTE Sha1[] = { 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00 };
 static const BYTE Sha256[] = { 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00 };
 
+/* The tag of the extensions of an entry, 0 for none */
+static BYTE g_ExtensionTag;
+static const BYTE Extensions[] = { 0x30, 0x09, 0x30, 0x07, 0x06, 0x02, 0x2a, 0x03, 0x04, 0x01, 'x' };
+
 /* Entry i: odd ones are revoked, every third has a next update, the lengths of the serial numbers differ */
 static VOID AddEntry(DER *Der, DWORD i, FORM Form)
 {
@@ -78,12 +82,14 @@ static VOID AddEntry(DER *Der, DWORD i, FORM Form)
     else
         AddItem(&Entry, 0x80, NULL, 0);
     AddItem(&Entry, 0x18, "20260101000000Z", 15);
-    if (i % 3 == 0)
+    if (i % 3 == 0 || g_ExtensionTag)
     {
         Time.Size = 0;
         AddItem(&Time, 0x18, "20270101000000Z", 15);
         AddItem(&Entry, 0xa0, Time.Data, Form == EmptyNextUpdate ? 0 : Time.Size);
     }
+    if (g_ExtensionTag)
+        AddItem(&Entry, g_ExtensionTag, Extensions, sizeof(Extensions));
     AddItem(Der, 0x30, Entry.Data, Entry.Size);
 }
 
@@ -156,9 +162,19 @@ static VOID CheckInfo(const char *Name, DWORD Count, const OCSP_BASIC_RESPONSE_I
         else
             ok(Entry->pRevokedInfo == NULL, "%s: entry %lu: a revocation date\n", Name, i);
         ok(FileTimeToSystemTime(&Entry->ThisUpdate, &Time) && Time.wYear == 2026, "%s: entry %lu: this update\n", Name, i);
-        if (i % 3 == 0)
+        if (i % 3 == 0 || g_ExtensionTag)
             ok(FileTimeToSystemTime(&Entry->NextUpdate, &Time) && Time.wYear == 2027, "%s: entry %lu: next update\n", Name, i);
-        ok(Entry->cExtension == 0, "%s: entry %lu: %lu extensions\n", Name, i, Entry->cExtension);
+        ok(((ULONG_PTR)Entry->CertId.HashAlgorithm.pszObjId & (sizeof(PVOID) - 1)) == 0,
+           "%s: entry %lu: the data is at %p\n", Name, i, Entry->CertId.HashAlgorithm.pszObjId);
+        ok(Entry->cExtension == (g_ExtensionTag ? 1 : 0), "%s: entry %lu: %lu extensions\n", Name, i, Entry->cExtension);
+        if (g_ExtensionTag && Entry->cExtension == 1)
+        {
+            const CERT_EXTENSION *Extension = Entry->rgExtension;
+
+            ok(((ULONG_PTR)Extension & (sizeof(PVOID) - 1)) == 0, "%s: entry %lu: the extension is at %p\n", Name, i, Extension);
+            ok(!strcmp(Extension->pszObjId, "1.2.3"), "%s: entry %lu: extension %s\n", Name, i, Extension->pszObjId);
+            ok(Filled(&Extension->Value, 1, 'x'), "%s: entry %lu: the value of the extension\n", Name, i);
+        }
     }
 }
 
@@ -231,6 +247,15 @@ START_TEST(DecodeOcsp)
 
     for (i = 0; i <= 5; i++)
         TestEntries(i);
+
+    /* The extensions of an entry have the tag a1. Where that is refused, they are read with the tag a0. */
+    g_ExtensionTag = 0xa1;
+    MakeBasic(&Der, 1, Whole);
+    if (!CryptDecodeObjectEx(ENCODING, OCSP_BASIC_RESPONSE, Der.Data, Der.Size, 0, NULL, NULL, &Size))
+        g_ExtensionTag = 0xa0;
+    for (i = 1; i <= 5; i++)
+        TestEntries(i);
+    g_ExtensionTag = 0;
 
     TestRefused("response bytes", OCSP_RESPONSE, EmptyBytes, sizeof(EmptyBytes));
     MakeBasic(&Der, 1, EmptyCertId);
