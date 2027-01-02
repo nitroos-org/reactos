@@ -1356,7 +1356,10 @@ NC_DoNCPaint(PWND pWnd, HDC hDC, INT Flags)
    {
       if (ExStyle & WS_EX_MDICHILD)
       {
-         Active = IntIsChildWindow(gpqForeground->spwndActive, pWnd);
+         /* Without a foreground queue, or without an active window in it, no MDI child is active.
+            A child of the active window has a parent. */
+         Active = gpqForeground && gpqForeground->spwndActive &&
+                  IntIsChildWindow(gpqForeground->spwndActive, pWnd);
 
          if (Active)
             Active = (UserHMGetHandle(pWnd) == (HWND)co_IntSendMessage(UserHMGetHandle(Parent), WM_MDIGETACTIVE, 0, 0));
