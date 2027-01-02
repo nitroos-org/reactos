@@ -2034,6 +2034,21 @@ DriveDlgProc(
                     break;
                 }
 
+                /* An EFI system partition that was on the disk before is never formatted:
+                 * it can hold the loaders of other systems */
+                if (!PartEntry->New &&
+                    (IsEfiSystemPartition(PartEntry) ||
+                     (PartEntry->DiskEntry->DiskStyle != PARTITION_STYLE_GPT &&
+                      PartEntry->PartitionType == PARTITION_MBR_ESP)))
+                {
+                    DisplayMessage(hwndDlg, MB_ICONERROR | MB_OK, NULL,
+                                   L"This is the EFI system partition of the disk. It holds the files that start "
+                                   L"the operating systems of this computer, and Setup does not format it.\n\n"
+                                   L"Setup adds its own files to it and keeps the others. "
+                                   L"If nothing on it is needed, delete the partition instead.");
+                    break;
+                }
+
                 /* Show the formatting dialog */
                 PartCreateCtx.PartItem = PartItem;
                 ret = DialogBoxParamW(pSetupData->hInstance,

@@ -36,6 +36,7 @@
 @ stdcall PartitionCreateChecks(ptr int64 ptr)
 @ cdecl -ret64 RoundingDivide(int64 int64)
 ;;;;
+@ cdecl IsEfiSystemPartition(ptr)
 @ cdecl IsPartitionActive(ptr)          ## -private
 @ cdecl FindFreeSpaceOnDisk(ptr long long)
 @ cdecl FindPreferredFreeSpace(ptr long wstr)
