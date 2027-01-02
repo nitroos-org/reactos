@@ -1,0 +1,23 @@
+[Version]
+Signature = "$Windows NT$"
+
+[AddReg]
+
+; Intel UHD Graphics 630 on a UEFI boot (the ID is reported there only). The live system has no earlier boot in which the
+; driver could have been installed, and win32k takes its display before drivers are installed from their INF files. So
+; the kernel binds this driver, before the one for the framebuffer of the firmware. The values are those of intelgfx.inf.
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_8086&DEV_3E92&UEFI_FRAMEBUFFER","Service",0x00000000,"intelgfx"
+HKLM,"SYSTEM\CurrentControlSet\Control\CriticalDeviceDatabase\PCI#VEN_8086&DEV_3E92&UEFI_FRAMEBUFFER","ClassGUID",0x00000000,"{4D36E968-E325-11CE-BFC1-08002BE10318}"
+
+HKLM,"SYSTEM\CurrentControlSet\Services\intelgfx","ErrorControl",0x00010001,0x00000000
+HKLM,"SYSTEM\CurrentControlSet\Services\intelgfx","Group",0x00000000,"Video"
+HKLM,"SYSTEM\CurrentControlSet\Services\intelgfx","ImagePath",0x00020000,"system32\drivers\intelgfx.sys"
+HKLM,"SYSTEM\CurrentControlSet\Services\intelgfx","Start",0x00010001,0x00000003
+HKLM,"SYSTEM\CurrentControlSet\Services\intelgfx","Type",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\intelgfx\Video","Service",0x00000000,"intelgfx"
+
+HKLM,"SYSTEM\CurrentControlSet\Services\intelgfx\Device0","Device Description",0x00000000,"Intel UHD Graphics 630 (mode setting only)"
+HKLM,"SYSTEM\CurrentControlSet\Services\intelgfx\Device0","InstalledDisplayDrivers",0x00010000,"framebuf"
+HKLM,"SYSTEM\CurrentControlSet\Services\intelgfx\Device0","VgaCompatible",0x00010001,0
+
+; EOF

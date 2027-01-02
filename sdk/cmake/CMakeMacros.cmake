@@ -1095,6 +1095,11 @@ function(create_registry_hives)
         ${CMAKE_SOURCE_DIR}/boot/bootdata/livecd.inf
         ${CMAKE_SOURCE_DIR}/boot/bootdata/caroots.inf
         ${CMAKE_SOURCE_DIR}/boot/bootdata/csroots.inf)
+    # Lines of the architecture
+    if(EXISTS ${CMAKE_SOURCE_DIR}/boot/bootdata/livecd_${ARCH}.inf)
+        list(APPEND _livecd_inf_files
+            ${CMAKE_SOURCE_DIR}/boot/bootdata/livecd_${ARCH}.inf)
+    endif()
     if(SARCH STREQUAL "xbox")
         list(APPEND _livecd_inf_files
             ${CMAKE_SOURCE_DIR}/boot/bootdata/hiveinst_xbox.inf)
