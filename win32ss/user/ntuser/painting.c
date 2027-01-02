@@ -3087,6 +3087,14 @@ NtUserDrawCaptionTemp(
    {
       if ( RECTL_bIsEmptyRect(&SafeRect) && hFont == 0 && hIcon == 0 )
       {
+         /* These two draw the caption or the frame of the window itself */
+         if (!pWnd && (uFlags & (DC_DRAWCAPTIONMD | DC_DRAWFRAMEMD)))
+         {
+            EngSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+            Ret = FALSE;
+            goto Exit;
+         }
+
          Ret = TRUE;
          if (uFlags & DC_DRAWCAPTIONMD)
          {
