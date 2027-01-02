@@ -1196,6 +1196,9 @@ NtUserChangeDisplaySettings(
     /* Copy devmode */
     if (lpDevMode)
     {
+        /* The members beyond the caller's size are 0 */
+        RtlZeroMemory(&dmLocal, sizeof(dmLocal));
+
         _SEH2_TRY
         {
             /* Probe the size field of the structure */

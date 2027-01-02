@@ -54,6 +54,7 @@ list(APPEND SOURCE
     ChangeDisplaySettings.c
     ChangeDisplaySettingsNoName.c
     ChangeDisplaySettingsPanning.c
+    ChangeDisplaySettingsSize.c
     CreateDialog.c
     CreateIconFromResourceEx.c
     CreateWindowEx.c
