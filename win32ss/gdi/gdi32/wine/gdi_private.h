@@ -211,22 +211,31 @@ static inline int get_dib_image_size( const BITMAPINFO *info )
         * abs( info->bmiHeader.biHeight );
 }
 
+/* Size of an entry of the color table. DIB_PAL_MONO has no table. */
+static inline UINT get_dib_color_size( UINT coloruse )
+{
+    if (coloruse == DIB_RGB_COLORS) return sizeof(RGBQUAD);
+    return (coloruse == DIB_PAL_MONO) ? 0 : sizeof(WORD);
+}
+
 /* only for use on sanitized BITMAPINFO structures. The metafile recorders (StretchDIBits and
    SetDIBitsToDevice on a metafile DC) get the caller's header as it is, so the colour count is
    limited to the 256 entries a colour table can have: an unlimited biClrUsed made the size wrap
    and the copy of the table read far behind the header. */
 static inline int get_dib_info_size( const BITMAPINFO *info, UINT coloruse )
 {
-    DWORD colors = min( info->bmiHeader.biClrUsed, 256 );
+    DWORD colors = min( info->bmiHeader.biClrUsed, 256 ), size = info->bmiHeader.biSize;
+    /* a header is recorded whole when its size is one of the documented ones */
+    BOOL known = (size == sizeof(BITMAPINFOHEADER) || size == sizeof(BITMAPV4HEADER) || size == sizeof(BITMAPV5HEADER));
+
+    if (!known) size = sizeof(BITMAPINFOHEADER);
     /* no number: one color for each value a pixel can have */
-    if (!colors && info->bmiHeader.biSize == sizeof(BITMAPINFOHEADER) &&
+    if (!colors && known &&
         (info->bmiHeader.biBitCount == 1 || info->bmiHeader.biBitCount == 4 || info->bmiHeader.biBitCount == 8))
         colors = 1 << info->bmiHeader.biBitCount;
     if (info->bmiHeader.biCompression == BI_BITFIELDS)
         return sizeof(BITMAPINFOHEADER) + 3 * sizeof(DWORD);
-    if (coloruse == DIB_PAL_COLORS)
-        return sizeof(BITMAPINFOHEADER) + colors * sizeof(WORD);
-    return FIELD_OFFSET( BITMAPINFO, bmiColors[colors] );
+    return size + colors * get_dib_color_size( coloruse );
 }
 
 #define GdiWorldSpaceToDeviceSpace  0x204
