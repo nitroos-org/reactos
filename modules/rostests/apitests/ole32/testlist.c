@@ -7,6 +7,7 @@ extern void func_DragDropProcesses(void);
 extern void func_initializespy(void);
 extern void func_InPlaceResizeBorder(void);
 extern void func_MenuDescriptorDispatch(void);
+extern void func_OleConvertStorage(void);
 extern void func_PerUserClass(void);
 extern void func_PerUserTypeLib(void);
 extern void func_ScmCreatedEvent(void);
@@ -22,6 +23,7 @@ const struct test winetest_testlist[] =
     { "initializespy", func_initializespy },
     { "InPlaceResizeBorder", func_InPlaceResizeBorder },
     { "MenuDescriptorDispatch", func_MenuDescriptorDispatch },
+    { "OleConvertStorage", func_OleConvertStorage },
     { "PerUserClass", func_PerUserClass },
     { "PerUserTypeLib", func_PerUserTypeLib },
     { "ScmCreatedEvent", func_ScmCreatedEvent },
