@@ -831,6 +831,7 @@ UserChangeDisplaySettings(
     LONG lResult = DISP_CHANGE_SUCCESSFUL;
     HKEY hkey;
     NTSTATUS Status;
+    PGRAPHICS_DEVICE pGraphicsDevice;
     PPDEVOBJ ppdev;
     WORD OrigBC;
     LONG OrigCx, OrigCy;
@@ -870,11 +871,19 @@ UserChangeDisplaySettings(
         return DISP_CHANGE_BADMODE;
     }
 
-    /* Get the PDEV */
-    ppdev = EngpGetPDEV(pustrDevice);
+    /* Get the PDEV for the device; with several displays and no name this is the first display's own PDEV */
+    pGraphicsDevice = EngpFindGraphicsDevice(pustrDevice, 0);
+    ppdev = pGraphicsDevice ? EngpGetPDEVOfGraphicsDevice(pustrDevice, pGraphicsDevice) : NULL;
     if (!ppdev)
     {
         ERR("Failed to get PDEV\n");
+        return DISP_CHANGE_BADPARAM;
+    }
+
+    if (!ppdev->pGraphicsDevice || !ppdev->pdmwDev)
+    {
+        ERR("The PDEV has no graphics device or no current mode\n");
+        PDEVOBJ_vRelease(ppdev);
         return DISP_CHANGE_BADPARAM;
     }
 
