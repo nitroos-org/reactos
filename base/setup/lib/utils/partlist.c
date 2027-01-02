@@ -185,6 +185,19 @@ IsReservedGptPartition(
     return (Role == GptRoleMsr || Role == GptRoleRecovery);
 }
 
+/* An EFI system, reserved or recovery partition, by its type in the GPT or in the MBR */
+static
+BOOLEAN
+IsSpecialPartition(
+    _In_ PPARTENTRY PartEntry)
+{
+    if (IsEfiSystemPartition(PartEntry) || IsReservedGptPartition(PartEntry))
+        return TRUE;
+    return (PartEntry->DiskEntry->DiskStyle != PARTITION_STYLE_GPT && PartEntry->IsPartitioned &&
+            (PartEntry->PartitionType == PARTITION_MBR_ESP ||
+             PartEntry->PartitionType == PARTITION_MBR_RECOVERY));
+}
+
 /* The stand-in MBR type for the generic code, see PARTENTRY::GptType */
 static
 UCHAR
@@ -2977,12 +2990,115 @@ FindFreeSpaceOnDisk(
         {
             continue;
         }
-        if (PartitionCreateChecks(PartEntry, 0ULL, 0) != NOT_AN_ERROR)
+        if (PartitionCreateChecks(PartEntry, max(MinSizeInMB, 1) * 1024ULL * 1024ULL, 0) != NOT_AN_ERROR)
             continue;
         if (GetPartEntrySizeInBytes(PartEntry) >= GetEfiPartitionsOverhead(PartEntry) + (ULONGLONG)MinSizeInMB * 1024 * 1024)
             return PartEntry;
     }
     return NULL;
+}
+
+/* TRUE if the NT path is on the device of that name ("\Device\Harddisk1" is not "\Device\Harddisk10") */
+static
+BOOLEAN
+IsPathOnDevice(
+    _In_ PCWSTR Path,
+    _In_ PCWSTR DeviceName)
+{
+    SIZE_T Length = wcslen(DeviceName);
+
+    return (Length != 0 && _wcsnicmp(Path, DeviceName, Length) == 0 &&
+            (Path[Length] == L'\\' || Path[Length] == UNICODE_NULL));
+}
+
+/* TRUE if the NT path is on the disk, named by the disk, by one of its partitions or by the volume of one */
+static
+BOOLEAN
+IsPathOnDisk(
+    _In_ PCWSTR Path,
+    _In_ PDISKENTRY DiskEntry)
+{
+    PLIST_ENTRY Heads[] = { &DiskEntry->PrimaryPartListHead, &DiskEntry->LogicalPartListHead };
+    WCHAR DiskName[40];
+    PLIST_ENTRY Entry;
+    ULONG i;
+
+    RtlStringCchPrintfW(DiskName, _countof(DiskName), L"\\Device\\Harddisk%lu", DiskEntry->DiskNumber);
+    if (IsPathOnDevice(Path, DiskName))
+        return TRUE;
+
+    for (i = 0; i < _countof(Heads); ++i)
+    {
+        for (Entry = Heads[i]->Flink; Entry != Heads[i]; Entry = Entry->Flink)
+        {
+            PPARTENTRY PartEntry = CONTAINING_RECORD(Entry, PARTENTRY, ListEntry);
+
+            if (!PartEntry->IsPartitioned)
+                continue;
+            if (IsPathOnDevice(Path, PartEntry->DeviceName) ||
+                (PartEntry->Volume && IsPathOnDevice(Path, PartEntry->Volume->Info.DeviceName)))
+            {
+                return TRUE;
+            }
+        }
+    }
+    return FALSE;
+}
+
+/*
+ * The entry that the partition page of an interactive setup opens with: free
+ * space for an installation of MinSizeInMB on the first fixed disk that has
+ * it. Disks that the firmware knows come before the others, as the computer
+ * starts from one of those. On that disk it is the largest such region, one
+ * inside an extended partition only if there is no other.
+ * The disk that Setup itself runs from (SourcePath) is left out.
+ * Without such a region NULL: then nothing is selected and the user has to
+ * choose. Never a partition that exists: the pages that follow offer to
+ * format it.
+ */
+PPARTENTRY
+FindPreferredFreeSpace(
+    _In_ PPARTLIST List,
+    _In_ ULONG MinSizeInMB,
+    _In_opt_ PCWSTR SourcePath)
+{
+    PPARTENTRY PartEntry, Free = NULL;
+    PDISKENTRY DiskEntry;
+    ULONGLONG Size, MinSize = (ULONGLONG)MinSizeInMB * 1024 * 1024;
+
+    for (PartEntry = GetNextPartition(List, NULL); PartEntry; PartEntry = GetNextPartition(List, PartEntry))
+    {
+        DiskEntry = PartEntry->DiskEntry;
+        if (PartEntry->IsPartitioned ||
+            DiskEntry->MediaType != FixedMedia ||
+            IsMbrDiskUnusableForUefi(DiskEntry) ||
+            GetUefiInstallRefusal(PartEntry) != UEFI_INSTALL_OK ||
+            PartitionCreateChecks(PartEntry, 0ULL, 0) != NOT_AN_ERROR ||
+            (SourcePath && IsPathOnDisk(SourcePath, DiskEntry)))
+        {
+            continue;
+        }
+
+        Size = GetPartEntrySizeInBytes(PartEntry);
+        if (Size < GetEfiPartitionsOverhead(PartEntry) + MinSize)
+            continue;
+
+        if (!Free)
+        {
+            Free = PartEntry;
+        }
+        else if (Free->DiskEntry != DiskEntry)
+        {
+            if (DiskEntry->BiosFound && !Free->DiskEntry->BiosFound)
+                Free = PartEntry;
+        }
+        else if (PartEntry->LogicalPartition == Free->LogicalPartition ? Size > GetPartEntrySizeInBytes(Free)
+                                                                       : !PartEntry->LogicalPartition)
+        {
+            Free = PartEntry;
+        }
+    }
+    return Free;
 }
 
 PPARTENTRY
@@ -3557,6 +3673,32 @@ GetAdjUnpartitionedEntry(
     return NULL;
 }
 
+/*
+ * TRUE if a partition of SizeBytes (0: the whole region) at the start of this
+ * free region ends where the table of an MBR disk cannot describe it. The
+ * table has 32 bits for the first sector and for the number of sectors: what
+ * does not fit is cut off without an error when the table is written, and the
+ * entry then covers other sectors, possibly those of another partition.
+ * An MBR disk that becomes a GPT disk first (see ConvertEmptyMbrDiskToGpt)
+ * has no such limit.
+ */
+static
+BOOLEAN
+IsBeyondMbrLimit(
+    _In_ PPARTENTRY PartEntry,
+    _In_ ULONGLONG SizeBytes)
+{
+    PDISKENTRY DiskEntry = PartEntry->DiskEntry;
+    ULONGLONG SectorCount = PartEntry->SectorCount.QuadPart;
+
+    if (DiskEntry->PartList->IsUefi && DiskEntry->MediaType == FixedMedia)
+        return FALSE;
+
+    if (SizeBytes != 0)
+        SectorCount = min(SectorCount, SizeBytes / DiskEntry->BytesPerSector);
+    return (PartEntry->StartSector.QuadPart + SectorCount > MBR_SECTOR_LIMIT);
+}
+
 static ERROR_NUMBER
 MBRPartitionCreateChecks(
     _In_ PPARTENTRY PartEntry,
@@ -3606,6 +3748,9 @@ MBRPartitionCreateChecks(
         if (IsSuperFloppy(DiskEntry))
             return ERROR_PARTITION_TABLE_FULL;
     }
+
+    if (IsBeyondMbrLimit(PartEntry, SizeBytes))
+        return ERROR_BEYOND_MBR_LIMIT;
 
     return ERROR_SUCCESS;
 }
@@ -3848,12 +3993,14 @@ IsMbrDiskUnusableForUefi(
 }
 
 /*
- * UEFI computers: why Setup does not install onto this region or partition
+ * Why Setup does not install onto this region or partition
  * (UEFI_INSTALL_OK if it may). The EFI system partition, the reserved
- * partition and a recovery partition are never a target: they hold the boot
- * files of the computer's systems, which formatting would destroy (the answer
- * file of an unattended setup counts partitions in table order, where the EFI
- * system partition is number 1). A disk whose sectors are neither 512 bytes
+ * partition and a recovery partition are never a target, on any disk and any
+ * computer: they hold the boot files of the computer's systems, which
+ * formatting would destroy (the answer file of an unattended setup counts
+ * partitions in table order, where the EFI system partition is number 1).
+ * The rest is for the fixed disks of UEFI computers.
+ * A disk whose sectors are neither 512 bytes
  * nor 4 KiB is refused before anything is written to it: the file systems
  * and the boot loader handle those two sizes only. A partition that is in the table but has
  * no volume (a Linux file system, a BIOS boot or boot loader partition: only
@@ -3867,14 +4014,14 @@ GetUefiInstallRefusal(
 {
     PDISKENTRY DiskEntry = PartEntry->DiskEntry;
 
+    if (IsSpecialPartition(PartEntry))
+        return UEFI_INSTALL_SPECIAL_PARTITION;
     if (!DiskEntry->PartList->IsUefi || DiskEntry->MediaType != FixedMedia)
         return UEFI_INSTALL_OK;
 
     if (DiskEntry->BytesPerSector != 512 && DiskEntry->BytesPerSector != 4096)
         return UEFI_INSTALL_SECTOR_SIZE;
 
-    if (IsEfiSystemPartition(PartEntry) || IsReservedGptPartition(PartEntry))
-        return UEFI_INSTALL_SPECIAL_PARTITION;
     if (PartEntry->IsPartitioned && !PartEntry->Volume && !IsContainerPartition(PartEntry->PartitionType))
         return UEFI_INSTALL_NO_VOLUME;
     return UEFI_INSTALL_OK;

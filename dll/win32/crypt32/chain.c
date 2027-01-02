@@ -3129,9 +3129,7 @@ static BOOL CRYPT_CertHasIssuancePolicy(PCCERT_CONTEXT cert,
         {
             usage.rgpszUsageIdentifier[i] =
              policies->rgPolicyInfo[i].pszPolicyIdentifier;
-            /* An identifier without any bytes is decoded to NULL */
-            if (usage.rgpszUsageIdentifier[i] &&
-             !strcmp(usage.rgpszUsageIdentifier[i], szOID_ANY_CERT_POLICY))
+            if (!strcmp(usage.rgpszUsageIdentifier[i], szOID_ANY_CERT_POLICY))
                 ret = TRUE;
         }
         ret = ret || CRYPT_UsageMatches(requested, &usage);
@@ -3247,7 +3245,8 @@ BOOL WINAPI CertGetCertificateChain(HCERTCHAINENGINE hChainEngine,
         SetLastError(E_INVALIDARG);
         return FALSE;
     }
-    if (!pCertContext->pCertInfo->SignatureAlgorithm.pszObjId)
+    if (!pCertContext->pCertInfo->SignatureAlgorithm.pszObjId ||
+        !*pCertContext->pCertInfo->SignatureAlgorithm.pszObjId)
     {
         SetLastError(ERROR_INVALID_DATA);
         return FALSE;

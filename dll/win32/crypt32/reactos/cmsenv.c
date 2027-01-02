@@ -1385,7 +1385,7 @@ static BOOL enc_recipient(struct cms_enc *e, const struct cms_enc_recip *r, stru
 {
     struct wbuf ri = { 0 }, rid = { 0 }, alg = { 0 }, oaepder = { 0 };
     struct oaep oaep;
-    const char *kalg = r->key_alg ? r->key_alg : OID_RSA_ENCRYPTION;
+    const char *kalg = r->key_alg && *r->key_alg ? r->key_alg : OID_RSA_ENCRYPTION;
     BOOL is_oaep, ret = FALSE;
     BYTE *wrapped = NULL;
     DWORD wrapped_len = 0, version;

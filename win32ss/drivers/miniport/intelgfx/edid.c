@@ -69,6 +69,8 @@ static const IGFX_MODE CtaModes[] =
 
 static const UCHAR EdidHeader[8] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
 
+#define DESKTOP_RATE        50      /* Hz. The rates below it are those of films and of television frames. */
+
 #define CTA_BLOCK_VIDEO     2
 #define CTA_BLOCK_VENDOR    3
 #define CTA_BLOCK_EXTENDED  7
@@ -304,7 +306,7 @@ RateIsBetter(
 {
     ULONG RateA = ModeRate(A), RateB = ModeRate(B);
 
-    if (Preferred->Clock != 0 && SameSize(A, Preferred))
+    if (Preferred->Clock != 0 && SameSize(A, Preferred) && ModeRate(Preferred) >= DESKTOP_RATE)
     {
         if (RateA == ModeRate(Preferred) || RateB == ModeRate(Preferred))
             return RateB != ModeRate(Preferred);
@@ -344,6 +346,95 @@ OrderRates(
     }
 }
 
+/* The size of the preferred timing. It counts also when the timing itself is beyond the port. */
+static VOID
+ReadPreferredSize(
+    _Inout_ PIGFX_SINK Sink,
+    _In_reads_bytes_(IGFX_EDID_BLOCK) const UCHAR *Edid)
+{
+    const UCHAR *d = &Edid[54];
+
+    /* Since EDID 1.4 the first descriptor is always the preferred timing, before that a flag says so */
+    if (Edid[19] < 4 && !(Edid[24] & 0x02))
+        return;
+    if ((d[0] == 0 && d[1] == 0) || (d[17] & 0x80))
+        return;     /* Another descriptor, or an interlaced mode */
+
+    Sink->PreferredWidth = d[2] | ((d[4] & 0xF0UL) << 4);
+    Sink->PreferredHeight = d[5] | ((d[7] & 0xF0UL) << 4);
+    if (Sink->PreferredWidth == 0 || Sink->PreferredHeight == 0)
+        Sink->PreferredWidth = Sink->PreferredHeight = 0;
+}
+
+/* How good a mode is as the one to start with, 0 if it is not one */
+static ULONG
+DefaultGrade(
+    _In_ const IGFX_SINK *Sink,
+    _In_ ULONG Width,
+    _In_ ULONG Height,
+    _In_ ULONG Rate)
+{
+    ULONG A = Width * Sink->PreferredHeight, B = Height * Sink->PreferredWidth;
+
+    if (Sink->PreferredWidth == 0)
+        return Rate >= DESKTOP_RATE && Width >= Height;
+
+    if (Width == Sink->PreferredWidth && Height == Sink->PreferredHeight)
+        return (Rate >= DESKTOP_RATE) ? 4 : 2;
+    if (Rate < DESKTOP_RATE || Width > Sink->PreferredWidth || Height > Sink->PreferredHeight)
+        return 0;
+
+    /* Within 3 % of the shape of the screen, so the monitor can fill it, and not too coarse */
+    if (((A > B) ? A - B : B - A) <= A / 100 * 3 && Width * 2 >= Sink->PreferredWidth)
+        return 3;
+    return Width >= Height;
+}
+
+/*
+ * The mode to start with while the user has not chosen one: an index, or
+ * ModeCount for the firmware's mode. In this order:
+ *   - the preferred size, if it runs at 50 Hz or more;
+ *   - the largest mode of the same shape that does and that is not larger;
+ *   - the preferred size at its best rate;
+ *   - the largest other mode that runs at 50 Hz or more.
+ * So a screen that is too large for the port at 60 Hz gets a smaller mode,
+ * not a pointer that moves 30 times a second.
+ */
+ULONG
+IgfxChooseDefaultMode(
+    _In_ const IGFX_SINK *Sink,
+    _In_ ULONG FirmwareWidth,
+    _In_ ULONG FirmwareHeight)
+{
+    ULONG Best = Sink->ModeCount, BestGrade = 0, BestSize = 0, Width, Height, Rate, Grade, i;
+
+    for (i = 0; i <= Sink->ModeCount; i++)
+    {
+        if (i < Sink->ModeCount)
+        {
+            Width = Sink->Modes[i].HDisplay;
+            Height = Sink->Modes[i].VDisplay;
+            Rate = ModeRate(&Sink->Modes[i]);
+        }
+        else
+        {
+            Width = FirmwareWidth;
+            Height = FirmwareHeight;
+            Rate = 60;
+        }
+
+        /* Of one size the last mode has the best rate */
+        Grade = DefaultGrade(Sink, Width, Height, Rate);
+        if (Grade != 0 && (Grade > BestGrade || (Grade == BestGrade && Width * Height >= BestSize)))
+        {
+            Best = i;
+            BestGrade = Grade;
+            BestSize = Width * Height;
+        }
+    }
+    return Best;
+}
+
 /*
  * Lists the modes of a monitor that a port of MaxClock kHz can carry. The first
  * block must be valid; the second one is used if it is a valid CTA extension.
@@ -377,6 +468,8 @@ IgfxParseEdid(
         ParseCtaBlocks(Sink, Cta, FALSE);
     if (Sink->MaxClock > MaxClock)
         Sink->MaxClock = MaxClock;
+
+    ReadPreferredSize(Sink, Edid);
 
     /* The first descriptor is the preferred mode */
     for (i = 54; i <= 108; i += 18)

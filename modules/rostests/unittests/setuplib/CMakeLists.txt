@@ -19,6 +19,7 @@ list(APPEND SOURCE
     IsValidInstallDirectory.c
     KeylessEntries.c
     MbrHomeEntries.c
+    PreferredPartition.c
     RecognizeInstall.c
     UnattendParse.c
     UpgradeTarget.c

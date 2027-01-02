@@ -10,6 +10,7 @@
 #include <string.h>
 #include <windef.h>
 #include <winbase.h>
+#include <winreg.h>
 #include "nu_win.h"
 #include "nu_cmd.h"
 #include "nu_fs_win32.h"
@@ -514,6 +515,107 @@ int nu_cmd_need_ntfs(const nu_cmd_cfg *cfg)
     return NU_CMD_NOT_NTFS;
 }
 
+#define BOOT_STEP       L"nitro-bootrec"     /* as boot/bootdata/hivenitroupd.inf writes it */
+#define BOOT_LIST_BYTES (64u << 10)
+#define BOOT_LIST_KEY   L"SYSTEM\\CurrentControlSet\\Control\\Session Manager"
+
+#ifdef NU_TEST_HOOKS
+/* the last name is in no list of a system: the gate that keeps test seams out of the programs looks for it (tooling/update/u2/nm-gate.sh) */
+const WCHAR *nu_cmd_test_boot_list = L"autocheck autochk *\0nitro-bootrec\0nitro-update-test-seam\0";
+const WCHAR *nu_cmd_test_boot_key;
+#endif
+
+/* list: strings one after the other, ended by an empty one */
+static int list_has_step(const WCHAR *list)
+{
+    for (; *list; list += wcslen(list) + 1)
+        if (!_wcsicmp(list, BOOT_STEP))
+            return 1;
+    return 0;
+}
+
+static int boot_step_state(DWORD *detail)
+{
+    const WCHAR *key = BOOT_LIST_KEY;
+    HKEY k;
+    WCHAR *list;
+    DWORD type = 0, size = BOOT_LIST_BYTES;
+    LONG r;
+    int state;
+
+    *detail = 0;
+#ifdef NU_TEST_HOOKS
+    if (nu_cmd_test_boot_list)
+        return list_has_step(nu_cmd_test_boot_list) ? NU_BOOT_STEP_OK : NU_BOOT_STEP_NOT_LISTED;
+    if (nu_cmd_test_boot_key)
+        key = nu_cmd_test_boot_key;
+#endif
+    list = calloc(1, BOOT_LIST_BYTES + 2 * sizeof(WCHAR));         /* the two zeros a value may be stored without */
+    if (!list)
+    {
+        *detail = ERROR_NOT_ENOUGH_MEMORY;
+        return NU_BOOT_STEP_UNREADABLE;
+    }
+    r = RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE, &k);
+    if (r == ERROR_SUCCESS)
+    {
+        r = RegQueryValueExW(k, L"BootExecute", NULL, &type, (BYTE *)list, &size);
+        RegCloseKey(k);
+        if (r == ERROR_FILE_NOT_FOUND)                              /* the key is there and has no such value */
+        {
+            free(list);
+            return NU_BOOT_STEP_NOT_LISTED;
+        }
+    }
+    if (r != ERROR_SUCCESS)
+    {
+        *detail = (DWORD)r;
+        state = NU_BOOT_STEP_UNREADABLE;
+    }
+    else if ((type == REG_MULTI_SZ || type == REG_SZ) && list_has_step(list))
+        state = NU_BOOT_STEP_OK;
+    else if (type == REG_MULTI_SZ)
+        state = NU_BOOT_STEP_NOT_LISTED;
+    else
+    {
+        *detail = type;
+        state = NU_BOOT_STEP_WRONG_TYPE;
+    }
+    free(list);
+    return state;
+}
+
+int nu_cmd_boot_step(char *text, size_t cap)
+{
+    DWORD detail;
+    int state = boot_step_state(&detail);
+
+    if (!cap)
+        return state;
+    text[0] = 0;
+    if (state == NU_BOOT_STEP_NOT_LISTED)
+        _snprintf(text, cap - 1, "upgrade or repair this system with the installation ISO of this release or a newer one: the step that replaces "
+                  "files in use before the logon is not registered (BootExecute has no nitro-bootrec)");
+    else if (state == NU_BOOT_STEP_WRONG_TYPE)
+        _snprintf(text, cap - 1, "correct the registry value by hand, an upgrade or repair leaves it as it is: it has to be a REG_MULTI_SZ list "
+                  "that names nitro-bootrec (BootExecute of the Session Manager has type %lu)", (unsigned long)detail);
+    else if (state == NU_BOOT_STEP_UNREADABLE)
+        _snprintf(text, cap - 1, "restart the computer and run the command again: the list of programs that run before the logon cannot be read "
+                  "(BootExecute, error %lu)", (unsigned long)detail);
+    text[cap - 1] = 0;
+    return state;
+}
+
+static int need_boot_step(const nu_cmd_cfg *cfg)
+{
+    char text[NU_BOOT_STEP_TEXT];
+
+    if (nu_cmd_boot_step(text, sizeof(text)) == NU_BOOT_STEP_OK)
+        return NU_CMD_OK;
+    say(cfg, "refused: %s", text);
+    return NU_CMD_FAILED;
+}
+
 /* the commands that talk to a mirror refuse before anything is made (no lock, no engine directory) when the build has no root */
 static int need_root(const nu_cmd_cfg *cfg)
 {
@@ -693,7 +795,7 @@ int nu_cmd_apply(const nu_cmd_cfg *cfg, const char *channel)
     nu_txn_result res;
     int ec, rc;
 
-    if ((ec = nu_cmd_need_ntfs(cfg)) || (ec = need_root(cfg)) || (ec = open_session(cfg, 1, &s)))
+    if ((ec = nu_cmd_need_ntfs(cfg)) || (ec = need_root(cfg)) || (ec = need_boot_step(cfg)) || (ec = open_session(cfg, 1, &s)))
         return ec;
     ec = NU_CMD_OK;
     rc = remote_check(&s, channel, &ec);
@@ -777,8 +879,15 @@ int nu_cmd_verify(const nu_cmd_cfg *cfg)
         ec = failed(cfg, "verify", rc, "");
     else
     {
-        say(cfg, "release %lld: %u file(s), %u as recorded, %u missing, %u changed, %u config file(s) edited (allowed)", (long long)rep.seq,
-            (unsigned)rep.nfiles, (unsigned)rep.nok, (unsigned)rep.nmissing, (unsigned)rep.nchanged, (unsigned)rep.nconfig_changed);
+        {
+            char kept[48] = "";
+
+            /* the files that are counted in the total but in none of the other numbers are named here, so that the line adds up */
+            if (rep.nkept)
+                _snprintf(kept, sizeof(kept) - 1, ", %u not checked", (unsigned)rep.nkept);
+            say(cfg, "release %lld: %u file(s), %u as recorded, %u missing, %u changed, %u config file(s) edited (allowed)%s", (long long)rep.seq,
+                (unsigned)rep.nfiles, (unsigned)rep.nok, (unsigned)rep.nmissing, (unsigned)rep.nchanged, (unsigned)rep.nconfig_changed, kept);
+        }
         if (rep.only_program)
             say(cfg, "only the update program is recorded (it was installed from a newer release): no other file of this system was checked");
         for (size_t i = 0; i < rep.nbad && i < 20; i++)
@@ -802,7 +911,7 @@ int nu_cmd_repair(const nu_cmd_cfg *cfg, const char *channel)
     nu_txn_result res;
     int ec, rc;
 
-    if ((ec = nu_cmd_need_ntfs(cfg)) || (ec = need_root(cfg)) || (ec = open_session(cfg, 1, &s)))
+    if ((ec = nu_cmd_need_ntfs(cfg)) || (ec = need_root(cfg)) || (ec = need_boot_step(cfg)) || (ec = open_session(cfg, 1, &s)))
         return ec;
     ec = NU_CMD_OK;
     memset(&rep, 0, sizeof(rep));
@@ -904,7 +1013,7 @@ int nu_cmd_rollback(const nu_cmd_cfg *cfg)
     nu_txn_result res;
     int ec, rc;
 
-    if ((ec = nu_cmd_need_ntfs(cfg)) || (ec = open_session(cfg, 1, &s)))
+    if ((ec = nu_cmd_need_ntfs(cfg)) || (ec = need_boot_step(cfg)) || (ec = open_session(cfg, 1, &s)))
         return ec;
     memset(&res, 0, sizeof(res));
     ec = NU_CMD_OK;

@@ -10,6 +10,7 @@ list(APPEND SOURCE
     ChainServerName.c
     ChainSources.c
     ChainTrust.c
+    EmptyObjectId.c
     ProtectDataKeys.c
     RootStoreSeed.c
     UserRootStore.c
@@ -17,7 +18,10 @@ list(APPEND SOURCE
     CryptProtectMemory.c
     CryptTimeStamp.c
     CryptStringToBinaryStrict.c
+    DecodeBufferSize.c
+    DecodeCertArray.c
     DecodeLengths.c
+    DecodeOcsp.c
     testlist.c)
 
 add_executable(crypt32_apitest ${SOURCE})

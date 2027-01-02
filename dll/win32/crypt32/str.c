@@ -417,7 +417,7 @@ DWORD cert_name_to_str_with_indent(DWORD dwCertEncodingType, DWORD indentLevel,
                      psz ? psz + ret : NULL, psz ? csz - ret - 1 : 0);
                     ret += chars;
                 }
-                else if (prefixA)
+                else if (prefixA && *prefixA)
                 {
                     /* - 1 is needed to account for the NULL terminator. */
                     chars = CRYPT_AddPrefixAToW(prefixA,

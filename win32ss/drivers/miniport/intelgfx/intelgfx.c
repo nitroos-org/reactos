@@ -57,6 +57,9 @@
 #define IGFX_MAX_APERTURE   (256 * IGFX_MB)     /* What is used of it */
 #define IGFX_DUMP_COUNT     1024                /* Registers in a log value */
 
+/* Win32k's value for the width of the mode the user has chosen */
+#define VALUE_STORED_WIDTH  L"DefaultSettings.XResolution"
+
 /* Values of the adapter's registry key. All are binary. */
 #define VALUE_PENDING       L"ModeSetPending"       /* ULONG: PENDING_xxx */
 #define VALUE_START         L"LastStart"            /* IGFX_START_LOG */
@@ -70,8 +73,10 @@
 
 /*
  * What is known of the last mode set. After one that did not end, the next
- * start offers only the firmware's mode, and the one after it all modes again.
- * After a second one only the firmware's mode is left, until the value is deleted.
+ * start offers only the firmware's mode, and the ones after it all modes again.
+ * Those do not choose one themselves: only the user's mode is set, and that
+ * clears the value when it ends. After a second one that did not end only the
+ * firmware's mode is left, until the value is deleted.
  */
 #define PENDING_NONE        0
 #define PENDING_FIRST       1   /* A mode set began */
@@ -109,6 +114,7 @@ typedef struct _IGFX_DEVICE_EXTENSION
     IGFX_SINK Sink;                     /* Its modes are those that fit in memory */
     BOOLEAN Ready;
     BOOLEAN LeftOut;                    /* This start goes without our modes, the next one can have them */
+    ULONG DefaultMode;                  /* The mode to use when none is stored, Sink.ModeCount is the firmware's mode */
     ULONG CurrentMode;                  /* Index, Sink.ModeCount is the firmware's mode; ~0 if unknown */
     ULONG ReportedMode;                 /* The one the display driver was told is set */
     ULONG WorkedModes;                  /* Bit mask of indexes */
@@ -203,7 +209,7 @@ IgfxMicroseconds(
 CODE_SEG("PAGE")
 static VP_STATUS
 NTAPI
-IgfxPendingCallback(
+IgfxUlongCallback(
     _In_ PVOID HwDeviceExtension,
     _In_ PVOID Context,
     _Inout_ PWSTR ValueName,
@@ -225,8 +231,53 @@ IgfxReadModeSetPending(
 {
     ULONG Pending = PENDING_NONE;
 
-    VideoPortGetRegistryParameters(DeviceExtension, VALUE_PENDING, FALSE, IgfxPendingCallback, &Pending);
+    VideoPortGetRegistryParameters(DeviceExtension, VALUE_PENDING, FALSE, IgfxUlongCallback, &Pending);
     return Pending;
+}
+
+CODE_SEG("PAGE")
+static VP_STATUS
+NTAPI
+IgfxModeSetCallback(
+    _In_ PVOID HwDeviceExtension,
+    _In_ PVOID Context,
+    _Inout_ PWSTR ValueName,
+    _Inout_ PVOID ValueData,
+    _In_ ULONG ValueLength)
+{
+    UNREFERENCED_PARAMETER(HwDeviceExtension);
+    UNREFERENCED_PARAMETER(ValueName);
+
+    if (ValueData && ValueLength >= sizeof(IGFX_MODE_SET_LOG))
+        VideoPortMoveMemory(Context, ValueData, sizeof(IGFX_MODE_SET_LOG));
+    return NO_ERROR;
+}
+
+/* Whether the user has chosen a mode. Win32k keeps it in the same key. */
+CODE_SEG("PAGE")
+static BOOLEAN
+IgfxIsModeStored(
+    _In_ PIGFX_DEVICE_EXTENSION DeviceExtension)
+{
+    ULONG Width = 0;
+
+    VideoPortGetRegistryParameters(DeviceExtension, VALUE_STORED_WIDTH, FALSE, IgfxUlongCallback, &Width);
+    return Width != 0;
+}
+
+/* Whether the last mode set was one of this mode and did not work. One that did not begin says nothing of the mode. */
+CODE_SEG("PAGE")
+static BOOLEAN
+IgfxModeFailedLast(
+    _In_ PIGFX_DEVICE_EXTENSION DeviceExtension,
+    _In_ const IGFX_MODE *Mode)
+{
+    IGFX_MODE_SET_LOG Log;
+
+    VideoPortZeroMemory(&Log, sizeof(Log));
+    VideoPortGetRegistryParameters(DeviceExtension, VALUE_MODE_SET, FALSE, IgfxModeSetCallback, &Log);
+    return Log.Status != IgfxOk && Log.Status != IgfxGuardNotWritten && Log.Width == Mode->HDisplay &&
+           Log.Height == Mode->VDisplay && Log.Clock == Mode->Clock;
 }
 
 /* The value must be on the disk before the first register is written: after a hang nothing else is */
@@ -617,6 +668,10 @@ IgfxBuildModeList(
     ULONG Memory, MemorySize, Size, Largest = 0, i, Count = 0, Pending;
     IGFX_STATUS Status;
 
+    /* The device can be started again: nothing may be left of the list before, whatever ends this one */
+    Sink->ModeCount = 0;
+    DeviceExtension->DefaultMode = 0;
+
     /* Safe Mode must show a picture even when a stored mode does not */
     if (IgfxIsSafeMode())
     {
@@ -676,8 +731,24 @@ IgfxBuildModeList(
     else
         Status = IgfxMapFrameBuffer(DeviceExtension, Memory, Largest);
     if (Status != IgfxOk)
+    {
         Sink->ModeCount = 0;
-    return Status;
+        return Status;
+    }
+
+    /*
+     * The default matters only while no mode is stored. One that failed is not
+     * tried again at every start, and after a mode set that did not end the
+     * user has to choose.
+     */
+    DeviceExtension->DefaultMode = Sink->ModeCount;
+    if (Pending == PENDING_NONE && !IgfxIsModeStored(DeviceExtension))
+    {
+        i = IgfxChooseDefaultMode(Sink, DeviceExtension->FirmwareWidth, DeviceExtension->FirmwareHeight);
+        if (i < Sink->ModeCount && !IgfxModeFailedLast(DeviceExtension, &Sink->Modes[i]))
+            DeviceExtension->DefaultMode = i;
+    }
+    return IgfxOk;
 }
 
 CODE_SEG("PAGE")
@@ -1084,6 +1155,7 @@ IgfxStartIO(
     ULONG InputLength = RequestPacket->InputBufferLength, OutputLength = RequestPacket->OutputBufferLength;
     ULONG ModeCount = DeviceExtension->Sink.ModeCount + 1, Mode, i;
     PVIDEO_NUM_MODES NumModes;
+    PVIDEO_MODE_INFORMATION ModeInfo;
 
     StatusBlock->Status = ERROR_INSUFFICIENT_BUFFER;
     StatusBlock->Information = 0;
@@ -1119,11 +1191,16 @@ IgfxStartIO(
             break;
 
         case IOCTL_VIDEO_QUERY_AVAIL_MODES:
-            /* The firmware's mode is the last one: win32k takes that as the default */
+            /* The default mode is the last one: win32k takes that when none is stored */
             if (OutputLength < ModeCount * sizeof(VIDEO_MODE_INFORMATION))
                 break;
+            ModeInfo = RequestPacket->OutputBuffer;
             for (i = 0; i < ModeCount; i++)
-                IgfxFillModeInformation(DeviceExtension, i, (PVIDEO_MODE_INFORMATION)RequestPacket->OutputBuffer + i);
+            {
+                if (i != DeviceExtension->DefaultMode)
+                    IgfxFillModeInformation(DeviceExtension, i, ModeInfo++);
+            }
+            IgfxFillModeInformation(DeviceExtension, DeviceExtension->DefaultMode, ModeInfo);
             StatusBlock->Information = ModeCount * sizeof(VIDEO_MODE_INFORMATION);
             StatusBlock->Status = NO_ERROR;
             break;

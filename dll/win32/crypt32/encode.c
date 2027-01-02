@@ -823,6 +823,9 @@ BOOL WINAPI CRYPT_AsnEncodeOid(DWORD dwCertEncodingType,
 
     TRACE("%s\n", debugstr_a(pszObjId));
 
+    /* The decoder returns an identifier without content as an empty string */
+    if (pszObjId && !*pszObjId)
+        pszObjId = NULL;
     if (pszObjId)
     {
         const char *ptr;
@@ -1496,7 +1499,7 @@ static BOOL WINAPI CRYPT_AsnEncodeCTLSubjectAlgorithm(
     };
     DWORD cItem = 1;
 
-    if (algo->pszObjId)
+    if (algo->pszObjId && *algo->pszObjId)
     {
         static const BYTE asn1Null[] = { ASN_NULL, 0 };
         static const CRYPT_DATA_BLOB nullBlob = { sizeof(asn1Null),
@@ -1663,7 +1666,7 @@ static BOOL CRYPT_AsnEncodeSMIMECapability(DWORD dwCertEncodingType,
     {
         const CRYPT_SMIME_CAPABILITY *capability = pvStructInfo;
 
-        if (!capability->pszObjId)
+        if (!capability->pszObjId || !*capability->pszObjId)
             SetLastError(E_INVALIDARG);
         else
         {
@@ -1871,7 +1874,7 @@ static BOOL WINAPI CRYPT_AsnEncodePKCSAttribute(DWORD dwCertEncodingType,
     {
         const CRYPT_ATTRIBUTE *attr = pvStructInfo;
 
-        if (!attr->pszObjId)
+        if (!attr->pszObjId || !*attr->pszObjId)
             SetLastError(E_INVALIDARG);
         else
         {
@@ -1967,7 +1970,7 @@ static BOOL WINAPI CRYPT_AsnEncodePKCSContentInfo(DWORD dwCertEncodingType,
     {
         const CRYPT_CONTENT_INFO *info = pvStructInfo;
 
-        if (!info->pszObjId)
+        if (!info->pszObjId || !*info->pszObjId)
             SetLastError(E_INVALIDARG);
         else
             ret = CRYPT_AsnEncodePKCSContentInfoInternal(dwCertEncodingType,
@@ -2694,7 +2697,7 @@ static BOOL CRYPT_AsnEncodeAccessDescription(
      { &descr->AccessLocation, CRYPT_AsnEncodeAltNameEntry, 0 },
     };
 
-    if (!descr->pszAccessMethod)
+    if (!descr->pszAccessMethod || !*descr->pszAccessMethod)
     {
         SetLastError(E_INVALIDARG);
         return FALSE;
@@ -2925,7 +2928,7 @@ static BOOL CRYPT_AsnEncodeCertPolicy(DWORD dwCertEncodingType,
     };
     BOOL ret;
 
-    if (!info->pszPolicyIdentifier)
+    if (!info->pszPolicyIdentifier || !*info->pszPolicyIdentifier)
     {
         SetLastError(E_INVALIDARG);
         return FALSE;
@@ -3008,7 +3011,8 @@ static BOOL CRYPT_AsnEncodeCertPolicyMapping(DWORD dwCertEncodingType,
      { mapping->pszSubjectDomainPolicy, CRYPT_AsnEncodeOid, 0 },
     };
 
-    if (!mapping->pszIssuerDomainPolicy || !mapping->pszSubjectDomainPolicy)
+    if (!mapping->pszIssuerDomainPolicy || !*mapping->pszIssuerDomainPolicy ||
+        !mapping->pszSubjectDomainPolicy || !*mapping->pszSubjectDomainPolicy)
     {
         SetLastError(E_INVALIDARG);
         return FALSE;
