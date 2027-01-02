@@ -2977,7 +2977,7 @@ FindFreeSpaceOnDisk(
         {
             continue;
         }
-        if (PartitionCreateChecks(PartEntry, 0ULL, 0) != NOT_AN_ERROR)
+        if (PartitionCreateChecks(PartEntry, max(MinSizeInMB, 1) * 1024ULL * 1024ULL, 0) != NOT_AN_ERROR)
             continue;
         if (GetPartEntrySizeInBytes(PartEntry) >= GetEfiPartitionsOverhead(PartEntry) + (ULONGLONG)MinSizeInMB * 1024 * 1024)
             return PartEntry;
@@ -3557,6 +3557,32 @@ GetAdjUnpartitionedEntry(
     return NULL;
 }
 
+/*
+ * TRUE if a partition of SizeBytes (0: the whole region) at the start of this
+ * free region ends where the table of an MBR disk cannot describe it. The
+ * table has 32 bits for the first sector and for the number of sectors: what
+ * does not fit is cut off without an error when the table is written, and the
+ * entry then covers other sectors, possibly those of another partition.
+ * An MBR disk that becomes a GPT disk first (see ConvertEmptyMbrDiskToGpt)
+ * has no such limit.
+ */
+static
+BOOLEAN
+IsBeyondMbrLimit(
+    _In_ PPARTENTRY PartEntry,
+    _In_ ULONGLONG SizeBytes)
+{
+    PDISKENTRY DiskEntry = PartEntry->DiskEntry;
+    ULONGLONG SectorCount = PartEntry->SectorCount.QuadPart;
+
+    if (DiskEntry->PartList->IsUefi && DiskEntry->MediaType == FixedMedia)
+        return FALSE;
+
+    if (SizeBytes != 0)
+        SectorCount = min(SectorCount, SizeBytes / DiskEntry->BytesPerSector);
+    return (PartEntry->StartSector.QuadPart + SectorCount > MBR_SECTOR_LIMIT);
+}
+
 static ERROR_NUMBER
 MBRPartitionCreateChecks(
     _In_ PPARTENTRY PartEntry,
@@ -3606,6 +3632,9 @@ MBRPartitionCreateChecks(
         if (IsSuperFloppy(DiskEntry))
             return ERROR_PARTITION_TABLE_FULL;
     }
+
+    if (IsBeyondMbrLimit(PartEntry, SizeBytes))
+        return ERROR_BEYOND_MBR_LIMIT;
 
     return ERROR_SUCCESS;
 }

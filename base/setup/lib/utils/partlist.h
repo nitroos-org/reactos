@@ -393,6 +393,10 @@ GetAdjUnpartitionedEntry(
     _In_ PPARTENTRY PartEntry,
     _In_ BOOLEAN Direction);
 
+/* One past the last sector that the partition table of an MBR disk can describe */
+#define MBR_SECTOR_LIMIT    0x100000000ULL
+
+/* SizeBytes: as for CreatePartition, 0 is the whole region. To ask whether any partition fits, give a small size. */
 ERROR_NUMBER
 NTAPI
 PartitionCreateChecks(

@@ -1638,6 +1638,12 @@ DoDeletePartition(
 /* Private window message of the partition page: show an error, LPARAM is its (constant) text */
 #define PM_SHOW_ERROR   (WM_APP + 1)
 
+/* The message for ERROR_BEYOND_MBR_LIMIT */
+static const WCHAR BeyondMbrLimitText[] =
+    L"The partition would end beyond the part of the disk that its MBR partition table can describe "
+    L"(the first 2 TB with 512-byte sectors). Nothing was created.\n\n"
+    L"Select free space in the first part of the disk and use Create to make a smaller partition there.";
+
 /**
  * @brief
  * Shows an error once the page is shown and active: a message box that
@@ -1775,6 +1781,7 @@ SelectInstallPartition(
         {
             // MUIDisplayError(Error, Ir, POPUP_WAIT_ANY_KEY);
             DisplayMessage(hwndDlg, MB_ICONERROR | MB_OK, NULL,
+                           (Error == ERROR_BEYOND_MBR_LIMIT) ? BeyondMbrLimitText :
                            L"Could not create a partition on the selected disk region.");
             return FALSE; // Fail
         }
@@ -1985,6 +1992,14 @@ DriveDlgProc(
 
                 ASSERT(PartSize <= MaxPartSize);
 
+                if (PartitionCreateChecks(PartEntry, PartSize,
+                                          !PartCreateCtx.MBRExtPart
+                                              ? 0 : PARTITION_EXTENDED) == ERROR_BEYOND_MBR_LIMIT)
+                {
+                    DisplayMessage(hwndDlg, MB_ICONERROR | MB_OK, NULL, BeyondMbrLimitText);
+                    break;
+                }
+
                 if (!DoCreatePartition(hList, pSetupData->PartitionList,
                                        &hItem, &PartItem,
                                        PartSize,
@@ -2180,9 +2195,15 @@ DriveDlgProc(
                         EnableDlgItem(hwndDlg, IDC_INITDISK, FALSE);
 
                         /* Check whether the selected disk region is not partitioned, and
-                         * can be partitioned according to the disk's partitioning scheme */
-                        CanBePartitioned = (!PartEntry->IsPartitioned &&
-                                            (PartitionCreateChecks(PartEntry, 0ULL, 0) == NOT_AN_ERROR));
+                         * can be partitioned according to the disk's partitioning scheme.
+                         * Space beyond the limit of an MBR disk keeps the buttons:
+                         * they show why it cannot be used, or only a part of it. */
+                        CanBePartitioned = FALSE;
+                        if (!PartEntry->IsPartitioned)
+                        {
+                            ERROR_NUMBER Error = PartitionCreateChecks(PartEntry, 0ULL, 0);
+                            CanBePartitioned = (Error == NOT_AN_ERROR || Error == ERROR_BEYOND_MBR_LIMIT);
+                        }
 
                         if (!PartEntry->IsPartitioned)
                         {

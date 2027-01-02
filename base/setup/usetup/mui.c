@@ -251,6 +251,19 @@ MUIDisplayErrorV(
     const MUI_ERROR* entry;
     CHAR Buffer[2048];
 
+    if (ErrorNum == ERROR_BEYOND_MBR_LIMIT)
+    {
+        PopupError("The partition would end beyond the part of the disk that its MBR\n"
+                   "partition table can describe (the first 2 TB with 512-byte sectors).\n"
+                   "Nothing was created. Select free space in the first part of the disk\n"
+                   "and press C to create a smaller partition there.\n"
+                   "Press ENTER to continue.",
+                   MUIGetString(STRING_CONTINUE),
+                   Ir,
+                   POPUP_WAIT_ENTER);
+        return;
+    }
+
     if (ErrorNum >= ERROR_LAST_ERROR_CODE)
     {
         PopupError("Invalid error number provided",

@@ -1376,7 +1376,10 @@ InitSystemPartition(
         OldActivePart = NULL;
     }
 
-    if (!SystemPartition)
+    /* Nor in free space where the partition cannot be created (see below) */
+    if (!SystemPartition ||
+        (!SystemPartition->IsPartitioned &&
+         PartitionCreateChecks(SystemPartition, 0ULL, 0) != NOT_AN_ERROR))
     {
         FsVolCallback(Context,
                       FSVOLNOTIFY_PARTITIONERROR,
