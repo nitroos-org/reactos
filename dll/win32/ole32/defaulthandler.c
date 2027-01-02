@@ -97,6 +97,7 @@ struct DefaultHandler
   IMultiQI                IMultiQI_iface;
   IOleInPlaceObject       IOleInPlaceObject_iface;
   IOleInPlaceActiveObject IOleInPlaceActiveObject_iface;
+  IDispatch               IDispatch_iface;
 
   /* Reference count of this object */
   LONG ref;
@@ -141,6 +142,8 @@ struct DefaultHandler
   IOleInPlaceObject *pInPlaceDelegate;
   /* IOleInPlaceActiveObject delegate, NULL until somebody asks for the interface */
   IOleInPlaceActiveObject *pActiveDelegate;
+  /* IDispatch delegate, NULL until somebody asks for the interface */
+  IDispatch *pDispatchDelegate;
   enum object_state object_state;
   ULONG in_call;
   /* TRUE once the object ran in its local server */
@@ -213,6 +216,11 @@ static inline DefaultHandler *impl_from_IOleInPlaceActiveObject( IOleInPlaceActi
     return CONTAINING_RECORD(iface, DefaultHandler, IOleInPlaceActiveObject_iface);
 }
 
+static inline DefaultHandler *impl_from_IDispatch( IDispatch *iface )
+{
+    return CONTAINING_RECORD(iface, DefaultHandler, IDispatch_iface);
+}
+
 static void DefaultHandler_Destroy(DefaultHandler* This);
 
 static inline BOOL object_is_running(DefaultHandler *This)
@@ -234,9 +242,9 @@ static inline void end_object_call(DefaultHandler *This)
         DefaultHandler_Stop( This );
 }
 
-/* Asks the object that runs in a local server for one of its in-place interfaces, once per run.
+/* Asks the object that runs in a local server for one of these interfaces, once per run.
  * The object may tell that it closes during the call. */
-static HRESULT get_inplace_delegate(DefaultHandler *This, REFIID riid, void **delegate)
+static HRESULT get_server_delegate(DefaultHandler *This, REFIID riid, void **delegate)
 {
     IUnknown *obj = NULL;
     HRESULT hr;
@@ -274,15 +282,21 @@ static HRESULT query_local_server_interface(DefaultHandler *This, REFIID riid, v
         return This->was_connected ? CO_E_OBJNOTCONNECTED : E_NOINTERFACE;
     else if (IsEqualIID(&IID_IOleWindow, riid) || IsEqualIID(&IID_IOleInPlaceObject, riid))
     {
-        hr = get_inplace_delegate( This, &IID_IOleInPlaceObject, (void **)&This->pInPlaceDelegate );
+        hr = get_server_delegate( This, &IID_IOleInPlaceObject, (void **)&This->pInPlaceDelegate );
         if (FAILED(hr)) return hr;
         *ppvObject = &This->IOleInPlaceObject_iface;
     }
     else if (IsEqualIID(&IID_IOleInPlaceActiveObject, riid))
     {
-        hr = get_inplace_delegate( This, &IID_IOleInPlaceActiveObject, (void **)&This->pActiveDelegate );
+        hr = get_server_delegate( This, &IID_IOleInPlaceActiveObject, (void **)&This->pActiveDelegate );
         if (FAILED(hr)) return hr;
         *ppvObject = &This->IOleInPlaceActiveObject_iface;
+    }
+    else if (IsEqualIID(&IID_IDispatch, riid))
+    {
+        hr = get_server_delegate( This, &IID_IDispatch, (void **)&This->pDispatchDelegate );
+        if (FAILED(hr)) return hr;
+        *ppvObject = &This->IDispatch_iface;
     }
     else
     {
@@ -563,11 +577,14 @@ static void release_delegates(DefaultHandler *This)
 {
     IOleInPlaceObject *inplace = This->pInPlaceDelegate;
     IOleInPlaceActiveObject *active = This->pActiveDelegate;
+    IDispatch *dispatch = This->pDispatchDelegate;
 
     This->pInPlaceDelegate = NULL;
     This->pActiveDelegate = NULL;
+    This->pDispatchDelegate = NULL;
     if (inplace) IOleInPlaceObject_Release(inplace);
     if (active) IOleInPlaceActiveObject_Release(active);
+    if (dispatch) IDispatch_Release(dispatch);
     if (This->pDataDelegate)
     {
         IDataObject_Release(This->pDataDelegate);
@@ -2569,6 +2586,97 @@ static const IOleInPlaceActiveObjectVtbl DefaultHandler_IOleInPlaceActiveObject_
 };
 
 /*********************************************************
+ * Methods implementation for the IDispatch part of
+ * the DefaultHandler class.
+ */
+static IDispatch *start_dispatch_call(DefaultHandler *This)
+{
+  IDispatch *delegate = This->pDispatchDelegate;
+
+  if (!delegate) return NULL;
+  IDispatch_AddRef(delegate);
+  start_object_call( This );
+  return delegate;
+}
+
+static HRESULT end_dispatch_call(DefaultHandler *This, IDispatch *delegate, HRESULT hr)
+{
+  end_object_call( This );
+  IDispatch_Release(delegate);
+  return hr;
+}
+
+static HRESULT WINAPI DefaultHandler_IDispatch_QueryInterface(IDispatch *iface, REFIID riid, void **ppvObject)
+{
+  DefaultHandler *This = impl_from_IDispatch(iface);
+
+  return IUnknown_QueryInterface(This->outerUnknown, riid, ppvObject);
+}
+
+static ULONG WINAPI DefaultHandler_IDispatch_AddRef(IDispatch *iface)
+{
+  DefaultHandler *This = impl_from_IDispatch(iface);
+
+  return IUnknown_AddRef(This->outerUnknown);
+}
+
+static ULONG WINAPI DefaultHandler_IDispatch_Release(IDispatch *iface)
+{
+  DefaultHandler *This = impl_from_IDispatch(iface);
+
+  return IUnknown_Release(This->outerUnknown);
+}
+
+static HRESULT WINAPI DefaultHandler_IDispatch_GetTypeInfoCount(IDispatch *iface, UINT *count)
+{
+  DefaultHandler *This = impl_from_IDispatch(iface);
+  IDispatch *delegate = start_dispatch_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_dispatch_call(This, delegate, IDispatch_GetTypeInfoCount(delegate, count));
+}
+
+static HRESULT WINAPI DefaultHandler_IDispatch_GetTypeInfo(IDispatch *iface, UINT index, LCID lcid, ITypeInfo **info)
+{
+  DefaultHandler *This = impl_from_IDispatch(iface);
+  IDispatch *delegate = start_dispatch_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_dispatch_call(This, delegate, IDispatch_GetTypeInfo(delegate, index, lcid, info));
+}
+
+static HRESULT WINAPI DefaultHandler_IDispatch_GetIDsOfNames(IDispatch *iface, REFIID riid, LPOLESTR *names,
+    UINT count, LCID lcid, DISPID *ids)
+{
+  DefaultHandler *This = impl_from_IDispatch(iface);
+  IDispatch *delegate = start_dispatch_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_dispatch_call(This, delegate, IDispatch_GetIDsOfNames(delegate, riid, names, count, lcid, ids));
+}
+
+static HRESULT WINAPI DefaultHandler_IDispatch_Invoke(IDispatch *iface, DISPID id, REFIID riid, LCID lcid,
+    WORD flags, DISPPARAMS *params, VARIANT *result, EXCEPINFO *excepinfo, UINT *arg)
+{
+  DefaultHandler *This = impl_from_IDispatch(iface);
+  IDispatch *delegate = start_dispatch_call(This);
+
+  if (!delegate) return CO_E_OBJNOTCONNECTED;
+  return end_dispatch_call(This, delegate, IDispatch_Invoke(delegate, id, riid, lcid, flags, params, result, excepinfo, arg));
+}
+
+static const IDispatchVtbl DefaultHandler_IDispatch_VTable =
+{
+  DefaultHandler_IDispatch_QueryInterface,
+  DefaultHandler_IDispatch_AddRef,
+  DefaultHandler_IDispatch_Release,
+  DefaultHandler_IDispatch_GetTypeInfoCount,
+  DefaultHandler_IDispatch_GetTypeInfo,
+  DefaultHandler_IDispatch_GetIDsOfNames,
+  DefaultHandler_IDispatch_Invoke
+};
+
+/*********************************************************
  * Methods implementation for the DefaultHandler class.
  */
 static DefaultHandler* DefaultHandler_Construct(
@@ -2595,8 +2703,10 @@ static DefaultHandler* DefaultHandler_Construct(
   This->IMultiQI_iface.lpVtbl = &DefaultHandler_IMultiQI_VTable;
   This->IOleInPlaceObject_iface.lpVtbl = &DefaultHandler_IOleInPlaceObject_VTable;
   This->IOleInPlaceActiveObject_iface.lpVtbl = &DefaultHandler_IOleInPlaceActiveObject_VTable;
+  This->IDispatch_iface.lpVtbl = &DefaultHandler_IDispatch_VTable;
   This->pInPlaceDelegate = NULL;
   This->pActiveDelegate = NULL;
+  This->pDispatchDelegate = NULL;
   This->was_connected = FALSE;
   This->disconnecting = 0;
 
