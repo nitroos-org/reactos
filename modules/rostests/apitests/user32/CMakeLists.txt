@@ -52,7 +52,9 @@ list(APPEND SOURCE
     CallbackStateCallNextUnhooked.c
     CalculatePopupWindowPosition.c
     ChangeDisplaySettings.c
+    ChangeDisplaySettingsNoName.c
     ChangeDisplaySettingsPanning.c
+    ChangeDisplaySettingsSize.c
     CreateDialog.c
     CreateIconFromResourceEx.c
     CreateWindowEx.c

@@ -831,11 +831,13 @@ UserChangeDisplaySettings(
     LONG lResult = DISP_CHANGE_SUCCESSFUL;
     HKEY hkey;
     NTSTATUS Status;
+    PGRAPHICS_DEVICE pGraphicsDevice;
     PPDEVOBJ ppdev;
     WORD OrigBC;
     LONG OrigCx, OrigCy;
     //PDESKTOP pdesk;
     PDEVMODEW newDevMode = NULL;
+    BOOLEAN AnyRate;
 
     /* If no DEVMODE is given, use registry settings */
     if (!pdm)
@@ -869,11 +871,19 @@ UserChangeDisplaySettings(
         return DISP_CHANGE_BADMODE;
     }
 
-    /* Get the PDEV */
-    ppdev = EngpGetPDEV(pustrDevice);
+    /* Get the PDEV for the device; with several displays and no name this is the first display's own PDEV */
+    pGraphicsDevice = EngpFindGraphicsDevice(pustrDevice, 0);
+    ppdev = pGraphicsDevice ? EngpGetPDEVOfGraphicsDevice(pustrDevice, pGraphicsDevice) : NULL;
     if (!ppdev)
     {
         ERR("Failed to get PDEV\n");
+        return DISP_CHANGE_BADPARAM;
+    }
+
+    if (!ppdev->pGraphicsDevice || !ppdev->pdmwDev)
+    {
+        ERR("The PDEV has no graphics device or no current mode\n");
+        PDEVOBJ_vRelease(ppdev);
         return DISP_CHANGE_BADPARAM;
     }
 
@@ -892,23 +902,46 @@ UserChangeDisplaySettings(
         dm.dmFields |= DM_BITSPERPEL;
     }
 
+    /* A refresh rate of 0 or 1 asks for the adapter's default */
+    AnyRate = !(dm.dmFields & DM_DISPLAYFREQUENCY) || dm.dmDisplayFrequency <= 1;
+
     if ((dm.dmFields & DM_DISPLAYFREQUENCY) && (dm.dmDisplayFrequency == 0))
         dm.dmDisplayFrequency = ppdev->pdmwDev->dmDisplayFrequency;
 
     /* Look for the requested DEVMODE */
     if (!LDEVOBJ_bProbeAndCaptureDevmode(ppdev->pGraphicsDevice, &dm, &newDevMode, FALSE, TRUE))
     {
-        BOOLEAN Found = FALSE;
+        BOOLEAN Found = FALSE, EmulatedDepth;
 
         /* Windows lists 8 and 16 bit modes (every listed resolution) to a 32 bit program, which it emulates, and
          * accepts them. This display has no emulation: such a program, which got the closest mode so far, keeps
          * getting the listed resolution at the depth the display has */
-        if (pdm && (dm.dmBitsPerPel == 8 || dm.dmBitsPerPel == 16) && IntIsCallerEmulatedDepth())
+        EmulatedDepth = pdm && (dm.dmBitsPerPel == 8 || dm.dmBitsPerPel == 16) && IntIsCallerEmulatedDepth();
+        if (EmulatedDepth)
         {
             DEVMODEW dmCurrentDepth = dm;
 
             dmCurrentDepth.dmBitsPerPel = ppdev->pdmwDev->dmBitsPerPel;
             Found = LDEVOBJ_bProbeAndCaptureDevmode(ppdev->pGraphicsDevice, &dmCurrentDepth, &newDevMode, FALSE, TRUE);
+        }
+
+        /* A request that names no refresh rate is not refused because of one: take a rate the size is listed with */
+        if (!Found && AnyRate)
+        {
+            ULONG Rate = LDEVOBJ_ulGetListedRate(ppdev->pGraphicsDevice, &dm, ppdev->pdmwDev->dmDisplayFrequency);
+
+            if (Rate == 0 && EmulatedDepth)
+            {
+                dm.dmBitsPerPel = ppdev->pdmwDev->dmBitsPerPel;
+                Rate = LDEVOBJ_ulGetListedRate(ppdev->pGraphicsDevice, &dm, ppdev->pdmwDev->dmDisplayFrequency);
+            }
+
+            if (Rate != 0)
+            {
+                dm.dmFields |= DM_DISPLAYFREQUENCY;
+                dm.dmDisplayFrequency = Rate;
+                Found = LDEVOBJ_bProbeAndCaptureDevmode(ppdev->pGraphicsDevice, &dm, &newDevMode, FALSE, TRUE);
+            }
         }
 
         if (!Found)
@@ -1163,6 +1196,9 @@ NtUserChangeDisplaySettings(
     /* Copy devmode */
     if (lpDevMode)
     {
+        /* The members beyond the caller's size are 0 */
+        RtlZeroMemory(&dmLocal, sizeof(dmLocal));
+
         _SEH2_TRY
         {
             /* Probe the size field of the structure */
