@@ -22,6 +22,10 @@
 /* Stand-in MBR type of a GPT partition that is neither basic data nor an EFI system partition */
 #define PARTITION_GPT_OTHER     0xF8
 
+/* MBR types of an EFI system partition and of a recovery partition (see partinfo.c) */
+#define PARTITION_MBR_ESP       0xEF
+#define PARTITION_MBR_RECOVERY  0x27
+
 #define IsOEMPartition(PartitionType) \
     ( ((PartitionType) == PARTITION_EISA)        || \
       ((PartitionType) == PARTITION_HIBERNATION) || \
@@ -362,6 +366,12 @@ FindFreeSpaceOnDisk(
     _In_ PPARTLIST List,
     _In_ ULONG DiskNumber,
     _In_ ULONG MinSizeInMB);
+
+PPARTENTRY
+FindPreferredFreeSpace(
+    _In_ PPARTLIST List,
+    _In_ ULONG MinSizeInMB,
+    _In_opt_ PCWSTR SourcePath);
 
 PPARTENTRY
 SelectPartition(

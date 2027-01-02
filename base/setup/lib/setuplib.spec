@@ -38,6 +38,7 @@
 ;;;;
 @ cdecl IsPartitionActive(ptr)          ## -private
 @ cdecl FindFreeSpaceOnDisk(ptr long long)
+@ cdecl FindPreferredFreeSpace(ptr long wstr)
 @ cdecl SelectPartition(ptr long long)
 @ cdecl SelectPartitionByTableNumber(ptr long long)
 @ cdecl IsMbrDiskUnusableForUefi(ptr)

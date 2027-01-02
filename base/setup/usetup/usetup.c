@@ -1847,6 +1847,11 @@ SelectPartitionPage(PINPUT_RECORD Ir)
 
     MUIDisplayPage(SELECT_PARTITION_PAGE);
 
+    /* The first time, start with free space for the installation; without any, nothing is selected */
+    if (!CurrentPartition)
+        CurrentPartition = FindPreferredFreeSpace(PartitionList, USetupData.RequiredPartitionDiskSpace,
+                                                  USetupData.SourcePath.Buffer);
+
     InitPartitionListUi(&ListUi, PartitionList,
                         CurrentPartition,
                         2, 21,
@@ -1904,7 +1909,10 @@ SelectPartitionPage(PINPUT_RECORD Ir)
 
         if (USetupData.AutoPartition)
         {
-            CurrentPartition = ListUi.CurrentPartition;
+            /* The first entry of the first disk */
+            CurrentPartition = GetNextPartition(PartitionList, NULL);
+            if (CurrentPartition && PartitionList->DiskListHead.Flink != &CurrentPartition->DiskEntry->ListEntry)
+                CurrentPartition = NULL;
             // TODO: Do more checks, and loop until we find a valid partition.
             if (CurrentPartition && !IsContainerPartition(CurrentPartition->PartitionType) &&
                 !CurrentPartition->IsPartitioned &&
@@ -2017,6 +2025,11 @@ SelectPartitionPage(PINPUT_RECORD Ir)
                  (Ir->Event.KeyEvent.wVirtualKeyCode == VK_UP))  /* UP */
         {
             ScrollUpDownPartitionList(&ListUi, FALSE);
+        }
+        else if (!CurrentPartition)
+        {
+            /* The other keys act on the selected entry, and nothing is selected yet */
+            continue;
         }
         else if (Ir->Event.KeyEvent.wVirtualKeyCode == VK_RETURN)  /* ENTER */
         {

@@ -1385,7 +1385,8 @@ DrawPartitionList(
     _In_ PPARTLIST List)
 {
     PLIST_ENTRY Entry;
-    PPARTENTRY FreeSpace = NULL;
+    PPARTENTRY Preferred;
+    HTLITEM hItem = NULL;
 
     /* Clear the list first */
     TreeList_DeleteAllItems(hWndList);
@@ -1398,18 +1399,14 @@ DrawPartitionList(
         /* Print disk entry */
         PDISKENTRY DiskEntry = CONTAINING_RECORD(Entry, DISKENTRY, ListEntry);
         PrintDiskData(hWndList, NULL, DiskEntry);
-
-        if (!FreeSpace)
-            FreeSpace = FindFreeSpaceOnDisk(List, DiskEntry->DiskNumber, SetupData.USetupData.RequiredPartitionDiskSpace);
     }
 
-    /* Select the first empty space that is large enough; without one, the first usable partition/empty space */
-    {
-    HTLITEM hItem;
-    if (!FindPartitionItem(hWndList, FreeSpace, &hItem))
-        hItem = (HTLITEM)1; // If none, select the first item, whatever it is.
+    /* Select free space for the installation; without any, nothing: the user has to choose */
+    Preferred = FindPreferredFreeSpace(List, SetupData.USetupData.RequiredPartitionDiskSpace,
+                                       SetupData.USetupData.SourcePath.Buffer);
+    if (Preferred)
+        FindPartitionItem(hWndList, Preferred, &hItem);
     TreeList_SelectItem(hWndList, hItem);
-    }
 }
 
 static VOID

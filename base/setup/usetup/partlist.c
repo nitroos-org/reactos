@@ -351,7 +351,7 @@ InitPartitionListUi(
 
     // ListUi->Redraw = TRUE;
 
-    /* Search for first usable disk and partition */
+    /* No entry to start with: nothing is selected, the list is shown from the first disk on */
     if (!CurrentEntry)
     {
         ListUi->CurrentDisk = NULL;
@@ -361,12 +361,6 @@ InitPartitionListUi(
         {
             ListUi->CurrentDisk = CONTAINING_RECORD(List->DiskListHead.Flink,
                                                     DISKENTRY, ListEntry);
-
-            if (!IsListEmpty(&ListUi->CurrentDisk->PrimaryPartListHead))
-            {
-                ListUi->CurrentPartition = CONTAINING_RECORD(ListUi->CurrentDisk->PrimaryPartListHead.Flink,
-                                                             PARTENTRY, ListEntry);
-            }
         }
     }
     else
@@ -656,6 +650,10 @@ DrawPartitionList(
             LastLine--;
         }
     }
+
+    /* Nothing is selected: show the list from the current disk on */
+    if (CurrentPartLineFound == FALSE)
+        CurrentPartLine = CurrentDiskLine;
 
     /* If it possible, make the disk name visible */
     if (CurrentPartLine < ListUi->Offset)
