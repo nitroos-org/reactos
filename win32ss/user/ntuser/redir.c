@@ -1840,6 +1840,81 @@ UserRedirUpdateLayered(
     return TRUE;
 }
 
+/*
+ * Level 2: the window Root of the record r drew Drawn (screen coordinates) into its surface. The sheets of glass above it
+ * are not composed: each was blended on the screen over a snapshot of what was below it. Where Root is the next window
+ * below the glass, the snapshot takes what Root shows now, and the glass window paints where that changed, which blends
+ * it again. Where another window lies between the two, the snapshot stays: it shows that window. With gRedirCompose
+ * FALSE the snapshot stays everywhere.
+ */
+static VOID
+RedirRefreshGlassAbove(PREDIR r, PWND Root, PREGION Drawn)
+{
+    PWND Glass, Between;
+    PREDIR rTrans;
+    PREGION Part, W;
+    RECTL rcDrawn, rc;
+
+    if (!gRedirCompose || !UserIsEnteredExclusive() || REGION_GetRgnBox(Drawn, &rcDrawn) == NULLREGION)
+        return;
+
+    for (Glass = Root->spwndPrev; Glass; Glass = Glass->spwndPrev)
+    {
+        if (!(Glass->style & WS_VISIBLE) || !RECTL_bIntersectRect(&rc, &rcDrawn, &Glass->rcWindow) ||
+            !RedirIsGlassSheet(Glass) || RedirTransKind(Glass, &rTrans) != TK_NONE)
+        {
+            continue;
+        }
+        /* Asked before any region is made: only a few sheets have a snapshot. What the glass window covers here is not
+           on the screen, so its process gets it under the same rule as a DC of Root. */
+        if (!GlassBackdropHas(UserHMGetHandle(Glass), &Glass->rcWindow) || !UserRedirMayReachFrom(Glass->head.pti, Root))
+            continue;
+        Part = RedirWindowRgn(Glass);
+        if (!Part)
+            continue;
+        W = RedirWindowRgn(Root);
+        if (!W || IntGdiCombineRgn(W, W, Drawn, RGN_AND) <= NULLREGION ||
+            IntGdiCombineRgn(Part, Part, W, RGN_AND) <= NULLREGION)
+        {
+            goto next;
+        }
+        for (Between = Root->spwndPrev; Between != Glass; Between = Between->spwndPrev)
+        {
+            PREGION RgnBetween;
+            INT Left;
+
+            if (!(Between->style & WS_VISIBLE) || !RECTL_bIntersectRect(&rc, &rcDrawn, &Between->rcWindow) ||
+                RedirTransKind(Between, &rTrans) == TK_HIDDEN)
+            {
+                continue;
+            }
+            RgnBetween = RedirWindowRgn(Between);
+            if (!RgnBetween)
+                goto next;
+            Left = IntGdiCombineRgn(Part, Part, RgnBetween, RGN_DIFF);
+            REGION_Delete(RgnBetween);
+            if (Left <= NULLREGION)
+                goto next;
+        }
+        if (GlassBackdropRefresh(UserHMGetHandle(Glass), &Glass->rcWindow, r->psurf, Root->rcWindow.left, Root->rcWindow.top,
+                                 Part, &rc))
+        {
+            PREGION Changed = IntSysCreateRectpRgnIndirect(&rc);
+
+            if (Changed)
+            {
+                /* The glass window is not erased: the pixels it has stay until it has painted (its children are) */
+                IntInvalidateWindows(Glass, Changed, RDW_INVALIDATE | RDW_ALLCHILDREN);
+                REGION_Delete(Changed);
+            }
+        }
+next:
+        if (W)
+            REGION_Delete(W);
+        REGION_Delete(Part);
+    }
+}
+
 /* Copies pd (surface coordinates; NULL: all) of the window's surface onto the screen through its visible region */
 static VOID
 RedirPresentRect(PREDIR r, const REDIR_DIRTY *pd)
@@ -1936,7 +2011,9 @@ RedirPresentRect(PREDIR r, const REDIR_DIRTY *pd)
             Clip = NULL;
             rc = Root->rcWindow;
         }
-        if (!Clip)
+        if (Clip)
+            RedirRefreshGlassAbove(r, Root, Clip);
+        else
             Clip = IntSysCreateRectpRgnIndirect(&rc);
         if (Clip)
         {

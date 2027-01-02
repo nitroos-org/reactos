@@ -220,6 +220,7 @@ list(APPEND SOURCE
     LoadImage.c
     LoadImageGCC.c
     LoadImagePngIcon.c
+    LoadImageTwoColors.c
     LookupIconIdFromDirectoryEx.c
     MenuItemCallback.c
     MenuHeld.c

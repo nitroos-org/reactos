@@ -234,6 +234,8 @@ BOOL NTAPI GlassBackdropFill(PDC pdc, struct _SURFACE *psurfDest, const RECTL *p
 BOOL NTAPI GlassBackdropPrepare(HWND hwnd, const RECTL *prcWnd);
 VOID NTAPI GlassBackdropMove(HWND hwnd, const RECTL *prcWnd);
 BOOL NTAPI GlassBackdropCompose(HWND hwnd, const RECTL *prcWnd, struct _SURFACE *psurfFB, LONG xFB, LONG yFB, struct _REGION *Rgn);
+BOOL NTAPI GlassBackdropHas(HWND hwnd, const RECTL *prcWnd);
+BOOL NTAPI GlassBackdropRefresh(HWND hwnd, const RECTL *prcWnd, struct _SURFACE *psurf, LONG xSurf, LONG ySurf, struct _REGION *Rgn, RECTL *prcChanged);
 BOOL NTAPI GlassBackdropCopyTo(HWND hwnd, const RECTL *prcWnd, struct _SURFACE *psurfDst);
 
 /* Internal functions *********************************************************/

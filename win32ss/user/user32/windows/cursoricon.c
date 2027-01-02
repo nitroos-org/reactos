@@ -1525,6 +1525,27 @@ error:
 }
 
 
+/* TRUE for a bitmap that LoadImage gives with 1 bit per pixel: black and white are all the colors its table has. With 4 or 8
+ * bits per pixel the table then has two entries only. */
+static BOOL
+BITMAP_IsBlackAndWhite(const BITMAPINFO *info)
+{
+    const DWORD *colors = (const DWORD *)info->bmiColors;
+
+    if (info->bmiHeader.biSize != sizeof(BITMAPINFOHEADER) ||
+        (info->bmiHeader.biBitCount != 4 && info->bmiHeader.biBitCount != 8))
+    {
+        return is_dib_monochrome(info);
+    }
+
+    /* FIXME: LoadImage does not draw a bitmap whose first row is the top one */
+    if (info->bmiHeader.biCompression != BI_RGB || info->bmiHeader.biClrUsed != 2 || info->bmiHeader.biHeight < 0)
+        return FALSE;
+
+    return (colors[0] == RGB(0, 0, 0) && colors[1] == RGB(255, 255, 255)) ||
+           (colors[0] == RGB(255, 255, 255) && colors[1] == RGB(0, 0, 0));
+}
+
 static
 HBITMAP
 BITMAP_LoadImageW(
@@ -1549,6 +1570,7 @@ BITMAP_LoadImageW(
     LONG width, height;
     WORD bpp;
     DWORD compr, ResSize = 0;
+    BOOL bBlackAndWhite;
 
     /* Map the bitmap info */
     if(fuLoad & LR_LOADFROMFILE)
@@ -1619,6 +1641,7 @@ BITMAP_LoadImageW(
     if(!pbmiCopy)
         goto end;
     CopyMemory(pbmiCopy, pbmi, iBMISize);
+    bBlackAndWhite = BITMAP_IsBlackAndWhite(pbmiCopy);
 
     TRACE("Size Image %d, Size Header %d, ResSize %d\n",
         pbmiCopy->bmiHeader.biSizeImage, pbmiCopy->bmiHeader.biSize, ResSize);
@@ -1635,8 +1658,9 @@ BITMAP_LoadImageW(
         WARN("Found GCC Resource Compiled 16-bpp or 32-bpp error\n");
     }
 
-    /* Fix it up, if needed */
-    if(fuLoad & (LR_LOADTRANSPARENT | LR_LOADMAP3DCOLORS))
+    /* Fix it up, if needed. A bitmap that comes with 1 bit per pixel stays black and white. */
+    if((fuLoad & (LR_LOADTRANSPARENT | LR_LOADMAP3DCOLORS)) &&
+       (!bBlackAndWhite || (fuLoad & (LR_CREATEDIBSECTION | LR_MONOCHROME))))
     {
         WORD bpp, incr, numColors;
         char* pbmiColors;
@@ -1772,7 +1796,7 @@ create_bitmap:
         hbmpRet = CreateDIBSection(hdc, pbmiScaled, DIB_RGB_COLORS, NULL, 0, 0);
     else
     {
-        if(is_dib_monochrome(pbmiCopy) || (fuLoad & LR_MONOCHROME))
+        if(bBlackAndWhite || (fuLoad & LR_MONOCHROME))
             hbmpRet = CreateBitmap(cxDesired, cyDesired, 1, 1, NULL);
         else
             hbmpRet = CreateCompatibleBitmap(hdcScreen, cxDesired, cyDesired);
