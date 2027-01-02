@@ -2482,23 +2482,20 @@ WinPosFixupFlags(WINDOWPOS *WinPos, PWND Wnd)
 // See CORE-7166 & CORE-15934
 //
 VOID
-ForceNCPaintErase(PWND Wnd, HRGN hRgn, PREGION pRgn)
+ForceNCPaintErase(PWND Wnd, HRGN hRgn)
 {
    HDC hDC;
    HRGN hRgnErase = NULL, hRgnClip;
-   PREGION RgnErase;
-   UINT RgnType;
+   INT RgnType;
 
    if (Wnd->hrgnUpdate == NULL)
    {
        /* The window has nothing to paint, and has no update region in the two messages either (Windows 10): what the
           application invalidates in them is its own and stays. The erase has a copy of the region. */
        hRgnErase = NtGdiCreateRectRgn(0, 0, 0, 0);
-       RgnErase = hRgnErase ? REGION_LockRgn(hRgnErase) : NULL;
-       if (RgnErase)
+       if (hRgnErase)
        {
-           RgnType = IntGdiCombineRgn(RgnErase, pRgn, NULL, RGN_COPY);
-           REGION_UnlockRgn(RgnErase);
+           RgnType = NtGdiCombineRgn(hRgnErase, hRgn, NULL, RGN_COPY);
            if (RgnType == NULLREGION || RgnType == ERROR)
            {
                GreDeleteObject(hRgnErase);
@@ -2508,12 +2505,7 @@ ForceNCPaintErase(PWND Wnd, HRGN hRgn, PREGION pRgn)
    }
    else if (Wnd->hrgnUpdate != HRGN_WINDOW)
    {
-       RgnErase = REGION_LockRgn(Wnd->hrgnUpdate);
-       if (RgnErase)
-       {
-           IntGdiCombineRgn(RgnErase, RgnErase, pRgn, RGN_OR);
-           REGION_UnlockRgn(RgnErase);
-       }
+       NtGdiCombineRgn(Wnd->hrgnUpdate, Wnd->hrgnUpdate, hRgn, RGN_OR);
    }
 
    IntSendNCPaint( Wnd, hRgn ); // Region can be deleted by the application.
@@ -3592,7 +3584,7 @@ co_WinPosSetWindowPosEx(
                                     /* Without the region, paint the frame alone, as above */
                                 }
                                 REGION_UnlockRgn(DcRgnObj);
-                                if (Erase) ForceNCPaintErase(pwnd, DcRgn, DcRgnObj);
+                                if (Erase) ForceNCPaintErase(pwnd, DcRgn);
                                 else IntSendNCPaint(pwnd, HRGN_WINDOW);
                             }
                             else
@@ -4276,8 +4268,8 @@ co_WinPosMinMaximize(PWND Wnd, UINT ShowFlag, RECT* NewPos)
 // SW_FORCEMINIMIZE
 void IntForceMinimizeWindow(PWND pWnd)
 {
-    HRGN hRgn;
     PREGION pRgn;
+    USER_HELD_POOL_ENTRY HeldRgn;
 
     if ((pWnd->style & (WS_MINIMIZE | WS_VISIBLE)) != WS_VISIBLE)
         return;
@@ -4290,18 +4282,15 @@ void IntForceMinimizeWindow(PWND pWnd)
     IntSetStyle(pWnd, 0, WS_VISIBLE);
 
     // Invalidate and redraw the window region
-    hRgn = GreCreateRectRgnIndirect(&pWnd->rcWindow);
-    pRgn = hRgn ? REGION_LockRgn(hRgn) : NULL;
+    pRgn = UserHoldRegionCo(IntSysCreateRectpRgnIndirect(&pWnd->rcWindow), &HeldRgn);
     if (pRgn)
     {
         /* What was under the window on its own desktop */
         PWND pwndDesktop = co_GetDesktopWindow(pWnd);
         if (pwndDesktop)
             co_UserRedrawWindow(pwndDesktop, NULL, pRgn, RDW_ALLCHILDREN | RDW_ERASE | RDW_INVALIDATE);
-        REGION_UnlockRgn(pRgn);
+        UserFreeRegionCo(&pRgn, &HeldRgn);
     }
-    if (hRgn)
-        GreDeleteObject(hRgn);
 
     // Activate the other window if necessary
     if (pWnd->spwndParent == pWnd->head.rpdesk->pDeskInfo->spwnd)

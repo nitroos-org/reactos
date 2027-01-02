@@ -16,9 +16,9 @@
 #define CHILD_ENDED_IN_PAINT 7
 #define ROUNDS 5
 #define CHILDREN_PER_MODE 8
-#define MODES 3
+#define MODES 4
 
-static const char *Modes[MODES] = { "redraw", "erasenow", "print" };
+static const char *Modes[MODES] = { "redraw", "erasenow", "print", "region" };
 static BOOL g_bArmed;
 
 static
@@ -64,6 +64,10 @@ ChildProcess(
     else if (!strcmp(Mode, "erasenow"))
     {
         RedrawWindow(hWnd, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ERASENOW);
+    }
+    else if (!strcmp(Mode, "region"))
+    {
+        RedrawWindow(hWnd, NULL, CreateRectRgn(10, 10, 50, 50), RDW_INVALIDATE | RDW_UPDATENOW);
     }
     else
     {
@@ -141,6 +145,7 @@ START_TEST(RedrawWindowThreadEnd)
     /* RedrawWindow always paints; PrintWindow of a window that has no surface may not */
     ok(Ended[0] == ROUNDS * CHILDREN_PER_MODE, "%lu of %d redraw children ended in their paint\n", Ended[0], ROUNDS * CHILDREN_PER_MODE);
     ok(Ended[1] == ROUNDS * CHILDREN_PER_MODE, "%lu of %d erase children ended in their paint\n", Ended[1], ROUNDS * CHILDREN_PER_MODE);
+    ok(Ended[3] == ROUNDS * CHILDREN_PER_MODE, "%lu of %d region children ended in their paint\n", Ended[3], ROUNDS * CHILDREN_PER_MODE);
     trace("print children that ended in their paint: %lu of %d\n", Ended[2], ROUNDS * CHILDREN_PER_MODE);
 
     /* Each ended program left one region behind before the fix (120 over the five rounds); allow for others' activity */

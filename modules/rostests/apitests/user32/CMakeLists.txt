@@ -133,6 +133,7 @@ list(APPEND SOURCE
     ProbeFollowups.c
     ProbeFollowupsB.c
     GetUpdatedClipboardFormats.c
+    GetUpdateRgnDestroy.c
     GetUserObjectInformation.c
     GetWindowPlacement.c
     GuiThreadStart.c
@@ -287,6 +288,7 @@ list(APPEND SOURCE
     RedirSeeThrough.c
     RedirScroll.c
     RedrawWindow.c
+    RedrawWindowRgn.c
     RedrawWindowThreadEnd.c
     RegisterClassEx.c
     RegisterHotKey.c

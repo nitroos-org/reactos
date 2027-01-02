@@ -1201,7 +1201,8 @@ PaintSuspendedWindow(PWND pwnd, HRGN hrgnOrig)
       HRGN hrgnTemp;
       RECT Rect;
       INT type;
-      PREGION prgn;
+      PREGION prgn = NULL;
+      USER_HELD_POOL_ENTRY HeldRgn;
 
       if (pwnd->hrgnUpdate > HRGN_WINDOW)
       {
@@ -1240,12 +1241,11 @@ PaintSuspendedWindow(PWND pwnd, HRGN hrgnOrig)
 
       UserReleaseDC(pwnd, hDC, FALSE);
 
-      prgn = (hrgnTemp > HRGN_WINDOW) ? REGION_LockRgn(hrgnTemp) : NULL;
       /* Without a region the pending update region stays as it is */
-      if (prgn)
+      if (hrgnTemp > HRGN_WINDOW && NT_SUCCESS(UserCopyRegionCo(hrgnTemp, &prgn, &HeldRgn)))
       {
          IntInvalidateWindows(pwnd, prgn, RDW_INVALIDATE | RDW_FRAME | RDW_ERASE | RDW_ALLCHILDREN);
-         REGION_UnlockRgn(prgn);
+         UserFreeRegionCo(&prgn, &HeldRgn);
       }
 
       // Set updates for this window.
@@ -2456,10 +2456,14 @@ co_UserGetUpdateRgn(PWND Window, HRGN hRgn, BOOL bErase)
 
    if (bErase)
    {
-      USER_REFERENCE_ENTRY Ref;
-      UserRefObjectCo(Window, &Ref);
       co_IntPaintWindows(Window, RDW_NOCHILDREN, FALSE);
-      UserDerefObjectCo(Window);
+
+      /* A window destroyed in its WM_NCPAINT or WM_ERASEBKGND has nothing to update */
+      if (Window->state & WNDS_DESTROYED)
+      {
+         NtGdiSetRectRgn(hRgn, 0, 0, 0, 0);
+         return NULLREGION;
+      }
    }
 
    Window->state &= ~WNDS_UPDATEDIRTY;
@@ -2523,12 +2527,18 @@ co_UserGetUpdateRect(PWND Window, PRECT pRect, BOOL bErase)
    INT RegionType;
    BOOL Ret = TRUE;
 
+   ASSERT_REFS_CO(Window);
+
    if (bErase)
    {
-      USER_REFERENCE_ENTRY Ref;
-      UserRefObjectCo(Window, &Ref);
       co_IntPaintWindows(Window, RDW_NOCHILDREN, FALSE);
-      UserDerefObjectCo(Window);
+
+      /* A window destroyed in its WM_NCPAINT or WM_ERASEBKGND has nothing to update */
+      if (Window->state & WNDS_DESTROYED)
+      {
+         pRect->left = pRect->top = pRect->right = pRect->bottom = 0;
+         return FALSE;
+      }
    }
 
    Window->state &= ~WNDS_UPDATEDIRTY;
@@ -2594,6 +2604,7 @@ NtUserGetUpdateRgn(HWND hWnd, HRGN hRgn, BOOL bErase)
 {
    PWND Window;
    INT ret = ERROR;
+   USER_REFERENCE_ENTRY Ref;
 
    TRACE("Enter NtUserGetUpdateRgn\n");
    UserEnterExclusive();
@@ -2601,7 +2612,9 @@ NtUserGetUpdateRgn(HWND hWnd, HRGN hRgn, BOOL bErase)
    Window = UserGetWindowObject(hWnd);
    if (Window)
    {
+      UserRefObjectCo(Window, &Ref);
       ret = co_UserGetUpdateRgn(Window, hRgn, bErase);
+      UserDerefObjectCo(Window);
    }
 
    TRACE("Leave NtUserGetUpdateRgn, ret=%i\n", ret);
@@ -2623,6 +2636,7 @@ NtUserGetUpdateRect(HWND hWnd, LPRECT UnsafeRect, BOOL bErase)
    RECTL Rect;
    NTSTATUS Status;
    BOOL Ret = FALSE;
+   USER_REFERENCE_ENTRY Ref;
 
    TRACE("Enter NtUserGetUpdateRect\n");
    UserEnterExclusive();
@@ -2632,7 +2646,9 @@ NtUserGetUpdateRect(HWND hWnd, LPRECT UnsafeRect, BOOL bErase)
       goto Exit; // Return FALSE
    }
 
+   UserRefObjectCo(Window, &Ref);
    Ret = co_UserGetUpdateRect(Window, &Rect, bErase);
+   UserDerefObjectCo(Window);
 
    if (UnsafeRect != NULL)
    {
@@ -2648,6 +2664,40 @@ Exit:
    TRACE("Leave NtUserGetUpdateRect, ret=%i\n", Ret);
    UserLeave();
    return Ret;
+}
+
+/*
+ * Makes a region of the system, without a handle, with what the region of the handle holds now. The pointer to the
+ * region of a handle is good only while that region is locked, and no region stays locked across a callback to user
+ * mode: what is used after the unlock is the copy. The thread holds the copy, UserFreeRegionCo frees it.
+ * STATUS_INVALID_HANDLE: the handle is not that of a region the process can use. *pRgn is NULL after a failure.
+ */
+NTSTATUS
+FASTCALL
+UserCopyRegionCo(HRGN hrgn, PREGION *pRgn, PUSER_HELD_POOL_ENTRY HeldEntry)
+{
+   PREGION Rgn;
+   NTSTATUS Status = STATUS_SUCCESS;
+
+   *pRgn = UserHoldRegionCo(IntSysCreateRectpRgn(0, 0, 0, 0), HeldEntry);
+   if (!*pRgn)
+      return STATUS_NO_MEMORY;
+
+   Rgn = REGION_LockRgn(hrgn);
+   if (Rgn)
+   {
+      if (IntGdiCombineRgn(*pRgn, Rgn, NULL, RGN_COPY) == ERROR)
+         Status = STATUS_NO_MEMORY;
+      REGION_UnlockRgn(Rgn);
+   }
+   else
+   {
+      Status = STATUS_INVALID_HANDLE;
+   }
+
+   if (!NT_SUCCESS(Status))
+      UserFreeRegionCo(pRgn, HeldEntry);
+   return Status;
 }
 
 /*
@@ -2670,6 +2720,7 @@ NtUserRedrawWindow(
    USER_REFERENCE_ENTRY Ref;
    NTSTATUS Status = STATUS_SUCCESS;
    PREGION RgnUpdate = NULL;
+   USER_HELD_POOL_ENTRY HeldUpdate;
 
    TRACE("Enter NtUserRedrawWindow\n");
    UserEnterExclusive();
@@ -2708,18 +2759,14 @@ NtUserRedrawWindow(
       goto Exit; // Return FALSE
    }
 
-   /* We can't hold lock on GDI objects while doing roundtrips to user mode,
-    * so it will be copied.
-    */
+   /* The redraw works on a copy of the caller's region */
    if (hrgnUpdate > HRGN_WINDOW)
    {
-       RgnUpdate = REGION_LockRgn(hrgnUpdate);
-       if (!RgnUpdate)
+       if (!NT_SUCCESS(UserCopyRegionCo(hrgnUpdate, &RgnUpdate, &HeldUpdate)))
        {
            EngSetLastError(ERROR_NOT_ENOUGH_MEMORY);
            goto Exit; // Return FALSE
        }
-       REGION_UnlockRgn(RgnUpdate);
    }
    else if (hrgnUpdate == HRGN_WINDOW) // Trap it out.
    {
@@ -2734,6 +2781,7 @@ NtUserRedrawWindow(
                               flags);
 
    UserDerefObjectCo(Wnd);
+   UserFreeRegionCo(&RgnUpdate, &HeldUpdate);
 
 Exit:
    TRACE("Leave NtUserRedrawWindow, ret=%i\n", Ret);
