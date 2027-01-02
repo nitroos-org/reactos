@@ -131,6 +131,7 @@ list(APPEND SOURCE
     ProbeFollowups.c
     ProbeFollowupsB.c
     GetUpdatedClipboardFormats.c
+    GetUpdateRgnDestroy.c
     GetUserObjectInformation.c
     GetWindowPlacement.c
     GuiThreadStart.c

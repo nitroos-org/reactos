@@ -161,6 +161,7 @@ extern void func_UserMemoryMisc(void);
 extern void func_ProbeFollowups(void);
 extern void func_ProbeFollowupsB(void);
 extern void func_GetUpdatedClipboardFormats(void);
+extern void func_GetUpdateRgnDestroy(void);
 extern void func_GetUserObjectInformation(void);
 extern void func_GetWindowPlacement(void);
 extern void func_GuiThreadStart(void);
@@ -602,6 +603,7 @@ const struct test winetest_testlist[] =
     { "ProbeFollowups", func_ProbeFollowups },
     { "ProbeFollowupsB", func_ProbeFollowupsB },
     { "GetUpdatedClipboardFormats", func_GetUpdatedClipboardFormats },
+    { "GetUpdateRgnDestroy", func_GetUpdateRgnDestroy },
     { "GetUserObjectInformation", func_GetUserObjectInformation },
     { "GetWindowPlacement", func_GetWindowPlacement },
     { "GuiThreadStart", func_GuiThreadStart },
