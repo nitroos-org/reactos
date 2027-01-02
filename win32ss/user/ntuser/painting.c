@@ -2393,10 +2393,14 @@ co_UserGetUpdateRgn(PWND Window, HRGN hRgn, BOOL bErase)
 
    if (bErase)
    {
-      USER_REFERENCE_ENTRY Ref;
-      UserRefObjectCo(Window, &Ref);
       co_IntPaintWindows(Window, RDW_NOCHILDREN, FALSE);
-      UserDerefObjectCo(Window);
+
+      /* A window destroyed in its WM_NCPAINT or WM_ERASEBKGND has nothing to update */
+      if (Window->state & WNDS_DESTROYED)
+      {
+         NtGdiSetRectRgn(hRgn, 0, 0, 0, 0);
+         return NULLREGION;
+      }
    }
 
    Window->state &= ~WNDS_UPDATEDIRTY;
@@ -2460,12 +2464,18 @@ co_UserGetUpdateRect(PWND Window, PRECT pRect, BOOL bErase)
    INT RegionType;
    BOOL Ret = TRUE;
 
+   ASSERT_REFS_CO(Window);
+
    if (bErase)
    {
-      USER_REFERENCE_ENTRY Ref;
-      UserRefObjectCo(Window, &Ref);
       co_IntPaintWindows(Window, RDW_NOCHILDREN, FALSE);
-      UserDerefObjectCo(Window);
+
+      /* A window destroyed in its WM_NCPAINT or WM_ERASEBKGND has nothing to update */
+      if (Window->state & WNDS_DESTROYED)
+      {
+         pRect->left = pRect->top = pRect->right = pRect->bottom = 0;
+         return FALSE;
+      }
    }
 
    Window->state &= ~WNDS_UPDATEDIRTY;
@@ -2531,6 +2541,7 @@ NtUserGetUpdateRgn(HWND hWnd, HRGN hRgn, BOOL bErase)
 {
    PWND Window;
    INT ret = ERROR;
+   USER_REFERENCE_ENTRY Ref;
 
    TRACE("Enter NtUserGetUpdateRgn\n");
    UserEnterExclusive();
@@ -2538,7 +2549,9 @@ NtUserGetUpdateRgn(HWND hWnd, HRGN hRgn, BOOL bErase)
    Window = UserGetWindowObject(hWnd);
    if (Window)
    {
+      UserRefObjectCo(Window, &Ref);
       ret = co_UserGetUpdateRgn(Window, hRgn, bErase);
+      UserDerefObjectCo(Window);
    }
 
    TRACE("Leave NtUserGetUpdateRgn, ret=%i\n", ret);
@@ -2560,6 +2573,7 @@ NtUserGetUpdateRect(HWND hWnd, LPRECT UnsafeRect, BOOL bErase)
    RECTL Rect;
    NTSTATUS Status;
    BOOL Ret = FALSE;
+   USER_REFERENCE_ENTRY Ref;
 
    TRACE("Enter NtUserGetUpdateRect\n");
    UserEnterExclusive();
@@ -2569,7 +2583,9 @@ NtUserGetUpdateRect(HWND hWnd, LPRECT UnsafeRect, BOOL bErase)
       goto Exit; // Return FALSE
    }
 
+   UserRefObjectCo(Window, &Ref);
    Ret = co_UserGetUpdateRect(Window, &Rect, bErase);
+   UserDerefObjectCo(Window);
 
    if (UnsafeRect != NULL)
    {
